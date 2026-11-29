@@ -12,6 +12,7 @@ use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
+use crate::domain::machine::Machine;
 use crate::ports::{NamespaceInfo, Store, StoreError};
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
@@ -89,6 +90,21 @@ CREATE TABLE audit_events (
 ",
     "ALTER TABLE agents ADD COLUMN mqtt_authenticated_generation INTEGER;",
     "ALTER TABLE invite_tokens ADD COLUMN recovery_generation INTEGER;",
+    r"
+CREATE TABLE machines (
+    id            TEXT PRIMARY KEY,
+    namespace     TEXT NOT NULL REFERENCES namespaces(name) ON DELETE CASCADE,
+    name          TEXT NOT NULL,
+    token_id      TEXT NOT NULL UNIQUE,
+    token_hash    TEXT NOT NULL,
+    enabled       INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    UNIQUE(namespace, name)
+);
+ALTER TABLE agents ADD COLUMN machine TEXT;
+-- Every invitation so far enrolled one agent; only machines are invited now.
+DELETE FROM invite_tokens;
+",
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -124,7 +140,7 @@ fn invalid<E: std::error::Error + Send + Sync + 'static>(e: E) -> rusqlite::Erro
 }
 
 const AGENT_COLUMNS: &str =
-    "id, token_id, token_hash, credential_generation, public_key, enabled, created_at";
+    "id, token_id, token_hash, credential_generation, public_key, enabled, created_at, machine";
 
 fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
     let id: String = row.get(0)?;
@@ -140,7 +156,76 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
             .map_err(invalid)?,
         enabled: row.get(5)?,
         created_at: parse_ts(&row.get::<_, String>(6)?)?,
+        machine: row
+            .get::<_, Option<String>>(7)?
+            .map(AgentId::parse)
+            .transpose()
+            .map_err(invalid)?,
     })
+}
+
+fn insert_agent(c: &Connection, a: &Agent) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO agents (id, namespace, agent_id, token_id, token_hash, credential_generation, public_key, enabled, created_at, machine)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            a.identity.to_string(),
+            a.identity.namespace().as_str(),
+            a.identity.agent_id().as_str(),
+            a.token_id,
+            a.token_hash,
+            i64::try_from(a.generation).map_err(backend)?,
+            a.public_key.map(|k| k.to_string()),
+            a.enabled,
+            ts(a.created_at),
+            a.machine.as_ref().map(AgentId::as_str),
+        ],
+    )
+    .map_err(|e| conflict_or_backend(e, &format!("agent {}", a.identity)))?;
+    Ok(())
+}
+
+const MACHINE_COLUMNS: &str = "namespace, name, token_id, token_hash, enabled, created_at";
+
+fn machine_row(row: &Row<'_>) -> rusqlite::Result<Machine> {
+    Ok(Machine {
+        namespace: Namespace::parse(row.get::<_, String>(0)?).map_err(invalid)?,
+        name: AgentId::parse(row.get::<_, String>(1)?).map_err(invalid)?,
+        token_id: row.get(2)?,
+        token_hash: row.get(3)?,
+        enabled: row.get(4)?,
+        created_at: parse_ts(&row.get::<_, String>(5)?)?,
+    })
+}
+
+/// Reads and redeems the invitation whose token hashes to `invite_hash`
+/// inside `tx`. The caller stores what it enrolls and marks it used.
+fn redeem_invite(
+    tx: &Connection,
+    invite_hash: &str,
+    requested: Option<AgentId>,
+    now: DateTime<Utc>,
+) -> Result<(Invite, AgentId), StoreError> {
+    let mut invite = tx
+        .query_row(
+            &format!("SELECT {INVITE_COLUMNS} FROM invite_tokens WHERE token_hash = ?1"),
+            [invite_hash],
+            invite_row,
+        )
+        .optional()
+        .map_err(backend)?
+        .ok_or(InviteError::Unknown)?;
+    let id = invite.redeem(requested, now)?;
+    Ok((invite, id))
+}
+
+fn mark_used(tx: &Connection, invite: &Invite) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE invite_tokens SET used_at = ?1 WHERE id = ?2",
+        params![invite.used_at.map(ts), invite.id],
+    )
+    .map_err(backend)?;
+    Ok(())
 }
 
 fn agent_by_id(c: &Connection, identity: &AgentIdentity) -> Result<Option<Agent>, StoreError> {
@@ -175,26 +260,21 @@ fn update_agent(c: &Connection, a: &Agent) -> Result<(), StoreError> {
     Ok(())
 }
 
-const INVITE_COLUMNS: &str = "id, token_hash, namespace, agent_id, target_hint, expires_at, used_at, created_at, recovery_generation";
+/// `agent_id` holds the machine name fixed by the administrator.
+const INVITE_COLUMNS: &str = "id, token_hash, namespace, agent_id, expires_at, used_at, created_at";
 
 fn invite_row(row: &Row<'_>) -> rusqlite::Result<Invite> {
     let ns: String = row.get(2)?;
-    let agent: Option<String> = row.get(3)?;
-    let used: Option<String> = row.get(6)?;
+    let name: Option<String> = row.get(3)?;
+    let used: Option<String> = row.get(5)?;
     Ok(Invite {
         id: row.get(0)?,
         token_hash: row.get(1)?,
         namespace: Namespace::parse(ns).map_err(invalid)?,
-        agent_id: agent.map(AgentId::parse).transpose().map_err(invalid)?,
-        target_hint: row.get(4)?,
-        expires_at: parse_ts(&row.get::<_, String>(5)?)?,
+        name: name.map(AgentId::parse).transpose().map_err(invalid)?,
+        expires_at: parse_ts(&row.get::<_, String>(4)?)?,
         used_at: used.as_deref().map(parse_ts).transpose()?,
-        created_at: parse_ts(&row.get::<_, String>(7)?)?,
-        recovery_generation: row
-            .get::<_, Option<i64>>(8)?
-            .map(u64::try_from)
-            .transpose()
-            .map_err(invalid)?,
+        created_at: parse_ts(&row.get::<_, String>(6)?)?,
     })
 }
 
@@ -308,18 +388,16 @@ impl Store for SqliteStore {
     fn create_invite(&self, i: &Invite) -> Result<(), StoreError> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO invite_tokens (id, token_hash, namespace, agent_id, target_hint, expires_at, used_at, created_at, recovery_generation)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO invite_tokens (id, token_hash, namespace, agent_id, expires_at, used_at, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     i.id,
                     i.token_hash,
                     i.namespace.as_str(),
-                    i.agent_id.as_ref().map(AgentId::as_str),
-                    i.target_hint,
+                    i.name.as_ref().map(AgentId::as_str),
                     ts(i.expires_at),
                     i.used_at.map(ts),
                     ts(i.created_at),
-                    i.recovery_generation.map(i64::try_from).transpose().map_err(backend)?,
                 ],
             )
             .map_err(|e| conflict_or_backend(e, "invitation"))?;
@@ -339,64 +417,92 @@ impl Store for SqliteStore {
         })
     }
 
-    fn enroll(
+    fn enroll_machine(
         &self,
         invite_hash: &str,
         requested: Option<AgentId>,
         now: DateTime<Utc>,
-        make: &mut dyn FnMut(AgentIdentity) -> Agent,
-    ) -> Result<(Agent, String), StoreError> {
+        make: &mut dyn FnMut(Namespace, AgentId) -> Machine,
+    ) -> Result<(Machine, String), StoreError> {
         self.with(|c| {
             let tx = c
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(backend)?;
-            let mut invite = tx
-                .query_row(
-                    &format!("SELECT {INVITE_COLUMNS} FROM invite_tokens WHERE token_hash = ?1"),
-                    [invite_hash],
-                    invite_row,
-                )
-                .optional()
-                .map_err(backend)?
-                .ok_or(InviteError::Unknown)?;
-            let agent_id = invite.redeem(requested, now)?;
-            let mut agent = make(AgentIdentity::new(invite.namespace.clone(), agent_id));
-            if let Some(generation) = invite.recovery_generation {
-                let previous = agent_by_id(&tx, &agent.identity)?
-                    .filter(|old| !old.enabled && old.generation == generation)
-                    .ok_or(InviteError::StaleRecovery)?;
-                if agent.public_key.is_none() || agent.public_key == previous.public_key {
-                    return Err(InviteError::RecoveryKeyRequired.into());
-                }
-                agent.generation = previous.generation + 1;
-                agent.created_at = previous.created_at;
-                update_agent(&tx, &agent)?;
-            } else {
-                tx.execute(
-                "INSERT INTO agents (id, namespace, agent_id, token_id, token_hash, credential_generation, public_key, enabled, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![
-                        agent.identity.to_string(),
-                        agent.identity.namespace().as_str(),
-                        agent.identity.agent_id().as_str(),
-                        agent.token_id,
-                        agent.token_hash,
-                        i64::try_from(agent.generation).map_err(backend)?,
-                        agent.public_key.map(|k| k.to_string()),
-                        agent.enabled,
-                        ts(agent.created_at)
-                    ],
-                )
-                .map_err(|e| conflict_or_backend(e, &format!("agent {}", agent.identity)))?;
-            }
+            let (invite, name) = redeem_invite(&tx, invite_hash, requested, now)?;
+            let m = make(invite.namespace.clone(), name);
             tx.execute(
-                "UPDATE invite_tokens SET used_at = ?1 WHERE id = ?2",
-                params![invite.used_at.map(ts), invite.id],
+                "INSERT INTO machines (id, namespace, name, token_id, token_hash, enabled, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    m.identity().to_string(),
+                    m.namespace.as_str(),
+                    m.name.as_str(),
+                    m.token_id,
+                    m.token_hash,
+                    m.enabled,
+                    ts(m.created_at),
+                ],
             )
-            .map_err(backend)?;
+            .map_err(|e| conflict_or_backend(e, &format!("machine {}", m.identity())))?;
+            mark_used(&tx, &invite)?;
             tx.commit().map_err(backend)?;
-            Ok((agent, invite.id))
+            Ok((m, invite.id))
         })
+    }
+
+    fn machine(&self, identity: &AgentIdentity) -> Result<Option<Machine>, StoreError> {
+        self.with(|c| {
+            c.query_row(
+                &format!("SELECT {MACHINE_COLUMNS} FROM machines WHERE id = ?1"),
+                [identity.to_string()],
+                machine_row,
+            )
+            .optional()
+            .map_err(backend)
+        })
+    }
+
+    fn machine_by_token_id(&self, token_id: &str) -> Result<Option<Machine>, StoreError> {
+        self.with(|c| {
+            c.query_row(
+                &format!("SELECT {MACHINE_COLUMNS} FROM machines WHERE token_id = ?1"),
+                [token_id],
+                machine_row,
+            )
+            .optional()
+            .map_err(backend)
+        })
+    }
+
+    fn save_machine(&self, m: &Machine) -> Result<(), StoreError> {
+        self.with(|c| {
+            let n = c
+                .execute(
+                    "UPDATE machines SET token_id = ?1, token_hash = ?2, enabled = ?3 WHERE id = ?4",
+                    params![m.token_id, m.token_hash, m.enabled, m.identity().to_string()],
+                )
+                .map_err(|e| conflict_or_backend(e, "token"))?;
+            if n == 0 {
+                return Err(StoreError::NotFound(format!("machine {}", m.identity())));
+            }
+            Ok(())
+        })
+    }
+
+    fn list_machines(&self) -> Result<Vec<Machine>, StoreError> {
+        self.with(|c| {
+            let mut stmt = c
+                .prepare(&format!(
+                    "SELECT {MACHINE_COLUMNS} FROM machines ORDER BY id"
+                ))
+                .map_err(backend)?;
+            let rows = stmt.query_map([], machine_row).map_err(backend)?;
+            rows.collect::<Result<_, _>>().map_err(backend)
+        })
+    }
+
+    fn insert_agent(&self, a: &Agent) -> Result<(), StoreError> {
+        self.with(|c| insert_agent(c, a))
     }
 
     fn agent(&self, identity: &AgentIdentity) -> Result<Option<Agent>, StoreError> {
@@ -646,6 +752,18 @@ impl Store for SqliteStore {
                     "enabled agents in namespace {ns}"
                 )));
             }
+            let machines: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM machines WHERE namespace = ?1 AND enabled = 1",
+                    [ns.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(backend)?;
+            if machines > 0 {
+                return Err(StoreError::Conflict(format!(
+                    "enabled machines in namespace {ns}"
+                )));
+            }
             let n = tx
                 .execute("DELETE FROM namespaces WHERE name = ?1", [ns.as_str()])
                 .map_err(backend)?;
@@ -733,76 +851,76 @@ mod tests {
         DateTime::UNIX_EPOCH + Duration::days(20_000)
     }
 
-    fn setup() -> (SqliteStore, InviteToken) {
+    fn team() -> Namespace {
+        Namespace::parse("team").unwrap()
+    }
+
+    fn store() -> SqliteStore {
         let s = SqliteStore::in_memory().unwrap();
-        let ns = Namespace::parse("team").unwrap();
-        s.create_namespace(&ns, "", now()).unwrap();
-        let token = InviteToken::from_random([1; 32]);
+        s.create_namespace(&team(), "", now()).unwrap();
+        s
+    }
+
+    fn invite(s: &SqliteStore, id: &str, seed: u8) -> InviteToken {
+        let token = InviteToken::from_random([seed; 32]);
         let invite = Invite::new(
-            "i1".into(),
+            id.into(),
             &token,
-            ns,
-            None,
+            team(),
             None,
             Duration::minutes(15),
             now(),
         )
         .unwrap();
         s.create_invite(&invite).unwrap();
-        (s, token)
+        token
     }
 
-    fn enroll(
+    fn enroll_machine(
         s: &SqliteStore,
         invite: &InviteToken,
-        id: &str,
-        token: &AgentToken,
-    ) -> Result<Agent, StoreError> {
-        s.enroll(
+        name: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(Machine, String), StoreError> {
+        static NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+        let seed = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = AgentToken::from_random([seed; 8], [seed; 32]);
+        s.enroll_machine(
             &invite.hash(),
-            Some(AgentId::parse(id).unwrap()),
-            now(),
-            &mut |identity| Agent::enroll(identity, token, None, now()),
+            Some(AgentId::parse(name).unwrap()),
+            at,
+            &mut |ns, name| Machine::enroll(ns, name, &token, now()),
         )
-        .map(|(agent, _)| agent)
+    }
+
+    fn agent(id: &str, seed: u8) -> Agent {
+        Agent::enroll(
+            AgentIdentity::new(team(), AgentId::parse(id).unwrap()),
+            &AgentToken::from_random([seed; 8], [seed; 32]),
+            None,
+            now(),
+        )
     }
 
     #[test]
-    fn enrollment_is_single_use_and_atomic() {
-        let (s, invite) = setup();
-        let token = AgentToken::from_random([2; 8], [3; 32]);
-        let agent = enroll(&s, &invite, "a", &token).unwrap();
-        assert_eq!(agent.identity.to_string(), "team:a");
-        let stored = s.agent_by_token_id(token.token_id()).unwrap().unwrap();
-        assert_eq!(stored, agent);
+    fn machine_enrollment_is_single_use_and_atomic() {
+        let s = store();
+        let first = invite(&s, "i1", 1);
+        let (m, used) = enroll_machine(&s, &first, "ser5", now()).unwrap();
         assert_eq!(
-            stored.token_hash,
-            token.secret_hash(),
-            "only the hash is stored"
+            (m.identity().to_string(), used.as_str()),
+            ("team:ser5".into(), "i1")
         );
-        let again = enroll(&s, &invite, "b", &AgentToken::from_random([4; 8], [5; 32]));
-        assert_eq!(again, Err(StoreError::Invite(InviteError::AlreadyUsed)));
-    }
-
-    #[test]
-    fn a_failed_insert_leaves_the_invite_unused() {
-        let (s, first) = setup();
-        let token = AgentToken::from_random([2; 8], [3; 32]);
-        enroll(&s, &first, "a", &token).unwrap();
-        let second = InviteToken::from_random([9; 32]);
-        let invite = Invite::new(
-            "i2".into(),
-            &second,
-            Namespace::parse("team").unwrap(),
-            None,
-            None,
-            Duration::minutes(15),
-            now(),
-        )
-        .unwrap();
-        s.create_invite(&invite).unwrap();
-        let dup = enroll(&s, &second, "a", &AgentToken::from_random([6; 8], [7; 32]));
-        assert!(matches!(dup, Err(StoreError::Conflict(_))), "{dup:?}");
+        assert_eq!(s.machine_by_token_id(&m.token_id).unwrap(), Some(m.clone()));
+        assert_eq!(
+            enroll_machine(&s, &first, "other", now()),
+            Err(StoreError::Invite(InviteError::AlreadyUsed))
+        );
+        let second = invite(&s, "i2", 2);
+        assert!(matches!(
+            enroll_machine(&s, &second, "ser5", now()),
+            Err(StoreError::Conflict(_))
+        ));
         let listed = s.list_invites().unwrap();
         assert!(
             listed
@@ -810,77 +928,58 @@ mod tests {
                 .find(|i| i.id == "i2")
                 .unwrap()
                 .used_at
-                .is_none()
+                .is_none(),
+            "the conflict left the invitation unused"
         );
-        assert!(enroll(&s, &second, "b", &AgentToken::from_random([8; 8], [9; 32])).is_ok());
+        assert!(enroll_machine(&s, &second, "laptop", now()).is_ok());
     }
 
     #[test]
     fn unknown_and_expired_invites_fail() {
-        let (s, invite) = setup();
-        let token = AgentToken::from_random([2; 8], [3; 32]);
-        let unknown = enroll(&s, &InviteToken::from_random([7; 32]), "a", &token);
+        let s = store();
+        let unknown = enroll_machine(&s, &InviteToken::from_random([7; 32]), "a", now());
         assert_eq!(unknown, Err(StoreError::Invite(InviteError::Unknown)));
-        let late = s.enroll(
-            &invite.hash(),
-            Some(AgentId::parse("a").unwrap()),
-            now() + Duration::hours(1),
-            &mut |id| Agent::enroll(id, &token, None, now()),
-        );
+        let token = invite(&s, "i1", 1);
+        let late = enroll_machine(&s, &token, "a", now() + Duration::hours(1));
         assert_eq!(late, Err(StoreError::Invite(InviteError::Expired)));
-        let (_, used) = s
-            .enroll(
-                &invite.hash(),
-                Some(AgentId::parse("a").unwrap()),
-                now(),
-                &mut |id| Agent::enroll(id, &token, None, now()),
-            )
-            .unwrap();
-        assert_eq!(used, "i1", "the redeemed invitation is reported");
     }
 
     #[test]
-    fn saving_bumps_generation_and_survives_reload() {
+    fn agents_remember_their_machine_and_saving_survives_reload() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("k.db");
-        let token = AgentToken::from_random([2; 8], [3; 32]);
+        let mut a = agent("ser5-claude-x", 3);
+        a.machine = Some(AgentId::parse("ser5").unwrap());
         {
             let s = SqliteStore::open(&path).unwrap();
-            let ns = Namespace::parse("team").unwrap();
-            s.create_namespace(&ns, "", now()).unwrap();
-            let invite = InviteToken::from_random([1; 32]);
-            s.create_invite(
-                &Invite::new(
-                    "i".into(),
-                    &invite,
-                    ns,
-                    None,
-                    None,
-                    Duration::minutes(1),
-                    now(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-            let mut a = enroll(&s, &invite, "a", &token).unwrap();
+            s.create_namespace(&team(), "", now()).unwrap();
+            s.insert_agent(&a).unwrap();
+            assert!(matches!(s.insert_agent(&a), Err(StoreError::Conflict(_))));
+            assert_eq!(
+                s.agent_by_token_id(&a.token_id)
+                    .unwrap()
+                    .unwrap()
+                    .token_hash,
+                a.token_hash,
+                "only the hash is stored"
+            );
             a.disable();
             s.save_agent(&a).unwrap();
         }
         let s = SqliteStore::open(&path).unwrap();
-        let a = s
-            .agent(&AgentIdentity::parse("team:a").unwrap())
-            .unwrap()
-            .unwrap();
-        assert_eq!((a.generation, a.enabled), (2, false));
+        let stored = s.agent(&a.identity).unwrap().unwrap();
+        assert_eq!(stored, a);
+        assert_eq!((stored.generation, stored.enabled), (2, false));
     }
 
     #[test]
-    fn a_namespace_with_enabled_agents_cannot_be_deleted() {
-        let (s, invite) = setup();
-        let ns = Namespace::parse("team").unwrap();
-        let mut a = enroll(&s, &invite, "a", &AgentToken::from_random([2; 8], [3; 32])).unwrap();
+    fn a_namespace_with_enabled_agents_or_machines_cannot_be_deleted() {
+        let s = store();
+        let ns = team();
+        let mut a = agent("ser5-a", 2);
+        s.insert_agent(&a).unwrap();
+        let (mut m, _) = enroll_machine(&s, &invite(&s, "i1", 1), "ser5", now()).unwrap();
         let listed = s.list_namespaces().unwrap();
-        assert_eq!(listed.len(), 1);
         assert_eq!(
             (listed[0].name.as_str(), listed[0].enabled_agents),
             ("team", 1)
@@ -891,9 +990,17 @@ mod tests {
         ));
         a.disable();
         s.save_agent(&a).unwrap();
+        assert!(
+            matches!(s.delete_namespace(&ns), Err(StoreError::Conflict(_))),
+            "enabled machine"
+        );
+        m.disable();
+        s.save_machine(&m).unwrap();
+        assert_eq!(s.list_machines().unwrap(), [m]);
         s.delete_namespace(&ns).unwrap();
         assert!(!s.namespace_exists(&ns).unwrap());
         assert!(s.agent(&a.identity).unwrap().is_none(), "rows go with it");
+        assert!(s.list_machines().unwrap().is_empty());
         assert!(matches!(
             s.delete_namespace(&ns),
             Err(StoreError::NotFound(_))
@@ -902,30 +1009,40 @@ mod tests {
 
     #[test]
     fn only_unused_invites_can_be_deleted() {
-        let (s, invite) = setup();
+        let s = store();
         assert!(matches!(
             s.delete_invite("nope"),
             Err(StoreError::NotFound(_))
         ));
-        enroll(&s, &invite, "a", &AgentToken::from_random([2; 8], [3; 32])).unwrap();
+        enroll_machine(&s, &invite(&s, "i1", 1), "ser5", now()).unwrap();
         assert!(matches!(
             s.delete_invite("i1"),
             Err(StoreError::Conflict(_))
         ));
-        let fresh = InviteToken::from_random([4; 32]);
-        let i2 = Invite::new(
-            "i2".into(),
-            &fresh,
-            Namespace::parse("team").unwrap(),
-            None,
-            None,
-            Duration::minutes(15),
-            now(),
-        )
-        .unwrap();
-        s.create_invite(&i2).unwrap();
+        invite(&s, "i2", 2);
         assert_eq!(s.delete_invite("i2").unwrap().id, "i2");
         assert_eq!(s.list_invites().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upgrading_drops_the_old_agent_invitations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..5] {
+                c.execute_batch(sql).unwrap();
+            }
+            c.pragma_update(None, "user_version", 5).unwrap();
+            c.execute_batch(
+                "INSERT INTO namespaces VALUES ('team', '', '2026-01-01T00:00:00Z');
+                 INSERT INTO invite_tokens (id, token_hash, namespace, agent_id, expires_at, created_at)
+                 VALUES ('old', 'h', 'team', 'dev', '2999-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        let s = SqliteStore::open(&path).unwrap();
+        assert!(s.list_invites().unwrap().is_empty());
     }
 
     #[test]

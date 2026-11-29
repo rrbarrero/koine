@@ -1,6 +1,6 @@
 //! Administration: login sessions and the operations the panel and the
-//! Admin API offer (namespaces, invitations, token rotation, disabling,
-//! forgetting cards, audit trail). Every change is recorded with the
+//! Admin API offer (namespaces, invitations, token rotation, disabling
+//! agents and machines, forgetting cards, audit trail). Every change is recorded with the
 //! administrator who made it.
 
 use std::collections::HashMap;
@@ -21,6 +21,7 @@ use crate::domain::agent::Agent;
 use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::domain::credentials::{InviteToken, digest_eq};
 use crate::domain::invite::{Invite, InviteError};
+use crate::domain::machine::Machine;
 use crate::domain::rate::{Limiter, Rate};
 use crate::ports::{CardBus, Clock, NamespaceInfo, Random, Store, StoreError};
 
@@ -249,15 +250,14 @@ impl Admin {
         Ok(())
     }
 
-    /// Creates a one-time invitation into `namespace`.
+    /// Creates a one-time machine invitation into `namespace`, with the
+    /// machine name fixed if `name` is given.
     pub fn create_invite(
         &self,
         by: &AdminSession,
         namespace: &str,
-        agent_id: Option<&str>,
-        target_hint: Option<String>,
+        name: Option<&str>,
         ttl: Duration,
-        recover: bool,
     ) -> Result<CreatedInvite, AdminError> {
         let ns = parse_ns(namespace)?;
         if !self.store.namespace_exists(&ns)? {
@@ -265,44 +265,16 @@ impl Admin {
                 "namespace {ns}"
             ))));
         }
-        let agent_id = agent_id
+        let name = name
             .map(AgentId::parse)
             .transpose()
             .map_err(|e| AdminError::Invalid(e.to_string()))?;
-        let recovery_generation = if recover {
-            let id = agent_id.clone().ok_or_else(|| {
-                AdminError::Invalid("agent_id is required for re-enrollment".into())
-            })?;
-            let identity = AgentIdentity::new(ns.clone(), id);
-            let agent = self
-                .store
-                .agent(&identity)?
-                .ok_or_else(|| StoreError::NotFound(format!("agent {identity}")))?;
-            if agent.enabled {
-                return Err(StoreError::Conflict(format!(
-                    "disable agent {identity} before re-enrollment"
-                ))
-                .into());
-            }
-            Some(agent.generation)
-        } else {
-            None
-        };
         let mut bytes = [0u8; 32];
         self.random.fill(&mut bytes);
         let token = InviteToken::from_random(bytes);
         let mut id = [0u8; 8];
         self.random.fill(&mut id);
-        let mut invite = Invite::new(
-            hex::encode(id),
-            &token,
-            ns,
-            agent_id,
-            target_hint,
-            ttl,
-            self.clock.now(),
-        )?;
-        invite.recovery_generation = recovery_generation;
+        let invite = Invite::new(hex::encode(id), &token, ns, name, ttl, self.clock.now())?;
         self.store.create_invite(&invite)?;
         self.audit(by, AuditAction::InviteCreated, invite.id.clone());
         Ok(CreatedInvite {
@@ -326,6 +298,41 @@ impl Admin {
     /// Every agent.
     pub fn list_agents(&self) -> Result<Vec<Agent>, AdminError> {
         Ok(self.store.list_agents()?)
+    }
+
+    /// Every machine.
+    pub fn list_machines(&self) -> Result<Vec<Machine>, AdminError> {
+        Ok(self.store.list_machines()?)
+    }
+
+    /// Disables the machine `identity` (`<ns>:<name>`) and every agent it
+    /// created, cutting their sessions.
+    pub async fn disable_machine(
+        &self,
+        by: &AdminSession,
+        identity: &str,
+    ) -> Result<(), AdminError> {
+        let identity = parse_identity(identity)?;
+        let mut machine = self
+            .store
+            .machine(&identity)?
+            .ok_or_else(|| StoreError::NotFound(format!("machine {identity}")))?;
+        machine.disable();
+        self.store.save_machine(&machine)?;
+        self.audit(by, AuditAction::MachineDisabled, identity.to_string());
+        let created = self.store.list_agents()?.into_iter().filter(|a| {
+            a.enabled
+                && a.identity.namespace() == &machine.namespace
+                && a.machine.as_ref() == Some(&machine.name)
+        });
+        for agent in created {
+            self.access
+                .revoke(&agent.identity, Revocation::Disable)
+                .await?;
+            self.clear_card(&agent.identity).await;
+            self.audit(by, AuditAction::AgentDisabled, agent.identity.to_string());
+        }
+        Ok(())
     }
 
     /// Issues a new token for `identity`, cutting every session of the old

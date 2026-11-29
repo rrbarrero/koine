@@ -6,8 +6,7 @@
         "bridge",
         "--target",
         "antigravity",
-        "--profile",
-        "default/my-agent"
+        "--project"
       ],
       "timeoutSeconds": -1,
       "tools": {

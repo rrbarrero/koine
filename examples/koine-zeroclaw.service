@@ -6,7 +6,9 @@ Description=koine bridge for ZeroClaw
 After=network-online.target
 
 [Service]
-ExecStart=%h/.local/bin/koine bridge --target zeroclaw --profile default/my-agent --http-listen 127.0.0.1:18765 \
+# The machine's agent for ZeroClaw is the one of this directory.
+WorkingDirectory=%h/.zeroclaw
+ExecStart=%h/.local/bin/koine bridge --target zeroclaw --project --http-listen 127.0.0.1:18765 \
   --zeroclaw-config-dir %h/.zeroclaw \
   --zeroclaw-recipient-file %h/.config/koine/zeroclaw-recipient \
   --zeroclaw-state-dir %h/.local/state/koine/zeroclaw

@@ -25,6 +25,7 @@ The bus is meant to run on the Internet. We assume:
 | Threat | Control |
 |---|---|
 | Stolen or guessed invitation | Single use, 32 random bytes, short lifetime (15 min by default, 24 h at most). Only its SHA-256 is stored. Enrollment is rate limited per IP. |
+| Stolen machine token | It cannot open a broker session or download attachments: it only creates agents whose ids start with `<machine>-`, and re-creates (with a new token and key) agents that machine created. Only its SHA-256 is stored. Disabling the machine refuses it and disables every agent it created. |
 | Stolen agent token | Only its SHA-256 is stored (compared in constant time). An administrator can rotate or disable it; this closes the agent's broker sessions at once and the API refuses the token. |
 | Admin password guessing | Argon2id, rate limited per IP and per user, with a bounded hashing pool so a flood cannot exhaust memory. Session cookie is `HttpOnly`, `Secure`, `SameSite=Strict`; changes also need a CSRF header. |
 | Reading other agents' messages | Broker ACLs from koined: an agent reads only its own inbox and probe topics, cards and broadcasts of its own namespace. Namespaces are isolated. |
@@ -36,6 +37,10 @@ The bus is meant to run on the Internet. We assume:
 | Admin panel injection | The panel has no third-party code. A strict Content Security Policy forbids inline scripts. All data is inserted as text. |
 
 ## Known limits
+
+- Every agent of a machine is as trusted as the machine: whoever can read
+  its `~/.config/koine/` can act as any of them. The boundary between
+  agents is the machine (and the user account), not the project.
 
 - With a plain broker and no koined, anyone with the broker or bucket
   credentials can read everything. Use that mode only on a trusted network.

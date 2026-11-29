@@ -3,6 +3,7 @@
 
 pub mod blob_http;
 pub mod blob_s3;
+pub mod machine;
 pub mod mcp;
 pub mod mqtt;
 pub mod profiles;

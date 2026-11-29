@@ -27,10 +27,9 @@ pub struct Cli {
 pub enum Command {
     /// Run the MCP bridge for one agent session.
     Bridge(Box<BridgeArgs>),
-    /// Enroll this machine with an invitation and print the client setup.
+    /// Connect this machine to the bus with an invitation and print the
+    /// client setup.
     Init(InitArgs),
-    /// Bind an existing profile to the current project and client.
-    BindProject(BindProjectArgs),
     /// Check enrolled profiles: API, broker, card and running bridge.
     Status(StatusArgs),
 }
@@ -44,18 +43,15 @@ pub struct InitArgs {
     #[arg(long)]
     pub url: String,
 
-    /// Client this agent runs in.
+    /// Client whose configuration to print (or write with --write-config).
+    /// Default: print Claude Code's and Codex's.
     #[arg(long, value_enum)]
-    pub target: Target,
+    pub target: Option<Target>,
 
-    /// Bind the new profile to the current project and print project-aware client setup.
+    /// Machine name to request. Default: the one fixed by the invitation,
+    /// else the short hostname. Its agents are `<name>-<client>-<directory>`.
     #[arg(long)]
-    pub project: bool,
-
-    /// Agent id to request. Default: the one fixed by the invitation, else
-    /// <hostname>-<target>-<cwd name>, with a path suffix in project mode.
-    #[arg(long)]
-    pub agent_id: Option<String>,
+    pub name: Option<String>,
 
     /// Read the invitation from this file (mode 0600).
     #[arg(long, conflicts_with = "invite_token_stdin")]
@@ -71,25 +67,13 @@ pub struct InitArgs {
 
     /// Also add the configuration to the client's file (Codex, OpenCode,
     /// Antigravity).
-    #[arg(long)]
+    #[arg(long, requires = "target")]
     pub write_config: bool,
 
     /// Antigravity: add a SessionStart hook that starts listening on the
     /// first turn.
     #[arg(long)]
     pub install_hook: bool,
-}
-
-/// Options of `koine bind-project`.
-#[derive(Debug, Args)]
-pub struct BindProjectArgs {
-    /// Client that will use the profile in this project.
-    #[arg(long, value_enum)]
-    pub target: Target,
-
-    /// Existing profile (<namespace>/<agent_id>).
-    #[arg(long)]
-    pub profile: String,
 }
 
 /// Options of `koine status`.
@@ -160,7 +144,7 @@ pub struct BridgeArgs {
     #[arg(long, env = "KOINE_TARGET", value_enum)]
     pub target: Target,
 
-    /// Enrolled profile (<namespace>/<agent_id>) created by `koine init`:
+    /// Agent profile (<namespace>/<agent_id>, see `koine status`):
     /// gives the namespace, id, broker, token, API URL, signing key and CA.
     #[arg(
         long,
@@ -169,13 +153,18 @@ pub struct BridgeArgs {
     )]
     pub profile: Option<String>,
 
-    /// Use the profile bound to this project and client by `koine init --project`
-    /// or `koine bind-project`.
+    /// Use the agent of this project and client. The first time, the
+    /// enrolled machine (`koine init`) creates it and binds it.
     #[arg(
         long,
         conflicts_with_all = ["profile", "namespace", "id", "broker", "token_file", "api_url", "signing_key_file", "s3_endpoint"]
     )]
     pub project: bool,
+
+    /// Enrolled machine (<namespace>/<name>) that creates the project's
+    /// agent with --project. Needed only when several are enrolled.
+    #[arg(long, env = "KOINE_MACHINE")]
+    pub machine: Option<String>,
 
     /// Namespace to join.
     #[arg(long, env = "KOINE_NAMESPACE", default_value = koine_protocol::ids::DEFAULT_NAMESPACE)]
@@ -418,7 +407,9 @@ mod tests {
     #[test]
     fn a_project_profile_is_strict_and_conflicts_with_a_fixed_profile_or_connection_flags() {
         let b = bridge(&["--target", "codex", "--project"]).unwrap();
-        assert!(b.project);
+        assert!(b.project && b.machine.is_none());
+        let b = bridge(&["--target", "codex", "--project", "--machine", "team/ser5"]).unwrap();
+        assert_eq!(b.machine.as_deref(), Some("team/ser5"));
         assert_eq!(b.verify_mode(), VerifyMode::Strict);
         for flags in [
             ["--profile", "team/dev"],
@@ -461,29 +452,36 @@ mod tests {
     #[test]
     fn init_never_takes_the_invitation_as_an_argument() {
         let init = |extra: &[&str]| {
-            let mut argv = vec![
-                "koine",
-                "init",
-                "--url",
-                "https://bus.example.com",
-                "--target",
-                "codex",
-            ];
+            let mut argv = vec!["koine", "init", "--url", "https://bus.example.com"];
             argv.extend_from_slice(extra);
             Cli::try_parse_from(argv)
         };
-        assert!(init(&[]).is_ok());
+        assert!(init(&[]).is_ok(), "no client needed");
         for flag in ["--token", "--invite-token", "--invite"] {
             assert!(init(&[flag, "kinv_x"]).is_err(), "{flag} must not exist");
         }
         assert!(init(&["--invite-token-file", "/t", "--invite-token-stdin"]).is_err());
-        let Command::Init(a) = init(&["--invite-token-stdin", "--agent-id", "dev"])
-            .unwrap()
-            .command
+        assert!(
+            init(&["--write-config"]).is_err(),
+            "--write-config needs --target"
+        );
+        for gone in ["--project", "--agent-id", "--machine"] {
+            assert!(init(&[gone]).is_err(), "{gone} no longer exists");
+        }
+        let Command::Init(a) = init(&[
+            "--invite-token-stdin",
+            "--name",
+            "ser5",
+            "--target",
+            "codex",
+        ])
+        .unwrap()
+        .command
         else {
             panic!("init")
         };
-        assert!(a.invite_token_stdin && a.agent_id.as_deref() == Some("dev"));
+        assert!(a.invite_token_stdin && a.name.as_deref() == Some("ser5"));
+        assert!(Cli::try_parse_from(["koine", "bind-project"]).is_err());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Revocation: rotating or disabling an agent's credential takes effect at
 //! once on every open MQTT session and every later HTTP request.
 
-use koine_protocol::AgentIdentity;
+use koine_protocol::{AgentIdentity, PublicKey};
 
 use super::mqtt_access::AccessControl;
 use crate::domain::credentials::AgentToken;
@@ -12,6 +12,9 @@ use crate::ports::StoreError;
 pub enum Revocation {
     /// Replace the token (the agent can reconnect with the new one).
     Rotate(AgentToken),
+    /// Replace the token and the signing key (a machine enrolling again an
+    /// agent whose profile it lost).
+    Reprovision(AgentToken, PublicKey),
     /// Disable the agent.
     Disable,
 }
@@ -36,6 +39,7 @@ impl AccessControl {
                 .ok_or_else(|| StoreError::NotFound(format!("agent {identity}")))?;
             match &change {
                 Revocation::Rotate(token) => agent.rotate(token),
+                Revocation::Reprovision(token, key) => agent.reprovision(token, *key),
                 Revocation::Disable => agent.disable(),
             }
             self.store.save_agent(&agent)?;

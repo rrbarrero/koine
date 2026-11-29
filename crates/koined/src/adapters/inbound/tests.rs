@@ -20,6 +20,7 @@ use crate::app::enroll::Enrollment;
 use crate::app::passwords::{PasswordPool, PoolConfig};
 use crate::app::tests::{INTERNAL_PASSWORD, World};
 use crate::domain::rate::Rate;
+use crate::ports::Store;
 use crate::testing::CountingRandom;
 
 const ADMIN_PASSWORD: &str = "correct horse battery staple";
@@ -175,6 +176,62 @@ impl Session {
     }
 }
 
+/// Signing public key for tests.
+fn key(n: u8) -> String {
+    koine_protocol::SigningKey::from_bytes(&[n; 32])
+        .public_key()
+        .to_string()
+}
+
+/// Invites and enrolls the machine `ns:machine`; returns the invitation
+/// (`id`, `token`) and the machine token.
+async fn enroll_machine(
+    api: &Api,
+    s: &Session,
+    ns: &str,
+    machine: &str,
+) -> (String, String, String) {
+    let inv = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/invites",
+        "203.0.113.1",
+        &s.write(),
+        json!({"namespace": ns, "name": machine}),
+    )
+    .await;
+    assert_eq!(inv.status, StatusCode::CREATED, "{:?}", inv.body);
+    let (id, token) = (
+        inv.body["id"].as_str().unwrap().to_owned(),
+        inv.body["token"].as_str().unwrap().to_owned(),
+    );
+    let m = call(
+        &api.public,
+        "POST",
+        "/api/v1/enroll",
+        "198.51.100.1",
+        &[],
+        json!({"invite_token": token, "machine": true}),
+    )
+    .await;
+    assert_eq!(m.status, StatusCode::CREATED, "{:?}", m.body);
+    (id, token, m.body["token"].as_str().unwrap().to_owned())
+}
+
+/// The machine holding `machine_token` creates `agent_id`.
+async fn provision(api: &Api, machine_token: &str, agent_id: &str, n: u8) -> Resp {
+    let bearer = format!("Bearer {machine_token}");
+    call(
+        &api.public,
+        "POST",
+        "/api/v1/machine/agents",
+        "198.51.100.1",
+        &[("authorization", bearer.as_str())],
+        json!({"agent_id": agent_id, "public_key": key(n)}),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn admin_flow_invite_enroll_rotate_disable() {
     let api = api();
@@ -202,17 +259,7 @@ async fn admin_flow_invite_enroll_rotate_disable() {
     .await;
     assert_eq!(ns.status, StatusCode::CREATED);
 
-    let inv = call(
-        &api.public,
-        "POST",
-        "/api/v1/admin/invites",
-        p,
-        &s.write(),
-        json!({"namespace": "team", "agent_id": "dev"}),
-    )
-    .await;
-    assert_eq!(inv.status, StatusCode::CREATED, "{:?}", inv.body);
-    let invite = inv.body["token"].as_str().unwrap().to_owned();
+    let (_, invite, machine) = enroll_machine(&api, &s, "team", "m").await;
     assert!(invite.starts_with("kinv_"));
     let listed = call(
         &api.public,
@@ -227,39 +274,31 @@ async fn admin_flow_invite_enroll_rotate_disable() {
         !listed.body.to_string().contains(&invite[5..]),
         "tokens are never listed"
     );
-
-    let e = call(
-        &api.public,
-        "POST",
-        "/api/v1/enroll",
-        "198.51.100.1",
-        &[],
-        json!({"invite_token": invite}),
-    )
-    .await;
-    assert_eq!(e.status, StatusCode::CREATED, "{:?}", e.body);
-    assert_eq!(e.body["username"], "team:dev");
-    assert_eq!(e.body["broker_url"], "mqtts://bus.example.com");
-    let token = e.body["token"].as_str().unwrap().to_owned();
-    assert!(token.starts_with("koi_"));
     let again = call(
         &api.public,
         "POST",
         "/api/v1/enroll",
         "198.51.100.1",
         &[],
-        json!({"invite_token": invite}),
+        json!({"invite_token": invite, "machine": true}),
     )
     .await;
     assert_eq!(again.status, StatusCode::BAD_REQUEST);
     assert_eq!(again.body["code"], "already_used");
 
+    let e = provision(&api, &machine, "m-dev", 1).await;
+    assert_eq!(e.status, StatusCode::CREATED, "{:?}", e.body);
+    assert_eq!(e.body["username"], "team:m-dev");
+    assert_eq!(e.body["broker_url"], "mqtts://bus.example.com");
+    let token = e.body["token"].as_str().unwrap().to_owned();
+    assert!(token.starts_with("koi_"));
+
     let acc = &api.world.access;
-    assert!(acc.authenticate("team:dev", &token, "team:dev").await);
+    assert!(acc.authenticate("team:m-dev", &token, "team:m-dev").await);
     let rot = call(
         &api.public,
         "POST",
-        "/api/v1/admin/agents/team:dev/rotate-token",
+        "/api/v1/admin/agents/team:m-dev/rotate-token",
         p,
         &s.write(),
         Value::Null,
@@ -267,21 +306,27 @@ async fn admin_flow_invite_enroll_rotate_disable() {
     .await;
     assert_eq!(rot.status, StatusCode::OK);
     let new_token = rot.body["token"].as_str().unwrap().to_owned();
-    assert!(!acc.authenticate("team:dev", &token, "team:dev").await);
-    assert!(acc.authenticate("team:dev", &new_token, "team:dev").await);
-    assert!(api.world.kicked().contains(&"team:dev".to_owned()));
+    assert!(!acc.authenticate("team:m-dev", &token, "team:m-dev").await);
+    assert!(
+        acc.authenticate("team:m-dev", &new_token, "team:m-dev")
+            .await
+    );
+    assert!(api.world.kicked().contains(&"team:m-dev".to_owned()));
 
     let dis = call(
         &api.public,
         "POST",
-        "/api/v1/admin/agents/team:dev/disable",
+        "/api/v1/admin/agents/team:m-dev/disable",
         p,
         &s.write(),
         Value::Null,
     )
     .await;
     assert_eq!(dis.status, StatusCode::NO_CONTENT);
-    assert!(!acc.authenticate("team:dev", &new_token, "team:dev").await);
+    assert!(
+        !acc.authenticate("team:m-dev", &new_token, "team:m-dev")
+            .await
+    );
     let agents = call(
         &api.public,
         "GET",
@@ -763,24 +808,8 @@ async fn panel_admin_operations_are_checked_and_audited() {
         delete(&api, &s.write(), &invite_uri).await.status,
         StatusCode::NOT_FOUND
     );
-    let used = post(
-        &api,
-        &s,
-        "/api/v1/admin/invites",
-        json!({"namespace": "team", "agent_id": "dev"}),
-    )
-    .await;
-    let used_id = used.body["id"].as_str().unwrap().to_owned();
-    let invite_token = used.body["token"].as_str().unwrap().to_owned();
-    let enrolled = call(
-        &api.public,
-        "POST",
-        "/api/v1/enroll",
-        "198.51.100.1",
-        &[],
-        json!({"invite_token": invite_token}),
-    )
-    .await;
+    let (used_id, invite_token, machine_token) = enroll_machine(&api, &s, "team", "m").await;
+    let enrolled = provision(&api, &machine_token, "m-dev", 1).await;
     assert_eq!(enrolled.status, StatusCode::CREATED);
     let agent_token = enrolled.body["token"].as_str().unwrap().to_owned();
     assert_eq!(
@@ -794,7 +823,7 @@ async fn panel_admin_operations_are_checked_and_audited() {
         StatusCode::CONFLICT
     );
 
-    // A namespace with an enabled agent stays.
+    // A namespace with an enabled machine or agent stays.
     assert_eq!(
         delete(&api, &s.write(), "/api/v1/admin/namespaces/team")
             .await
@@ -802,7 +831,7 @@ async fn panel_admin_operations_are_checked_and_audited() {
         StatusCode::CONFLICT
     );
     // The kicked session fires no last will: koined clears the card.
-    let dev_card = panel_card("team", "dev", true);
+    let dev_card = panel_card("team", "m-dev", true);
     api.cards
         .cards
         .lock()
@@ -812,7 +841,7 @@ async fn panel_admin_operations_are_checked_and_audited() {
         post(
             &api,
             &s,
-            "/api/v1/admin/agents/team:dev/disable",
+            "/api/v1/admin/machines/team:m/disable",
             Value::Null
         )
         .await
@@ -825,7 +854,7 @@ async fn panel_admin_operations_are_checked_and_audited() {
             .lock()
             .unwrap()
             .contains_key(&dev_card.identity()),
-        "card cleared on disable"
+        "the card of its agent is cleared on disable"
     );
     assert_eq!(
         delete(&api, &s.write(), "/api/v1/admin/namespaces/team")
@@ -902,8 +931,10 @@ async fn panel_admin_operations_are_checked_and_audited() {
         [
             ev("card_forgotten", "ns:gone", "admin"),
             ev("namespace_deleted", "team", "admin"),
-            ev("agent_disabled", "team:dev", "admin"),
-            ev("agent_enrolled", "team:dev", &format!("invite:{used_id}")),
+            ev("agent_disabled", "team:m-dev", "admin"),
+            ev("machine_disabled", "team:m", "admin"),
+            ev("agent_enrolled", "team:m-dev", "machine:team:m"),
+            ev("machine_enrolled", "team:m", &format!("invite:{used_id}")),
             ev("invite_created", &used_id, "admin"),
             ev("invite_revoked", &unused_id, "admin"),
             ev("invite_created", &unused_id, "admin"),
@@ -913,7 +944,9 @@ async fn panel_admin_operations_are_checked_and_audited() {
     );
     let text = audit.body.to_string();
     assert!(
-        !text.contains(&invite_token[5..]) && !text.contains(&agent_token[4..]),
+        !text.contains(&invite_token[5..])
+            && !text.contains(&agent_token[4..])
+            && !text.contains(&machine_token[4..]),
         "no secrets in the audit trail"
     );
     let limited = get(&api, &s, "/api/v1/admin/audit?limit=2").await;
@@ -1044,68 +1077,27 @@ async fn the_panel_is_served_with_a_strict_policy() {
 
 #[tokio::test]
 async fn enroll_errors_carry_a_code_clients_can_act_on() {
-    let api = api();
-    let s = login(&api).await;
-    let inv = post(
-        &api,
-        &s,
-        "/api/v1/admin/invites",
-        json!({"namespace": "ns"}),
-    )
-    .await;
-    let token = inv.body["token"].as_str().unwrap().to_owned();
-    let enroll = |body: Value| {
-        call(
-            &api.public,
-            "POST",
-            "/api/v1/enroll",
-            "198.51.100.7",
-            &[],
-            body,
-        )
-    };
-    let missing = enroll(json!({"invite_token": token})).await;
-    assert_eq!(
-        (missing.status, missing.body["code"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("agent_id_required"))
-    );
-    let ok = enroll(json!({"invite_token": token, "agent_id": "picked"})).await;
-    assert_eq!(
-        ok.status,
-        StatusCode::CREATED,
-        "a failed attempt does not spend the invitation"
-    );
-    let inv = post(
-        &api,
-        &s,
-        "/api/v1/admin/invites",
-        json!({"namespace": "ns"}),
-    )
-    .await;
-    let dup = enroll(json!({"invite_token": inv.body["token"], "agent_id": "picked"})).await;
-    assert_eq!(
-        (dup.status, dup.body["code"].as_str()),
-        (StatusCode::CONFLICT, Some("agent_exists"))
-    );
-}
-
-#[tokio::test]
-async fn recovery_invitation_replaces_credentials_only_for_its_disabled_generation() {
-    use koine_protocol::SigningKey;
-
     let api = api_with(
         cheap_pool(),
         Rate {
-            per_minute: 120.0,
-            burst: 25.0,
+            per_minute: 600.0,
+            burst: 100.0,
         },
     );
-    let session = login(&api).await;
-    let invites = "/api/v1/admin/invites";
-    let disable = "/api/v1/admin/agents/ns:dev/disable";
-    let rotate = "/api/v1/admin/agents/ns:dev/rotate-token";
-    let original_key = SigningKey::from_bytes(&[7; 32]).public_key().to_string();
-    let new_key = SigningKey::from_bytes(&[8; 32]).public_key().to_string();
+    let s = login(&api).await;
+    let invite = || async {
+        post(
+            &api,
+            &s,
+            "/api/v1/admin/invites",
+            json!({"namespace": "ns"}),
+        )
+        .await
+        .body["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
     let enroll = |body: Value| {
         call(
             &api.public,
@@ -1116,97 +1108,31 @@ async fn recovery_invitation_replaces_credentials_only_for_its_disabled_generati
             body,
         )
     };
-    let inv = post(
-        &api,
-        &session,
-        invites,
-        json!({"namespace": "ns", "agent_id": "dev"}),
-    )
-    .await;
-    let original =
-        enroll(json!({"invite_token": inv.body["token"], "public_key": original_key})).await;
-    assert_eq!(original.status, StatusCode::CREATED);
-    let old_token = original.body["token"].as_str().unwrap();
-    assert!(
-        api.world
-            .access
-            .authenticate("ns:dev", old_token, "ns:dev")
-            .await
-    );
-
-    let request = json!({"namespace": "ns", "agent_id": "dev", "recover": true});
+    let token = invite().await;
+    let old_client = enroll(json!({"invite_token": token, "agent_id": "dev"})).await;
     assert_eq!(
-        post(&api, &session, invites, request.clone()).await.status,
-        StatusCode::CONFLICT
+        (old_client.status, old_client.body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("upgrade_client"))
     );
+    let missing = enroll(json!({"invite_token": token, "machine": true})).await;
     assert_eq!(
-        post(&api, &session, disable, Value::Null).await.status,
-        StatusCode::NO_CONTENT
+        (missing.status, missing.body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("name_required"))
     );
-    let stale = post(&api, &session, invites, request.clone()).await;
-    assert_eq!(stale.status, StatusCode::CREATED);
-
-    // Reactivation through rotation keeps the old signing key and invalidates the recovery ticket.
-    let rotated = post(&api, &session, rotate, Value::Null).await;
-    assert_eq!(rotated.status, StatusCode::OK);
-    let rotated_token = rotated.body["token"].as_str().unwrap();
-    assert!(
-        api.world
-            .access
-            .authenticate("ns:dev", rotated_token, "ns:dev")
-            .await
-    );
-    let agents = get(&api, &session, "/api/v1/admin/agents").await;
-    assert_eq!(agents.body[0]["public_key"], original_key);
+    let long =
+        enroll(json!({"invite_token": token, "machine": true, "name": "m".repeat(33)})).await;
+    assert_eq!(long.body["code"], "name_too_long");
+    let ok = enroll(json!({"invite_token": token, "machine": true, "name": "picked"})).await;
     assert_eq!(
-        post(&api, &session, disable, Value::Null).await.status,
-        StatusCode::NO_CONTENT
+        ok.status,
+        StatusCode::CREATED,
+        "failed attempts do not spend the invitation"
     );
-    let attempt = enroll(json!({"invite_token": stale.body["token"], "public_key": new_key})).await;
-    assert_eq!(attempt.body["code"], "stale_recovery");
-
-    let recovery = post(&api, &session, invites, request).await;
-    assert_eq!(recovery.status, StatusCode::CREATED);
-    assert_eq!(recovery.body["recover"], true);
-    let ticket = recovery.body["token"].as_str().unwrap();
-    for public_key in [Value::Null, json!(original_key)] {
-        let attempt = enroll(json!({"invite_token": ticket, "public_key": public_key})).await;
-        assert_eq!(attempt.body["code"], "recovery_key_required");
-    }
-    let wrong_id =
-        enroll(json!({"invite_token": ticket, "agent_id": "other", "public_key": new_key})).await;
-    assert_eq!(wrong_id.body["code"], "agent_id_mismatch");
-    let recovered = enroll(json!({"invite_token": ticket, "public_key": new_key})).await;
-    assert_eq!(recovered.status, StatusCode::CREATED);
-    assert_eq!(recovered.body["username"], "ns:dev");
-    let used = enroll(json!({"invite_token": ticket, "public_key": new_key})).await;
-    assert_eq!(used.body["code"], "already_used");
-
-    let access = &api.world.access;
-    for revoked in [old_token, rotated_token] {
-        assert!(access.authenticate_bearer(revoked).is_none());
-        assert!(!access.authenticate("ns:dev", revoked, "ns:dev").await);
-    }
-    assert!(
-        access
-            .authenticate(
-                "ns:dev",
-                recovered.body["token"].as_str().unwrap(),
-                "ns:dev"
-            )
-            .await
-    );
-    let agents = get(&api, &session, "/api/v1/admin/agents").await;
-    assert_eq!(agents.body[0]["public_key"], new_key);
-    assert_eq!(agents.body[0]["generation"], 5);
-    let audit = get(&api, &session, "/api/v1/admin/audit").await;
-    assert!(
-        audit
-            .body
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["action"] == "agent_reenrolled" && e["subject"] == "ns:dev")
+    let dup =
+        enroll(json!({"invite_token": invite().await, "machine": true, "name": "picked"})).await;
+    assert_eq!(
+        (dup.status, dup.body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("machine_exists"))
     );
 }
 
@@ -1240,4 +1166,202 @@ async fn attachment_names_arrive_percent_encoded() {
             "{bad}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_machine_enrolls_once_and_creates_its_own_agents() {
+    let api = api_with(
+        cheap_pool(),
+        Rate {
+            per_minute: 600.0,
+            burst: 100.0,
+        },
+    );
+    let s = login(&api).await;
+    let (p, peer) = ("203.0.113.1", "198.51.100.1");
+    let post = |uri: &'static str, headers: Vec<(&'static str, String)>, body: Value| {
+        let router = api.public.clone();
+        async move {
+            let h: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            call(&router, "POST", uri, peer, &h, body).await
+        }
+    };
+
+    let inv = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/invites",
+        p,
+        &s.write(),
+        json!({"namespace": "ns"}),
+    )
+    .await;
+    assert_eq!(inv.status, StatusCode::CREATED, "{:?}", inv.body);
+    let invite = inv.body["token"].as_str().unwrap().to_owned();
+    let m = post(
+        "/api/v1/enroll",
+        vec![],
+        json!({"invite_token": invite, "name": "ser5", "machine": true}),
+    )
+    .await;
+    assert_eq!(m.status, StatusCode::CREATED, "{:?}", m.body);
+    assert_eq!(
+        (&m.body["kind"], &m.body["machine"], &m.body["namespace"]),
+        (&json!("machine"), &json!("ser5"), &json!("ns"))
+    );
+    let machine_token = m.body["token"].as_str().unwrap().to_owned();
+    let bearer = vec![("authorization", format!("Bearer {machine_token}"))];
+
+    let acc = &api.world.access;
+    assert!(
+        !acc.authenticate("ns:ser5", &machine_token, "ns:ser5").await,
+        "the machine token never opens a broker session"
+    );
+    let a = post(
+        "/api/v1/machine/agents",
+        bearer.clone(),
+        json!({"agent_id": "ser5-claude-koine", "public_key": key(1)}),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::CREATED, "{:?}", a.body);
+    assert_eq!(a.body["username"], "ns:ser5-claude-koine");
+    let agent_token = a.body["token"].as_str().unwrap().to_owned();
+    assert_ne!(agent_token, machine_token);
+    assert!(
+        acc.authenticate("ns:ser5-claude-koine", &agent_token, "ns:ser5-claude-koine")
+            .await
+    );
+
+    for (headers, body, status, code) in [
+        (
+            vec![(
+                "authorization",
+                "Bearer koi_0000000000000000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                    .to_owned(),
+            )],
+            json!({"agent_id": "ser5-x", "public_key": key(2)}),
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+        ),
+        (
+            vec![("authorization", format!("Bearer {agent_token}"))],
+            json!({"agent_id": "ser5-x", "public_key": key(2)}),
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+        ),
+        (
+            bearer.clone(),
+            json!({"agent_id": "laptop-claude-x", "public_key": key(2)}),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+        (
+            bearer.clone(),
+            json!({"agent_id": "ser5-x", "public_key": "nope"}),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+    ] {
+        let r = post("/api/v1/machine/agents", headers, body.clone()).await;
+        assert_eq!(
+            (r.status, r.body["code"].as_str()),
+            (status, Some(code)),
+            "{body}"
+        );
+    }
+
+    // The profile was lost: the same id gets a new token and key, and the
+    // old session is closed.
+    let again = post(
+        "/api/v1/machine/agents",
+        bearer.clone(),
+        json!({"agent_id": "ser5-claude-koine", "public_key": key(3)}),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::CREATED, "{:?}", again.body);
+    let renewed = again.body["token"].as_str().unwrap().to_owned();
+    assert!(
+        api.world
+            .kicked()
+            .contains(&"ns:ser5-claude-koine".to_owned())
+    );
+    assert!(
+        !acc.authenticate("ns:ser5-claude-koine", &agent_token, "ns:ser5-claude-koine")
+            .await
+    );
+    assert!(
+        acc.authenticate("ns:ser5-claude-koine", &renewed, "ns:ser5-claude-koine")
+            .await
+    );
+
+    // An agent enrolled by invitation is not the machine's, even under its prefix.
+    api.world.agent("ns", "ser5-manual").await;
+    let taken = post(
+        "/api/v1/machine/agents",
+        bearer.clone(),
+        json!({"agent_id": "ser5-manual", "public_key": key(4)}),
+    )
+    .await;
+    assert_eq!(taken.status, StatusCode::CONFLICT);
+
+    let machines = call(
+        &api.public,
+        "GET",
+        "/api/v1/admin/machines",
+        p,
+        &s.read(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(machines.body[0]["id"], "ns:ser5");
+    assert!(!machines.body.to_string().contains(&machine_token[21..]));
+    let agents = call(
+        &api.public,
+        "GET",
+        "/api/v1/admin/agents",
+        p,
+        &s.read(),
+        Value::Null,
+    )
+    .await;
+    let created = agents
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "ns:ser5-claude-koine")
+        .unwrap();
+    assert_eq!(created["machine"], "ser5");
+
+    let off = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/machines/ns:ser5/disable",
+        p,
+        &s.write(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(off.status, StatusCode::NO_CONTENT);
+    assert!(
+        !acc.authenticate("ns:ser5-claude-koine", &renewed, "ns:ser5-claude-koine")
+            .await,
+        "its agents go with it"
+    );
+    assert!(
+        api.world
+            .store
+            .agent(&koine_protocol::AgentIdentity::parse("ns:ser5-manual").unwrap())
+            .unwrap()
+            .unwrap()
+            .enabled,
+        "agents it did not create stay"
+    );
+    let refused = post(
+        "/api/v1/machine/agents",
+        bearer,
+        json!({"agent_id": "ser5-codex-koine", "public_key": key(5)}),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
 }

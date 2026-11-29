@@ -8,8 +8,7 @@
           "bridge",
           "--target",
           "opencode",
-          "--profile",
-          "default/my-agent"
+          "--project"
         ],
         "codemode": false,
         "environment": {

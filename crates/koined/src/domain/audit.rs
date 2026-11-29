@@ -32,9 +32,13 @@ pub enum AuditAction {
     CardForgotten,
     /// The janitor removed the card of an agent that was gone.
     CardExpired,
+    /// An invitation was redeemed by a new machine.
+    MachineEnrolled,
+    /// A machine was disabled, with every agent it created.
+    MachineDisabled,
 }
 
-const ACTIONS: [(AuditAction, &str); 10] = [
+const ACTIONS: [(AuditAction, &str); 12] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -45,6 +49,8 @@ const ACTIONS: [(AuditAction, &str); 10] = [
     (AuditAction::AgentDisabled, "agent_disabled"),
     (AuditAction::CardForgotten, "card_forgotten"),
     (AuditAction::CardExpired, "card_expired"),
+    (AuditAction::MachineEnrolled, "machine_enrolled"),
+    (AuditAction::MachineDisabled, "machine_disabled"),
 ];
 
 impl AuditAction {
@@ -90,7 +96,8 @@ pub struct AuditEvent {
     pub action: AuditAction,
     /// On what: a namespace, `<ns>:<agent_id>` or an invitation id.
     pub subject: String,
-    /// Who: an administrator, `invite:<id>` or [`JANITOR`].
+    /// Who: an administrator, `invite:<id>`, `machine:<ns>:<name>` or
+    /// [`JANITOR`].
     pub actor: String,
 }
 

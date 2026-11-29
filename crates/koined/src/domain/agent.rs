@@ -1,7 +1,7 @@
 //! The `Agent` aggregate: an enrolled identity and its credential.
 
 use chrono::{DateTime, Utc};
-use koine_protocol::{AgentIdentity, PublicKey};
+use koine_protocol::{AgentId, AgentIdentity, PublicKey};
 
 use super::credentials::{AgentToken, digest_eq};
 
@@ -23,6 +23,8 @@ pub struct Agent {
     pub enabled: bool,
     /// Enrollment time.
     pub created_at: DateTime<Utc>,
+    /// Name of the machine that created it, if a machine did.
+    pub machine: Option<AgentId>,
 }
 
 impl Agent {
@@ -41,7 +43,15 @@ impl Agent {
             public_key,
             enabled: true,
             created_at: now,
+            machine: None,
         }
+    }
+
+    /// Replaces both the credential and the signing key, for a machine
+    /// enrolling again an agent whose local profile was lost.
+    pub fn reprovision(&mut self, token: &AgentToken, public_key: PublicKey) {
+        self.rotate(token);
+        self.public_key = Some(public_key);
     }
 
     /// Whether `token` is this agent's current, enabled credential.
@@ -88,6 +98,16 @@ mod tests {
         a.rotate(&new);
         assert_eq!(a.generation, 2);
         assert!(!a.accepts(&old) && a.accepts(&new));
+    }
+
+    #[test]
+    fn reprovisioning_replaces_token_and_key() {
+        let (mut a, old) = agent();
+        let key = koine_protocol::SigningKey::from_bytes(&[9; 32]).public_key();
+        let new = AgentToken::from_random([4; 8], [5; 32]);
+        a.reprovision(&new, key);
+        assert!(!a.accepts(&old) && a.accepts(&new));
+        assert_eq!((a.public_key, a.generation), (Some(key), 2));
     }
 
     #[test]

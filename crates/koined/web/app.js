@@ -6,6 +6,7 @@ const state = {
   csrf: null,
   username: null,
   agents: [],          // enrolled agents (koined database)
+  machines: [],        // enrolled machines
   cards: new Map(),    // "<ns>:<id>" -> live card
   feed: null,
   namespaces: [],
@@ -187,11 +188,44 @@ function stopFeed() {
 
 async function loadAgents() {
   try {
-    state.agents = await api("GET", "/api/v1/admin/agents");
+    [state.agents, state.machines] = await Promise.all([
+      api("GET", "/api/v1/admin/agents"),
+      api("GET", "/api/v1/admin/machines"),
+    ]);
     renderAgents();
+    renderMachines();
   } catch (e) {
     if (e.status !== 401) flash(`Could not load agents: ${e.message}`, true);
   }
+}
+
+function renderMachines() {
+  const filter = $("agents-ns").value;
+  const shown = state.machines.filter((m) => !filter || m.namespace === filter);
+  $("machines-body").replaceChildren(...shown.map((m) => {
+    const created = state.agents.filter((a) => a.namespace === m.namespace && a.machine === m.name);
+    const enabled = created.filter((a) => a.enabled).length;
+    return el("tr", {},
+      el("td", { text: m.name }),
+      el("td", { text: m.namespace }),
+      el("td", { text: `${enabled} enabled of ${created.length}` }),
+      el("td", { class: m.enabled ? "" : "bad", text: m.enabled ? "enabled" : "disabled" }),
+      el("td", { text: fmtTime(m.created_at) }),
+      el("td", { class: "actions" }, m.enabled
+        ? el("button", { class: "danger", onclick: () => disableMachine(m.id), text: "Disable" })
+        : null),
+    );
+  }));
+  $("machines-empty").hidden = shown.length > 0;
+}
+
+async function disableMachine(id) {
+  if (!confirm(`Disable machine ${id}? Every agent it created is disconnected at once and cannot reconnect.`)) return;
+  try {
+    await api("POST", `/api/v1/admin/machines/${encodeURIComponent(id)}/disable`);
+    flash(`Machine ${id} disabled.`);
+    loadAgents();
+  } catch (e) { if (e.status !== 401) flash(`Disable failed: ${e.message}`, true); }
 }
 
 function signatureCell(agent, card) {
@@ -218,8 +252,9 @@ function renderAgents() {
     const status = card
       ? el("td", {}, el("span", { class: `dot${online ? " on" : ""}` }), online ? "online" : "offline")
       : el("td", { class: "muted", text: "no card" });
+    const via = agent && agent.machine ? ` · machine ${agent.machine}` : "";
     const access = agent
-      ? el("td", { class: agent.enabled ? "" : "bad", text: agent.enabled ? `enabled (gen ${agent.generation})` : "disabled" })
+      ? el("td", { class: agent.enabled ? "" : "bad", text: (agent.enabled ? `enabled (gen ${agent.generation})` : "disabled") + via })
       : el("td", { class: "muted", text: "not enrolled" });
     const actions = el("td", { class: "actions" });
     if (agent && agent.enabled) {
@@ -230,7 +265,6 @@ function renderAgents() {
     } else if (agent) {
       actions.append(
         el("button", { class: "secondary", onclick: () => rotate(id, true), text: "Reactivate" }),
-        el("button", { class: "secondary", onclick: () => prepareRecovery(ns, agentId), text: "Re-enroll" }),
       );
     }
     if (card && !online) {
@@ -253,7 +287,7 @@ function renderAgents() {
   $("agents-empty").hidden = sorted.length > 0;
 }
 
-$("agents-ns").addEventListener("change", renderAgents);
+$("agents-ns").addEventListener("change", () => { renderAgents(); renderMachines(); });
 
 async function rotate(id, reactivate = false) {
   const question = reactivate
@@ -372,8 +406,7 @@ async function loadInvites() {
       return el("tr", {},
         el("td", {}, el("code", { text: i.id })),
         el("td", { text: i.namespace }),
-        el("td", { text: i.recover ? `${i.agent_id} (re-enroll)` : i.agent_id || "—" }),
-        el("td", { text: i.target_hint || "—" }),
+        el("td", { text: i.name || "(its hostname)" }),
         el("td", { text: fmtTime(i.expires_at) }),
         el("td", { text: label }),
         el("td", { class: "actions" }, i.used_at ? null : el("button", {
@@ -392,8 +425,8 @@ async function revokeInvite(id) {
 }
 
 // Mirrors `koine init`'s client snippets (crates/koine/src/cli/clients.rs).
-function clientConfig(target, profile) {
-  const bridge = ["bridge", "--target", target, "--profile", profile];
+function clientConfig(target) {
+  const bridge = ["bridge", "--target", target, "--project"];
   const quoted = bridge.map((a) => JSON.stringify(a)).join(", ");
   switch (target) {
     case "claude":
@@ -430,47 +463,23 @@ function clientConfig(target, profile) {
   }
 }
 
-function inviteMode() {
-  const form = $("invite-form");
-  form.agent_id.required = form.recover.checked;
-  $("invite-id-optional").hidden = form.recover.checked;
-  $("create-invite").textContent = form.recover.checked ? "Create re-enrollment invitation" : "Create invitation";
-}
-
-async function prepareRecovery(ns, agentId) {
-  if (!state.namespaces.some((n) => n.name === ns)) await loadNamespaces();
-  const form = $("invite-form");
-  form.namespace.value = ns;
-  form.agent_id.value = agentId;
-  form.recover.checked = true;
-  inviteMode();
-  $("invite-result").hidden = true;
-  $("invite-token").textContent = "";
-  showView("connect");
-  form.target.focus();
-}
-
-$("invite-form").recover.addEventListener("change", inviteMode);
 $("invite-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const form = ev.target;
   const target = form.target.value;
-  const agentId = form.agent_id.value.trim();
+  const name = form.name.value.trim();
   try {
     const r = await api("POST", "/api/v1/admin/invites", {
       namespace: form.namespace.value,
-      agent_id: agentId || null,
-      target_hint: target,
+      name: name || null,
       ttl_secs: Number(form.ttl.value) * 60,
-      recover: form.recover.checked,
     });
-    const url = window.location.origin;
-    $("invite-heading").textContent = r.recover ? `Re-enrollment token for ${r.namespace}:${r.agent_id}` : "Invitation token";
+    const init = `koine init --url ${window.location.origin}`;
     $("invite-token").textContent = r.token;
     $("invite-expires").textContent = fmtTime(r.expires_at);
-    $("init-cmd").textContent = `koine init --url ${url} --target ${target}`;
-    $("init-cmd-file").textContent = `koine init --url ${url} --target ${target} --invite-token-file ./invite.tok`;
-    $("client-config").textContent = clientConfig(target, `${r.namespace}/${r.agent_id || "<agent-id>"}`);
+    $("init-cmd").textContent = init;
+    $("init-cmd-file").textContent = `${init} --invite-token-file ./invite.tok`;
+    $("client-config").textContent = clientConfig(target);
     $("invite-result").hidden = false;
     loadInvites();
   } catch (e) { if (e.status !== 401) flash(`Invitation failed: ${e.message}`, true); }

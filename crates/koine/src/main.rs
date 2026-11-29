@@ -12,6 +12,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use koine::adapters::blob_http::{HttpBlobStore, default_cache_dir};
 use koine::adapters::blob_s3::{S3BlobStore, S3Location};
+use koine::adapters::machine;
 use koine::adapters::mcp::McpServer;
 use koine::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
 use koine::adapters::profiles::{ProfileDir, project_root, read_signing_key};
@@ -20,7 +21,7 @@ use koine::adapters::{targets, tls};
 use koine::app::inbox::Inbox;
 use koine::app::intake::Intake;
 use koine::app::service::BridgeService;
-use koine::cli::{clients, init, status};
+use koine::cli::{init, status};
 use koine::config::{BridgeArgs, Cli, Command, InitArgs, VERSION, default_id};
 use koine::ports::{BlobStore, BusPort};
 use koine_protocol::{AgentCard, AgentId, AgentIdentity, Alias, Namespace, SigningKey, Topics};
@@ -46,18 +47,6 @@ async fn main() -> anyhow::Result<()> {
             bridge(&args).await
         }
         Command::Init(args) => init(&args).await,
-        Command::BindProject(args) => {
-            let root = project_root(&std::env::current_dir()?)?;
-            let profile = args.profile.parse()?;
-            ProfileDir::from_env()?.bind_project(args.target, &root, &profile)?;
-            println!(
-                "Bound {profile} to {} for {}\n",
-                root.display(),
-                args.target.as_str()
-            );
-            println!("{}", clients::snippet(args.target, None));
-            Ok(())
-        }
         Command::Status(args) => {
             let dirs = ProfileDir::from_env()?;
             let only = args.profile.as_deref().map(str::parse).transpose()?;
@@ -76,13 +65,12 @@ async fn init(args: &InitArgs) -> anyhow::Result<()> {
     let stdin_is_tty = stdin.is_terminal();
     let mut stdin = stdin.lock();
     let mut prompt = || rpassword::prompt_password("Invitation token (input hidden): ");
-    let machine = init::Machine {
+    let host = init::Host {
         dirs: ProfileDir::from_env()?,
         home: std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .context("HOME is not set")?,
         host: hostname(),
-        cwd: std::env::current_dir()?,
         env_token: std::env::var("KOINE_INVITE_TOKEN")
             .ok()
             .filter(|t| !t.is_empty()),
@@ -91,7 +79,7 @@ async fn init(args: &InitArgs) -> anyhow::Result<()> {
         prompt: &mut prompt,
         out: &mut std::io::stdout(),
     };
-    init::run(args, machine).await.map(|_| ())
+    init::run(args, host).await.map(|_| ())
 }
 
 /// Connection settings: from an enrolled profile or from the flags.
@@ -105,11 +93,13 @@ struct Settings {
     ca_cert: Option<std::path::PathBuf>,
 }
 
-fn settings(args: &BridgeArgs, cwd: &Path) -> anyhow::Result<Settings> {
+async fn settings(args: &BridgeArgs, cwd: &Path) -> anyhow::Result<Settings> {
     let profile = if let Some(name) = &args.profile {
         Some(ProfileDir::from_env()?.load(&name.parse()?)?)
     } else if args.project {
-        Some(ProfileDir::from_env()?.project_profile(args.target, &project_root(cwd)?)?)
+        let dirs = ProfileDir::from_env()?;
+        let root = project_root(cwd)?;
+        Some(machine::project_profile(&dirs, args.target, &root, args.machine.as_deref()).await?)
     } else {
         None
     };
@@ -165,7 +155,7 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         api_url,
         signer,
         ca_cert,
-    } = settings(args, &cwd)?;
+    } = settings(args, &cwd).await?;
     let cwd = cwd.display().to_string();
     let agent_id = match agent_id {
         Some(id) => AgentId::parse(id)?,
