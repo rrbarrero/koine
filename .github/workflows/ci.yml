@@ -46,7 +46,13 @@ jobs:
       - name: Shell scripts
         run: make shellcheck
       - name: No private data
-        run: make check-public
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # GitHub creates a temporary merge commit for this checkout.
+            sh scripts/check-public.sh 'HEAD^1' 'HEAD^2'
+          else
+            make check-public
+          fi
 
   e2e:
     name: end-to-end (docker compose)
