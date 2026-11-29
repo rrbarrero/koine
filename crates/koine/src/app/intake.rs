@@ -1,0 +1,221 @@
+//! First stop for every envelope that arrives from the bus: drops our own
+//! echoes, senders outside `--allow-from`, and (in strict mode) messages
+//! whose signature does not verify against the sender's published key.
+
+use std::sync::Arc;
+
+use koine_protocol::{AgentCard, AgentId, Envelope};
+use tokio::sync::mpsc;
+
+use crate::ports::{BusPort, Inbound, Verification};
+
+/// How inbound signatures are checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyMode {
+    /// Drop any message without a valid signature from the sender's key.
+    Strict,
+    /// Deliver everything, marking each message verified or not.
+    Warn,
+    /// Do not check signatures.
+    Off,
+}
+
+/// Filter applied to inbound envelopes before they reach the inbox.
+#[derive(Debug, Clone)]
+pub struct Intake {
+    me: AgentId,
+    allow_from: Vec<String>,
+    mode: VerifyMode,
+}
+
+impl Intake {
+    /// Filter for agent `me`. `allow_from` lists agent ids or aliases
+    /// (case-insensitive); empty means every sender is allowed.
+    pub fn new(me: AgentId, allow_from: Vec<String>, mode: VerifyMode) -> Self {
+        let allow_from = allow_from
+            .into_iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        Self {
+            me,
+            allow_from,
+            mode,
+        }
+    }
+
+    /// The message to deliver, or `None` if it must be dropped. `cards` are
+    /// the agents currently known in the namespace.
+    pub fn accept(&self, env: Envelope, cards: &[AgentCard]) -> Option<Inbound> {
+        if env.from == self.me {
+            return None;
+        }
+        let sender = cards.iter().find(|c| c.id == env.from);
+        if !self.allowed(&env.from, sender) {
+            tracing::warn!(from = %env.from, id = %env.id, "dropped: sender not in --allow-from");
+            return None;
+        }
+        let verified = match self.mode {
+            VerifyMode::Off => Verification::Unchecked,
+            mode => {
+                let check = sender
+                    .and_then(|c| c.public_key.as_ref())
+                    .map(|key| key.verify(&env));
+                match check {
+                    Some(Ok(())) => Verification::Verified,
+                    outcome => {
+                        let reason = match outcome {
+                            Some(Err(e)) => e.to_string(),
+                            _ => "sender has no published key".to_owned(),
+                        };
+                        if mode == VerifyMode::Strict {
+                            tracing::warn!(from = %env.from, id = %env.id, "dropped: {reason}");
+                            return None;
+                        }
+                        tracing::warn!(from = %env.from, id = %env.id, "unverified: {reason}");
+                        Verification::Unverified
+                    }
+                }
+            }
+        };
+        Some(Inbound {
+            envelope: env,
+            verified,
+        })
+    }
+
+    fn allowed(&self, from: &AgentId, sender: Option<&AgentCard>) -> bool {
+        if self.allow_from.is_empty() {
+            return true;
+        }
+        let alias = sender.map(AgentCard::effective_alias);
+        self.allow_from.iter().any(|entry| {
+            entry == from.as_str() || alias.as_ref().is_some_and(|a| a.as_str() == entry)
+        })
+    }
+
+    /// Filters every envelope from `rx` into `tx` until either side closes.
+    pub async fn run(
+        self,
+        bus: Arc<dyn BusPort>,
+        mut rx: mpsc::Receiver<Envelope>,
+        tx: mpsc::Sender<Inbound>,
+    ) {
+        while let Some(env) = rx.recv().await {
+            let cards = bus.agents().await;
+            if let Some(msg) = self.accept(env, &cards)
+                && tx.send(msg).await.is_err()
+            {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use koine_protocol::{Alias, SigningKey};
+
+    use super::*;
+    use crate::testing::{card, envelope};
+
+    fn signed_from(sender: &str, key: &SigningKey) -> Envelope {
+        let mut env = envelope("m1", sender, Some("me"));
+        key.sign(&mut env);
+        env
+    }
+
+    fn keyed_card(id: &str, key: &SigningKey) -> AgentCard {
+        let mut c = card(id);
+        c.public_key = Some(key.public_key());
+        c
+    }
+
+    fn intake(allow: &[&str], mode: VerifyMode) -> Intake {
+        Intake::new(
+            AgentId::parse("me").unwrap(),
+            allow.iter().map(|s| (*s).to_owned()).collect(),
+            mode,
+        )
+    }
+
+    #[test]
+    fn drops_own_echo() {
+        let env = envelope("m1", "me", None);
+        assert!(intake(&[], VerifyMode::Off).accept(env, &[]).is_none());
+    }
+
+    #[test]
+    fn allow_from_matches_ids_and_aliases() {
+        let mut bob = card("bob");
+        bob.alias = Some(Alias::parse("faro").unwrap());
+        let cards = [card("alice"), bob];
+        let only_alice = intake(&["ALICE"], VerifyMode::Off);
+        assert!(
+            only_alice
+                .accept(envelope("m1", "alice", Some("me")), &cards)
+                .is_some()
+        );
+        assert!(
+            only_alice
+                .accept(envelope("m2", "bob", Some("me")), &cards)
+                .is_none()
+        );
+        let by_alias = intake(&["faro"], VerifyMode::Off);
+        assert!(
+            by_alias
+                .accept(envelope("m3", "bob", Some("me")), &cards)
+                .is_some()
+        );
+        assert!(
+            by_alias
+                .accept(envelope("m4", "alice", Some("me")), &cards)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn strict_mode_drops_forged_and_unsigned_messages() {
+        let alice = SigningKey::from_bytes(&[1; 32]);
+        let mallory = SigningKey::from_bytes(&[2; 32]);
+        let cards = [keyed_card("alice", &alice), card("nokey")];
+        let strict = intake(&[], VerifyMode::Strict);
+        let ok = strict.accept(signed_from("alice", &alice), &cards).unwrap();
+        assert_eq!(ok.verified, Verification::Verified);
+        // Signed by another key while claiming to be alice.
+        assert!(
+            strict
+                .accept(signed_from("alice", &mallory), &cards)
+                .is_none()
+        );
+        // Unsigned.
+        assert!(
+            strict
+                .accept(envelope("m2", "alice", Some("me")), &cards)
+                .is_none()
+        );
+        // Sender without a published key.
+        assert!(
+            strict
+                .accept(signed_from("nokey", &alice), &cards)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn warn_mode_delivers_and_marks() {
+        let alice = SigningKey::from_bytes(&[1; 32]);
+        let cards = [keyed_card("alice", &alice)];
+        let warn = intake(&[], VerifyMode::Warn);
+        let good = warn.accept(signed_from("alice", &alice), &cards).unwrap();
+        assert_eq!(good.verified, Verification::Verified);
+        let bad = warn
+            .accept(envelope("m2", "alice", Some("me")), &cards)
+            .unwrap();
+        assert_eq!(bad.verified, Verification::Unverified);
+        let off = intake(&[], VerifyMode::Off)
+            .accept(envelope("m3", "alice", Some("me")), &cards)
+            .unwrap();
+        assert_eq!(off.verified, Verification::Unchecked);
+    }
+}

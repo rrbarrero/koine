@@ -1,0 +1,559 @@
+//! MCP protocol tests: a real rmcp server over an in-memory duplex pipe,
+//! with in-memory doubles behind the ports.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use koine_protocol::{Envelope, SigningKey};
+use rmcp::ServiceExt;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
+use tokio::sync::mpsc;
+
+use super::McpServer;
+use crate::adapters::targets::{antigravity, claude, codex, generic, opencode_v1, zeroclaw};
+use crate::app::inbox::Inbox;
+use crate::app::intake::{Intake, VerifyMode};
+use crate::app::service::BridgeService;
+use crate::ports::{BlobStore, BusPort, ReplyTracker, TargetAdapter};
+use crate::testing::{FakeBlobStore, FakeBus, card, envelope};
+
+struct Client {
+    reader: BufReader<ReadHalf<DuplexStream>>,
+    writer: WriteHalf<DuplexStream>,
+    next_id: u64,
+    bus: Arc<FakeBus>,
+    blobs: Arc<FakeBlobStore>,
+    /// Envelopes "arriving from the broker".
+    incoming: mpsc::Sender<Envelope>,
+    _server: tokio::task::JoinHandle<()>,
+}
+
+struct Setup {
+    target: Arc<dyn TargetAdapter>,
+    tracker: Option<Arc<dyn ReplyTracker>>,
+    allow_from: Vec<String>,
+    verify: VerifyMode,
+    cards: Vec<koine_protocol::AgentCard>,
+}
+
+impl Setup {
+    fn new(target: Arc<dyn TargetAdapter>) -> Self {
+        Self {
+            target,
+            tracker: None,
+            allow_from: Vec::new(),
+            verify: VerifyMode::Off,
+            cards: vec![card("me"), card("bob"), card("carol")],
+        }
+    }
+
+    async fn start(self) -> Client {
+        let bus = Arc::new(FakeBus::new("me", self.cards));
+        let blobs = Arc::new(FakeBlobStore::default());
+        let inbox = Inbox::new(self.target.clone(), self.tracker.clone(), None);
+        let (bus_tx, bus_rx) = mpsc::channel(256);
+        let (inbox_tx, inbox_rx) = mpsc::channel(256);
+        let intake = Intake::new(
+            bus.identity().agent_id().clone(),
+            self.allow_from,
+            self.verify,
+        );
+        tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
+        tokio::spawn(inbox.clone().run(inbox_rx));
+        let service = BridgeService::new(
+            bus.clone(),
+            inbox,
+            self.target,
+            Some(blobs.clone() as Arc<dyn BlobStore>),
+            self.tracker,
+            None,
+        );
+        let server = McpServer::new(service);
+        let (client_io, server_io) = tokio::io::duplex(1 << 20);
+        let handle = tokio::spawn(async move {
+            let running = server.serve(server_io).await.unwrap();
+            let _ = running.waiting().await;
+        });
+        let (r, w) = tokio::io::split(client_io);
+        let mut client = Client {
+            reader: BufReader::new(r),
+            writer: w,
+            next_id: 0,
+            bus,
+            blobs,
+            incoming: bus_tx,
+            _server: handle,
+        };
+        let init = client
+            .request(
+                "initialize",
+                json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}),
+            )
+            .await;
+        assert_eq!(init["result"]["serverInfo"]["name"], "koine", "{init}");
+        client.notify("notifications/initialized", json!({})).await;
+        client
+    }
+}
+
+impl Client {
+    async fn send_line(&mut self, v: &Value) {
+        self.writer
+            .write_all(format!("{v}\n").as_bytes())
+            .await
+            .unwrap();
+        self.writer.flush().await.unwrap();
+    }
+
+    async fn notify(&mut self, method: &str, params: Value) {
+        self.send_line(&json!({"jsonrpc":"2.0","method":method,"params":params}))
+            .await;
+    }
+
+    async fn start_request(&mut self, method: &str, params: Value) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send_line(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await;
+        id
+    }
+
+    async fn response(&mut self, id: u64) -> Value {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let mut line = String::new();
+                assert!(
+                    self.reader.read_line(&mut line).await.unwrap() > 0,
+                    "server closed"
+                );
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                if msg["id"] == id {
+                    return msg;
+                }
+            }
+        })
+        .await
+        .expect("response in time")
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.start_request(method, params).await;
+        self.response(id).await
+    }
+
+    async fn call(&mut self, name: &str, args: Value) -> Value {
+        self.request("tools/call", json!({"name": name, "arguments": args}))
+            .await
+    }
+
+    /// Text of a successful tool result, parsed as JSON when possible.
+    async fn ok(&mut self, name: &str, args: Value) -> Value {
+        let resp = self.call(name, args).await;
+        let text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name} failed: {resp}"));
+        serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
+    }
+
+    async fn err_code(&mut self, name: &str, args: Value) -> (i64, String) {
+        let resp = self.call(name, args).await;
+        let e = &resp["error"];
+        assert!(e.is_object(), "{name} should fail: {resp}");
+        (
+            e["code"].as_i64().unwrap(),
+            e["message"].as_str().unwrap_or_default().to_owned(),
+        )
+    }
+
+    async fn tools(&mut self) -> Vec<Value> {
+        let resp = self.request("tools/list", json!({})).await;
+        resp["result"]["tools"].as_array().unwrap().clone()
+    }
+
+    /// Delivers `env` as if it came from the broker and gives the inbox
+    /// time to process it.
+    async fn arrive(&mut self, env: Envelope) {
+        self.incoming.send(env).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+fn result_json(resp: &Value) -> Value {
+    serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+fn generic() -> Setup {
+    Setup::new(Arc::new(generic::GenericTarget))
+}
+
+const COMMON: [&str; 8] = [
+    "broadcast",
+    "fetch_attachment",
+    "inbox",
+    "list_agents",
+    "reply",
+    "send",
+    "session_status",
+    "wait_reply",
+];
+
+fn with(extra: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = COMMON
+        .iter()
+        .chain(extra)
+        .map(|s| (*s).to_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+fn notifier(dir: &std::path::Path) -> zeroclaw::Notifier {
+    let recipient = dir.join("recipient");
+    std::fs::write(&recipient, "r").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&recipient, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    zeroclaw::Notifier::new(zeroclaw::Config {
+        bin: "/usr/bin/true".into(),
+        config_dir: dir.into(),
+        recipient_file: recipient,
+        state_dir: dir.join("state"),
+        agent: "a".into(),
+        channel: "c".into(),
+        prompt_template: zeroclaw::DEFAULT_PROMPT.into(),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn tools_are_filtered_per_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let notifier = notifier(dir.path());
+    let http = crate::testing::http();
+    let cases: Vec<(Arc<dyn TargetAdapter>, Vec<String>)> = vec![
+        (Arc::new(claude::ClaudeTarget::new()), with(&[])),
+        (
+            Arc::new(codex::CodexTarget::new("codex".into(), None, "/w".into())),
+            with(&["bind_session"]),
+        ),
+        (
+            Arc::new(opencode_v1::OpencodeV1Target::new(
+                http,
+                "http://127.0.0.1:1",
+                "/w".into(),
+            )),
+            with(&["bind_session"]),
+        ),
+        (
+            Arc::new(antigravity::AntigravityTarget),
+            with(&["wait_message"]),
+        ),
+        (Arc::new(generic::GenericTarget), with(&["wait_message"])),
+        (Arc::new(zeroclaw::ZeroclawTarget), with(&["get_message"])),
+    ];
+    for (target, expected) in cases {
+        let kind = target.kind();
+        let is_zeroclaw = kind == koine_protocol::AgentKind::Zeroclaw;
+        let mut setup = Setup::new(target);
+        if is_zeroclaw {
+            setup.tracker = Some(Arc::new(notifier.clone()));
+        }
+        let mut c = setup.start().await;
+        let tools = c.tools().await;
+        let mut names: Vec<String> = tools
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, expected, "{kind:?}");
+        let send = tools.iter().find(|t| t["name"] == "send").unwrap();
+        let has_notify = send["inputSchema"]["properties"]
+            .get("notify_telegram")
+            .is_some();
+        assert_eq!(has_notify, is_zeroclaw, "{kind:?}");
+        // Calling a hidden tool fails.
+        if !is_zeroclaw {
+            assert!(c.call("get_message", json!({"message_id": "x"})).await["error"].is_object());
+        }
+    }
+}
+
+#[tokio::test]
+async fn hidden_session_hint_is_not_in_schemas() {
+    let mut c = generic().start().await;
+    let tools = c.tools().await;
+    assert!(!serde_json::to_string(&tools).unwrap().contains("__session"));
+}
+
+#[tokio::test]
+async fn list_send_and_broadcast() {
+    let mut c = generic().start().await;
+    let agents = c.ok("list_agents", json!({})).await;
+    assert_eq!(agents.as_array().unwrap().len(), 3);
+    assert!(agents[0]["alias"].is_string());
+
+    let sent = c.ok("send", json!({"to": "bob", "text": "hello"})).await;
+    assert!(sent.as_str().unwrap().starts_with("sent (message_id="));
+    let published = c.bus.published();
+    assert_eq!(published[0].to.as_ref().unwrap().as_str(), "bob");
+    assert_eq!(published[0].text, "hello");
+
+    let (code, msg) = c
+        .err_code("send", json!({"to": "nobody", "text": "x"}))
+        .await;
+    assert_eq!(code, -32602);
+    assert!(msg.contains("unknown agent"), "{msg}");
+
+    c.ok(
+        "broadcast",
+        json!({"text": "all", "files": ["/tmp/report.txt"]}),
+    )
+    .await;
+    let b = &c.bus.published()[1];
+    assert!(b.to.is_none());
+    assert_eq!(b.attachments[0].name.as_str(), "report.txt");
+}
+
+#[tokio::test]
+async fn reply_and_max_hops() {
+    let mut c = generic().start().await;
+    let mut deep = envelope("deep", "bob", Some("me"));
+    deep.hops = koine_protocol::envelope::MAX_HOPS;
+    c.arrive(deep).await;
+    let (code, msg) = c
+        .err_code("reply", json!({"message_id": "deep", "text": "x"}))
+        .await;
+    assert_eq!(code, -32600);
+    assert!(msg.contains("max_hops"), "{msg}");
+
+    c.arrive(envelope("q1", "bob", Some("me"))).await;
+    c.ok("reply", json!({"message_id": "q1", "text": "answer"}))
+        .await;
+    let r = &c.bus.published()[0];
+    assert_eq!(r.to.as_ref().unwrap().as_str(), "bob");
+    assert_eq!(r.in_reply_to.as_ref().unwrap().as_str(), "q1");
+    assert_eq!(r.hops, 1);
+
+    let (code, _) = c
+        .err_code("reply", json!({"message_id": "nope", "text": "x"}))
+        .await;
+    assert_eq!(code, -32602);
+}
+
+#[tokio::test]
+async fn inbox_returns_and_clears() {
+    let mut c = generic().start().await;
+    c.arrive(envelope("m1", "bob", Some("me"))).await;
+    c.arrive(envelope("m2", "carol", Some("me"))).await;
+    let first = c.ok("inbox", json!({})).await;
+    let ids: Vec<&str> = first
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["m1", "m2"]);
+    assert_eq!(first[0]["verified"], "unchecked");
+    assert_eq!(c.ok("inbox", json!({})).await, json!([]));
+}
+
+#[tokio::test]
+async fn wait_reply_receives_and_times_out() {
+    let mut c = generic().start().await;
+    let timed = c
+        .ok(
+            "wait_reply",
+            json!({"message_id": "req", "timeout_secs": 1}),
+        )
+        .await;
+    assert_eq!(timed["status"], "timed_out");
+
+    let id = c
+        .start_request(
+            "tools/call",
+            json!({"name": "wait_reply", "arguments": {"message_id": "req", "timeout_secs": 5}}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let mut reply = envelope("r1", "bob", Some("me"));
+    reply.in_reply_to = Some(koine_protocol::MessageId::parse("req").unwrap());
+    c.arrive(reply).await;
+    let payload = result_json(&c.response(id).await);
+    assert_eq!(payload["status"], "received");
+    assert_eq!(payload["reply"]["id"], "r1");
+
+    let (code, _) = c
+        .err_code(
+            "wait_reply",
+            json!({"message_id": "req", "timeout_secs": 151}),
+        )
+        .await;
+    assert_eq!(code, -32602);
+}
+
+#[tokio::test]
+async fn wait_message_survives_mcp_cancellation() {
+    let mut c = Setup::new(Arc::new(antigravity::AntigravityTarget))
+        .start()
+        .await;
+    let first = c
+        .start_request(
+            "tools/call",
+            json!({"name": "wait_message", "arguments": {}}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    c.notify(
+        "notifications/cancelled",
+        json!({"requestId": first, "reason": "user cancelled"}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    // The cancelled listener must have released the slot and must not steal
+    // the next message.
+    let second = c
+        .start_request(
+            "tools/call",
+            json!({"name": "wait_message", "arguments": {"timeout_secs": 5}}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    c.arrive(envelope("after-cancel", "bob", Some("me"))).await;
+    let payload = result_json(&c.response(second).await);
+    assert_eq!(payload["status"], "received", "{payload}");
+    assert_eq!(payload["messages"][0]["id"], "after-cancel");
+}
+
+#[tokio::test]
+async fn wait_message_rejects_out_of_range_timeouts() {
+    let mut c = Setup::new(Arc::new(antigravity::AntigravityTarget))
+        .start()
+        .await;
+    for bad in [json!(0), json!(86_401), json!(u64::MAX)] {
+        let (code, msg) = c
+            .err_code("wait_message", json!({"timeout_secs": bad}))
+            .await;
+        assert_eq!(code, -32602);
+        assert!(msg.contains("timeout_secs"), "{msg}");
+    }
+}
+
+#[tokio::test]
+async fn fetch_attachment_by_message_and_by_key() {
+    let mut c = generic().start().await;
+    let mut env = envelope("m1", "bob", Some("me"));
+    let name = koine_protocol::FileName::parse("data.csv").unwrap();
+    env.attachments = vec![koine_protocol::Attachment {
+        key: koine_protocol::AttachmentKey::new(
+            koine_protocol::Namespace::default(),
+            koine_protocol::AgentId::parse("bob").unwrap(),
+            koine_protocol::MessageId::parse("m1").unwrap(),
+            name.clone(),
+        ),
+        name,
+        size: 10,
+        sha256: koine_protocol::Sha256::parse("b".repeat(64)).unwrap(),
+    }];
+    c.arrive(env).await;
+    let saved = c
+        .ok(
+            "fetch_attachment",
+            json!({"message_id": "m1", "name": "data.csv", "dest": "/tmp/out.csv"}),
+        )
+        .await;
+    assert!(
+        saved
+            .as_str()
+            .unwrap()
+            .starts_with("saved /tmp/out.csv (10 bytes"),
+        "{saved}"
+    );
+
+    let by_key = c
+        .ok(
+            "fetch_attachment",
+            json!({"key": "koine/default/bob/m1/data.csv", "sha256": "b".repeat(64)}),
+        )
+        .await;
+    assert!(by_key.as_str().unwrap().contains("data.csv"));
+    assert_eq!(c.blobs.fetched.lock().unwrap().len(), 2);
+
+    let (code, _) = c
+        .err_code(
+            "fetch_attachment",
+            json!({"message_id": "m1", "name": "missing"}),
+        )
+        .await;
+    assert_eq!(code, -32602);
+}
+
+#[tokio::test]
+async fn allow_from_drops_other_senders() {
+    let mut setup = generic();
+    setup.allow_from = vec!["bob".into()];
+    let mut c = setup.start().await;
+    c.arrive(envelope("from-carol", "carol", Some("me"))).await;
+    c.arrive(envelope("from-bob", "bob", Some("me"))).await;
+    let inbox = c.ok("inbox", json!({})).await;
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox[0]["id"], "from-bob");
+}
+
+#[tokio::test]
+async fn strict_mode_rejects_invalid_signatures() {
+    let bob_key = SigningKey::from_bytes(&[3; 32]);
+    let mallory_key = SigningKey::from_bytes(&[4; 32]);
+    let mut bob = card("bob");
+    bob.public_key = Some(bob_key.public_key());
+    let mut setup = generic();
+    setup.verify = VerifyMode::Strict;
+    setup.cards = vec![card("me"), bob];
+    let mut c = setup.start().await;
+
+    let mut forged = envelope("forged", "bob", Some("me"));
+    mallory_key.sign(&mut forged);
+    c.arrive(forged).await;
+    c.arrive(envelope("unsigned", "bob", Some("me"))).await;
+    let mut genuine = envelope("genuine", "bob", Some("me"));
+    bob_key.sign(&mut genuine);
+    c.arrive(genuine).await;
+
+    let inbox = c.ok("inbox", json!({})).await;
+    assert_eq!(inbox.as_array().unwrap().len(), 1, "{inbox}");
+    assert_eq!(inbox[0]["id"], "genuine");
+    assert_eq!(inbox[0]["verified"], "verified");
+}
+
+#[tokio::test]
+async fn session_status_reports_identity_and_queue() {
+    let mut c = generic().start().await;
+    c.arrive(envelope("m1", "bob", Some("me"))).await;
+    let status = c.ok("session_status", json!({})).await;
+    assert_eq!(status["agent_id"], "me");
+    assert_eq!(status["namespace"], "default");
+    assert_eq!(status["target"], "generic");
+    assert_eq!(status["pending"], 1);
+}
+
+#[tokio::test]
+async fn zeroclaw_get_message_reads_tracked_replies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut setup = Setup::new(Arc::new(zeroclaw::ZeroclawTarget));
+    setup.tracker = Some(Arc::new(notifier(dir.path())));
+    let mut c = setup.start().await;
+    c.ok(
+        "send",
+        json!({"to": "bob", "text": "task", "notify_telegram": true}),
+    )
+    .await;
+    let request_id = c.bus.published()[0].id.clone();
+    let mut reply = envelope("late", "bob", Some("me"));
+    reply.in_reply_to = Some(request_id);
+    c.arrive(reply).await;
+    let got = c.ok("get_message", json!({"message_id": "late"})).await;
+    assert_eq!(got["request_text"], "task");
+    assert_eq!(got["reply"]["id"], "late");
+}

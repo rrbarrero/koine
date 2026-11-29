@@ -1,0 +1,45 @@
+{
+  "mcpServers": {
+    "koine": {
+      "command": "koine",
+      "args": [
+        "bridge",
+        "--target",
+        "antigravity",
+        "--profile",
+        "default/my-agent"
+      ],
+      "timeoutSeconds": -1,
+      "tools": {
+        "list_agents": {
+          "eager": true
+        },
+        "send": {
+          "eager": true
+        },
+        "reply": {
+          "eager": true
+        },
+        "broadcast": {
+          "eager": true
+        },
+        "inbox": {
+          "eager": true
+        },
+        "wait_reply": {
+          "eager": true
+        },
+        "fetch_attachment": {
+          "eager": true
+        },
+        "session_status": {
+          "eager": true
+        },
+        "wait_message": {
+          "eager": true,
+          "background": "always"
+        }
+      }
+    }
+  }
+}

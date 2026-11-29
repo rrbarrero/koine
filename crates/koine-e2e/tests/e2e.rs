@@ -1,0 +1,1007 @@
+//! End-to-end tests against `deploy/docker-compose.dev.yml` (koined +
+//! Mosquitto with mosquitto-go-auth). They are ignored by default:
+//!
+//! ```sh
+//! make test-e2e
+//! ```
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use koine::adapters::mqtt::{BrokerUrl, BusOptions, Connection, MqttBus, read_cards};
+use koine::adapters::secrets::Secret;
+use koine::adapters::tls::{client_config, http_client, install_crypto_provider};
+use koine::app::intake::{Intake, VerifyMode};
+use koine::ports::{BusPort, Verification};
+use koine_protocol::{
+    AgentCard, AgentId, AgentIdentity, AgentKind, Envelope, MessageId, Namespace, ProbeClientId,
+    SigningKey, Topics,
+};
+use rumqttc::{
+    AsyncClient, ConnectionError, Event, MqttOptions, Packet, QoS, SubscribeReasonCode,
+    TlsConfiguration, Transport,
+};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+/// Everything goes through Traefik, as in production.
+const API: &str = "https://localhost:18443";
+const BROKER: &str = "wss://localhost:18443/mqtt";
+const BROKER_PORT: u16 = 18443;
+/// Container of koined in the dev stack (its metrics are internal only).
+const KOINED_CONTAINER: &str = "koine-dev-koined-1";
+
+/// koined's Prometheus metrics, read from inside its container.
+fn metrics() -> String {
+    let out = std::process::Command::new("docker")
+        .args([
+            "exec",
+            KOINED_CONTAINER,
+            "wget",
+            "-qO-",
+            "http://127.0.0.1:8081/metrics",
+        ])
+        .output()
+        .expect("docker available");
+    assert!(
+        out.status.success(),
+        "metrics: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Value of one counter.
+fn metric(name: &str) -> u64 {
+    metrics()
+        .lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+        .unwrap_or_else(|| panic!("{name} exposed"))
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// TLS config trusting the development CA from `make dev-certs`.
+fn tls() -> Arc<rustls::ClientConfig> {
+    install_crypto_provider();
+    let ca =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/.dev-certs/ca.pem");
+    client_config(Some(&ca)).unwrap()
+}
+
+fn unique(prefix: &str) -> String {
+    format!(
+        "{prefix}-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    )
+}
+
+struct Admin {
+    http: reqwest::Client,
+    cookie: String,
+    csrf: String,
+}
+
+impl Admin {
+    async fn login() -> Self {
+        install_crypto_provider();
+        let http = http_client(&tls(), Duration::from_secs(10)).unwrap();
+        let r = http
+            .post(format!("{API}/api/v1/auth/login"))
+            .json(&json!({"username": "admin", "password": "dev-admin-password"}))
+            .send()
+            .await
+            .expect("koined is up (make dev-up)");
+        assert!(r.status().is_success(), "login: {}", r.status());
+        let cookie = r.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let body: Value = r.json().await.unwrap();
+        Self {
+            http,
+            cookie,
+            csrf: body["csrf"].as_str().unwrap().to_owned(),
+        }
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Value {
+        let r = self
+            .http
+            .post(format!("{API}{path}"))
+            .header("cookie", &self.cookie)
+            .header("x-koine-csrf", &self.csrf)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{path}: {}", r.status());
+        r.json().await.unwrap_or(Value::Null)
+    }
+
+    async fn namespace(&self) -> Namespace {
+        let name = unique("e2e");
+        self.post("/api/v1/admin/namespaces", json!({"name": name}))
+            .await;
+        Namespace::parse(name).unwrap()
+    }
+
+    /// Invites and enrolls `id` in `ns`; returns its token and signing key.
+    async fn enroll(&self, ns: &Namespace, id: &str) -> (String, SigningKey) {
+        let invite = self
+            .post(
+                "/api/v1/admin/invites",
+                json!({"namespace": ns, "agent_id": id}),
+            )
+            .await;
+        let key = SigningKey::from_bytes(
+            uuid::Uuid::new_v4().as_bytes().repeat(2)[..32]
+                .try_into()
+                .unwrap(),
+        );
+        let r = self
+            .http
+            .post(format!("{API}/api/v1/enroll"))
+            .json(&json!({"invite_token": invite["token"], "public_key": key.public_key().to_string()}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 201);
+        let body: Value = r.json().await.unwrap();
+        assert_eq!(body["username"], format!("{ns}:{id}"));
+        (body["token"].as_str().unwrap().to_owned(), key)
+    }
+
+    async fn rotate(&self, identity: &str) -> String {
+        let r = self
+            .post(
+                &format!("/api/v1/admin/agents/{identity}/rotate-token"),
+                Value::Null,
+            )
+            .await;
+        r["token"].as_str().unwrap().to_owned()
+    }
+}
+
+/// Current value of `koined_mqtt_acl_denied_total`.
+async fn acl_denied(_admin: &Admin) -> u64 {
+    metric("koined_mqtt_acl_denied_total")
+}
+
+fn connection(identity: &AgentIdentity, token: &str) -> Connection {
+    Connection {
+        url: BrokerUrl::parse(BROKER, false).unwrap(),
+        credentials: Some((identity.to_string(), Secret::new(token.to_owned()))),
+        tls: tls(),
+    }
+}
+
+struct Agent {
+    identity: AgentIdentity,
+    token: String,
+    key: SigningKey,
+    bus: Arc<MqttBus>,
+    rx: mpsc::Receiver<Envelope>,
+}
+
+async fn agent(admin: &Admin, ns: &Namespace, id: &str) -> Agent {
+    let (token, key) = admin.enroll(ns, id).await;
+    let identity = AgentIdentity::new(ns.clone(), AgentId::parse(id).unwrap());
+    connect_agent(identity, token, key)
+}
+
+fn connect_agent(identity: AgentIdentity, token: String, key: SigningKey) -> Agent {
+    let card = AgentCard {
+        id: identity.agent_id().clone(),
+        alias: None,
+        namespace: identity.namespace().clone(),
+        kind: AgentKind::Generic,
+        host: "e2e".into(),
+        cwd: "/".into(),
+        description: String::new(),
+        online: true,
+        since: chrono::Utc::now(),
+        version: String::new(),
+        public_key: Some(key.public_key()),
+    };
+    let fast = BusOptions {
+        reconnect_base: Duration::from_millis(200),
+        reconnect_max: Duration::from_secs(1),
+        ..BusOptions::default()
+    };
+    let (bus, rx) = MqttBus::connect(&connection(&identity, &token), card, fast).unwrap();
+    Agent {
+        identity,
+        token,
+        key,
+        bus,
+        rx,
+    }
+}
+
+async fn wait_for_card(bus: &MqttBus, id: &AgentId) {
+    for _ in 0..250 {
+        if bus.agents().await.iter().any(|c| &c.id == id) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("card of {id} never arrived");
+}
+
+fn message(from: &Agent, to: Option<&Agent>, text: &str) -> Envelope {
+    let mut env = Envelope {
+        id: MessageId::parse(uuid::Uuid::new_v4().to_string()).unwrap(),
+        from: from.identity.agent_id().clone(),
+        to: to.map(|t| t.identity.agent_id().clone()),
+        text: text.into(),
+        in_reply_to: None,
+        hops: 0,
+        sent_at: chrono::Utc::now(),
+        attachments: Vec::new(),
+        signature: None,
+    };
+    from.key.sign(&mut env);
+    env
+}
+
+async fn receives(rx: &mut mpsc::Receiver<Envelope>, within: Duration) -> Option<Envelope> {
+    tokio::time::timeout(within, rx.recv()).await.ok().flatten()
+}
+
+/// Raw MQTT connection; returns the client and a channel reporting the
+/// first connection error (disconnection or refusal).
+async fn raw(
+    username: &str,
+    password: &str,
+    client_id: &str,
+) -> (AsyncClient, mpsc::Receiver<Result<Packet, String>>) {
+    raw_with(username, password, client_id, 10 * 1024).await
+}
+
+/// Like [`raw`], with a custom maximum packet size.
+async fn raw_with(
+    username: &str,
+    password: &str,
+    client_id: &str,
+    max_packet: usize,
+) -> (AsyncClient, mpsc::Receiver<Result<Packet, String>>) {
+    let mut opts = MqttOptions::new(client_id, BROKER, BROKER_PORT);
+    opts.set_transport(Transport::wss_with_config(TlsConfiguration::Rustls(tls())));
+    opts.set_credentials(username, password);
+    opts.set_clean_session(true);
+    opts.set_max_packet_size(max_packet, max_packet);
+    let (client, mut eventloop) = AsyncClient::new(opts, 16);
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        loop {
+            match eventloop.poll().await {
+                Ok(Event::Incoming(p)) => {
+                    if tx.send(Ok(p)).await.is_err() {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string())).await;
+                    if matches!(e, ConnectionError::ConnectionRefused(_)) || tx.is_closed() {
+                        return;
+                    }
+                    return;
+                }
+            }
+        }
+    });
+    (client, rx)
+}
+
+/// Waits for CONNACK success, or returns the error.
+async fn connack(rx: &mut mpsc::Receiver<Result<Packet, String>>) -> Result<(), String> {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+            Ok(Some(Ok(Packet::ConnAck(_)))) => return Ok(()),
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(e))) => return Err(e),
+            Ok(None) | Err(_) => return Err("no answer".into()),
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn enrolled_bridges_exchange_signed_messages_and_namespaces_are_isolated() {
+    let admin = Admin::login().await;
+    let (ns, other_ns) = (admin.namespace().await, admin.namespace().await);
+    let alice = agent(&admin, &ns, "alice").await;
+    let mut bob = agent(&admin, &ns, "bob").await;
+    wait_for_card(&alice.bus, bob.identity.agent_id()).await;
+    wait_for_card(&bob.bus, alice.identity.agent_id()).await;
+
+    alice
+        .bus
+        .publish(&message(&alice, Some(&bob), "hello"))
+        .await
+        .unwrap();
+    let got = receives(&mut bob.rx, Duration::from_secs(5))
+        .await
+        .expect("bob receives");
+    let intake = Intake::new(
+        bob.identity.agent_id().clone(),
+        Vec::new(),
+        VerifyMode::Strict,
+    );
+    let accepted = intake
+        .accept(got, &bob.bus.agents().await)
+        .expect("valid signature");
+    assert_eq!(accepted.verified, Verification::Verified);
+    assert_eq!(accepted.envelope.text, "hello");
+
+    // An agent of another namespace sees no cards and reaches no inbox.
+    let carol = agent(&admin, &other_ns, "carol").await;
+    wait_for_card(&carol.bus, carol.identity.agent_id()).await;
+    assert!(
+        carol
+            .bus
+            .agents()
+            .await
+            .iter()
+            .all(|c| c.namespace == other_ns)
+    );
+    let denied_before = acl_denied(&admin).await;
+    let (client, mut events) = raw(
+        &carol.identity.to_string(),
+        &carol.token,
+        &ProbeClientId::new(carol.identity.clone(), 1).to_string(),
+    )
+    .await;
+    connack(&mut events).await.unwrap();
+    client
+        .subscribe(Topics::new(ns.clone()).all_cards(), QoS::AtLeastOnce)
+        .await
+        .unwrap();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Ok(Packet::SubAck(ack)) => {
+                assert_eq!(ack.return_codes, vec![SubscribeReasonCode::Failure]);
+                break;
+            }
+            Ok(Packet::Publish(p)) => panic!("received foreign card on {}", p.topic),
+            Ok(_) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+    let mut forged = message(&carol, None, "from outside");
+    forged.to = Some(bob.identity.agent_id().clone());
+    let inbox = Topics::new(ns.clone()).inbox(bob.identity.agent_id());
+    let (main, mut main_events) = raw(
+        &carol.identity.to_string(),
+        &carol.token,
+        &carol.identity.to_string(),
+    )
+    .await;
+    connack(&mut main_events).await.unwrap();
+    main.publish(
+        inbox,
+        QoS::AtLeastOnce,
+        false,
+        serde_json::to_vec(&forged).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        receives(&mut bob.rx, Duration::from_secs(2))
+            .await
+            .is_none(),
+        "cross-namespace message delivered"
+    );
+    // Both attempts were refused by koined, not lost on the way.
+    assert!(
+        acl_denied(&admin).await >= denied_before + 2,
+        "koined did not refuse them"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn session_hijack_is_refused_at_connect() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let alice = agent(&admin, &ns, "alice").await;
+    let mut bob = agent(&admin, &ns, "bob").await;
+    wait_for_card(&alice.bus, bob.identity.agent_id()).await;
+    for stolen in [
+        bob.identity.to_string(),
+        ProbeClientId::new(bob.identity.clone(), 0xdead_beef).to_string(),
+    ] {
+        let (_c, mut ev) = raw(&alice.identity.to_string(), &alice.token, &stolen).await;
+        assert!(
+            connack(&mut ev).await.is_err(),
+            "alice connected as {stolen}"
+        );
+    }
+    // Bob's session was not disturbed.
+    alice
+        .bus
+        .publish(&message(&alice, Some(&bob), "still there?"))
+        .await
+        .unwrap();
+    assert!(
+        receives(&mut bob.rx, Duration::from_secs(5))
+            .await
+            .is_some()
+    );
+    assert!(bob.bus.error().await.is_none());
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn same_agent_id_in_two_namespaces_coexist() {
+    let admin = Admin::login().await;
+    let (a, b) = (admin.namespace().await, admin.namespace().await);
+    let mut dev_a = agent(&admin, &a, "dev").await;
+    let mut dev_b = agent(&admin, &b, "dev").await;
+    let peer_a = agent(&admin, &a, "peer").await;
+    let peer_b = agent(&admin, &b, "peer").await;
+    wait_for_card(&peer_a.bus, dev_a.identity.agent_id()).await;
+    wait_for_card(&peer_b.bus, dev_b.identity.agent_id()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    peer_a
+        .bus
+        .publish(&message(&peer_a, Some(&dev_a), "for a"))
+        .await
+        .unwrap();
+    peer_b
+        .bus
+        .publish(&message(&peer_b, Some(&dev_b), "for b"))
+        .await
+        .unwrap();
+    assert_eq!(
+        receives(&mut dev_a.rx, Duration::from_secs(5))
+            .await
+            .unwrap()
+            .text,
+        "for a"
+    );
+    assert_eq!(
+        receives(&mut dev_b.rx, Duration::from_secs(5))
+            .await
+            .unwrap()
+            .text,
+        "for b"
+    );
+    assert!(
+        receives(&mut dev_a.rx, Duration::from_millis(500))
+            .await
+            .is_none(),
+        "no cross delivery"
+    );
+    assert!(dev_a.bus.error().await.is_none() && dev_b.bus.error().await.is_none());
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn revocation_kicks_main_and_probe_sessions_at_once() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let alice = agent(&admin, &ns, "alice").await;
+    let mut bob = agent(&admin, &ns, "bob").await;
+    wait_for_card(&alice.bus, bob.identity.agent_id()).await;
+    wait_for_card(&bob.bus, alice.identity.agent_id()).await;
+
+    let probe_id = ProbeClientId::new(bob.identity.clone(), 0x0bad_cafe).to_string();
+    let (probe, mut probe_events) = raw(&bob.identity.to_string(), &bob.token, &probe_id).await;
+    connack(&mut probe_events).await.unwrap();
+    probe
+        .subscribe(Topics::new(ns.clone()).all_cards(), QoS::AtLeastOnce)
+        .await
+        .unwrap();
+
+    let new_token = admin.rotate(&bob.identity.to_string()).await;
+
+    // The probe connection is dropped by the broker.
+    let dropped = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(Err(e)) = probe_events.recv().await {
+                return e;
+            }
+        }
+    })
+    .await
+    .expect("probe session kicked");
+    assert!(!dropped.is_empty());
+
+    // The main session no longer receives anything.
+    alice
+        .bus
+        .publish(&message(&alice, Some(&bob), "after revocation"))
+        .await
+        .unwrap();
+    assert!(
+        receives(&mut bob.rx, Duration::from_secs(2))
+            .await
+            .is_none(),
+        "revoked session still receives"
+    );
+
+    // The old token cannot reconnect, the new one can.
+    let topics = Topics::new(ns.clone());
+    assert!(
+        read_cards(
+            &connection(&bob.identity, &bob.token),
+            &topics,
+            &bob.identity
+        )
+        .await
+        .is_err()
+    );
+    let (_c, mut ev) = raw(
+        &bob.identity.to_string(),
+        &bob.token,
+        &bob.identity.to_string(),
+    )
+    .await;
+    assert!(connack(&mut ev).await.is_err());
+    assert!(
+        read_cards(
+            &connection(&bob.identity, &new_token),
+            &topics,
+            &bob.identity
+        )
+        .await
+        .is_ok()
+    );
+}
+
+// ---------------------------------------------------------------- 4b
+
+use koine::adapters::blob_http::HttpBlobStore;
+use koine::ports::BlobStore;
+
+fn blobs(token: &str, cache: &std::path::Path) -> HttpBlobStore {
+    let http = http_client(&tls(), Duration::from_secs(60)).unwrap();
+    HttpBlobStore::new(
+        http,
+        API,
+        Secret::new(token.to_owned()),
+        cache.to_path_buf(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn attachments_reach_only_their_recipient_and_stop_on_revocation() {
+    let admin = Admin::login().await;
+    let (ns, other_ns) = (admin.namespace().await, admin.namespace().await);
+    let alice = agent(&admin, &ns, "alice").await;
+    let mut bob = agent(&admin, &ns, "bob").await;
+    let carol = agent(&admin, &ns, "carol").await;
+    let dave = agent(&admin, &other_ns, "dave").await;
+    wait_for_card(&alice.bus, bob.identity.agent_id()).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("report.bin");
+    let data: Vec<u8> = (0..1_500_000u32).map(|i| (i % 253) as u8).collect();
+    std::fs::write(&file, &data).unwrap();
+
+    let message_id = MessageId::parse(uuid::Uuid::new_v4().to_string()).unwrap();
+    let uploaded = blobs(&alice.token, dir.path())
+        .upload(&message_id, Some(bob.identity.agent_id()), &[file])
+        .await
+        .unwrap();
+    let mut env = message(&alice, Some(&bob), "see attached");
+    env.id = message_id;
+    env.attachments = uploaded.clone();
+    alice.key.sign(&mut env);
+    alice.bus.publish(&env).await.unwrap();
+    let got = receives(&mut bob.rx, Duration::from_secs(5))
+        .await
+        .expect("bob receives");
+    let att = &got.attachments[0];
+    assert_eq!(att.size, data.len() as u64);
+
+    let out = dir.path().join("bob");
+    std::fs::create_dir(&out).unwrap();
+    let (path, size) = blobs(&bob.token, dir.path())
+        .fetch(att, Some(&out))
+        .await
+        .unwrap();
+    assert_eq!(size, data.len() as u64);
+    assert_eq!(std::fs::read(path).unwrap(), data);
+
+    for (who, token) in [
+        ("carol (same namespace)", &carol.token),
+        ("dave (other namespace)", &dave.token),
+    ] {
+        let err = blobs(token, dir.path())
+            .fetch(att, Some(&out))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("403"), "{who}: {err:#}");
+    }
+
+    // Revoking a token cuts its attachment access at once.
+    admin.rotate(&bob.identity.to_string()).await;
+    let err = blobs(&bob.token, dir.path())
+        .fetch(att, Some(&out))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("401"), "{err:#}");
+    let again = dir.path().join("again.bin");
+    std::fs::write(&again, b"x").unwrap();
+    admin.rotate(&alice.identity.to_string()).await;
+    let msg = MessageId::parse(uuid::Uuid::new_v4().to_string()).unwrap();
+    let err = blobs(&alice.token, dir.path())
+        .upload(&msg, None, &[again])
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("401"), "{err:#}");
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn janitor_forgets_cards_of_agents_that_left_and_keeps_live_ones() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let alice = agent(&admin, &ns, "alice").await;
+    let bob = agent(&admin, &ns, "bob").await;
+    wait_for_card(&alice.bus, bob.identity.agent_id()).await;
+    // Bob leaves cleanly: his card stays retained as offline.
+    bob.bus.shutdown().await;
+    drop(bob);
+    let forgotten = tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            let cards = alice.bus.agents().await;
+            if cards.iter().all(|c| c.id.as_str() != "bob") {
+                return cards;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("the janitor forgot bob's card");
+    // Alice answers the probes: her card is kept.
+    assert!(
+        forgotten
+            .iter()
+            .any(|c| c.id.as_str() == "alice" && c.online)
+    );
+}
+
+// ---------------------------------------------------------------- 4c
+
+/// `docker inspect` of one container of the dev stack.
+fn inspect(service: &str) -> Value {
+    let out = std::process::Command::new("docker")
+        .args(["inspect", &format!("koine-dev-{service}-1")])
+        .output()
+        .expect("docker available");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()[0].clone()
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn restarting_koined_preserves_mqtt_delivery_and_offline_queues() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let mut alice = agent(&admin, &ns, "alice").await;
+    let mut bob = agent(&admin, &ns, "bob").await;
+    let mut sleeper = agent(&admin, &ns, "sleeper").await;
+    wait_for_card(&bob.bus, alice.identity.agent_id()).await;
+    wait_for_card(&alice.bus, bob.identity.agent_id()).await;
+    wait_for_card(&alice.bus, sleeper.identity.agent_id()).await;
+    sleeper.bus.shutdown().await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), sleeper.rx.recv())
+            .await
+            .expect("sleeper disconnects before the restart")
+            .is_none()
+    );
+
+    let mosquitto_started = inspect("mosquitto")["State"]["StartedAt"].clone();
+    let out = std::process::Command::new("docker")
+        .args(["restart", "--time", "2", KOINED_CONTAINER])
+        .output()
+        .expect("docker available");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if inspect("koined")["State"]["Health"]["Status"] == "healthy" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("koined becomes healthy");
+    assert_eq!(
+        inspect("mosquitto")["State"]["StartedAt"],
+        mosquitto_started
+    );
+
+    let online = message(&alice, Some(&bob), "after restart");
+    alice.bus.publish(&online).await.unwrap();
+    assert_eq!(
+        receives(&mut bob.rx, Duration::from_secs(5))
+            .await
+            .unwrap()
+            .id,
+        online.id
+    );
+    let reply = message(&bob, Some(&alice), "reply after restart");
+    bob.bus.publish(&reply).await.unwrap();
+    assert_eq!(
+        receives(&mut alice.rx, Duration::from_secs(5))
+            .await
+            .unwrap()
+            .id,
+        reply.id
+    );
+
+    let queued = message(&alice, Some(&sleeper), "queued after restart");
+    alice.bus.publish(&queued).await.unwrap();
+    let mut sleeper = connect_agent(sleeper.identity, sleeper.token, sleeper.key);
+    assert_eq!(
+        receives(&mut sleeper.rx, Duration::from_secs(5))
+            .await
+            .unwrap()
+            .id,
+        queued.id
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn hardened_stack_runs_restricted_and_rejects_oversized_messages() {
+    for service in ["traefik", "koined", "mosquitto", "rustfs"] {
+        let c = inspect(service);
+        let host = &c["HostConfig"];
+        assert_eq!(c["State"]["Running"], true, "{service} running");
+        assert_eq!(host["ReadonlyRootfs"], true, "{service}: read-only root");
+        assert_eq!(
+            host["CapDrop"],
+            json!(["ALL"]),
+            "{service}: capabilities dropped"
+        );
+        assert!(
+            host["SecurityOpt"]
+                .to_string()
+                .contains("no-new-privileges"),
+            "{service}"
+        );
+        assert!(
+            host["Memory"].as_u64().unwrap() > 0,
+            "{service}: memory limit"
+        );
+        assert!(
+            host["PidsLimit"].as_u64().unwrap() > 0,
+            "{service}: pids limit"
+        );
+    }
+
+    // A packet above max_packet_size (1 MiB) makes the broker drop the
+    // client.
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let (token, _) = admin.enroll(&ns, "big").await;
+    let identity = format!("{ns}:big");
+    let (client, mut events) = raw_with(&identity, &token, &identity, 4 * 1024 * 1024).await;
+    connack(&mut events).await.unwrap();
+    let topic = Topics::new(ns.clone()).broadcast();
+    client
+        .publish(
+            topic,
+            QoS::AtLeastOnce,
+            false,
+            vec![b'x'; 1024 * 1024 + 4096],
+        )
+        .await
+        .unwrap();
+    let dropped = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await {
+                Some(Err(e)) => return e,
+                Some(Ok(Packet::PubAck(_))) => panic!("oversized message accepted"),
+                Some(Ok(_)) => {}
+                None => return "closed".into(),
+            }
+        }
+    })
+    .await
+    .expect("the broker reacts to the oversized packet");
+    assert!(!dropped.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn full_offline_queue_does_not_take_the_broker_down() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let sender = agent(&admin, &ns, "sender").await;
+    let sleeper = agent(&admin, &ns, "sleeper").await;
+    wait_for_card(&sender.bus, sleeper.identity.agent_id()).await;
+    // The sleeper goes offline with a persistent session: the broker queues
+    // its messages, up to max_queued_bytes (4 MiB).
+    sleeper.bus.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let restarts_before = inspect("mosquitto")["RestartCount"].as_u64().unwrap();
+    for i in 0..30 {
+        let mut env = message(&sender, Some(&sleeper), &"q".repeat(900 * 1024));
+        env.text.push_str(&i.to_string());
+        sender.key.sign(&mut env);
+        sender.bus.publish(&env).await.unwrap();
+    }
+    let broker = inspect("mosquitto");
+    assert_eq!(broker["State"]["Running"], true);
+    assert_eq!(broker["State"]["OOMKilled"], false);
+    assert_eq!(broker["RestartCount"].as_u64().unwrap(), restarts_before);
+
+    // Two online agents still talk.
+    let mut ping = agent(&admin, &ns, "ping").await;
+    let mut pong = agent(&admin, &ns, "pong").await;
+    wait_for_card(&ping.bus, pong.identity.agent_id()).await;
+    wait_for_card(&pong.bus, ping.identity.agent_id()).await;
+    ping.bus
+        .publish(&message(&ping, Some(&pong), "ping"))
+        .await
+        .unwrap();
+    let got = receives(&mut pong.rx, Duration::from_secs(5))
+        .await
+        .expect("pong receives");
+    let mut reply = message(&pong, Some(&ping), "pong");
+    reply.in_reply_to = Some(got.id.clone());
+    reply.hops = 1;
+    pong.key.sign(&mut reply);
+    pong.bus.publish(&reply).await.unwrap();
+    let back = receives(&mut ping.rx, Duration::from_secs(5))
+        .await
+        .expect("ping receives");
+    assert_eq!(back.in_reply_to, Some(got.id));
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn bad_connect_burst_for_one_identity_spares_other_agents() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let (victim_token, _) = admin.enroll(&ns, "victim").await;
+    let mut a = agent(&admin, &ns, "a").await;
+    let mut b = agent(&admin, &ns, "b").await;
+    wait_for_card(&a.bus, b.identity.agent_id()).await;
+    wait_for_card(&b.bus, a.identity.agent_id()).await;
+    let victim = format!("{ns}:victim");
+    let wrong = "koi_0000000000000000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    // Burst of invalid CONNECTs (below the edge limit): all refused.
+    for _ in 0..15 {
+        let (_c, mut ev) = raw(&victim, wrong, &victim).await;
+        assert!(connack(&mut ev).await.is_err());
+    }
+    // Blocked: even the right token is refused for now.
+    let (_c, mut ev) = raw(&victim, &victim_token, &victim).await;
+    assert!(
+        connack(&mut ev).await.is_err(),
+        "identity should be throttled"
+    );
+    // Meanwhile other agents keep working.
+    a.bus
+        .publish(&message(&a, Some(&b), "still fine"))
+        .await
+        .unwrap();
+    assert!(receives(&mut b.rx, Duration::from_secs(5)).await.is_some());
+    b.bus.publish(&message(&b, Some(&a), "yes")).await.unwrap();
+    assert!(receives(&mut a.rx, Duration::from_secs(5)).await.is_some());
+    // The window passes and the legitimate client gets in.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let (_c, mut ev) = raw(&victim, &victim_token, &victim).await;
+    connack(&mut ev).await.expect("recovered after the window");
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn zy_spoofed_client_ip_headers_are_ignored() {
+    // Rotating X-Real-Ip / X-Forwarded-For would give every request its own
+    // budget if they were trusted. Traefik overwrites them, so koined counts
+    // all under the real address and starts answering 429 (burst 60 in dev).
+    install_crypto_provider();
+    let http = http_client(&tls(), Duration::from_secs(10)).unwrap();
+    let mut limited = false;
+    for i in 0..100 {
+        let fake = format!("198.51.{}.{}", i / 250, i % 250);
+        let r = http
+            .post(format!("{API}/api/v1/enroll"))
+            .header("x-real-ip", &fake)
+            .header("x-forwarded-for", &fake)
+            .json(&json!({"invite_token": "kinv_bad"}))
+            .send()
+            .await
+            .unwrap();
+        if r.status() == 429 {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited, "spoofed headers gave each request its own budget");
+    // Same on /mqtt at the edge (burst 100 in dev).
+    let mut edge_limited = false;
+    for i in 0..200 {
+        let fake = format!("203.0.{}.{}", i / 250, i % 250);
+        let r = http
+            .get(format!("{API}/mqtt"))
+            .header("x-real-ip", &fake)
+            .header("x-forwarded-for", &fake)
+            .send()
+            .await
+            .unwrap();
+        if r.status() == 429 {
+            edge_limited = true;
+            break;
+        }
+    }
+    assert!(edge_limited, "the edge trusted spoofed headers");
+    // Let the budgets refill for whatever runs next.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn zz_edge_limit_blocks_before_the_broker_and_koined() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let identity = AgentIdentity::parse(&format!("{ns}:nobody")).unwrap();
+    let before = metric("koined_mqtt_auth_requests_total");
+    let (mut reached, mut blocked) = (Vec::new(), Vec::new());
+    for i in 0..250 {
+        let client_id = ProbeClientId::new(identity.clone(), i).to_string();
+        let (_c, mut ev) = raw(&identity.to_string(), "koi_wrong", &client_id).await;
+        match connack(&mut ev).await {
+            Ok(()) => panic!("a wrong token connected"),
+            Err(e) if e.contains("429") => blocked.push(client_id),
+            Err(_) => reached.push(client_id),
+        }
+        if blocked.len() >= 20 {
+            break;
+        }
+    }
+    assert!(
+        blocked.len() >= 20,
+        "the edge never answered 429 ({} reached the broker)",
+        reached.len()
+    );
+    let delta = metric("koined_mqtt_auth_requests_total") - before;
+    assert!(
+        delta >= reached.len() as u64,
+        "every connection past the edge was authenticated"
+    );
+    // Per client id: those blocked by Traefik never reached Mosquitto (so
+    // never reached koined's hook); those that passed did.
+    let out = std::process::Command::new("docker")
+        .args(["logs", "koine-dev-mosquitto-1"])
+        .output()
+        .unwrap();
+    let logs =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    for id in &blocked {
+        assert!(
+            !logs.contains(id.as_str()),
+            "{id} was blocked at the edge but reached the broker"
+        );
+    }
+    assert!(reached.iter().all(|id| logs.contains(id.as_str())));
+}

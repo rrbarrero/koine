@@ -1,0 +1,81 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt, clippy, tests, architecture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: make fmt
+      - run: make clippy
+      - run: make test
+      - run: make check-deps
+
+  hygiene:
+    name: audit, shellcheck, no private data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the public check also reads commit metadata
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Advisories
+        run: cargo audit # ignores, with reasons: .cargo/audit.toml
+      - name: Shell scripts
+        run: make shellcheck
+      - name: No private data
+        run: make check-public
+
+  e2e:
+    name: end-to-end (docker compose)
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+      - name: Put Rust in the shared runner workspace
+        if: github.server_url != 'https://github.com'
+        run: |
+          echo "CARGO_HOME=$GITHUB_WORKSPACE/.cargo" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=$GITHUB_WORKSPACE/.rustup" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: source
+      - name: End-to-end tests on Gitea
+        if: github.server_url != 'https://github.com'
+        run: bash scripts/test-e2e-gitea.sh
+      - run: make test-e2e
+        if: github.server_url == 'https://github.com'
+      - name: Stack logs
+        if: failure() && github.server_url == 'https://github.com'
+        run: make dev-logs
+      - if: always() && github.server_url == 'https://github.com'
+        run: make dev-down

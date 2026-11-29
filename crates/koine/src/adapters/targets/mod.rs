@@ -1,0 +1,235 @@
+//! Target adapters: one per coding-agent client.
+
+pub mod antigravity;
+pub mod claude;
+pub mod codex;
+pub mod generic;
+pub mod opencode_v1;
+pub mod opencode_v2;
+pub mod zeroclaw;
+
+use std::fmt::Write as _;
+
+use koine_protocol::Envelope;
+
+use crate::ports::{Inbound, PushError, Verification};
+
+/// Plain-text form for clients without a structured channel.
+pub fn render(msg: &Inbound) -> String {
+    let env = &msg.envelope;
+    let mut head = format!("[koine] Message from {} (message_id={}", env.from, env.id);
+    if let Some(parent) = &env.in_reply_to {
+        let _ = write!(head, ", in reply to {parent}");
+    }
+    if env.to.is_none() {
+        head.push_str(", broadcast");
+    }
+    if msg.verified == Verification::Unverified {
+        head.push_str(", UNVERIFIED sender");
+    }
+    format!(
+        "{head}):\n\n{}{}\n\nIf a response is needed, use the koine `reply` tool with this message_id.",
+        env.text,
+        attachment_note(env)
+    )
+}
+
+/// Note appended to delivered messages that carry files: what they are and
+/// how to download them, with the key needed once the message is gone.
+pub fn attachment_note(env: &Envelope) -> String {
+    if env.attachments.is_empty() {
+        return String::new();
+    }
+    let mut note = String::from("\n\nAttachments:\n");
+    for a in &env.attachments {
+        let _ = writeln!(
+            note,
+            "- {} ({} bytes, sha256 {}, key `{}`)",
+            a.name, a.size, a.sha256, a.key
+        );
+    }
+    let _ = write!(
+        note,
+        "Download with fetch_attachment(message_id=\"{}\", name=\"<name>\"), or with \
+         fetch_attachment(key=\"<key>\", sha256=\"<sha256>\") if this message is no longer available.",
+        env.id
+    );
+    note
+}
+
+/// Maps a failed HTTP push to how the inbox should treat it: 408 and 429
+/// are worth retrying; 413 is this message's fault; other 4xx mean the
+/// destination is broken; 5xx is transient.
+pub fn http_failure(what: &str, status: u16, detail: &str) -> PushError {
+    let msg = format!("{what} push failed: HTTP {status} {}", detail.trim());
+    match status {
+        408 | 429 => PushError::Transient(msg),
+        413 => PushError::Rejected(msg),
+        400..=499 => PushError::Permanent(msg),
+        _ => PushError::Transient(msg),
+    }
+}
+
+/// Trimmed, non-empty string value of `key` in a tool call's `_meta`.
+pub fn meta_str(meta: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
+    meta.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// A target adapter with the extra handles some clients need.
+pub struct Built {
+    /// The adapter.
+    pub target: std::sync::Arc<dyn crate::ports::TargetAdapter>,
+    /// Tracker for late replies (ZeroClaw).
+    pub tracker: Option<std::sync::Arc<dyn crate::ports::ReplyTracker>>,
+    /// Slot for the MCP peer (Claude).
+    pub claude_peer: Option<claude::PeerSlot>,
+    /// ZeroClaw notifier, to recover timers on start.
+    pub notifier: Option<zeroclaw::Notifier>,
+}
+
+/// Builds the adapter selected by `args` for an agent working in `cwd`.
+pub fn build(args: &crate::config::BridgeArgs, cwd: &str) -> anyhow::Result<Built> {
+    use std::sync::Arc;
+
+    use anyhow::Context;
+
+    use crate::config::Target;
+
+    let plain = |target: Arc<dyn crate::ports::TargetAdapter>| Built {
+        target,
+        tracker: None,
+        claude_peer: None,
+        notifier: None,
+    };
+    let http = || {
+        let tls = crate::adapters::tls::client_config(None)?;
+        crate::adapters::tls::http_client(&tls, std::time::Duration::from_secs(30))
+    };
+    Ok(match args.target {
+        Target::Claude => {
+            let claude = claude::ClaudeTarget::new();
+            let peer = claude.peer_slot();
+            Built {
+                claude_peer: Some(peer),
+                ..plain(Arc::new(claude))
+            }
+        }
+        Target::Codex => plain(Arc::new(codex::CodexTarget::new(
+            args.codex_bin.clone(),
+            codex::codex_home(),
+            cwd.to_owned(),
+        ))),
+        Target::Opencode => match &args.opencode_service_file {
+            Some(file) => plain(Arc::new(opencode_v2::OpencodeV2Target::new(
+                http()?,
+                file.clone(),
+                cwd.to_owned(),
+            ))),
+            None => plain(Arc::new(opencode_v1::OpencodeV1Target::new(
+                http()?,
+                &args.opencode_url,
+                cwd.to_owned(),
+            ))),
+        },
+        Target::Antigravity => plain(Arc::new(antigravity::AntigravityTarget)),
+        Target::Generic => plain(Arc::new(generic::GenericTarget)),
+        Target::Zeroclaw => {
+            let notifier = zeroclaw::Notifier::new(zeroclaw::Config {
+                bin: args.zeroclaw_bin.clone(),
+                config_dir: args
+                    .zeroclaw_config_dir
+                    .clone()
+                    .context("--zeroclaw-config-dir is required")?,
+                recipient_file: args
+                    .zeroclaw_recipient_file
+                    .clone()
+                    .context("--zeroclaw-recipient-file is required")?,
+                state_dir: args
+                    .zeroclaw_state_dir
+                    .clone()
+                    .context("--zeroclaw-state-dir is required")?,
+                agent: args.zeroclaw_agent.clone(),
+                channel: args.zeroclaw_channel.clone(),
+                prompt_template: args
+                    .zeroclaw_prompt_template
+                    .clone()
+                    .unwrap_or_else(|| zeroclaw::DEFAULT_PROMPT.to_owned()),
+            })?;
+            Built {
+                tracker: Some(Arc::new(notifier.clone())),
+                notifier: Some(notifier),
+                ..plain(Arc::new(zeroclaw::ZeroclawTarget))
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use koine_protocol::{AgentId, AttachmentKey, FileName, MessageId, Namespace, Sha256};
+
+    use super::*;
+    use crate::testing::inbound;
+
+    #[test]
+    fn render_includes_routing_context() {
+        let mut msg = inbound("m1", "alice", Some("p1"));
+        msg.envelope.to = None;
+        msg.verified = Verification::Unverified;
+        let text = render(&msg);
+        assert!(
+            text.contains(
+                "from alice (message_id=m1, in reply to p1, broadcast, UNVERIFIED sender)"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("\n\nhi\n\n"));
+        assert!(!text.contains("Attachments:"));
+    }
+
+    #[test]
+    fn render_lists_attachments_and_how_to_fetch_them() {
+        let mut msg = inbound("m1", "alice", None);
+        let name = FileName::parse("big.bin").unwrap();
+        msg.envelope.attachments = vec![koine_protocol::Attachment {
+            key: AttachmentKey::new(
+                Namespace::default(),
+                AgentId::parse("alice").unwrap(),
+                MessageId::parse("m1").unwrap(),
+                name.clone(),
+            ),
+            name,
+            size: 42,
+            sha256: Sha256::parse("a".repeat(64)).unwrap(),
+        }];
+        let text = render(&msg);
+        assert!(text.contains("- big.bin (42 bytes, sha256 aaaa"));
+        assert!(text.contains("key `koine/default/alice/m1/big.bin`"));
+        assert!(text.contains("fetch_attachment(message_id=\"m1\""));
+    }
+
+    #[test]
+    fn http_failures_are_classified() {
+        assert!(matches!(
+            http_failure("x", 429, ""),
+            PushError::Transient(_)
+        ));
+        assert!(matches!(
+            http_failure("x", 408, ""),
+            PushError::Transient(_)
+        ));
+        assert!(matches!(http_failure("x", 413, ""), PushError::Rejected(_)));
+        assert!(matches!(
+            http_failure("x", 404, ""),
+            PushError::Permanent(_)
+        ));
+        assert!(matches!(
+            http_failure("x", 503, ""),
+            PushError::Transient(_)
+        ));
+    }
+}

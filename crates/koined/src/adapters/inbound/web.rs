@@ -1,0 +1,87 @@
+//! The admin panel: three static files compiled into the binary, served
+//! with a strict Content Security Policy (no inline code, same origin only).
+
+use axum::Router;
+use axum::http::header;
+use axum::response::IntoResponse;
+use axum::routing::get;
+
+const INDEX: &str = include_str!("../../../web/index.html");
+const SCRIPT: &str = include_str!("../../../web/app.js");
+const STYLE: &str = include_str!("../../../web/app.css");
+
+/// Content Security Policy of every panel response.
+pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+     connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; \
+     frame-ancestors 'none'";
+
+fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CONTENT_SECURITY_POLICY, CSP),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            // Assets change with the binary; always revalidate.
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+}
+
+/// Routes of the panel.
+pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
+    Router::new()
+        .route(
+            "/",
+            get(|| async { asset("text/html; charset=utf-8", INDEX) }),
+        )
+        .route(
+            "/app.js",
+            get(|| async { asset("text/javascript; charset=utf-8", SCRIPT) }),
+        )
+        .route(
+            "/app.css",
+            get(|| async { asset("text/css; charset=utf-8", STYLE) }),
+        )
+        // Browsers ask for it; there is none.
+        .route(
+            "/favicon.ico",
+            get(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_has_no_inline_code_or_external_resources() {
+        // No external resource in the markup or the styles (the script
+        // only shows local URLs in snippets and calls same-origin paths).
+        for (name, text) in [("index.html", INDEX), ("app.css", STYLE)] {
+            assert!(
+                !text.contains("http:") && !text.contains("https:"),
+                "{name}"
+            );
+        }
+        for banned in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "eval(",
+            "document.write",
+            "new Function",
+        ] {
+            assert!(!SCRIPT.contains(banned), "app.js uses {banned}");
+        }
+        assert!(SCRIPT.contains(r#"new EventSource("/api/v1/admin/events")"#));
+        // Scripts and styles only come from files (the CSP forbids inline).
+        assert!(!INDEX.contains("<script>") && !INDEX.contains("<style"));
+        assert!(INDEX.contains(r#"<script src="/app.js" defer></script>"#));
+        for handler in ["onclick=", "onsubmit=", "onload=", "onerror=", "onchange="] {
+            assert!(!INDEX.contains(handler), "inline handler {handler}");
+        }
+    }
+}

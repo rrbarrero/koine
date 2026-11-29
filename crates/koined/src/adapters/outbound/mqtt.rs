@@ -1,0 +1,240 @@
+//! Broker control over MQTT with the internal account.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use rumqttc::{AsyncClient, Event, MqttOptions, Outgoing, Packet};
+
+use crate::adapters::card_codec::decode_card;
+use crate::app::live::CardChange;
+use crate::ports::BrokerControl;
+
+/// How long a kick may take.
+const KICK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Kicks sessions by connecting with their client id: the broker drops the
+/// existing session with that id, and the kicker leaves at once.
+pub struct MqttBrokerControl {
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+}
+
+impl MqttBrokerControl {
+    /// Control of the broker at `host:port` (internal network, plain MQTT).
+    pub fn new(host: String, port: u16, username: String, password: String) -> Self {
+        Self {
+            host,
+            port,
+            username,
+            password,
+        }
+    }
+}
+
+#[async_trait]
+impl BrokerControl for MqttBrokerControl {
+    async fn kick(&self, client_id: &str) -> anyhow::Result<()> {
+        let mut opts = MqttOptions::new(client_id, self.host.clone(), self.port);
+        opts.set_clean_session(true);
+        opts.set_credentials(self.username.clone(), self.password.clone());
+        let (client, mut eventloop) = AsyncClient::new(opts, 4);
+        tokio::time::timeout(KICK_TIMEOUT, async {
+            loop {
+                match eventloop.poll().await? {
+                    Event::Incoming(Packet::ConnAck(_)) => {
+                        client.disconnect().await?;
+                    }
+                    Event::Outgoing(Outgoing::Disconnect) => return anyhow::Ok(()),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("broker did not answer the kick in time"))?
+    }
+}
+
+/// Retained cards seen by the internal account (superuser), for the janitor.
+pub struct MqttCards {
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+}
+
+/// Retained cards arrive after the SUBACK with no end marker.
+const CARDS_QUIET: Duration = Duration::from_millis(500);
+/// Longest wait for the retained cards to settle.
+const CARDS_DEADLINE: Duration = Duration::from_secs(10);
+/// How long a probe waits for its echo.
+const PROBE_WAIT: Duration = Duration::from_secs(3);
+
+impl MqttCards {
+    /// Janitor access to the broker at `host:port`.
+    pub fn new(host: String, port: u16, username: String, password: String) -> Self {
+        Self {
+            host,
+            port,
+            username,
+            password,
+        }
+    }
+
+    /// Opens a clean connection with a `koined:` client id and waits for
+    /// CONNACK.
+    async fn connect(&self) -> anyhow::Result<(AsyncClient, rumqttc::EventLoop)> {
+        let id = format!(
+            "koined:janitor-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
+        let mut opts = MqttOptions::new(id, self.host.clone(), self.port);
+        opts.set_clean_session(true);
+        opts.set_credentials(self.username.clone(), self.password.clone());
+        opts.set_max_packet_size(1024 * 1024, 1024 * 1024);
+        let (client, mut eventloop) = AsyncClient::new(opts, 16);
+        tokio::time::timeout(KICK_TIMEOUT, async {
+            loop {
+                if let Event::Incoming(Packet::ConnAck(_)) = eventloop.poll().await? {
+                    return anyhow::Ok(());
+                }
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("broker did not accept the janitor in time"))??;
+        Ok((client, eventloop))
+    }
+
+    /// Publishes a retained card (empty payload clears it) and waits for
+    /// the broker's acknowledgement.
+    async fn publish_retained(
+        &self,
+        identity: &koine_protocol::AgentIdentity,
+        payload: Vec<u8>,
+    ) -> anyhow::Result<()> {
+        let topics = koine_protocol::Topics::new(identity.namespace().clone());
+        let (client, mut eventloop) = self.connect().await?;
+        client
+            .publish(
+                topics.card(identity.agent_id()),
+                rumqttc::QoS::AtLeastOnce,
+                true,
+                payload,
+            )
+            .await?;
+        tokio::time::timeout(KICK_TIMEOUT, async {
+            loop {
+                if let Event::Incoming(Packet::PubAck(_)) = eventloop.poll().await? {
+                    return anyhow::Ok(());
+                }
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("broker did not confirm the card update"))??;
+        let _ = client.disconnect().await;
+        Ok(())
+    }
+
+    async fn read_cards(&self, filter: String) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
+        let (client, mut eventloop) = self.connect().await?;
+        client.subscribe(filter, rumqttc::QoS::AtLeastOnce).await?;
+        let mut cards = std::collections::BTreeMap::new();
+        let deadline = tokio::time::Instant::now() + CARDS_DEADLINE;
+        let mut subscribed = false;
+        loop {
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "cards never became quiet"
+            );
+            let wait = if subscribed {
+                CARDS_QUIET
+            } else {
+                KICK_TIMEOUT
+            };
+            match tokio::time::timeout(wait, eventloop.poll()).await {
+                Err(_) if subscribed => break,
+                Err(_) => anyhow::bail!("broker did not answer the subscription"),
+                Ok(event) => match event? {
+                    Event::Incoming(Packet::SubAck(_)) => subscribed = true,
+                    Event::Incoming(Packet::Publish(p)) => {
+                        match decode_card(&p.topic, &p.payload) {
+                            Some(CardChange::Updated(card)) => {
+                                cards.insert(card.identity(), *card);
+                            }
+                            Some(CardChange::Removed(identity)) => {
+                                cards.remove(&identity);
+                            }
+                            None => {}
+                        }
+                    }
+                    _ => {}
+                },
+            }
+        }
+        let _ = client.disconnect().await;
+        Ok(cards.into_values().collect())
+    }
+}
+
+#[async_trait]
+impl crate::ports::CardBus for MqttCards {
+    async fn cards(&self) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
+        self.read_cards(format!("{}/+/agents/+/card", koine_protocol::topics::ROOT))
+            .await
+    }
+
+    async fn card(
+        &self,
+        identity: &koine_protocol::AgentIdentity,
+    ) -> anyhow::Result<Option<koine_protocol::AgentCard>> {
+        let topics = koine_protocol::Topics::new(identity.namespace().clone());
+        Ok(self
+            .read_cards(topics.card(identity.agent_id()))
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    async fn alive(&self, identity: &koine_protocol::AgentIdentity) -> anyhow::Result<bool> {
+        let topics = koine_protocol::Topics::new(identity.namespace().clone());
+        let (client, mut eventloop) = self.connect().await?;
+        let ack = topics.probe_ack(identity.agent_id());
+        client
+            .subscribe(ack.clone(), rumqttc::QoS::AtLeastOnce)
+            .await?;
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let mut sent = false;
+        let deadline = tokio::time::Instant::now() + PROBE_WAIT;
+        let mut answered = false;
+        while let Ok(event) = tokio::time::timeout_at(deadline, eventloop.poll()).await {
+            match event? {
+                Event::Incoming(Packet::SubAck(_)) if !sent => {
+                    client
+                        .publish(
+                            topics.probe(identity.agent_id()),
+                            rumqttc::QoS::AtLeastOnce,
+                            false,
+                            nonce.clone(),
+                        )
+                        .await?;
+                    sent = true;
+                }
+                Event::Incoming(Packet::Publish(p))
+                    if p.topic == ack && !p.retain && p.payload.as_ref() == nonce.as_bytes() =>
+                {
+                    answered = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let _ = client.disconnect().await;
+        anyhow::ensure!(sent, "probe was never sent");
+        Ok(answered)
+    }
+
+    async fn delete_card(&self, identity: &koine_protocol::AgentIdentity) -> anyhow::Result<()> {
+        self.publish_retained(identity, Vec::new()).await
+    }
+}

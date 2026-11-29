@@ -1,0 +1,21 @@
+{
+  "mcp": {
+    "servers": {
+      "koine": {
+        "type": "local",
+        "command": [
+          "koine",
+          "bridge",
+          "--target",
+          "opencode",
+          "--profile",
+          "default/my-agent"
+        ],
+        "codemode": false,
+        "environment": {
+          "KOINE_OPENCODE_SERVICE_FILE": "{env:HOME}/.local/state/opencode/service.json"
+        }
+      }
+    }
+  }
+}

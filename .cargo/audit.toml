@@ -1,0 +1,19 @@
+# cargo audit configuration. Every ignored advisory says why the
+# vulnerable code is not reachable; review the list on each upgrade.
+[advisories]
+ignore = [
+    # rustls 0.22.4 comes only from rumqttd, the MQTT broker used as a test
+    # double (dev-dependency of `koine`). No shipped binary contains it.
+    "RUSTSEC-2026-0346",
+    "RUSTSEC-2026-0349",
+    # rustls-webpki 0.102.8 is a dependency of rumqttc 0.25.1, which only
+    # names its error type and uses it in `TlsConfiguration::Simple`. koine
+    # and koined pass their own rustls 0.23 `ClientConfig`
+    # (`TlsConfiguration::Rustls`), so certificates are verified by
+    # rustls-webpki 0.103.17, which carries the fixes.
+    "RUSTSEC-2026-0382",
+    "RUSTSEC-2026-0049",
+    "RUSTSEC-2026-0104",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+]

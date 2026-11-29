@@ -1,0 +1,79 @@
+# Crates the pure domain must never depend on (see the architecture rules).
+FORBIDDEN_DOMAIN_DEPS := tokio rmcp rumqttc reqwest axum hyper rusqlite sqlx
+
+.PHONY: check fmt clippy test check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password
+
+check: fmt clippy test check-deps
+
+fmt:
+	cargo fmt --check
+
+clippy:
+	cargo clippy --all-targets -- -D warnings
+
+test:
+	cargo test --locked
+
+check-deps:
+	@deps="$$(cargo tree -p koine-protocol -e normal --prefix none | cut -d' ' -f1 | sort -u)"; \
+	bad=""; \
+	for crate in $(FORBIDDEN_DOMAIN_DEPS); do \
+		if printf '%s\n' "$$deps" | grep -qx "$$crate"; then bad="$$bad $$crate"; fi; \
+	done; \
+	if [ -n "$$bad" ]; then echo "koine-protocol must not depend on:$$bad"; exit 1; fi; \
+	echo "koine-protocol: dependency rule OK"
+	@bad="$$(grep -rnE '^\s*use (crate::(app|adapters|config)|tokio|axum|rusqlite|rumqttc|reqwest|async_trait)' crates/koined/src/domain || true)"; \
+	if [ -n "$$bad" ]; then echo "koined domain must stay pure:"; echo "$$bad"; exit 1; fi; \
+	echo "koined domain: dependency rule OK"
+
+# No e-mail addresses, home directories or private patterns in the repo.
+check-public:
+	sh scripts/check-public.sh
+
+SHELL_SCRIPTS := deploy/scripts/init-secrets.sh deploy/scripts/deploy.sh deploy/rustfs/init.sh scripts/check-public.sh scripts/test-e2e-gitea.sh
+
+shellcheck:
+	@if command -v shellcheck >/dev/null; then shellcheck $(SHELL_SCRIPTS); \
+	else docker run --rm -v "$$PWD:/mnt" -w /mnt koalaman/shellcheck:stable $(SHELL_SCRIPTS); fi
+
+COMPOSE_DEV := docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --env-file deploy/dev.env
+
+dev-certs:
+	cargo run --quiet -p koine-e2e --bin gen-dev-certs -- deploy/.dev-certs
+
+dev-up: dev-certs
+ifeq ($(DEV_BUILD_NETWORK),host)
+	bash -o pipefail -c '$(COMPOSE_DEV) build --print | docker buildx bake -f - -f deploy/docker-bake.ci.hcl --allow=network.host --load'
+	$(COMPOSE_DEV) up -d --no-build --wait
+else
+	$(COMPOSE_DEV) up -d --build --wait
+endif
+
+dev-down:
+	$(COMPOSE_DEV) down -v
+
+dev-logs:
+	$(COMPOSE_DEV) logs --no-color --tail 300
+
+test-e2e: dev-up
+	cargo build --locked -p koine
+	cargo test --locked -p koine-e2e --test wizard -- --ignored --test-threads=1
+	cargo test --locked -p koine-e2e --test e2e -- --ignored --test-threads=1
+
+# Production, on the server. First time: make deploy DOMAIN=bus.example.com EMAIL=you@example.com
+# Later runs remember both. update pulls the latest main and redeploys.
+COMPOSE_PROD := docker compose -f deploy/docker-compose.yml --env-file deploy/.env
+
+deploy:
+	sh deploy/scripts/deploy.sh $(if $(DOMAIN),--domain '$(DOMAIN)') $(if $(EMAIL),--email '$(EMAIL)')
+
+update:
+	git pull --ff-only
+	$(MAKE) deploy
+
+deploy-logs:
+	$(COMPOSE_PROD) logs -f --tail 100
+
+# The secret files belong to koined's user; read it from a throwaway container.
+admin-password:
+	@docker run --rm --network none -v "$$PWD/deploy/secrets:/s:ro" alpine:3.20 cat /s/admin_password; echo

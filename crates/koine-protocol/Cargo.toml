@@ -1,0 +1,17 @@
+[package]
+name = "koine-protocol"
+description = "Wire protocol and pure domain types for the koine agent bus."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["serde", "std"] }
+ed25519-dalek = "3.0.0"
+hex = "0.4.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"

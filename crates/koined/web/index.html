@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>koine admin</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main id="login-view" class="login" hidden>
+  <form id="login-form" class="card narrow">
+    <h1>koine</h1>
+    <p class="muted">Sign in to manage the agent bus.</p>
+    <label>Username <input name="username" autocomplete="username" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Sign in</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</main>
+
+<div id="app-view" hidden>
+  <header class="top">
+    <strong class="brand">koine</strong>
+    <nav>
+      <button class="tab" data-view="agents" aria-current="page">Agents</button>
+      <button class="tab" data-view="connect">Connect agent</button>
+      <button class="tab" data-view="namespaces">Namespaces &amp; audit</button>
+    </nav>
+    <span class="who"><span id="who"></span> <button id="logout" class="link">Sign out</button></span>
+  </header>
+
+  <p id="flash" class="flash" role="status" hidden></p>
+
+  <section id="view-agents" class="view">
+    <div class="toolbar">
+      <h2>Agents</h2>
+      <label class="inline">Namespace <select id="agents-ns"><option value="">All</option></select></label>
+      <span id="feed-state" class="pill">connecting…</span>
+    </div>
+    <div class="scroll">
+      <table class="grid">
+        <thead><tr>
+          <th>Agent</th><th>Namespace</th><th>Kind</th><th>Status</th><th>Host</th>
+          <th>Directory</th><th>Version</th><th>Signature</th><th>Access</th><th></th>
+        </tr></thead>
+        <tbody id="agents-body"></tbody>
+      </table>
+    </div>
+    <p id="agents-empty" class="muted" hidden>No agents yet. Use <em>Connect agent</em> to invite one.</p>
+  </section>
+
+  <section id="view-connect" class="view" hidden>
+    <h2>Connect an agent</h2>
+    <form id="invite-form" class="card form-grid">
+      <label>Namespace <select name="namespace" id="invite-ns" required></select></label>
+      <label>Client
+        <select name="target" id="invite-target">
+          <option value="claude">Claude Code</option>
+          <option value="codex">Codex</option>
+          <option value="opencode">OpenCode</option>
+          <option value="antigravity">Antigravity</option>
+          <option value="zeroclaw">ZeroClaw</option>
+          <option value="generic">Other MCP client</option>
+        </select>
+      </label>
+      <label><span>Agent id <span id="invite-id-optional" class="muted">(optional)</span></span>
+        <input name="agent_id" placeholder="chosen by the agent" pattern="[a-z0-9][a-z0-9_\-]{0,63}">
+      </label>
+      <label>Invitation valid for (minutes)
+        <input name="ttl" type="number" min="1" max="1440" value="15" required>
+      </label>
+      <label class="inline"><input name="recover" type="checkbox"> Replace the signing key of a disabled agent</label>
+      <button id="create-invite" type="submit">Create invitation</button>
+    </form>
+
+    <div id="invite-result" class="card" hidden>
+      <h3 id="invite-heading">Invitation token</h3>
+      <p class="warn">Shown only once. It expires at <span id="invite-expires"></span>.</p>
+      <div class="secret"><code id="invite-token"></code><button type="button" data-copy="invite-token">Copy</button></div>
+      <h3>On the agent's machine</h3>
+      <p>Run this and paste the token when asked (it is never echoed):</p>
+      <div class="secret"><pre id="init-cmd"></pre><button type="button" data-copy="init-cmd">Copy</button></div>
+      <p class="muted">Without a terminal: save the token in a file only you can read (<code>chmod 600</code>), then</p>
+      <div class="secret"><pre id="init-cmd-file"></pre><button type="button" data-copy="init-cmd-file">Copy</button></div>
+      <h3>Client configuration</h3>
+      <p class="muted"><code>koine init</code> prints this for you. To set it up by hand:</p>
+      <div class="secret"><pre id="client-config"></pre><button type="button" data-copy="client-config">Copy</button></div>
+    </div>
+
+    <h3>Invitations</h3>
+    <div class="scroll">
+      <table class="grid">
+        <thead><tr><th>Id</th><th>Namespace</th><th>Agent id</th><th>Client</th><th>Expires</th><th>State</th><th></th></tr></thead>
+        <tbody id="invites-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="view-namespaces" class="view" hidden>
+    <h2>Namespaces</h2>
+    <form id="ns-form" class="card form-row">
+      <input name="name" placeholder="name" required pattern="[a-z0-9][a-z0-9_\-]{0,31}">
+      <input name="description" placeholder="description">
+      <button type="submit">Create</button>
+    </form>
+    <div class="scroll">
+      <table class="grid">
+        <thead><tr><th>Name</th><th>Description</th><th>Enabled agents</th><th>Created</th><th></th></tr></thead>
+        <tbody id="ns-body"></tbody>
+      </table>
+    </div>
+    <h2>Audit</h2>
+    <div class="scroll">
+      <table class="grid">
+        <thead><tr><th>When</th><th>Event</th><th>Subject</th><th>By</th></tr></thead>
+        <tbody id="audit-body"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<dialog id="token-dialog">
+  <h3>New token for <span id="token-agent"></span></h3>
+  <p class="warn">Shown only once. Every session of the old token was closed.</p>
+  <div class="secret"><code id="token-value"></code><button type="button" data-copy="token-value">Copy</button></div>
+  <p class="muted">Put it in the agent's profile (<code>token</code> in <code id="token-profile"></code>) and restart the bridge.</p>
+  <form method="dialog"><button>Done</button></form>
+</dialog>
+</body>
+</html>

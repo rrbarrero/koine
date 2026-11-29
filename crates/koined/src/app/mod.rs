@@ -1,0 +1,14 @@
+//! Use cases of the control plane.
+
+pub mod admin;
+pub mod attachments;
+pub mod audit;
+pub mod enroll;
+pub mod janitor;
+pub mod live;
+pub mod mqtt_access;
+pub mod passwords;
+pub mod revoke;
+
+#[cfg(test)]
+pub(crate) mod tests;

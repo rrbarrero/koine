@@ -1,0 +1,156 @@
+//! Presence records retained on `koine/v1/<ns>/agents/<id>/card`.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{AgentId, AgentIdentity, Alias, Namespace};
+use crate::signing::PublicKey;
+
+/// Kind of client behind a bridge. Unknown values deserialize into
+/// [`AgentKind::Other`] instead of failing, so a card from a newer bridge is
+/// never dropped by an older one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    /// Claude Code.
+    Claude,
+    /// OpenAI Codex.
+    Codex,
+    /// OpenCode (v1 or v2 service).
+    Opencode,
+    /// Antigravity (CLI, App, IDE).
+    Antigravity,
+    /// ZeroClaw.
+    Zeroclaw,
+    /// Any MCP client without direct push.
+    Generic,
+    /// A kind this version does not know.
+    #[serde(untagged)]
+    Other(String),
+}
+
+impl AgentKind {
+    /// Wire name of the kind.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Opencode => "opencode",
+            Self::Antigravity => "antigravity",
+            Self::Zeroclaw => "zeroclaw",
+            Self::Generic => "generic",
+            Self::Other(other) => other,
+        }
+    }
+}
+
+/// Presence record of an agent. The broker replaces it with an
+/// `online: false` copy (last will) when the bridge dies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentCard {
+    /// Agent id inside its namespace.
+    pub id: AgentId,
+    /// Short name to address the agent by. `None` means "use the derived one"
+    /// (see [`crate::alias::derive`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<Alias>,
+    /// Namespace the agent lives in.
+    #[serde(default)]
+    pub namespace: Namespace,
+    /// Client behind the bridge.
+    pub kind: AgentKind,
+    /// Host name of the machine running the bridge.
+    pub host: String,
+    /// Working directory of the agent.
+    pub cwd: String,
+    /// Free-form description.
+    #[serde(default)]
+    pub description: String,
+    /// Whether the bridge is connected.
+    pub online: bool,
+    /// When this card was published.
+    pub since: DateTime<Utc>,
+    /// Build of the bridge (`<version> (<commit>)`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    /// Ed25519 key that verifies this agent's envelope signatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<PublicKey>,
+}
+
+impl AgentCard {
+    /// Canonical `<namespace>:<agent_id>` identity of the card's agent.
+    pub fn identity(&self) -> AgentIdentity {
+        AgentIdentity::new(self.namespace.clone(), self.id.clone())
+    }
+
+    /// The card's alias, or the derived one if the card carries none.
+    pub fn effective_alias(&self) -> Alias {
+        self.alias
+            .clone()
+            .unwrap_or_else(|| crate::alias::derive(&self.id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_json(kind: &str) -> String {
+        format!(
+            r#"{{"id":"a","kind":"{kind}","host":"h","cwd":"/","online":true,"since":"2026-01-01T00:00:00Z"}}"#
+        )
+    }
+
+    #[test]
+    fn unknown_kind_deserializes_as_other() {
+        let card: AgentCard = serde_json::from_str(&minimal_json("future-ide")).unwrap();
+        assert_eq!(card.kind, AgentKind::Other("future-ide".into()));
+        let out = serde_json::to_value(&card).unwrap();
+        assert_eq!(out["kind"], "future-ide");
+    }
+
+    #[test]
+    fn known_kinds_round_trip_by_name() {
+        for kind in [
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Opencode,
+            AgentKind::Antigravity,
+            AgentKind::Zeroclaw,
+            AgentKind::Generic,
+        ] {
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{}\"", kind.as_str()));
+            assert_eq!(serde_json::from_str::<AgentKind>(&json).unwrap(), kind);
+        }
+    }
+
+    #[test]
+    fn optional_fields_default_and_are_omitted() {
+        let card: AgentCard = serde_json::from_str(&minimal_json("codex")).unwrap();
+        assert_eq!(card.namespace, Namespace::default());
+        assert!(card.alias.is_none());
+        assert!(card.description.is_empty());
+        assert!(card.public_key.is_none());
+        let out = serde_json::to_value(&card).unwrap();
+        for absent in ["alias", "version", "public_key"] {
+            assert!(out.get(absent).is_none(), "{absent} in {out}");
+        }
+        assert_eq!(card.identity().to_string(), "default:a");
+    }
+
+    #[test]
+    fn card_with_invalid_id_is_rejected() {
+        let json = minimal_json("codex").replace(r#""id":"a""#, r#""id":"a/b""#);
+        assert!(serde_json::from_str::<AgentCard>(&json).is_err());
+    }
+
+    #[test]
+    fn effective_alias_falls_back_to_derived() {
+        let mut card: AgentCard = serde_json::from_str(&minimal_json("codex")).unwrap();
+        assert_eq!(card.effective_alias(), crate::alias::derive(&card.id));
+        card.alias = Some(Alias::parse("faro").unwrap());
+        assert_eq!(card.effective_alias().as_str(), "faro");
+    }
+}

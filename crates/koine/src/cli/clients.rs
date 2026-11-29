@@ -1,0 +1,407 @@
+//! Client configuration for an enrolled profile: the snippet `koine init`
+//! prints for each client and, for clients configured by a file, writing it
+//! (`--write-config`). The admin panel shows the same snippets
+//! (`crates/koined/web/app.js`, `clientConfig`).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use serde_json::{Value, json};
+
+use crate::adapters::profiles::{ProfileRef, write_private};
+use crate::config::Target;
+
+/// MCP server name used in every client.
+pub const SERVER: &str = "koine";
+
+/// Loopback port of the shared HTTP bridge for ZeroClaw.
+pub const ZEROCLAW_PORT: u16 = 18765;
+
+/// Tools Antigravity loads eagerly (`wait_message` runs in background).
+const ANTIGRAVITY_TOOLS: [&str; 8] = [
+    "list_agents",
+    "send",
+    "reply",
+    "broadcast",
+    "inbox",
+    "wait_reply",
+    "fetch_attachment",
+    "session_status",
+];
+
+/// Hook that reminds Antigravity to start listening on its first turn.
+const ANTIGRAVITY_HOOK: &str = "koine-autolisten";
+
+fn bridge_args(target: Target, profile: Option<&ProfileRef>) -> Vec<String> {
+    let mut args = ["bridge", "--target", target.as_str()]
+        .map(str::to_owned)
+        .to_vec();
+    if let Some(profile) = profile {
+        args.extend(["--profile".to_owned(), profile.to_string()]);
+    } else {
+        args.push("--project".to_owned());
+    }
+    args
+}
+
+fn antigravity_entry(profile: Option<&ProfileRef>) -> Value {
+    let mut tools = serde_json::Map::new();
+    for t in ANTIGRAVITY_TOOLS {
+        tools.insert(t.into(), json!({ "eager": true }));
+    }
+    tools.insert(
+        "wait_message".into(),
+        json!({ "eager": true, "background": "always" }),
+    );
+    json!({
+        "command": "koine",
+        "args": bridge_args(Target::Antigravity, profile),
+        "timeoutSeconds": -1,
+        "tools": tools,
+    })
+}
+
+fn opencode_entry(profile: Option<&ProfileRef>) -> Value {
+    let mut command = vec!["koine".to_owned()];
+    command.extend(bridge_args(Target::Opencode, profile));
+    json!({
+        "type": "local",
+        "command": command,
+        "codemode": false,
+        "environment": {
+            "KOINE_OPENCODE_SERVICE_FILE": "{env:HOME}/.local/state/opencode/service.json"
+        },
+    })
+}
+
+fn toml_list(items: &[String]) -> String {
+    let quoted: Vec<String> = items.iter().map(|a| format!("{a:?}")).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+fn codex_block(profile: Option<&ProfileRef>) -> String {
+    format!(
+        "[mcp_servers.{SERVER}]\ncommand = \"koine\"\nargs = {}\n",
+        toml_list(&bridge_args(Target::Codex, profile))
+    )
+}
+
+/// The configuration to give `target` for `profile`, as shown to the user.
+pub fn snippet(target: Target, profile: Option<&ProfileRef>) -> String {
+    let bridge = bridge_args(target, profile).join(" ");
+    match target {
+        Target::Claude => format!(
+            "claude mcp add {SERVER} -s user -- koine {bridge}\n\
+             claude --dangerously-load-development-channels server:{SERVER}"
+        ),
+        Target::Codex => format!("# ~/.codex/config.toml\n{}", codex_block(profile)),
+        Target::Opencode => format!(
+            "// opencode.json\n{}",
+            pretty(&json!({ "mcp": { "servers": { SERVER: opencode_entry(profile) } } }))
+        ),
+        Target::Antigravity => format!(
+            "// ~/.gemini/config/mcp_config.json\n{}",
+            pretty(&json!({ "mcpServers": { SERVER: antigravity_entry(profile) } }))
+        ),
+        Target::Zeroclaw => format!(
+            "# Run the bridge as a service (one per host):\n\
+             koine {bridge} --http-listen 127.0.0.1:{ZEROCLAW_PORT} \\\n  \
+             --zeroclaw-config-dir ~/.zeroclaw --zeroclaw-recipient-file <private file> \
+             --zeroclaw-state-dir <private dir>\n\n\
+             # ~/.zeroclaw/config.toml\n\
+             [[mcp.servers]]\nname = \"{SERVER}\"\ntransport = \"http\"\n\
+             url = \"http://127.0.0.1:{ZEROCLAW_PORT}/\"\ntool_timeout_secs = 170\n\n\
+             [mcp_bundles.{SERVER}]\nservers = [\"{SERVER}\"]"
+        ),
+        Target::Generic => format!("# MCP server command (stdio):\nkoine {bridge}"),
+    }
+}
+
+fn pretty(v: &Value) -> String {
+    serde_json::to_string_pretty(v).expect("JSON values serialize")
+}
+
+/// The file `--write-config` edits for `target`, under `home`.
+pub fn config_file(target: Target, home: &Path) -> Option<PathBuf> {
+    match target {
+        Target::Codex => Some(home.join(".codex/config.toml")),
+        Target::Antigravity => Some(home.join(".gemini/config/mcp_config.json")),
+        Target::Opencode => Some(home.join(".config/opencode/opencode.json")),
+        Target::Claude | Target::Zeroclaw | Target::Generic => None,
+    }
+}
+
+fn read_json(path: &Path) -> anyhow::Result<Value> {
+    match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => Ok(json!({})),
+        Ok(text) => serde_json::from_str(&text)
+            .with_context(|| format!("{} is not valid JSON; edit it by hand", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Inserts `entry` at `path_keys` in the JSON file, refusing to replace an
+/// existing entry. Other content and key order are kept.
+fn insert_json(file: &Path, path_keys: &[&str], entry: Value) -> anyhow::Result<()> {
+    let mut root = read_json(file)?;
+    let (last, parents) = path_keys.split_last().expect("non-empty path");
+    let mut node = &mut root;
+    for key in parents {
+        let obj = node
+            .as_object_mut()
+            .with_context(|| format!("{}: `{key}` is not an object", file.display()))?;
+        node = obj.entry(*key).or_insert_with(|| json!({}));
+    }
+    let obj = node
+        .as_object_mut()
+        .with_context(|| format!("{}: unexpected structure", file.display()))?;
+    if obj.contains_key(*last) {
+        bail!(
+            "{} already has `{}`; remove it or edit it by hand",
+            file.display(),
+            path_keys.join(".")
+        );
+    }
+    obj.insert((*last).to_owned(), entry);
+    let mut text = pretty(&root).into_bytes();
+    text.push(b'\n');
+    write_private(file, &text)
+}
+
+/// Writes the client configuration for `profile`. Returns the edited file.
+pub fn write_config(
+    target: Target,
+    profile: Option<&ProfileRef>,
+    home: &Path,
+) -> anyhow::Result<PathBuf> {
+    let Some(file) = config_file(target, home) else {
+        bail!(
+            "--write-config is not supported for {}: use the printed configuration",
+            target.as_str()
+        );
+    };
+    match target {
+        Target::Codex => {
+            let current = match std::fs::read_to_string(&file) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+            };
+            let header = format!("[mcp_servers.{SERVER}]");
+            if current.lines().any(|l| l.trim() == header) {
+                bail!(
+                    "{} already has {header}; remove it or edit it by hand",
+                    file.display()
+                );
+            }
+            let mut text = current;
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&codex_block(profile));
+            write_private(&file, text.as_bytes())?;
+        }
+        Target::Antigravity => {
+            insert_json(&file, &["mcpServers", SERVER], antigravity_entry(profile))?;
+        }
+        Target::Opencode => {
+            insert_json(&file, &["mcp", "servers", SERVER], opencode_entry(profile))?;
+        }
+        Target::Claude | Target::Zeroclaw | Target::Generic => unreachable!("no config file"),
+    }
+    Ok(file)
+}
+
+/// Adds the Antigravity `SessionStart` hook that asks the agent to start
+/// `wait_message` on its first turn. Returns the edited file.
+pub fn install_antigravity_hook(home: &Path) -> anyhow::Result<PathBuf> {
+    let file = home.join(".gemini/config/hooks.json");
+    let message = format!(
+        "koine is active. In interactive sessions, call mcp_{SERVER}_wait_message once (with no \
+         arguments) in the background on your first turn so messages from other agents wake you. \
+         After handling a message, call it again to keep listening."
+    );
+    let payload = json!({ "injectSteps": [ { "systemMessage": { "systemMessage": message } } ] });
+    let command = format!("printf '%s' '{}'", payload.to_string().replace('\'', ""));
+    insert_json(
+        &file,
+        &[ANTIGRAVITY_HOOK],
+        json!({ "SessionStart": [ { "type": "command", "command": command } ] }),
+    )?;
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r() -> ProfileRef {
+        "team/dev".parse().unwrap()
+    }
+
+    #[test]
+    fn every_snippet_runs_the_bridge_with_the_profile() {
+        for target in [
+            Target::Claude,
+            Target::Codex,
+            Target::Opencode,
+            Target::Antigravity,
+            Target::Zeroclaw,
+            Target::Generic,
+        ] {
+            let s = snippet(target, Some(&r()));
+            assert!(s.contains("--profile"), "{target:?}: {s}");
+            assert!(s.contains("team/dev"), "{target:?}: {s}");
+            assert!(s.contains(target.as_str()), "{target:?}: {s}");
+            assert!(!s.contains("koi_") && !s.contains("kinv_"), "no secrets");
+        }
+        assert!(snippet(Target::Claude, Some(&r())).contains("server:koine"));
+        assert!(snippet(Target::Zeroclaw, Some(&r())).contains("--http-listen 127.0.0.1:18765"));
+    }
+
+    #[test]
+    fn json_configs_merge_without_touching_other_servers() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(".gemini/config/mcp_config.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"zeta":1,"mcpServers":{"other":{"command":"x"}},"alpha":2}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            write_config(Target::Antigravity, Some(&r()), home.path()).unwrap(),
+            file
+        );
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        assert_eq!(v["mcpServers"]["koine"]["timeoutSeconds"], -1);
+        assert_eq!(
+            v["mcpServers"]["koine"]["tools"]["wait_message"]["background"],
+            "always"
+        );
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["zeta", "mcpServers", "alpha"], "key order kept");
+        let again = write_config(Target::Antigravity, Some(&r()), home.path()).unwrap_err();
+        assert!(again.to_string().contains("already has"), "{again}");
+
+        let oc = write_config(Target::Opencode, Some(&r()), home.path()).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(oc).unwrap()).unwrap();
+        assert_eq!(v["mcp"]["servers"]["koine"]["command"][0], "koine");
+    }
+
+    #[test]
+    fn codex_config_is_appended_once() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(".codex/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            "model = \"o4\"\n[mcp_servers.other]\ncommand = \"x\"",
+        )
+        .unwrap();
+        write_config(Target::Codex, Some(&r()), home.path()).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("model = \"o4\"\n[mcp_servers.other]\ncommand = \"x\"\n\n"));
+        assert!(text.contains(
+            "[mcp_servers.koine]\ncommand = \"koine\"\nargs = [\"bridge\", \"--target\", \"codex\", \"--profile\", \"team/dev\"]\n"
+        ));
+        assert!(write_config(Target::Codex, Some(&r()), home.path()).is_err());
+        assert!(write_config(Target::Claude, Some(&r()), home.path()).is_err());
+    }
+
+    #[test]
+    fn antigravity_hook_is_valid_json_in_a_shell_command() {
+        let home = tempfile::tempdir().unwrap();
+        let file = install_antigravity_hook(home.path()).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let cmd = v["koine-autolisten"]["SessionStart"][0]["command"]
+            .as_str()
+            .unwrap();
+        let inner = cmd
+            .strip_prefix("printf '%s' '")
+            .and_then(|c| c.strip_suffix('\''))
+            .unwrap();
+        let payload: Value = serde_json::from_str(inner).unwrap();
+        assert!(
+            payload["injectSteps"][0]["systemMessage"]["systemMessage"]
+                .as_str()
+                .unwrap()
+                .contains("mcp_koine_wait_message")
+        );
+    }
+}
+
+/// `examples/` holds what `koine init` prints for a profile named
+/// `default/my-agent`; this keeps them in step (`KOINE_BLESS=1` rewrites
+/// them).
+#[cfg(test)]
+mod examples {
+    use super::*;
+
+    const FILES: [(Target, &str); 5] = [
+        (Target::Claude, "claude.sh"),
+        (Target::Codex, "codex.config.toml"),
+        (Target::Opencode, "opencode.json"),
+        (Target::Antigravity, "antigravity.mcp_config.json"),
+        (Target::Generic, "generic.sh"),
+    ];
+
+    fn dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")
+    }
+
+    /// The snippet as a file: JSON and TOML lose the leading comment that
+    /// names the destination.
+    fn file_content(target: Target) -> String {
+        let profile: ProfileRef = "default/my-agent".parse().unwrap();
+        let text = snippet(target, Some(&profile));
+        let body = match target {
+            Target::Opencode | Target::Antigravity | Target::Codex => text
+                .split_once('\n')
+                .map_or(text.as_str(), |(_, rest)| rest),
+            _ => text.as_str(),
+        };
+        format!("{}\n", body.trim_end())
+    }
+
+    #[test]
+    fn examples_match_what_koine_init_prints() {
+        let bless = std::env::var_os("KOINE_BLESS").is_some();
+        for (target, name) in FILES {
+            let path = dir().join(name);
+            let expected = file_content(target);
+            if bless {
+                std::fs::write(&path, &expected).unwrap();
+            }
+            let actual = std::fs::read_to_string(&path)
+                .unwrap_or_else(|_| panic!("{} missing (KOINE_BLESS=1)", path.display()));
+            assert_eq!(actual, expected, "{name} is stale: run with KOINE_BLESS=1");
+            if name.ends_with(".json") {
+                serde_json::from_str::<Value>(&actual).unwrap();
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let hooks =
+            std::fs::read_to_string(install_antigravity_hook(home.path()).unwrap()).unwrap();
+        let path = dir().join("antigravity.hooks.json");
+        if bless {
+            std::fs::write(&path, &hooks).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            hooks,
+            "antigravity.hooks.json is stale"
+        );
+        let zeroclaw = std::fs::read_to_string(dir().join("zeroclaw.config.toml")).unwrap();
+        assert!(zeroclaw.contains(&format!("url = \"http://127.0.0.1:{ZEROCLAW_PORT}/\"")));
+        let unit = std::fs::read_to_string(dir().join("koine-zeroclaw.service")).unwrap();
+        assert!(unit.contains(&format!(
+            "koine bridge --target zeroclaw --profile default/my-agent --http-listen 127.0.0.1:{ZEROCLAW_PORT}"
+        )));
+    }
+}

@@ -1,0 +1,342 @@
+//! Composition root of the `koine` binary: builds the adapters, wires them
+//! into the use cases and serves MCP over stdio or loopback HTTP.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use clap::Parser;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use koine::adapters::blob_http::{HttpBlobStore, default_cache_dir};
+use koine::adapters::blob_s3::{S3BlobStore, S3Location};
+use koine::adapters::mcp::McpServer;
+use koine::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
+use koine::adapters::profiles::{ProfileDir, project_root, read_signing_key};
+use koine::adapters::secrets::{Secret, read_secret_file};
+use koine::adapters::{targets, tls};
+use koine::app::inbox::Inbox;
+use koine::app::intake::Intake;
+use koine::app::service::BridgeService;
+use koine::cli::{clients, init, status};
+use koine::config::{BridgeArgs, Cli, Command, InitArgs, VERSION, default_id};
+use koine::ports::{BlobStore, BusPort};
+use koine_protocol::{AgentCard, AgentId, AgentIdentity, Alias, Namespace, SigningKey, Topics};
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+};
+use rmcp::{ServiceExt, transport::stdio};
+use tower_service::Service;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    // stdout carries the MCP protocol: logs go to stderr.
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_env("KOINE_LOG").unwrap_or_else(|_| "info".into()))
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
+    tls::install_crypto_provider();
+    match Cli::parse().command {
+        Command::Bridge(args) => {
+            args.validate()?;
+            bridge(&args).await
+        }
+        Command::Init(args) => init(&args).await,
+        Command::BindProject(args) => {
+            let root = project_root(&std::env::current_dir()?)?;
+            let profile = args.profile.parse()?;
+            ProfileDir::from_env()?.bind_project(args.target, &root, &profile)?;
+            println!(
+                "Bound {profile} to {} for {}\n",
+                root.display(),
+                args.target.as_str()
+            );
+            println!("{}", clients::snippet(args.target, None));
+            Ok(())
+        }
+        Command::Status(args) => {
+            let dirs = ProfileDir::from_env()?;
+            let only = args.profile.as_deref().map(str::parse).transpose()?;
+            let ok = status::run(&dirs, only.as_ref(), &mut std::io::stdout()).await?;
+            if !ok {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn init(args: &InitArgs) -> anyhow::Result<()> {
+    use std::io::IsTerminal;
+    let stdin = std::io::stdin();
+    let stdin_is_tty = stdin.is_terminal();
+    let mut stdin = stdin.lock();
+    let mut prompt = || rpassword::prompt_password("Invitation token (input hidden): ");
+    let machine = init::Machine {
+        dirs: ProfileDir::from_env()?,
+        home: std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .context("HOME is not set")?,
+        host: hostname(),
+        cwd: std::env::current_dir()?,
+        env_token: std::env::var("KOINE_INVITE_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty()),
+        stdin: &mut stdin,
+        stdin_is_tty,
+        prompt: &mut prompt,
+        out: &mut std::io::stdout(),
+    };
+    init::run(args, machine).await.map(|_| ())
+}
+
+/// Connection settings: from an enrolled profile or from the flags.
+struct Settings {
+    namespace: Namespace,
+    agent_id: Option<String>,
+    broker: String,
+    token: Option<Secret>,
+    api_url: Option<String>,
+    signer: Option<SigningKey>,
+    ca_cert: Option<std::path::PathBuf>,
+}
+
+fn settings(args: &BridgeArgs, cwd: &Path) -> anyhow::Result<Settings> {
+    let profile = if let Some(name) = &args.profile {
+        Some(ProfileDir::from_env()?.load(&name.parse()?)?)
+    } else if args.project {
+        Some(ProfileDir::from_env()?.project_profile(args.target, &project_root(cwd)?)?)
+    } else {
+        None
+    };
+    if let Some(profile) = profile {
+        return Ok(Settings {
+            namespace: profile.namespace.clone(),
+            agent_id: Some(profile.agent_id.to_string()),
+            broker: profile.broker_url.clone(),
+            token: Some(profile.token()),
+            api_url: Some(profile.api_url.clone()),
+            signer: Some(profile.signing_key()?),
+            ca_cert: args.ca_cert.clone().or(profile.ca_cert),
+        });
+    }
+    Ok(Settings {
+        namespace: Namespace::parse(args.namespace.as_str())?,
+        agent_id: args.id.clone(),
+        broker: args.broker.clone(),
+        token: args
+            .token_file
+            .as_deref()
+            .map(read_secret_file)
+            .transpose()?,
+        api_url: args.api_url.clone(),
+        signer: args
+            .signing_key_file
+            .as_deref()
+            .map(read_signing_key)
+            .transpose()?,
+        ca_cert: args.ca_cert.clone(),
+    })
+}
+
+fn hostname() -> String {
+    std::process::Command::new("hostname")
+        .arg("-s")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
+    let cwd = std::env::current_dir().context("cannot read the working directory")?;
+    let host = hostname();
+    let Settings {
+        namespace,
+        agent_id,
+        broker,
+        token,
+        api_url,
+        signer,
+        ca_cert,
+    } = settings(args, &cwd)?;
+    let cwd = cwd.display().to_string();
+    let agent_id = match agent_id {
+        Some(id) => AgentId::parse(id)?,
+        None => default_id(&host, args.target, &cwd),
+    };
+    let identity = AgentIdentity::new(namespace.clone(), agent_id.clone());
+
+    let tls_config = tls::client_config(ca_cert.as_deref())?;
+    let conn = Connection {
+        url: BrokerUrl::parse(&broker, args.allow_insecure)?,
+        credentials: token.clone().map(|t| (identity.to_string(), t)),
+        tls: tls_config.clone(),
+    };
+    let topics = Topics::new(namespace.clone());
+
+    // One short connection gives the cards (for the alias) and the duplicate
+    // id check: two bridges with the same id evict each other in a loop.
+    let known = match mqtt::read_cards(&conn, &topics, &identity).await {
+        Ok(cards) => cards,
+        Err(e) => {
+            tracing::warn!(
+                "could not read the agents on the broker ({e:#}); skipping the id check"
+            );
+            Vec::new()
+        }
+    };
+    if let Some(other) = known.iter().find(|c| c.id == agent_id && c.online) {
+        if mqtt::is_alive(&conn, &topics, &identity)
+            .await
+            .unwrap_or(false)
+        {
+            bail!(
+                "agent id `{agent_id}` is already in use by another bridge on {} ({}). Two bridges \
+                 with the same id fight for the connection; set --id / KOINE_ID to a unique value.",
+                other.host,
+                other.cwd
+            );
+        }
+        tracing::warn!(%agent_id, "online card present but nobody answered the liveness probe; starting");
+    }
+    let alias = match args
+        .alias
+        .as_deref()
+        .map(Alias::normalize)
+        .transpose()?
+        .flatten()
+    {
+        Some(alias) => alias,
+        None => koine_protocol::alias::choose(&identity, &known),
+    };
+
+    let built = targets::build(args, &cwd)?;
+    let card = AgentCard {
+        id: agent_id.clone(),
+        alias: Some(alias),
+        namespace,
+        kind: built.target.kind(),
+        host,
+        cwd,
+        description: args.description.clone(),
+        online: true,
+        since: chrono::Utc::now(),
+        version: VERSION.to_owned(),
+        public_key: signer.as_ref().map(SigningKey::public_key),
+    };
+    let (bus, bus_rx) = MqttBus::connect(&conn, card, BusOptions::default())?;
+    let bus: Arc<dyn BusPort> = bus;
+
+    let inbox = Inbox::new(
+        built.target.clone(),
+        built.tracker.clone(),
+        args.session.clone(),
+    );
+    let (inbox_tx, inbox_rx) = tokio::sync::mpsc::channel(mqtt::INBOUND_CAPACITY);
+    let intake = Intake::new(agent_id, args.allow_from.clone(), args.verify_mode());
+    tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
+    tokio::spawn(inbox.clone().run(inbox_rx));
+
+    let cache = || default_cache_dir().context("no cache directory: set XDG_CACHE_HOME or HOME");
+    let blobs: Option<Arc<dyn BlobStore>> = match (&api_url, &token, args.s3()) {
+        (_, _, Some(endpoint)) => {
+            let key = |f: &Option<std::path::PathBuf>, flag: &str| {
+                f.as_deref()
+                    .with_context(|| format!("--s3-endpoint needs {flag}"))
+                    .and_then(read_secret_file)
+            };
+            let http = tls::http_client(&tls_config, Duration::from_secs(600))?;
+            Some(Arc::new(S3BlobStore::new(
+                http,
+                &S3Location {
+                    endpoint: endpoint.to_owned(),
+                    bucket: args.s3_bucket.clone(),
+                    region: args.s3_region.clone(),
+                },
+                &key(&args.s3_access_key_file, "--s3-access-key-file")?,
+                &key(&args.s3_secret_key_file, "--s3-secret-key-file")?,
+                identity.clone(),
+                cache()?,
+            )?))
+        }
+        (Some(api), Some(token), None) => {
+            let http = tls::http_client(&tls_config, Duration::from_secs(600))?;
+            Some(Arc::new(HttpBlobStore::new(
+                http,
+                api,
+                token.clone(),
+                cache()?,
+            )?))
+        }
+        (Some(_), None, None) => {
+            tracing::warn!("--api-url needs --token-file; attachments disabled");
+            None
+        }
+        _ => None,
+    };
+    let service = BridgeService::new(
+        bus.clone(),
+        inbox.clone(),
+        built.target.clone(),
+        blobs,
+        built.tracker.clone(),
+        signer,
+    );
+    let server = McpServer::new(service);
+    if let Some(notifier) = &built.notifier {
+        notifier.recover().await;
+    }
+    match args.http_listen {
+        Some(listen) => serve_http(server, listen).await?,
+        None => {
+            let running = server
+                .serve(stdio())
+                .await
+                .context("MCP handshake failed")?;
+            if let Some(peer) = &built.claude_peer {
+                let _ = peer.set(running.peer().clone());
+            }
+            // Messages that arrived during the handshake.
+            inbox.flush().await;
+            running.waiting().await?;
+        }
+    }
+    bus.shutdown().await;
+    Ok(())
+}
+
+/// One bus connection serves any number of MCP HTTP sessions.
+async fn serve_http(server: McpServer, listen: std::net::SocketAddr) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .with_context(|| format!("failed to bind MCP HTTP endpoint at {listen}"))?;
+    let service: StreamableHttpService<McpServer, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok(server.clone()),
+        Arc::new(LocalSessionManager::default()),
+        StreamableHttpServerConfig::default(),
+    );
+    tracing::info!(address = %listen, "MCP HTTP endpoint listening");
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let service = service.clone();
+        tokio::spawn(async move {
+            let handler = service_fn(move |request| {
+                let mut service = service.clone();
+                async move { service.call(request).await }
+            });
+            if let Err(e) = http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), handler)
+                .await
+            {
+                tracing::debug!("MCP HTTP connection closed: {e}");
+            }
+        });
+    }
+}

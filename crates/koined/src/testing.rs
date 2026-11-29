@@ -1,0 +1,153 @@
+//! Test doubles for the ports.
+
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
+
+use crate::ports::{BrokerControl, Clock, Random};
+
+/// A clock tests move by hand.
+pub struct FakeClock(Mutex<DateTime<Utc>>);
+
+impl FakeClock {
+    /// Clock at a fixed date.
+    pub fn new() -> Self {
+        Self(Mutex::new(DateTime::UNIX_EPOCH + Duration::days(20_000)))
+    }
+
+    /// Moves time forward.
+    pub fn advance(&self, by: Duration) {
+        *self.0.lock().unwrap() += by;
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> DateTime<Utc> {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// Deterministic but distinct random bytes.
+#[derive(Default)]
+pub struct CountingRandom(Mutex<u64>);
+
+impl Random for CountingRandom {
+    fn fill(&self, buf: &mut [u8]) {
+        let mut n = self.0.lock().unwrap();
+        for b in buf.iter_mut() {
+            *n = n
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            *b = (*n >> 33) as u8;
+        }
+    }
+}
+
+/// Records kicked client ids.
+#[derive(Default)]
+pub struct FakeBroker {
+    /// Every kick, in order.
+    pub kicked: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl BrokerControl for FakeBroker {
+    async fn kick(&self, client_id: &str) -> anyhow::Result<()> {
+        self.kicked.lock().unwrap().push(client_id.to_owned());
+        Ok(())
+    }
+}
+
+/// Object store in memory.
+#[derive(Default)]
+pub struct MemoryObjects {
+    /// Stored objects.
+    pub objects: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    /// Keys deleted.
+    pub deleted: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl crate::ports::ObjectStore for MemoryObjects {
+    async fn put(
+        &self,
+        key: &str,
+        size: u64,
+        mut body: crate::ports::ByteStream,
+    ) -> anyhow::Result<()> {
+        use futures_util::StreamExt;
+        let mut data = Vec::new();
+        while let Some(chunk) = body.next().await {
+            data.extend_from_slice(&chunk?);
+        }
+        anyhow::ensure!(data.len() as u64 == size, "length mismatch");
+        self.objects.lock().unwrap().insert(key.to_owned(), data);
+        Ok(())
+    }
+    async fn get(&self, key: &str) -> anyhow::Result<crate::ports::ByteStream> {
+        let data = self
+            .objects
+            .lock()
+            .unwrap()
+            .get(key)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("missing"))?;
+        Ok(Box::pin(futures_util::stream::once(async move {
+            Ok(bytes::Bytes::from(data))
+        })))
+    }
+    async fn delete(&self, key: &str) -> anyhow::Result<()> {
+        self.objects.lock().unwrap().remove(key);
+        self.deleted.lock().unwrap().push(key.to_owned());
+        Ok(())
+    }
+}
+
+/// Retained cards and liveness in memory.
+#[derive(Default)]
+pub struct FakeCards {
+    /// Cards on the "broker".
+    pub cards:
+        Mutex<std::collections::HashMap<koine_protocol::AgentIdentity, koine_protocol::AgentCard>>,
+    /// Agents that answer probes.
+    pub alive: Mutex<std::collections::HashSet<koine_protocol::AgentIdentity>>,
+    /// Every call fails while set.
+    pub broken: Mutex<bool>,
+    /// Cards deleted, in order.
+    pub deleted: Mutex<Vec<koine_protocol::AgentIdentity>>,
+}
+
+impl FakeCards {
+    fn check(&self) -> anyhow::Result<()> {
+        if *self.broken.lock().unwrap() {
+            anyhow::bail!("broker unreachable");
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl crate::ports::CardBus for FakeCards {
+    async fn cards(&self) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
+        self.check()?;
+        Ok(self.cards.lock().unwrap().values().cloned().collect())
+    }
+    async fn card(
+        &self,
+        id: &koine_protocol::AgentIdentity,
+    ) -> anyhow::Result<Option<koine_protocol::AgentCard>> {
+        self.check()?;
+        Ok(self.cards.lock().unwrap().get(id).cloned())
+    }
+    async fn alive(&self, id: &koine_protocol::AgentIdentity) -> anyhow::Result<bool> {
+        self.check()?;
+        Ok(self.alive.lock().unwrap().contains(id))
+    }
+    async fn delete_card(&self, id: &koine_protocol::AgentIdentity) -> anyhow::Result<()> {
+        self.check()?;
+        self.cards.lock().unwrap().remove(id);
+        self.deleted.lock().unwrap().push(id.clone());
+        Ok(())
+    }
+}

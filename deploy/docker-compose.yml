@@ -1,0 +1,168 @@
+# Production stack for the Internet: Traefik is the only public service;
+# koined, Mosquitto and RustFS live on an internal network.
+#
+# Before the first start: KOINE_DOMAIN, ACME_EMAIL, RUSTFS_ACCESS_KEY and
+# RUSTFS_SECRET_KEY in deploy/.env, and the secret files from
+# deploy/scripts/init-secrets.sh.
+name: koine
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: ["/tmp:noexec,nosuid,size=64m"]
+  restart: unless-stopped
+
+networks:
+  # Traefik only: internet access for ACME and published ports.
+  edge: {}
+  internal:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+services:
+  traefik:
+    <<: *hardening
+    image: traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
+    cap_add: [NET_BIND_SERVICE]
+    command:
+      - --ping=true
+      - --log.level=INFO
+      - --accesslog=false
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http.aliasheadersstrategy=delete
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL:-}
+      - --certificatesresolvers.le.acme.storage=/acme/acme.json
+      - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
+    environment:
+      KOINE_DOMAIN: ${KOINE_DOMAIN:?set KOINE_DOMAIN in deploy/.env}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      KOINE_MQTT_MAX_OPEN_PER_IP: ${KOINE_MQTT_MAX_OPEN_PER_IP:-10}
+      KOINE_MQTT_RATE_PER_MIN: ${KOINE_MQTT_RATE_PER_MIN:-20}
+      KOINE_MQTT_RATE_BURST: ${KOINE_MQTT_RATE_BURST:-10}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro
+      - traefik-acme:/acme
+    networks:
+      edge: {}
+      internal:
+        # Fixed: koined trusts X-Real-Ip only from this address.
+        ipv4_address: 172.30.0.10
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+
+  koined:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: deploy/koined/Dockerfile
+    depends_on:
+      rustfs-init:
+        condition: service_completed_successfully
+    environment:
+      KOINED_DB: /data/koined.db
+      KOINED_PUBLIC_BROKER_URL: wss://${KOINE_DOMAIN}/mqtt
+      KOINED_PUBLIC_API_URL: https://${KOINE_DOMAIN}
+      KOINED_BROKER_HOST: mosquitto
+      KOINED_TRUSTED_PROXIES: 172.30.0.10/32
+      KOINED_INTERNAL_PASSWORD_FILE: /run/secrets/internal_password
+      KOINED_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+      KOINED_S3_ENDPOINT: http://rustfs:9000
+      KOINED_S3_BUCKET: koine
+      KOINED_S3_ACCESS_KEY_FILE: /run/secrets/s3_access
+      KOINED_S3_SECRET_KEY_FILE: /run/secrets/s3_secret
+    secrets: [internal_password, admin_password, s3_access, s3_secret]
+    volumes:
+      - koined-data:/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+
+  mosquitto:
+    <<: *hardening
+    build: mosquitto
+    depends_on:
+      koined:
+        condition: service_healthy
+    volumes:
+      - mosquitto-data:/mosquitto/data
+    networks: [internal]
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+
+  rustfs:
+    <<: *hardening
+    image: rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set RUSTFS_ACCESS_KEY in deploy/.env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set RUSTFS_SECRET_KEY in deploy/.env}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "false"
+    # RustFS writes its own logs; keep them in memory, bounded.
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+      - /logs:noexec,nosuid,size=64m
+    volumes:
+      - rustfs-data:/data
+    networks: [internal]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+
+  rustfs-init:
+    <<: *hardening
+    image: rustfs/rc@sha256:3c080aff53f0d3b06554fd08711d05c80be40bd7e56001874d7df5e18d5ec88a
+    restart: "no"
+    depends_on:
+      - rustfs
+    environment:
+      HOME: /tmp
+      RC_ENDPOINT: http://rustfs:9000
+      RC_ACCESS: ${RUSTFS_ACCESS_KEY:?set RUSTFS_ACCESS_KEY in deploy/.env}
+      RC_SECRET: ${RUSTFS_SECRET_KEY:?set RUSTFS_SECRET_KEY in deploy/.env}
+      S3_BUCKET: koine
+    volumes:
+      - ./rustfs/init.sh:/init.sh:ro
+    entrypoint: ["/bin/sh", "/init.sh"]
+    networks: [internal]
+    mem_limit: 64m
+    cpus: 0.5
+    pids_limit: 32
+
+secrets:
+  internal_password:
+    file: ./secrets/internal_password
+  admin_password:
+    file: ./secrets/admin_password
+  s3_access:
+    file: ./secrets/s3_access
+  s3_secret:
+    file: ./secrets/s3_secret
+
+volumes:
+  traefik-acme:
+  koined-data:
+  mosquitto-data:
+  rustfs-data:

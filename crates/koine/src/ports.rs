@@ -1,0 +1,154 @@
+//! Ports: the traits the application core depends on. Adapters implement
+//! them; `main.rs` wires concrete adapters in.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use koine_protocol::{AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Attachment, Envelope};
+use serde_json::{Map, Value};
+
+/// Connection to the message bus.
+#[async_trait]
+pub trait BusPort: Send + Sync {
+    /// This bridge's `<namespace>:<agent_id>`.
+    fn identity(&self) -> &AgentIdentity;
+    /// This bridge's alias.
+    fn alias(&self) -> &Alias;
+    /// Cards currently retained in this bridge's namespace.
+    async fn agents(&self) -> Vec<AgentCard>;
+    /// Publishes `env` and waits for the broker to acknowledge it.
+    async fn publish(&self, env: &Envelope) -> anyhow::Result<()>;
+    /// Last connection error that stopped the bus, if any (e.g. id taken over).
+    async fn error(&self) -> Option<String>;
+    /// Marks the agent offline and disconnects.
+    async fn shutdown(&self);
+}
+
+/// Store for message attachments.
+#[async_trait]
+pub trait BlobStore: Send + Sync {
+    /// Uploads `files` for message `message_id`. `recipient` is the addressee
+    /// of a direct message and `None` for a broadcast, so the server can
+    /// enforce per-recipient access.
+    async fn upload(
+        &self,
+        message_id: &koine_protocol::MessageId,
+        recipient: Option<&AgentId>,
+        files: &[PathBuf],
+    ) -> anyhow::Result<Vec<Attachment>>;
+    /// Downloads `att`, verifying its digest, to `dest` (or a default
+    /// directory). Returns the written path and its size.
+    async fn fetch(&self, att: &Attachment, dest: Option<&Path>) -> anyhow::Result<(PathBuf, u64)>;
+}
+
+/// Tools a target exposes on top of the common ones.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ToolSet {
+    /// `wait_message` (reactive listening).
+    pub wait_message: bool,
+    /// `bind_session` (choose the session messages are pushed into).
+    pub bind_session: bool,
+    /// `get_message` (read a late reply by id).
+    pub get_message: bool,
+    /// The `notify_telegram` argument of `send`.
+    pub notify_telegram: bool,
+}
+
+/// Successful push into the agent session.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Delivered {
+    /// Session the message went into, when the target has sessions.
+    pub session: Option<String>,
+    /// True when the session was discovered during this push (no binding).
+    pub discovered: bool,
+}
+
+/// Why a push failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PushError {
+    /// Worth retrying later (network, timeout, 5xx, 408, 429).
+    #[error("{0}")]
+    Transient(String),
+    /// The destination is broken (most 4xx): retrying will not fix it.
+    #[error("{0}")]
+    Permanent(String),
+    /// This message alone was refused (413): keep it, go on with the rest.
+    #[error("{0}")]
+    Rejected(String),
+}
+
+/// A coding-agent client: how messages reach its session and which tools it
+/// sees. Adding a client means adding one implementation of this trait.
+#[async_trait]
+pub trait TargetAdapter: Send + Sync {
+    /// Kind published in the agent card.
+    fn kind(&self) -> AgentKind;
+    /// Whether messages are pushed into the session (otherwise the agent
+    /// pulls them with `inbox`, `wait_reply` or `wait_message`).
+    fn supports_direct_push(&self) -> bool;
+    /// Whether every pushed message is also kept for `inbox` (Claude: the
+    /// server cannot tell whether its channel is shown).
+    fn keeps_inbox_copy(&self) -> bool {
+        false
+    }
+    /// Whether the bridge may serve this target over loopback HTTP.
+    fn supports_http_listen(&self) -> bool {
+        false
+    }
+    /// Target-specific tools.
+    fn exposes_tools(&self) -> ToolSet;
+    /// Session the caller reports for itself in a tool call's `_meta`, or in
+    /// the hidden `__session` hint argument.
+    fn caller_session(&self, _meta: &Map<String, Value>, _hint: Option<&str>) -> Option<String> {
+        None
+    }
+    /// Discovers the session to deliver into when none is bound.
+    async fn infer_session(&self) -> anyhow::Result<String> {
+        anyhow::bail!("binding with no session id is only supported for OpenCode and Codex")
+    }
+    /// Pushes `msg` into `session` (or a discovered one).
+    async fn push(&self, msg: &Inbound, session: Option<&str>) -> Result<Delivered, PushError>;
+    /// Target-specific part of the MCP server instructions.
+    fn instructions(&self) -> &'static str;
+}
+
+/// Tracks requests whose late replies must reach the agent outside the MCP
+/// session (ZeroClaw schedules a new turn for them).
+#[async_trait]
+pub trait ReplyTracker: Send + Sync {
+    /// Records an outgoing request.
+    async fn register(&self, env: &Envelope) -> anyhow::Result<()>;
+    /// Sees every inbound message; schedules delivery for tracked replies.
+    async fn receive(&self, env: &Envelope) -> anyhow::Result<()>;
+    /// Sender a reply to `message_id` must come from, if it is tracked.
+    async fn expected_sender(&self, message_id: &str) -> Option<AgentId>;
+    /// Pushes deferred delivery behind a running `wait_reply`.
+    async fn extend_wait(&self, message_id: &str, timeout: Duration) -> anyhow::Result<()>;
+    /// Marks a reply as consumed by `wait_reply`.
+    async fn mark_handled(&self, reply_id: &str) -> anyhow::Result<()>;
+    /// A stored reply with the text of the request it answers.
+    async fn get_message(&self, reply_id: &str) -> Option<Value>;
+}
+
+/// Result of checking an inbound envelope's signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verification {
+    /// Signature valid for the sender's published key.
+    Verified,
+    /// Missing or wrong signature, or no key to check against.
+    Unverified,
+    /// Verification is off.
+    Unchecked,
+}
+
+/// A received message as the agent sees it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Inbound {
+    /// The envelope as received.
+    #[serde(flatten)]
+    pub envelope: Envelope,
+    /// Outcome of the signature check.
+    pub verified: Verification,
+}

@@ -1,0 +1,60 @@
+# Traefik routes and limits (file provider; Go templates read the
+# environment of the traefik container).
+http:
+  routers:
+    mqtt:
+      rule: Host(`{{ env "KOINE_DOMAIN" }}`) && Path(`/mqtt`)
+      entryPoints: [websecure]
+      service: mosquitto
+      middlewares: [mqtt-rate, mqtt-inflight]
+      tls:
+{{- if env "ACME_EMAIL" }}
+        certResolver: le
+{{- else }}
+        {}
+{{- end }}
+    api:
+      rule: Host(`{{ env "KOINE_DOMAIN" }}`)
+      entryPoints: [websecure]
+      service: koined
+      tls:
+{{- if env "ACME_EMAIL" }}
+        certResolver: le
+{{- else }}
+        {}
+{{- end }}
+
+  middlewares:
+    # Per client IP (Traefik's remote address), applied to the WebSocket
+    # upgrade before the broker or koined see the connection.
+    mqtt-rate:
+      rateLimit:
+        average: {{ env "KOINE_MQTT_RATE_PER_MIN" | default "20" }}
+        period: 1m
+        burst: {{ env "KOINE_MQTT_RATE_BURST" | default "10" }}
+    mqtt-inflight:
+      inFlightReq:
+        amount: {{ env "KOINE_MQTT_MAX_OPEN_PER_IP" | default "10" }}
+        sourceCriterion:
+          ipStrategy:
+            depth: 0 # use the direct peer address
+
+  services:
+    mosquitto:
+      loadBalancer:
+        servers:
+          - url: http://mosquitto:9001
+    koined:
+      loadBalancer:
+        servers:
+          - url: http://koined:8080
+{{- if env "KOINE_DEV_CERT" }}
+
+# Development only: serve the test certificate from make dev-certs.
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /certs/cert.pem
+        keyFile: /certs/key.pem
+{{- end }}

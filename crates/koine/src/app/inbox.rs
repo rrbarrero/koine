@@ -1,0 +1,844 @@
+//! Received messages plus the delivery target: pushes inbound messages into
+//! the agent session, keeps what could not be pushed, and serves the pull
+//! tools (`inbox`, `wait_reply`, `wait_message`).
+
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use tokio::sync::{Mutex, mpsc, watch};
+
+use crate::ports::{Delivered, Inbound, PushError, ReplyTracker, TargetAdapter};
+
+/// How many received messages are kept for `reply` lookups.
+pub const RECEIVED_CAP: usize = 500;
+
+/// Claude keeps a copy of every pushed message for `inbox`. With the channel
+/// working nobody drains it, so only the most recent ones are kept.
+pub const CLAUDE_COPY_CAP: usize = 50;
+
+/// How often pending messages are retried.
+pub const RETRY_EVERY: Duration = Duration::from_secs(30);
+
+/// `flush` stops after this many pushes so other operations are not blocked
+/// behind the whole queue; the rest stays pending for the next round.
+pub const FLUSH_BATCH: usize = 8;
+
+/// Hard cap on the I/O of one `flush`.
+#[cfg(not(test))]
+pub const FLUSH_BUDGET: Duration = Duration::from_secs(15);
+/// Short budget so tests run fast.
+#[cfg(test)]
+pub const FLUSH_BUDGET: Duration = Duration::from_millis(300);
+
+/// Hard cap on a single push.
+#[cfg(not(test))]
+pub const PUSH_TIMEOUT: Duration = Duration::from_secs(45);
+/// Short timeout so tests run fast.
+#[cfg(test)]
+pub const PUSH_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// Outcome of `wait_message`.
+#[derive(Debug)]
+pub enum WaitMessageOutcome {
+    /// Messages drained from the inbox.
+    Messages(Vec<Inbound>),
+    /// The timeout passed with nothing new.
+    TimedOut,
+    /// The MCP call was cancelled; nothing was drained.
+    Cancelled,
+    /// Another `wait_message` is already listening.
+    AlreadyListening,
+}
+
+/// `wait_message` was given a timeout too large to represent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("timeout_secs is out of range")]
+pub struct TimeoutOutOfRange;
+
+/// Releases the single-listener slot when `wait_message` ends or is dropped.
+struct WaiterGuard(Arc<AtomicBool>);
+
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Default)]
+struct InboxState {
+    received: HashMap<String, Inbound>,
+    order: VecDeque<String>,
+    /// Messages not yet pushed into the session.
+    pending: VecDeque<Inbound>,
+    session: Option<String>,
+    /// Session of the last successful push.
+    last_delivery: Option<String>,
+    /// Last push error, surfaced by `session_status`.
+    last_error: Option<String>,
+    /// Set after a permanent push failure: periodic retries stop until a new
+    /// bind or a successful push.
+    hard_fail: bool,
+}
+
+impl InboxState {
+    fn remember(&mut self, msg: Inbound) {
+        if self.order.len() == RECEIVED_CAP
+            && let Some(old) = self.order.pop_front()
+        {
+            self.received.remove(&old);
+        }
+        let id = msg.envelope.id.to_string();
+        self.order.push_back(id.clone());
+        self.received.insert(id, msg);
+    }
+
+    fn set_session(&mut self, session: &str) -> bool {
+        let changed = self.session.as_deref() != Some(session);
+        if changed {
+            self.session = Some(session.to_owned());
+            self.last_error = None;
+            self.hard_fail = false;
+        }
+        changed
+    }
+}
+
+/// Snapshot of the delivery target, for `session_status`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct InboxStatus {
+    /// Bound session.
+    pub session: Option<String>,
+    /// Session of the last successful push.
+    pub last_delivery: Option<String>,
+    /// Messages not yet delivered.
+    pub pending: usize,
+    /// Last push error.
+    pub last_error: Option<String>,
+    /// Whether retries are paused after a permanent failure.
+    pub hard_failed: bool,
+}
+
+/// Received messages plus the delivery target. Cheap to clone.
+#[derive(Clone)]
+pub struct Inbox {
+    state: Arc<Mutex<InboxState>>,
+    received_version: watch::Sender<u64>,
+    target: Arc<dyn TargetAdapter>,
+    tracker: Option<Arc<dyn ReplyTracker>>,
+    /// Serializes every push with session changes, so a push in flight cannot
+    /// record its result against a binding that changed meanwhile.
+    deliver: Arc<Mutex<()>>,
+    /// At most one `wait_message` listens at a time.
+    waiting_message: Arc<AtomicBool>,
+}
+
+impl Inbox {
+    /// Inbox delivering into `target`, optionally bound to `session`.
+    pub fn new(
+        target: Arc<dyn TargetAdapter>,
+        tracker: Option<Arc<dyn ReplyTracker>>,
+        session: Option<String>,
+    ) -> Self {
+        let (received_version, _) = watch::channel(0);
+        Self {
+            state: Arc::new(Mutex::new(InboxState {
+                session,
+                ..InboxState::default()
+            })),
+            received_version,
+            target,
+            tracker,
+            deliver: Arc::new(Mutex::new(())),
+            waiting_message: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn pushes(&self) -> bool {
+        self.target.supports_direct_push()
+    }
+
+    fn keeps_copy(&self) -> bool {
+        self.target.keeps_inbox_copy()
+    }
+
+    /// Consumes inbound messages until `rx` closes, retrying pending ones
+    /// periodically.
+    pub async fn run(self, mut rx: mpsc::Receiver<Inbound>) {
+        let mut retry = tokio::time::interval(RETRY_EVERY);
+        retry.tick().await;
+        loop {
+            let msg = tokio::select! {
+                msg = rx.recv() => match msg {
+                    Some(msg) => msg,
+                    None => return,
+                },
+                _ = retry.tick() => {
+                    if self.pushes() && !self.keeps_copy() {
+                        self.retry_pending().await;
+                    }
+                    continue;
+                }
+            };
+            self.receive(msg).await;
+        }
+    }
+
+    /// Stores and, when the target supports it, pushes one inbound message.
+    pub async fn receive(&self, msg: Inbound) {
+        if let Some(tracker) = &self.tracker
+            && let Err(e) = tracker.receive(&msg.envelope).await
+        {
+            tracing::warn!(id = %msg.envelope.id, "could not track reply: {e:#}");
+        }
+        {
+            let mut st = self.state.lock().await;
+            st.remember(msg.clone());
+            if !self.pushes() {
+                st.pending.push_back(msg.clone());
+            }
+        }
+        self.received_version.send_modify(|v| *v += 1);
+        if !self.pushes() {
+            return;
+        }
+        if self.keeps_copy() {
+            self.push_keeping_copy(msg).await;
+            return;
+        }
+        let _deliver = self.deliver.lock().await;
+        let session = self.state.lock().await.session.clone();
+        let result = tokio::time::timeout(PUSH_TIMEOUT, self.target.push(&msg, session.as_deref()))
+            .await
+            .unwrap_or_else(|_| Err(timed_out(PUSH_TIMEOUT)));
+        match result {
+            Ok(delivered) => self.record_success(delivered, true).await,
+            Err(e) => {
+                tracing::warn!(id = %msg.envelope.id, "not pushed, kept pending: {e}");
+                self.record_failure(&e).await;
+                self.state.lock().await.pending.push_back(msg);
+            }
+        }
+    }
+
+    async fn push_keeping_copy(&self, msg: Inbound) {
+        if let Err(e) = self.target.push(&msg, None).await {
+            tracing::warn!(id = %msg.envelope.id, "channel push failed, kept for inbox: {e}");
+        }
+        let mut st = self.state.lock().await;
+        st.pending.push_back(msg);
+        while st.pending.len() > CLAUDE_COPY_CAP {
+            st.pending.pop_front();
+        }
+    }
+
+    /// Periodic retry: keeps draining while batches make progress.
+    pub async fn retry_pending(&self) -> usize {
+        let mut total = 0;
+        loop {
+            let delivered = {
+                let _deliver = self.deliver.lock().await;
+                let st = self.state.lock().await;
+                if st.hard_fail || st.pending.is_empty() {
+                    return total;
+                }
+                drop(st);
+                self.flush_locked().await
+            };
+            total += delivered;
+            if delivered == 0 {
+                return total;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Records the session the agent reports for itself and delivers what
+    /// was waiting for it. Re-observing the same session does not retry a
+    /// hard-failed queue.
+    pub async fn observe_session(&self, session: &str) {
+        let _deliver = self.deliver.lock().await;
+        let flush = {
+            let mut st = self.state.lock().await;
+            let changed = st.set_session(session);
+            if changed {
+                tracing::info!(%session, "bound to session");
+            }
+            self.pushes() && !st.pending.is_empty() && (changed || !st.hard_fail)
+        };
+        if flush {
+            self.flush_locked().await;
+        }
+    }
+
+    /// Records the session without pushing (read-only tools).
+    pub async fn note_session(&self, session: &str) {
+        let _deliver = self.deliver.lock().await;
+        self.state.lock().await.set_session(session);
+    }
+
+    /// A received message by id.
+    pub async fn get(&self, message_id: &str) -> Option<Inbound> {
+        self.state.lock().await.received.get(message_id).cloned()
+    }
+
+    /// Waits for one reply to `message_id` without draining unrelated
+    /// messages. The reply stays available for `reply` and attachments.
+    pub async fn wait_reply(
+        &self,
+        message_id: &str,
+        timeout: Duration,
+    ) -> anyhow::Result<Option<Inbound>> {
+        let expected_sender = match &self.tracker {
+            Some(tracker) => {
+                let sender = tracker.expected_sender(message_id).await;
+                if sender.is_some() {
+                    tracker.extend_wait(message_id, timeout).await?;
+                }
+                sender
+            }
+            None => None,
+        };
+        let mut changes = self.received_version.subscribe();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            changes.borrow_and_update();
+            let found = {
+                let st = self.state.lock().await;
+                st.order
+                    .iter()
+                    .filter_map(|id| st.received.get(id))
+                    .find(|msg| {
+                        let env = &msg.envelope;
+                        env.in_reply_to.as_ref().map(|p| p.as_str()) == Some(message_id)
+                            && expected_sender.as_ref().is_none_or(|s| &env.from == s)
+                    })
+                    .cloned()
+            };
+            if let Some(msg) = found {
+                if let Some(tracker) = &self.tracker {
+                    tracker.mark_handled(msg.envelope.id.as_str()).await?;
+                }
+                self.state
+                    .lock()
+                    .await
+                    .pending
+                    .retain(|p| p.envelope.id != msg.envelope.id);
+                return Ok(Some(msg));
+            }
+            if tokio::time::timeout_at(deadline, changes.changed())
+                .await
+                .is_err()
+            {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// Records the caller's session (if any) and returns and clears pending
+    /// messages as one operation.
+    pub async fn take_pending(&self, caller: Option<&str>) -> Vec<Inbound> {
+        let _deliver = self.deliver.lock().await;
+        let mut st = self.state.lock().await;
+        if let Some(session) = caller.map(str::trim).filter(|s| !s.is_empty()) {
+            st.set_session(session);
+        }
+        st.pending.drain(..).collect()
+    }
+
+    /// Waits for at least one inbound message and drains `pending`.
+    ///
+    /// Only one caller listens at a time; a concurrent call returns
+    /// [`WaitMessageOutcome::AlreadyListening`]. Cancellation is observed
+    /// while noting the session, while waiting for the state lock, under the
+    /// lock right before draining, and while waiting for new messages, so a
+    /// cancelled call never consumes messages.
+    pub async fn wait_message<C, F>(
+        &self,
+        caller: Option<&str>,
+        timeout: Option<Duration>,
+        is_cancelled: C,
+        cancelled: F,
+    ) -> Result<WaitMessageOutcome, TimeoutOutOfRange>
+    where
+        C: Fn() -> bool,
+        F: Future<Output = ()>,
+    {
+        let deadline = timeout
+            .map(|d| {
+                tokio::time::Instant::now()
+                    .checked_add(d)
+                    .ok_or(TimeoutOutOfRange)
+            })
+            .transpose()?;
+        if is_cancelled() {
+            return Ok(WaitMessageOutcome::Cancelled);
+        }
+        if self
+            .waiting_message
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(WaitMessageOutcome::AlreadyListening);
+        }
+        let _guard = WaiterGuard(self.waiting_message.clone());
+        tokio::pin!(cancelled);
+        if let Some(session) = caller.map(str::trim).filter(|s| !s.is_empty()) {
+            tokio::select! {
+                biased;
+                () = &mut cancelled => return Ok(WaitMessageOutcome::Cancelled),
+                () = self.note_session(session) => {}
+            }
+        }
+        let mut changes = self.received_version.subscribe();
+        loop {
+            if is_cancelled() {
+                return Ok(WaitMessageOutcome::Cancelled);
+            }
+            changes.borrow_and_update();
+            {
+                let mut st = tokio::select! {
+                    biased;
+                    () = &mut cancelled => return Ok(WaitMessageOutcome::Cancelled),
+                    guard = self.state.lock() => guard,
+                };
+                if is_cancelled() {
+                    return Ok(WaitMessageOutcome::Cancelled);
+                }
+                if !st.pending.is_empty() {
+                    return Ok(WaitMessageOutcome::Messages(st.pending.drain(..).collect()));
+                }
+            }
+            let changed = match deadline {
+                Some(deadline) => tokio::select! {
+                    biased;
+                    () = &mut cancelled => return Ok(WaitMessageOutcome::Cancelled),
+                    res = tokio::time::timeout_at(deadline, changes.changed()) => match res {
+                        Ok(res) => res,
+                        Err(_) => return Ok(WaitMessageOutcome::TimedOut),
+                    },
+                },
+                None => tokio::select! {
+                    biased;
+                    () = &mut cancelled => return Ok(WaitMessageOutcome::Cancelled),
+                    res = changes.changed() => res,
+                },
+            };
+            if changed.is_err() {
+                return Ok(WaitMessageOutcome::TimedOut);
+            }
+        }
+    }
+
+    /// Binds `session` (or an inferred one) and pushes pending messages.
+    /// Returns how many were delivered.
+    pub async fn bind(&self, session: Option<String>) -> anyhow::Result<usize> {
+        let session = match session {
+            Some(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => self.target.infer_session().await?,
+        };
+        let _deliver = self.deliver.lock().await;
+        {
+            let mut st = self.state.lock().await;
+            st.session = Some(session);
+            st.last_error = None;
+            st.hard_fail = false;
+        }
+        Ok(self.flush_locked().await)
+    }
+
+    /// Current delivery target.
+    pub async fn status(&self) -> InboxStatus {
+        let st = self.state.lock().await;
+        InboxStatus {
+            session: st.session.clone(),
+            last_delivery: st.last_delivery.clone(),
+            pending: st.pending.len(),
+            last_error: st.last_error.clone(),
+            hard_failed: st.hard_fail,
+        }
+    }
+
+    /// Pushes pending messages (e.g. those that arrived before the MCP
+    /// handshake). Returns how many were delivered.
+    pub async fn flush(&self) -> usize {
+        let _deliver = self.deliver.lock().await;
+        self.flush_locked().await
+    }
+
+    /// Records where a push went. `clear` also resets the last error.
+    async fn record_success(&self, delivered: Delivered, clear: bool) {
+        let mut st = self.state.lock().await;
+        if delivered.discovered
+            && let Some(session) = &delivered.session
+        {
+            tracing::info!(%session, "discovered session");
+            st.session = Some(session.clone());
+        }
+        if delivered.session.is_some() {
+            st.last_delivery = delivered.session;
+        }
+        if clear {
+            st.last_error = None;
+            st.hard_fail = false;
+        }
+    }
+
+    async fn record_failure(&self, e: &PushError) {
+        let mut st = self.state.lock().await;
+        st.last_error = Some(e.to_string());
+        if matches!(e, PushError::Permanent(_)) {
+            st.hard_fail = true;
+        }
+    }
+
+    /// `flush` with `self.deliver` already held.
+    async fn flush_locked(&self) -> usize {
+        if !self.pushes() {
+            return 0;
+        }
+        if self.keeps_copy() {
+            let pending: Vec<Inbound> = self.state.lock().await.pending.iter().cloned().collect();
+            for msg in &pending {
+                if let Err(e) = self.target.push(msg, None).await {
+                    tracing::warn!(id = %msg.envelope.id, "channel push failed: {e}");
+                }
+            }
+            return pending.len();
+        }
+        let (pending, session): (Vec<Inbound>, _) = {
+            let mut st = self.state.lock().await;
+            (st.pending.drain(..).collect(), st.session.clone())
+        };
+        let start = tokio::time::Instant::now();
+        let (mut delivered, mut attempted) = (0, 0);
+        let (mut failure, mut rejected) = (false, false);
+        let mut requeue = Vec::new();
+        while attempted < pending.len() && attempted < FLUSH_BATCH {
+            let left = FLUSH_BUDGET.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            let msg = &pending[attempted];
+            let budget = left.min(PUSH_TIMEOUT);
+            let result = tokio::time::timeout(budget, self.target.push(msg, session.as_deref()))
+                .await
+                .unwrap_or_else(|_| Err(timed_out(budget)));
+            match result {
+                Ok(ok) => {
+                    self.record_success(ok, false).await;
+                    delivered += 1;
+                    attempted += 1;
+                }
+                Err(e @ PushError::Rejected(_)) => {
+                    tracing::warn!(id = %msg.envelope.id, "message rejected, kept pending: {e}");
+                    self.record_failure(&e).await;
+                    rejected = true;
+                    requeue.push(msg.clone());
+                    attempted += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(id = %msg.envelope.id, "flush failed: {e}");
+                    self.record_failure(&e).await;
+                    failure = true;
+                    break;
+                }
+            }
+        }
+        // Only a clean batch with real deliveries clears the error: an empty
+        // queue is not a success, and a partial one still failed.
+        if !failure && !rejected && delivered > 0 {
+            let mut st = self.state.lock().await;
+            st.last_error = None;
+            st.hard_fail = false;
+        }
+        requeue.extend(pending[attempted..].iter().cloned());
+        self.state.lock().await.pending.extend(requeue);
+        delivered
+    }
+}
+
+fn timed_out(after: Duration) -> PushError {
+    PushError::Transient(format!("push timed out after {after:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{FakeTarget, Script, inbound};
+
+    fn inbox(target: FakeTarget, session: Option<&str>) -> (Inbox, Arc<FakeTarget>) {
+        let target = Arc::new(target);
+        (
+            Inbox::new(target.clone(), None, session.map(str::to_owned)),
+            target,
+        )
+    }
+
+    #[test]
+    fn remember_evicts_oldest_beyond_cap() {
+        let mut st = InboxState::default();
+        for i in 0..=RECEIVED_CAP {
+            st.remember(inbound(&i.to_string(), "a", None));
+        }
+        assert!(!st.received.contains_key("0"));
+        assert!(st.received.contains_key(&RECEIVED_CAP.to_string()));
+        assert_eq!(st.received.len(), RECEIVED_CAP);
+    }
+
+    #[tokio::test]
+    async fn copy_keeping_target_keeps_only_the_most_recent() {
+        let (inbox, target) = inbox(FakeTarget::claude_like(), None);
+        for i in 0..CLAUDE_COPY_CAP + 5 {
+            inbox.receive(inbound(&i.to_string(), "a", None)).await;
+        }
+        assert_eq!(target.pushed().len(), CLAUDE_COPY_CAP + 5);
+        let kept = inbox.take_pending(None).await;
+        assert_eq!(kept.len(), CLAUDE_COPY_CAP);
+        assert_eq!(kept[0].envelope.id.as_str(), "5");
+    }
+
+    #[tokio::test]
+    async fn pull_target_keeps_everything_pending() {
+        let (inbox, target) = inbox(FakeTarget::pull(), None);
+        inbox.receive(inbound("m1", "a", None)).await;
+        assert!(target.pushed().is_empty());
+        assert_eq!(inbox.status().await.pending, 1);
+        assert_eq!(inbox.flush().await, 0);
+    }
+
+    #[tokio::test]
+    async fn push_failure_keeps_the_message_and_records_the_error() {
+        let (inbox, _) = inbox(
+            FakeTarget::push(vec![Script::Fail(PushError::Transient("down".into()))]),
+            Some("s1"),
+        );
+        inbox.receive(inbound("m1", "a", None)).await;
+        let s = inbox.status().await;
+        assert_eq!(s.pending, 1);
+        assert_eq!(s.last_error.as_deref(), Some("down"));
+        assert!(!s.hard_failed);
+        // Next attempt succeeds.
+        assert_eq!(inbox.retry_pending().await, 1);
+        let s = inbox.status().await;
+        assert_eq!((s.pending, s.last_error), (0, None));
+        assert_eq!(s.last_delivery.as_deref(), Some("s1"));
+    }
+
+    #[tokio::test]
+    async fn permanent_failure_pauses_retries_until_rebind() {
+        let (inbox, target) = inbox(
+            FakeTarget::push(vec![Script::Fail(PushError::Permanent("gone".into()))]),
+            Some("s1"),
+        );
+        inbox.receive(inbound("m1", "a", None)).await;
+        assert!(inbox.status().await.hard_failed);
+        assert_eq!(inbox.retry_pending().await, 0);
+        assert_eq!(target.pushed().len(), 1, "no retry while hard-failed");
+        inbox.observe_session("s1").await;
+        assert_eq!(target.pushed().len(), 1, "same session does not retry");
+        inbox.observe_session("s2").await;
+        assert_eq!(inbox.status().await.pending, 0);
+        assert_eq!(target.pushed().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn flush_keeps_going_after_a_rejected_message() {
+        let (inbox, _) = inbox(
+            FakeTarget::push(vec![Script::Fail(PushError::Rejected("413".into()))]),
+            Some("s1"),
+        );
+        {
+            let mut st = inbox.state.lock().await;
+            st.pending.push_back(inbound("A", "a", None));
+            st.pending.push_back(inbound("B", "a", None));
+        }
+        assert_eq!(inbox.flush().await, 1);
+        let s = inbox.status().await;
+        assert_eq!(s.pending, 1);
+        assert!(!s.hard_failed);
+        assert!(s.last_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn flush_timeout_keeps_every_pending_message() {
+        let (inbox, _) = inbox(
+            FakeTarget::push(vec![Script::Hang, Script::Hang]),
+            Some("s1"),
+        );
+        {
+            let mut st = inbox.state.lock().await;
+            st.pending.push_back(inbound("A", "a", None));
+            st.pending.push_back(inbound("B", "a", None));
+        }
+        assert_eq!(inbox.flush().await, 0);
+        assert_eq!(inbox.status().await.pending, 2);
+    }
+
+    #[tokio::test]
+    async fn discovered_session_is_bound() {
+        let (inbox, _) = inbox(
+            FakeTarget::push(vec![Script::Discover("found".into())]),
+            None,
+        );
+        inbox.receive(inbound("m1", "a", None)).await;
+        assert_eq!(inbox.status().await.session.as_deref(), Some("found"));
+    }
+
+    #[tokio::test]
+    async fn bind_without_id_uses_inferred_session() {
+        let (inbox, target) = inbox(FakeTarget::push(vec![]), None);
+        *target.inferred.lock().unwrap() = Some("inferred".into());
+        {
+            inbox
+                .state
+                .lock()
+                .await
+                .pending
+                .push_back(inbound("m1", "a", None));
+        }
+        assert_eq!(inbox.bind(None).await.unwrap(), 1);
+        assert_eq!(inbox.status().await.session.as_deref(), Some("inferred"));
+    }
+
+    #[tokio::test]
+    async fn wait_reply_keeps_unrelated_messages_pending() {
+        let (inbox, _) = inbox(FakeTarget::pull(), None);
+        let waiting = tokio::spawn({
+            let inbox = inbox.clone();
+            async move { inbox.wait_reply("p2", Duration::from_secs(1)).await }
+        });
+        tokio::task::yield_now().await;
+        inbox.receive(inbound("unrelated", "a", None)).await;
+        inbox.receive(inbound("reply", "a", Some("p2"))).await;
+        let got = waiting.await.unwrap().unwrap().unwrap();
+        assert_eq!(got.envelope.id.as_str(), "reply");
+        let pending = inbox.take_pending(None).await;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].envelope.id.as_str(), "unrelated");
+    }
+
+    #[tokio::test]
+    async fn wait_reply_times_out_without_draining() {
+        let (inbox, _) = inbox(FakeTarget::pull(), None);
+        inbox.receive(inbound("other", "a", None)).await;
+        let got = inbox
+            .wait_reply("missing", Duration::from_millis(5))
+            .await
+            .unwrap();
+        assert!(got.is_none());
+        assert_eq!(inbox.status().await.pending, 1);
+    }
+
+    #[tokio::test]
+    async fn wait_message_returns_pending_and_blocks_duplicates() {
+        let (inbox, _) = inbox(FakeTarget::pull(), None);
+        let first = tokio::spawn({
+            let inbox = inbox.clone();
+            async move {
+                inbox
+                    .wait_message(Some("conv"), None, || false, std::future::pending())
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let second = inbox
+            .wait_message(
+                None,
+                Some(Duration::from_secs(1)),
+                || false,
+                std::future::pending(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(second, WaitMessageOutcome::AlreadyListening));
+        inbox.receive(inbound("m1", "a", None)).await;
+        let WaitMessageOutcome::Messages(msgs) = first.await.unwrap().unwrap() else {
+            panic!("expected messages");
+        };
+        assert_eq!(msgs[0].envelope.id.as_str(), "m1");
+        assert_eq!(inbox.status().await.session.as_deref(), Some("conv"));
+        assert!(inbox.get("m1").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn wait_message_cancelled_while_waiting_for_the_state_lock_keeps_pending() {
+        use std::task::{Context, Poll, Waker};
+        let (inbox, _) = inbox(FakeTarget::pull(), None);
+        inbox.receive(inbound("kept", "a", None)).await;
+        let lock = inbox.state.lock().await;
+        let flag = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let mut fut = Box::pin(inbox.wait_message(
+            None,
+            None,
+            {
+                let flag = flag.clone();
+                move || flag.load(Ordering::Acquire)
+            },
+            {
+                let notify = notify.clone();
+                async move { notify.notified().await }
+            },
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        flag.store(true, Ordering::Release);
+        notify.notify_waiters();
+        drop(lock);
+        assert!(matches!(fut.await.unwrap(), WaitMessageOutcome::Cancelled));
+        assert_eq!(inbox.status().await.pending, 1);
+    }
+
+    #[tokio::test]
+    async fn wait_message_cancelled_while_noting_the_session_keeps_pending() {
+        use std::task::{Context, Poll, Waker};
+        let (inbox, _) = inbox(FakeTarget::pull(), None);
+        inbox.receive(inbound("kept", "a", None)).await;
+        let deliver = inbox.deliver.lock().await;
+        let flag = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let mut fut = Box::pin(inbox.wait_message(
+            Some("conv"),
+            None,
+            {
+                let flag = flag.clone();
+                move || flag.load(Ordering::Acquire)
+            },
+            {
+                let notify = notify.clone();
+                async move { notify.notified().await }
+            },
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        flag.store(true, Ordering::Release);
+        notify.notify_waiters();
+        drop(deliver);
+        assert!(matches!(fut.await.unwrap(), WaitMessageOutcome::Cancelled));
+        assert_eq!(inbox.status().await.pending, 1);
+        // The slot was released.
+        let next = inbox
+            .wait_message(
+                None,
+                Some(Duration::from_secs(1)),
+                || false,
+                std::future::pending(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(next, WaitMessageOutcome::Messages(_)));
+    }
+
+    #[tokio::test]
+    async fn wait_message_rejects_overflowing_timeout() {
+        let (inbox, _) = inbox(FakeTarget::pull(), None);
+        let err = inbox
+            .wait_message(None, Some(Duration::MAX), || false, std::future::pending())
+            .await
+            .unwrap_err();
+        assert_eq!(err, TimeoutOutOfRange);
+    }
+}

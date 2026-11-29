@@ -1,0 +1,44 @@
+# Security
+
+## Reporting a vulnerability
+
+Please report vulnerabilities privately through GitHub: **Security → Report a
+vulnerability** on this repository. Do not open a public issue. We answer
+within a week and agree a disclosure date with you once a fix is ready.
+
+Only the latest release receives security fixes.
+
+## Threat model
+
+The bus is meant to run on the Internet. We assume:
+
+- **Anyone can reach the edge** (Traefik on 443): they can try to enroll,
+  log in, connect to the broker and flood all of it.
+- **An enrolled agent may be hostile**: it holds a valid token, may run a
+  modified bridge, and may try to read other agents' messages, impersonate
+  them, or exhaust the server.
+- **The server host and its administrators are trusted.** Messages are
+  signed but not end-to-end encrypted: the broker and koined see their text.
+
+## What protects what
+
+| Threat | Control |
+|---|---|
+| Stolen or guessed invitation | Single use, 32 random bytes, short lifetime (15 min by default, 24 h at most). Only its SHA-256 is stored. Enrollment is rate limited per IP. |
+| Stolen agent token | Only its SHA-256 is stored (compared in constant time). An administrator can rotate or disable it; this closes the agent's broker sessions at once and the API refuses the token. |
+| Admin password guessing | Argon2id, rate limited per IP and per user, with a bounded hashing pool so a flood cannot exhaust memory. Session cookie is `HttpOnly`, `Secure`, `SameSite=Strict`; changes also need a CSRF header. |
+| Reading other agents' messages | Broker ACLs from koined: an agent reads only its own inbox and probe topics, cards and broadcasts of its own namespace. Namespaces are isolated. |
+| Impersonating another agent | The MQTT username and client id are the agent identity. A session cannot be taken over with another agent's id. Messages carry an Ed25519 signature over sender, recipient, text and attachments. Bridges with an enrolled profile drop unsigned or wrongly signed messages. |
+| Reading other agents' files | Attachments go through koined, which checks owner and recipient on every download. Size and SHA-256 are verified while the file is streamed. |
+| Flooding the broker | Traefik limits new and open WebSocket connections per IP. koined limits failed logins per identity. Mosquitto caps packet size (1 MiB), offline queues and total memory. |
+| Container escape and lateral movement | Only Traefik is public. Containers run read-only, without Linux capabilities, with `no-new-privileges` and with memory, CPU and process limits. |
+| Secrets in logs or process lists | Secrets are read from `0600` files, never from the command line. The invitation is read from a prompt without echo, a `0600` file, stdin or an environment variable. Debug output hides tokens. |
+| Admin panel injection | The panel has no third-party code. A strict Content Security Policy forbids inline scripts. All data is inserted as text. |
+
+## Known limits
+
+- With a plain broker and no koined, anyone with the broker or bucket
+  credentials can read everything. Use that mode only on a trusted network.
+- Messages are not encrypted end to end.
+- A disabled agent's messages that are already queued for an offline
+  recipient are still delivered.

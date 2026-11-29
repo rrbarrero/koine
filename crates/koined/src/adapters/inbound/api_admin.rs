@@ -1,0 +1,500 @@
+//! Admin API: login sessions (cookie + CSRF header) and the operations
+//! needed to run the bus: namespaces, invitations, token rotation,
+//! disabling agents, forgetting cards, the audit trail and a live feed of
+//! agent cards (SSE).
+
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use chrono::Duration;
+use futures_util::Stream;
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::PublicState;
+use super::api_enroll::too_many;
+use super::rate_limit::Endpoint;
+use crate::app::admin::{Admin, AdminError, AdminSession};
+use crate::app::live::{CardChange, LiveCards};
+use crate::ports::StoreError;
+
+/// Session cookie name.
+pub const SESSION_COOKIE: &str = "koine_session";
+/// CSRF header name.
+pub const CSRF_HEADER: &str = "x-koine-csrf";
+
+fn error(e: &AdminError) -> Response {
+    let (status, msg) = match e {
+        AdminError::Unauthorized => (StatusCode::UNAUTHORIZED, e.to_string()),
+        AdminError::Csrf => (StatusCode::FORBIDDEN, e.to_string()),
+        AdminError::RateLimited(retry) => return too_many(*retry),
+        AdminError::Busy(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [("retry-after", "1")],
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+        AdminError::Invalid(_) | AdminError::Store(StoreError::Invite(_)) => {
+            (StatusCode::BAD_REQUEST, e.to_string())
+        }
+        AdminError::Store(StoreError::Conflict(_)) | AdminError::Online => {
+            (StatusCode::CONFLICT, e.to_string())
+        }
+        AdminError::Broker(_) => {
+            tracing::warn!("admin operation failed: {e}");
+            (StatusCode::BAD_GATEWAY, "broker unavailable".to_owned())
+        }
+        AdminError::Store(StoreError::NotFound(_)) => (StatusCode::NOT_FOUND, e.to_string()),
+        AdminError::Store(StoreError::Backend(_)) => {
+            tracing::error!("admin operation failed: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal error".to_owned(),
+            )
+        }
+    };
+    (status, Json(json!({ "error": msg }))).into_response()
+}
+
+fn cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all("cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|kv| {
+            let (k, v) = kv.trim().split_once('=')?;
+            (k == SESSION_COOKIE).then(|| v.to_owned())
+        })
+}
+
+async fn session(
+    state: &PublicState,
+    headers: &HeaderMap,
+    mutation: bool,
+) -> Result<AdminSession, AdminError> {
+    let csrf = headers.get(CSRF_HEADER).and_then(|v| v.to_str().ok());
+    state
+        .admin
+        .authorize(cookie(headers).as_deref(), csrf, mutation)
+        .await
+}
+
+/// `POST /api/v1/auth/login` body.
+#[derive(Debug, Deserialize)]
+pub struct LoginRequest {
+    username: String,
+    password: String,
+}
+
+/// `POST /api/v1/auth/login`.
+pub async fn login(
+    State(state): State<Arc<PublicState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> Response {
+    if let Err(retry) = state.limits.take(Endpoint::Login, peer, &headers) {
+        return too_many(retry);
+    }
+    match state.admin.login(&req.username, &req.password).await {
+        Ok((id, s)) => {
+            let max_age = (s.expires_at - chrono::Utc::now()).num_seconds().max(0);
+            let cookie = format!(
+                "{SESSION_COOKIE}={id}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age={max_age}"
+            );
+            (
+                [("set-cookie", cookie)],
+                Json(json!({ "csrf": s.csrf, "expires_at": s.expires_at })),
+            )
+                .into_response()
+        }
+        Err(e) => error(&e),
+    }
+}
+
+/// `GET /api/v1/auth/session`: the current session, so a reloaded page
+/// can recover its CSRF token (same-origin only: no CORS is served).
+pub async fn current_session(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+) -> Response {
+    match session(&state, &headers, false).await {
+        Ok(s) => Json(json!({
+            "username": s.username, "csrf": s.csrf, "expires_at": s.expires_at,
+        }))
+        .into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `POST /api/v1/auth/logout`.
+pub async fn logout(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, true).await {
+        return error(&e);
+    }
+    if let Some(id) = cookie(&headers) {
+        state.admin.logout(&id).await;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /api/v1/admin/namespaces` body.
+#[derive(Debug, Deserialize)]
+pub struct NamespaceRequest {
+    name: String,
+    #[serde(default)]
+    description: String,
+}
+
+/// `POST /api/v1/admin/namespaces`.
+pub async fn create_namespace(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Json(req): Json<NamespaceRequest>,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    match state
+        .admin
+        .create_namespace(&by, &req.name, &req.description)
+    {
+        Ok(ns) => (StatusCode::CREATED, Json(json!({ "name": ns }))).into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `POST /api/v1/admin/invites` body.
+#[derive(Debug, Deserialize)]
+pub struct InviteRequest {
+    namespace: String,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    target_hint: Option<String>,
+    #[serde(default)]
+    ttl_secs: Option<i64>,
+    #[serde(default)]
+    recover: bool,
+}
+
+/// `POST /api/v1/admin/invites`: the token is in this response only.
+pub async fn create_invite(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Json(req): Json<InviteRequest>,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    let ttl = req.ttl_secs.map_or(state.invite_ttl, Duration::seconds);
+    match state.admin.create_invite(
+        &by,
+        &req.namespace,
+        req.agent_id.as_deref(),
+        req.target_hint,
+        ttl,
+        req.recover,
+    ) {
+        Ok(c) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "id": c.invite.id,
+                "token": c.token,
+                "namespace": c.invite.namespace,
+                "agent_id": c.invite.agent_id,
+                "expires_at": c.invite.expires_at,
+                "recover": c.invite.recovery_generation.is_some(),
+            })),
+        )
+            .into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `GET /api/v1/admin/invites`.
+pub async fn list_invites(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return error(&e);
+    }
+    match state.admin.list_invites() {
+        Ok(list) => Json(
+            list.iter()
+                .map(|i| {
+                    json!({
+                        "id": i.id, "namespace": i.namespace, "agent_id": i.agent_id,
+                        "target_hint": i.target_hint, "expires_at": i.expires_at,
+                        "used_at": i.used_at, "created_at": i.created_at,
+                        "recover": i.recovery_generation.is_some(),
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `GET /api/v1/admin/agents`.
+pub async fn list_agents(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return error(&e);
+    }
+    match state.admin.list_agents() {
+        Ok(list) => Json(
+            list.iter()
+                .map(|a| {
+                    json!({
+                        "id": a.identity.to_string(), "namespace": a.identity.namespace(),
+                        "agent_id": a.identity.agent_id(), "enabled": a.enabled,
+                        "generation": a.generation, "public_key": a.public_key,
+                        "created_at": a.created_at,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `POST /api/v1/admin/agents/{id}/rotate-token`: the new token is in this
+/// response only.
+pub async fn rotate_token(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    match state.admin.rotate_token(&by, &id).await {
+        Ok(token) => Json(json!({ "token": token })).into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `POST /api/v1/admin/agents/{id}/disable`.
+pub async fn disable(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    match state.admin.disable(&by, &id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `GET /api/v1/admin/namespaces`.
+pub async fn list_namespaces(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return error(&e);
+    }
+    match state.admin.list_namespaces() {
+        Ok(list) => Json(
+            list.iter()
+                .map(|n| {
+                    json!({
+                        "name": n.name, "description": n.description,
+                        "created_at": n.created_at, "enabled_agents": n.enabled_agents,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `DELETE /api/v1/admin/namespaces/{name}`: `409` while it holds an
+/// enabled agent.
+pub async fn delete_namespace(
+    State(state): State<Arc<PublicState>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    match state.admin.delete_namespace(&by, &name) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `DELETE /api/v1/admin/invites/{id}`: withdraws an unused invitation.
+pub async fn delete_invite(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    match state.admin.delete_invite(&by, &id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `POST /api/v1/admin/agents/{id}/forget-card`: `409` if the agent answers
+/// a liveness probe.
+pub async fn forget_card(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    match state.admin.forget_card(&by, &id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// Largest page of the audit trail.
+pub const MAX_AUDIT_LIMIT: u32 = 1000;
+
+/// `GET /api/v1/admin/audit` query.
+#[derive(Debug, Deserialize)]
+pub struct AuditQuery {
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+/// `GET /api/v1/admin/audit?limit=N`: newest first (default 100).
+pub async fn audit(
+    State(state): State<Arc<PublicState>>,
+    Query(q): Query<AuditQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return error(&e);
+    }
+    let limit = q.limit.unwrap_or(100).min(MAX_AUDIT_LIMIT);
+    match state.admin.audit_trail(limit) {
+        Ok(list) => Json(
+            list.iter()
+                .map(|e| {
+                    json!({
+                        "at": e.at, "action": e.action.as_str(),
+                        "subject": e.subject, "actor": e.actor,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// How often an open card feed checks that its session is still valid.
+const FEED_RECHECK: std::time::Duration = std::time::Duration::from_secs(15);
+
+struct Feed {
+    pending: VecDeque<Event>,
+    changes: tokio::sync::broadcast::Receiver<CardChange>,
+    live: Arc<LiveCards>,
+    admin: Arc<Admin>,
+    session_id: String,
+    recheck: tokio::time::Interval,
+}
+
+fn snapshot_event(cards: &[koine_protocol::AgentCard]) -> Event {
+    Event::default()
+        .event("snapshot")
+        .json_data(cards)
+        .expect("cards serialize")
+}
+
+fn change_event(change: &CardChange) -> Event {
+    match change {
+        CardChange::Updated(card) => Event::default()
+            .event("card")
+            .json_data(card)
+            .expect("cards serialize"),
+        CardChange::Removed(id) => Event::default()
+            .event("removed")
+            .json_data(json!({ "id": id.to_string() }))
+            .expect("ids serialize"),
+    }
+}
+
+fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
+    futures_util::stream::unfold(feed, |mut feed| async move {
+        loop {
+            if let Some(event) = feed.pending.pop_front() {
+                return Some((Ok(event), feed));
+            }
+            tokio::select! {
+                change = feed.changes.recv() => match change {
+                    Ok(change) => feed.pending.push_back(change_event(&change)),
+                    // Too slow: start over from a fresh snapshot.
+                    Err(RecvError::Lagged(_)) => {
+                        let (cards, rx) = feed.live.follow();
+                        feed.changes = rx;
+                        feed.pending.push_back(snapshot_event(&cards));
+                    }
+                    Err(RecvError::Closed) => return None,
+                },
+                _ = feed.recheck.tick() => {
+                    // Logout or expiry ends the feed.
+                    if feed.admin.authorize(Some(&feed.session_id), None, false).await.is_err() {
+                        return None;
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// `GET /api/v1/admin/events`: server-sent events with every agent card
+/// (`snapshot`), then each change (`card`, `removed`).
+pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return error(&e);
+    }
+    let Some(session_id) = cookie(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let (cards, changes) = state.live.follow();
+    let mut recheck = tokio::time::interval(FEED_RECHECK);
+    recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let feed = Feed {
+        pending: VecDeque::from([snapshot_event(&cards)]),
+        changes,
+        live: state.live.clone(),
+        admin: state.admin.clone(),
+        session_id,
+        recheck,
+    };
+    Sse::new(card_feed(feed))
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}

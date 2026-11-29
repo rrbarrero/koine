@@ -1,0 +1,128 @@
+//! Audit trail: who changed what in the bus, kept for the admin panel.
+//! Secrets never enter an event: subjects are names and identities only.
+
+use std::fmt;
+use std::str::FromStr;
+
+use chrono::{DateTime, Utc};
+
+/// Actor recorded for janitor actions.
+pub const JANITOR: &str = "janitor";
+
+/// What happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditAction {
+    /// A namespace was created.
+    NamespaceCreated,
+    /// A namespace was deleted.
+    NamespaceDeleted,
+    /// An invitation was issued.
+    InviteCreated,
+    /// An unused invitation was withdrawn.
+    InviteRevoked,
+    /// An invitation was redeemed by a new agent.
+    AgentEnrolled,
+    /// An existing agent was enrolled again with a new signing key.
+    AgentReenrolled,
+    /// An agent's token was replaced.
+    TokenRotated,
+    /// An agent was disabled.
+    AgentDisabled,
+    /// An administrator removed an agent's retained card.
+    CardForgotten,
+    /// The janitor removed the card of an agent that was gone.
+    CardExpired,
+}
+
+const ACTIONS: [(AuditAction, &str); 10] = [
+    (AuditAction::NamespaceCreated, "namespace_created"),
+    (AuditAction::NamespaceDeleted, "namespace_deleted"),
+    (AuditAction::InviteCreated, "invite_created"),
+    (AuditAction::InviteRevoked, "invite_revoked"),
+    (AuditAction::AgentEnrolled, "agent_enrolled"),
+    (AuditAction::AgentReenrolled, "agent_reenrolled"),
+    (AuditAction::TokenRotated, "token_rotated"),
+    (AuditAction::AgentDisabled, "agent_disabled"),
+    (AuditAction::CardForgotten, "card_forgotten"),
+    (AuditAction::CardExpired, "card_expired"),
+];
+
+impl AuditAction {
+    /// Stable name used in storage and in the API.
+    pub fn as_str(self) -> &'static str {
+        ACTIONS
+            .iter()
+            .find(|(a, _)| *a == self)
+            .map(|(_, s)| *s)
+            .expect("every action has a name")
+    }
+}
+
+impl fmt::Display for AuditAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An unknown action name.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown audit action `{0}`")]
+pub struct UnknownAction(pub String);
+
+impl FromStr for AuditAction {
+    type Err = UnknownAction;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        ACTIONS
+            .iter()
+            .find(|(_, name)| *name == s)
+            .map(|(a, _)| *a)
+            .ok_or_else(|| UnknownAction(s.to_owned()))
+    }
+}
+
+/// One entry of the audit trail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEvent {
+    /// When.
+    pub at: DateTime<Utc>,
+    /// What.
+    pub action: AuditAction,
+    /// On what: a namespace, `<ns>:<agent_id>` or an invitation id.
+    pub subject: String,
+    /// Who: an administrator, `invite:<id>` or [`JANITOR`].
+    pub actor: String,
+}
+
+impl AuditEvent {
+    /// An event at `at`.
+    pub fn new(
+        at: DateTime<Utc>,
+        action: AuditAction,
+        subject: impl Into<String>,
+        actor: impl Into<String>,
+    ) -> Self {
+        Self {
+            at,
+            action,
+            subject: subject.into(),
+            actor: actor.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_names_round_trip_and_are_unique() {
+        let mut names = std::collections::HashSet::new();
+        for (action, name) in ACTIONS {
+            assert_eq!(action.as_str(), name);
+            assert_eq!(name.parse::<AuditAction>().unwrap(), action);
+            assert!(names.insert(name), "duplicate name {name}");
+        }
+        assert!("agent_deleted".parse::<AuditAction>().is_err());
+    }
+}

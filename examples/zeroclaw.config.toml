@@ -1,0 +1,10 @@
+# Add to ~/.zeroclaw/config.toml, then add "koine" to the existing
+# agents.<agent>.mcp_bundles list (keep the other bundles).
+[[mcp.servers]]
+name = "koine"
+transport = "http"
+url = "http://127.0.0.1:18765/"
+tool_timeout_secs = 170
+
+[mcp_bundles.koine]
+servers = ["koine"]

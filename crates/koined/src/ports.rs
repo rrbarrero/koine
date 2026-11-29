@@ -1,0 +1,168 @@
+//! Ports the control plane's use cases depend on.
+
+use std::pin::Pin;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
+use futures_util::Stream;
+use koine_protocol::{AgentCard, AgentId, AgentIdentity, AttachmentKey, Namespace};
+
+use crate::domain::agent::Agent;
+use crate::domain::attachment::StoredAttachment;
+use crate::domain::audit::AuditEvent;
+use crate::domain::invite::{Invite, InviteError};
+use crate::domain::janitor::Observation;
+
+/// A stream of bytes (request or object bodies).
+pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>;
+
+/// Object storage for attachment contents.
+#[async_trait]
+pub trait ObjectStore: Send + Sync {
+    /// Stores exactly `size` bytes from `body` under `key`. Fails if the
+    /// body errors or does not match `size`.
+    async fn put(&self, key: &str, size: u64, body: ByteStream) -> anyhow::Result<()>;
+    /// Streams the object at `key`.
+    async fn get(&self, key: &str) -> anyhow::Result<ByteStream>;
+    /// Deletes `key` (no error if it does not exist).
+    async fn delete(&self, key: &str) -> anyhow::Result<()>;
+}
+
+/// Retained cards on the broker, seen with the internal account.
+#[async_trait]
+pub trait CardBus: Send + Sync {
+    /// Every retained card, in every namespace.
+    async fn cards(&self) -> anyhow::Result<Vec<AgentCard>>;
+    /// The retained card of one agent, read fresh.
+    async fn card(&self, identity: &AgentIdentity) -> anyhow::Result<Option<AgentCard>>;
+    /// Whether the agent's bridge answers a liveness probe.
+    async fn alive(&self, identity: &AgentIdentity) -> anyhow::Result<bool>;
+    /// Clears the retained card.
+    async fn delete_card(&self, identity: &AgentIdentity) -> anyhow::Result<()>;
+}
+
+/// Current time.
+pub trait Clock: Send + Sync {
+    /// Now.
+    fn now(&self) -> DateTime<Utc>;
+}
+
+/// Source of cryptographic randomness.
+pub trait Random: Send + Sync {
+    /// Fills `buf` with random bytes.
+    fn fill(&self, buf: &mut [u8]);
+}
+
+/// Control over live broker sessions.
+#[async_trait]
+pub trait BrokerControl: Send + Sync {
+    /// Disconnects the session using `client_id` (by taking it over with the
+    /// internal account and leaving at once).
+    async fn kick(&self, client_id: &str) -> anyhow::Result<()>;
+}
+
+/// Storage failure.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StoreError {
+    /// A unique value already exists.
+    #[error("{0} already exists")]
+    Conflict(String),
+    /// The referenced row does not exist.
+    #[error("{0} not found")]
+    NotFound(String),
+    /// The invitation cannot be redeemed.
+    #[error(transparent)]
+    Invite(#[from] InviteError),
+    /// The storage backend failed.
+    #[error("storage error: {0}")]
+    Backend(String),
+}
+
+/// A namespace as the admin panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamespaceInfo {
+    /// Name.
+    pub name: Namespace,
+    /// Free text.
+    pub description: String,
+    /// Creation time.
+    pub created_at: DateTime<Utc>,
+    /// Enabled agents in it.
+    pub enabled_agents: u64,
+}
+
+/// Persistent state of the control plane.
+pub trait Store: Send + Sync {
+    /// Creates a namespace.
+    fn create_namespace(
+        &self,
+        ns: &Namespace,
+        description: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), StoreError>;
+    /// Every namespace, by name.
+    fn list_namespaces(&self) -> Result<Vec<NamespaceInfo>, StoreError>;
+    /// Deletes `ns` with its disabled agents, invitations and attachment
+    /// records. `Conflict` while it holds an enabled agent.
+    fn delete_namespace(&self, ns: &Namespace) -> Result<(), StoreError>;
+    /// Whether `ns` exists.
+    fn namespace_exists(&self, ns: &Namespace) -> Result<bool, StoreError>;
+    /// Stores an invitation.
+    fn create_invite(&self, invite: &Invite) -> Result<(), StoreError>;
+    /// Every invitation, newest first.
+    fn list_invites(&self) -> Result<Vec<Invite>, StoreError>;
+    /// Deletes an unused invitation and returns it. `Conflict` if it was
+    /// already redeemed.
+    fn delete_invite(&self, id: &str) -> Result<Invite, StoreError>;
+    /// Atomically redeems the invitation whose token hashes to
+    /// `invite_hash` and applies the credentials `make` builds for the
+    /// resulting identity. Nothing changes if any step fails. Returns the
+    /// agent and the id of the redeemed invitation.
+    fn enroll(
+        &self,
+        invite_hash: &str,
+        requested: Option<AgentId>,
+        now: DateTime<Utc>,
+        make: &mut dyn FnMut(AgentIdentity) -> Agent,
+    ) -> Result<(Agent, String), StoreError>;
+    /// An agent by identity.
+    fn agent(&self, identity: &AgentIdentity) -> Result<Option<Agent>, StoreError>;
+    /// The agent whose current token has `token_id`.
+    fn agent_by_token_id(&self, token_id: &str) -> Result<Option<Agent>, StoreError>;
+    /// Persists credential changes and invalidates the agent's MQTT session.
+    fn save_agent(&self, agent: &Agent) -> Result<(), StoreError>;
+    /// Records a main MQTT session if the authenticated credential is still current.
+    fn remember_mqtt_main(&self, agent: &Agent) -> Result<bool, StoreError>;
+    /// Main MQTT sessions whose agents and authenticated generations are still valid.
+    fn mqtt_main_sessions(&self) -> Result<Vec<(AgentIdentity, u64)>, StoreError>;
+    /// Every agent.
+    fn list_agents(&self) -> Result<Vec<Agent>, StoreError>;
+    /// Argon2id hash of an administrator's password.
+    fn admin_password_hash(&self, username: &str) -> Result<Option<String>, StoreError>;
+    /// Creates an administrator.
+    fn create_admin(
+        &self,
+        username: &str,
+        password_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), StoreError>;
+    /// How many administrators exist.
+    fn admin_count(&self) -> Result<u64, StoreError>;
+    /// Records a verified attachment.
+    fn insert_attachment(&self, attachment: &StoredAttachment) -> Result<(), StoreError>;
+    /// An attachment by key.
+    fn attachment(&self, key: &AttachmentKey) -> Result<Option<StoredAttachment>, StoreError>;
+    /// Attachments expired at `now`.
+    fn expired_attachments(&self, now: DateTime<Utc>) -> Result<Vec<AttachmentKey>, StoreError>;
+    /// Removes an attachment record.
+    fn delete_attachment(&self, key: &AttachmentKey) -> Result<(), StoreError>;
+    /// Every janitor observation.
+    fn observations(&self) -> Result<Vec<Observation>, StoreError>;
+    /// Replaces every janitor observation at once.
+    fn replace_observations(&self, observations: &[Observation]) -> Result<(), StoreError>;
+    /// Appends to the audit trail (old entries may be pruned).
+    fn record_event(&self, event: &AuditEvent) -> Result<(), StoreError>;
+    /// The latest `limit` audit events, newest first.
+    fn recent_events(&self, limit: u32) -> Result<Vec<AuditEvent>, StoreError>;
+}

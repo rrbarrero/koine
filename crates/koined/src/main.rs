@@ -1,0 +1,248 @@
+//! Composition root of `koined`.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use clap::Parser;
+use koine_protocol::Namespace;
+use koined::adapters::inbound::card_watch::CardWatch;
+use koined::adapters::inbound::rate_limit::{Cidr, HttpLimits};
+use koined::adapters::inbound::{PublicState, mqtt_hook, public_router};
+use koined::adapters::outbound::mqtt::{MqttBrokerControl, MqttCards};
+use koined::adapters::outbound::rustfs::RustFs;
+use koined::adapters::outbound::sqlite::SqliteStore;
+use koined::adapters::outbound::{OsRandom, SystemClock};
+use koined::app::admin::{Admin, DEFAULT_LOGIN_FAILURES};
+use koined::app::attachments::Attachments;
+use koined::app::enroll::Enrollment;
+use koined::app::janitor::Janitor;
+use koined::app::live::LiveCards;
+use koined::app::mqtt_access::{AccessControl, InternalAccount};
+use koined::app::passwords::{PasswordPool, PoolConfig};
+use koined::config::{Config, read_secret_file};
+use koined::domain::rate::Rate;
+use koined::ports::{Clock, Random, Store};
+use tracing_subscriber::EnvFilter;
+
+/// How often expired probe sessions are swept.
+const SWEEP_EVERY: Duration = Duration::from_secs(30);
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_env("KOINED_LOG").unwrap_or_else(|_| "info".into()))
+        .init();
+    let cfg = Config::parse();
+
+    let store: Arc<dyn Store> = Arc::new(
+        SqliteStore::open(&cfg.db).with_context(|| format!("opening {}", cfg.db.display()))?,
+    );
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let random: Arc<dyn Random> = Arc::new(OsRandom);
+    let internal_password = read_secret_file(&cfg.internal_password_file)?;
+    let broker = Arc::new(MqttBrokerControl::new(
+        cfg.broker_host.clone(),
+        cfg.broker_port,
+        cfg.internal_user.clone(),
+        internal_password.clone(),
+    ));
+    let access = Arc::new(
+        AccessControl::new(
+            store.clone(),
+            clock.clone(),
+            broker,
+            InternalAccount::new(&cfg.internal_user, &internal_password),
+            Rate {
+                per_minute: cfg.rate_mqtt_failures_per_min,
+                burst: cfg.rate_mqtt_failures_burst,
+            },
+        )
+        .context("restoring main MQTT sessions")?,
+    );
+
+    let cards = Arc::new(MqttCards::new(
+        cfg.broker_host.clone(),
+        cfg.broker_port,
+        cfg.internal_user.clone(),
+        internal_password.clone(),
+    ));
+
+    let mut pool_config = PoolConfig::default();
+    pool_config.max_inflight = cfg.argon2_max_concurrency.unwrap_or_else(|| {
+        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        PoolConfig::max_inflight_for(cpus, cfg.argon2_mem_budget_mib, pool_config.m_cost_kib)
+    });
+    pool_config.queue_cap = cfg.argon2_queue_cap;
+    pool_config.queue_timeout = Duration::from_millis(cfg.argon2_queue_timeout_ms);
+    let pool = Arc::new(PasswordPool::new(pool_config));
+    let admin = Arc::new(Admin::new(
+        store.clone(),
+        clock.clone(),
+        random.clone(),
+        access.clone(),
+        cards.clone(),
+        pool,
+        chrono::Duration::seconds(cfg.admin_session_ttl_secs),
+        DEFAULT_LOGIN_FAILURES,
+    ));
+    let admin_password = cfg
+        .admin_password_file
+        .as_deref()
+        .map(read_secret_file)
+        .transpose()?;
+    if let Some(generated) = admin.bootstrap(&cfg.admin_user, admin_password.as_deref())? {
+        let path = cfg.db.with_file_name("initial-admin-password");
+        write_private(&path, &generated)?;
+        tracing::warn!(
+            user = %cfg.admin_user,
+            "created the first administrator with a generated password; read it from {} and delete the file",
+            path.display()
+        );
+    }
+    let default_ns = Namespace::default();
+    if !store.namespace_exists(&default_ns)? {
+        store.create_namespace(&default_ns, "default namespace", clock.now())?;
+    }
+
+    let trusted = cfg
+        .trusted_proxies
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| Cidr::parse(s))
+        .collect::<anyhow::Result<Vec<_>>>()
+        .context("KOINED_TRUSTED_PROXIES")?;
+    let live = Arc::new(LiveCards::default());
+    tokio::spawn(
+        CardWatch {
+            host: cfg.broker_host.clone(),
+            port: cfg.broker_port,
+            username: cfg.internal_user.clone(),
+            password: internal_password.clone(),
+        }
+        .run(live.clone()),
+    );
+    let public = Arc::new(PublicState {
+        enrollment: Enrollment::new(
+            access.clone(),
+            clock.clone(),
+            random.clone(),
+            cfg.public_broker_url.clone(),
+            cfg.public_api_url.clone(),
+        ),
+        admin,
+        limits: HttpLimits::new(
+            Rate {
+                per_minute: cfg.rate_http_per_min,
+                burst: cfg.rate_http_burst,
+            },
+            trusted,
+            clock.clone(),
+        ),
+        invite_ttl: chrono::Duration::seconds(cfg.invite_default_ttl_secs),
+        access: access.clone(),
+        attachments: attachments(&cfg, &store, &clock)?,
+        live: live.clone(),
+    });
+
+    let sweeper = access.clone();
+    let expirer = public.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(SWEEP_EVERY);
+        loop {
+            tick.tick().await;
+            sweeper.sweep_probes().await;
+            if let Some(att) = &expirer.attachments {
+                match att.sweep_expired().await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(removed = n, "expired attachments removed"),
+                    Err(e) => tracing::warn!("attachment sweep failed: {e}"),
+                }
+            }
+        }
+    });
+
+    let janitor = Janitor::new(
+        store.clone(),
+        cards,
+        clock.clone(),
+        chrono::Duration::seconds(cfg.janitor_ttl_secs),
+    );
+    let janitor_every = Duration::from_secs(cfg.janitor_interval_secs.max(1));
+    tokio::spawn(async move {
+        // First pass after one interval: the broker may still be starting.
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + janitor_every, janitor_every);
+        loop {
+            tick.tick().await;
+            match janitor.pass().await {
+                Ok(forgotten) if !forgotten.is_empty() => {
+                    tracing::info!(count = forgotten.len(), "janitor pass forgot cards");
+                }
+                Ok(_) => {}
+                // Never count an unreachable broker against the agents.
+                Err(e) => tracing::warn!("janitor pass skipped: {e:#}"),
+            }
+        }
+    });
+
+    let public_listener = tokio::net::TcpListener::bind(cfg.public_listen).await?;
+    let internal_listener = tokio::net::TcpListener::bind(cfg.internal_listen).await?;
+    tracing::info!(public = %cfg.public_listen, internal = %cfg.internal_listen, "koined listening");
+    let public_app = public_router(public).into_make_service_with_connect_info::<SocketAddr>();
+    let internal_app = mqtt_hook::router(access);
+    tokio::try_join!(
+        async { axum::serve(public_listener, public_app).await },
+        async { axum::serve(internal_listener, internal_app).await },
+    )?;
+    Ok(())
+}
+
+/// Writes `secret` to a new file only its owner can read.
+fn write_private(path: &std::path::Path, secret: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("creating {}", path.display()))?;
+    file.write_all(secret.as_bytes())?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// The attachment proxy, if an object store is configured.
+fn attachments(
+    cfg: &Config,
+    store: &Arc<dyn Store>,
+    clock: &Arc<dyn Clock>,
+) -> anyhow::Result<Option<Attachments>> {
+    let Some(endpoint) = &cfg.s3_endpoint else {
+        tracing::warn!("KOINED_S3_ENDPOINT not set: attachments disabled");
+        return Ok(None);
+    };
+    let key = |f: &Option<std::path::PathBuf>, name: &str| {
+        f.as_deref()
+            .with_context(|| format!("{name} is required with KOINED_S3_ENDPOINT"))
+            .and_then(read_secret_file)
+    };
+    let objects = RustFs::new(
+        endpoint,
+        &cfg.s3_bucket,
+        key(&cfg.s3_access_key_file, "KOINED_S3_ACCESS_KEY_FILE")?,
+        key(&cfg.s3_secret_key_file, "KOINED_S3_SECRET_KEY_FILE")?,
+    )?;
+    Ok(Some(Attachments::new(
+        store.clone(),
+        Arc::new(objects),
+        clock.clone(),
+        cfg.max_attachment_bytes,
+        chrono::Duration::days(cfg.attachment_ttl_days),
+    )))
+}

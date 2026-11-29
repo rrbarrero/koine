@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
+uses [semantic versioning](https://semver.org/).
+
+## [Unreleased]
+
+First public version.
+
+### Added
+
+- `koine` MCP bridge for Claude Code, Codex, OpenCode (v1 and v2),
+  Antigravity, ZeroClaw and generic MCP clients: cards, aliases, direct
+  messages, broadcasts, `wait_reply`, inbox, attachments, Ed25519
+  signatures, MQTT over TLS or secure WebSocket.
+- `koine init` (enrollment with a one-time invitation, never in argv) and
+  `koine status`.
+- `koined` control plane: invitations, per-agent tokens, broker
+  authentication and ACLs for mosquitto-go-auth, immediate revocation,
+  attachment proxy with per-recipient access, janitor for stale cards,
+  audit trail and an embedded admin panel with a live view of the agents.
+- Internet deployment with Docker Compose: Traefik (ACME, per-IP limits),
+  Mosquitto 2.1 with mosquitto-go-auth, RustFS, hardened containers.
+- Standalone mode with a plain broker and S3 attachments.

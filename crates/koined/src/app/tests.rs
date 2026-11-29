@@ -1,0 +1,895 @@
+//! Use-case tests: SQLite in memory behind the store port, doubles for
+//! the clock, randomness and the broker.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use chrono::Duration;
+use koine_protocol::{AgentId, AgentIdentity, AttachmentKey, Namespace, ProbeClientId};
+
+use super::enroll::{Enrolled, Enrollment};
+use super::mqtt_access::{AccessControl, DEFAULT_AUTH_FAILURES, InternalAccount};
+use super::revoke::Revocation;
+use crate::adapters::outbound::sqlite::SqliteStore;
+use crate::domain::agent::Agent;
+use crate::domain::attachment::StoredAttachment;
+use crate::domain::audit::AuditEvent;
+use crate::domain::credentials::{AgentToken, InviteToken};
+use crate::domain::invite::Invite;
+use crate::domain::janitor::Observation;
+use crate::ports::{Clock, NamespaceInfo, Store, StoreError};
+use crate::testing::{CountingRandom, FakeBroker, FakeClock};
+
+/// Store that counts token lookups (each one is a credential verification)
+/// and main-session writes, and can refuse the latter.
+pub(crate) struct CountingStore {
+    pub(crate) inner: SqliteStore,
+    pub(crate) lookups: AtomicUsize,
+    pub(crate) remembers: AtomicUsize,
+    /// Makes `remember_mqtt_main` answer `Ok(false)`, as if the credential
+    /// had changed in storage behind koined's back.
+    pub(crate) refuse_remember: AtomicBool,
+}
+
+impl Store for CountingStore {
+    fn create_namespace(
+        &self,
+        ns: &Namespace,
+        d: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), StoreError> {
+        self.inner.create_namespace(ns, d, now)
+    }
+    fn namespace_exists(&self, ns: &Namespace) -> Result<bool, StoreError> {
+        self.inner.namespace_exists(ns)
+    }
+    fn list_namespaces(&self) -> Result<Vec<NamespaceInfo>, StoreError> {
+        self.inner.list_namespaces()
+    }
+    fn delete_namespace(&self, ns: &Namespace) -> Result<(), StoreError> {
+        self.inner.delete_namespace(ns)
+    }
+    fn delete_invite(&self, id: &str) -> Result<Invite, StoreError> {
+        self.inner.delete_invite(id)
+    }
+    fn record_event(&self, e: &AuditEvent) -> Result<(), StoreError> {
+        self.inner.record_event(e)
+    }
+    fn recent_events(&self, limit: u32) -> Result<Vec<AuditEvent>, StoreError> {
+        self.inner.recent_events(limit)
+    }
+    fn create_invite(&self, i: &Invite) -> Result<(), StoreError> {
+        self.inner.create_invite(i)
+    }
+    fn list_invites(&self) -> Result<Vec<Invite>, StoreError> {
+        self.inner.list_invites()
+    }
+    fn enroll(
+        &self,
+        h: &str,
+        r: Option<AgentId>,
+        now: chrono::DateTime<chrono::Utc>,
+        make: &mut dyn FnMut(AgentIdentity) -> Agent,
+    ) -> Result<(Agent, String), StoreError> {
+        self.inner.enroll(h, r, now, make)
+    }
+    fn agent(&self, id: &AgentIdentity) -> Result<Option<Agent>, StoreError> {
+        self.inner.agent(id)
+    }
+    fn agent_by_token_id(&self, t: &str) -> Result<Option<Agent>, StoreError> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        self.inner.agent_by_token_id(t)
+    }
+    fn save_agent(&self, a: &Agent) -> Result<(), StoreError> {
+        self.inner.save_agent(a)
+    }
+    fn remember_mqtt_main(&self, a: &Agent) -> Result<bool, StoreError> {
+        self.remembers.fetch_add(1, Ordering::SeqCst);
+        if self.refuse_remember.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        self.inner.remember_mqtt_main(a)
+    }
+    fn mqtt_main_sessions(&self) -> Result<Vec<(AgentIdentity, u64)>, StoreError> {
+        self.inner.mqtt_main_sessions()
+    }
+    fn list_agents(&self) -> Result<Vec<Agent>, StoreError> {
+        self.inner.list_agents()
+    }
+    fn admin_password_hash(&self, u: &str) -> Result<Option<String>, StoreError> {
+        self.inner.admin_password_hash(u)
+    }
+    fn create_admin(
+        &self,
+        u: &str,
+        h: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), StoreError> {
+        self.inner.create_admin(u, h, now)
+    }
+    fn admin_count(&self) -> Result<u64, StoreError> {
+        self.inner.admin_count()
+    }
+    fn insert_attachment(&self, a: &StoredAttachment) -> Result<(), StoreError> {
+        self.inner.insert_attachment(a)
+    }
+    fn attachment(&self, k: &AttachmentKey) -> Result<Option<StoredAttachment>, StoreError> {
+        self.inner.attachment(k)
+    }
+    fn expired_attachments(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<AttachmentKey>, StoreError> {
+        self.inner.expired_attachments(now)
+    }
+    fn delete_attachment(&self, k: &AttachmentKey) -> Result<(), StoreError> {
+        self.inner.delete_attachment(k)
+    }
+    fn observations(&self) -> Result<Vec<Observation>, StoreError> {
+        self.inner.observations()
+    }
+    fn replace_observations(&self, o: &[Observation]) -> Result<(), StoreError> {
+        self.inner.replace_observations(o)
+    }
+}
+
+pub(crate) struct World {
+    pub store: Arc<CountingStore>,
+    pub clock: Arc<FakeClock>,
+    pub broker: Arc<FakeBroker>,
+    pub access: Arc<AccessControl>,
+    pub enrollment: Enrollment,
+    random: Arc<CountingRandom>,
+}
+
+pub(crate) const INTERNAL_PASSWORD: &str = "internal-secret";
+
+impl World {
+    pub fn new() -> Self {
+        Self::with_store(SqliteStore::in_memory().unwrap())
+    }
+
+    fn with_store(inner: SqliteStore) -> Self {
+        let store = Arc::new(CountingStore {
+            inner,
+            lookups: AtomicUsize::new(0),
+            remembers: AtomicUsize::new(0),
+            refuse_remember: AtomicBool::new(false),
+        });
+        let clock = Arc::new(FakeClock::new());
+        for ns in ["ns", "other"] {
+            store
+                .create_namespace(&Namespace::parse(ns).unwrap(), "", clock.now())
+                .unwrap();
+        }
+        let broker = Arc::new(FakeBroker::default());
+        let random = Arc::new(CountingRandom::default());
+        let access = Arc::new(
+            AccessControl::new(
+                store.clone(),
+                clock.clone(),
+                broker.clone(),
+                InternalAccount::new("koined", INTERNAL_PASSWORD),
+                DEFAULT_AUTH_FAILURES,
+            )
+            .unwrap(),
+        );
+        let enrollment = Enrollment::new(
+            access.clone(),
+            clock.clone(),
+            random.clone(),
+            "mqtts://bus.example.com".into(),
+            "https://bus.example.com".into(),
+        );
+        Self {
+            store,
+            clock,
+            broker,
+            access,
+            enrollment,
+            random,
+        }
+    }
+
+    pub fn invite(&self, ns: &str) -> String {
+        let mut bytes = [0u8; 32];
+        crate::ports::Random::fill(&*self.random, &mut bytes);
+        let token = InviteToken::from_random(bytes);
+        let invite = Invite::new(
+            hex::encode(&bytes[..8]),
+            &token,
+            Namespace::parse(ns).unwrap(),
+            None,
+            None,
+            Duration::minutes(15),
+            self.clock.now(),
+        )
+        .unwrap();
+        self.store.create_invite(&invite).unwrap();
+        token.reveal()
+    }
+
+    /// Enrolls `ns:id` and returns its token.
+    pub async fn agent(&self, ns: &str, id: &str) -> Enrolled {
+        self.enrollment
+            .enroll(&self.invite(ns), Some(id), None)
+            .await
+            .unwrap()
+    }
+
+    pub fn kicked(&self) -> Vec<String> {
+        self.broker.kicked.lock().unwrap().clone()
+    }
+}
+
+fn probe_id(identity: &str, n: u32) -> String {
+    ProbeClientId::new(AgentIdentity::parse(identity).unwrap(), n).to_string()
+}
+
+const INBOX_A: &str = "koine/v1/ns/agents/a/inbox";
+
+#[tokio::test]
+async fn enrollment_issues_a_single_use_token() {
+    let w = World::new();
+    let invite = w.invite("ns");
+    let e = w.enrollment.enroll(&invite, Some("a"), None).await.unwrap();
+    assert_eq!(
+        (e.username.as_str(), e.client_id.as_str()),
+        ("ns:a", "ns:a")
+    );
+    let token = AgentToken::parse(&e.token).unwrap();
+    let stored = w
+        .store
+        .agent_by_token_id(token.token_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.token_hash, token.secret_hash());
+    assert!(!stored.token_hash.contains(&e.token[21..]));
+    assert!(
+        w.enrollment.enroll(&invite, Some("b"), None).await.is_err(),
+        "second use"
+    );
+    let expired = w.invite("ns");
+    w.clock.advance(Duration::minutes(16));
+    assert!(
+        w.enrollment
+            .enroll(&expired, Some("c"), None)
+            .await
+            .is_err(),
+        "expired"
+    );
+}
+
+#[tokio::test]
+async fn connect_binds_the_client_id_to_the_username() {
+    let w = World::new();
+    let a = w.agent("ns", "a").await;
+    w.agent("ns", "b").await;
+    let acc = &w.access;
+    assert!(acc.authenticate("ns:a", &a.token, "ns:a").await);
+    assert!(
+        acc.authenticate("ns:a", &a.token, &probe_id("ns:a", 1))
+            .await
+    );
+    for stolen in ["ns:b", "ns:b:probe:deadbeef", "other:a", "koined:x"] {
+        assert!(
+            !acc.authenticate("ns:a", &a.token, stolen).await,
+            "{stolen}"
+        );
+    }
+    // An agent id that merely contains `-probe-` is a normal agent.
+    let tricky = w.agent("ns", "x-probe-deadbeef").await;
+    assert!(
+        acc.authenticate("ns:x-probe-deadbeef", &tricky.token, "ns:x-probe-deadbeef")
+            .await
+    );
+    assert!(
+        !acc.authenticate("ns:x", &tricky.token, "ns:x-probe-deadbeef")
+            .await
+    );
+    // Token of another agent, or garbage.
+    assert!(!acc.authenticate("ns:b", &a.token, "ns:b").await);
+    assert!(!acc.authenticate("ns:a", "koi_garbage", "ns:a").await);
+}
+
+#[tokio::test]
+async fn acl_enforces_sessions_and_topics() {
+    let w = World::new();
+    let a = w.agent("ns", "a").await;
+    let acc = &w.access;
+    assert!(!acc.acl("ns:a", "ns:a", INBOX_A, 4).await, "no session yet");
+    assert!(acc.authenticate("ns:a", &a.token, "ns:a").await);
+    assert!(acc.acl("ns:a", "ns:a", INBOX_A, 4).await);
+    assert!(
+        acc.acl("ns:a", "ns:a", "koine/v1/ns/agents/b/inbox", 2)
+            .await
+    );
+    assert!(
+        !acc.acl("ns:a", "ns:a", "koine/v1/ns/agents/b/inbox", 4)
+            .await,
+        "other inbox"
+    );
+    assert!(
+        !acc.acl("ns:a", "ns:a", "koine/v1/ns/agents/b/card", 2)
+            .await,
+        "other card"
+    );
+    assert!(
+        !acc.acl("ns:a", "ns:a", "koine/v1/other/broadcast", 2).await,
+        "other namespace"
+    );
+    assert!(!acc.acl("ns:a", "ns:a", "#", 4).await);
+    let probe = probe_id("ns:a", 7);
+    assert!(acc.authenticate("ns:a", &a.token, &probe).await);
+    assert!(
+        acc.acl("ns:a", &probe, "koine/v1/ns/agents/+/card", 4)
+            .await
+    );
+    assert!(
+        !acc.acl("ns:a", &probe, INBOX_A, 4).await,
+        "probe reads no inbox"
+    );
+    assert!(
+        !acc.acl("ns:a", &probe, "koine/v1/ns/broadcast", 2).await,
+        "probe cannot broadcast"
+    );
+    assert!(
+        !acc.acl("ns:a", &probe, "koine/v1/ns/agents/a/card", 2)
+            .await,
+        "probe cannot publish cards"
+    );
+}
+
+#[tokio::test]
+async fn internal_account_uses_foreign_client_ids_only_while_kicking() {
+    let w = World::new();
+    let acc = &w.access;
+    assert!(acc.superuser("koined"));
+    assert!(!acc.superuser("ns:a"));
+    assert!(
+        acc.authenticate("koined", INTERNAL_PASSWORD, "koined:janitor")
+            .await
+    );
+    assert!(!acc.authenticate("koined", "wrong", "koined:janitor").await);
+    assert!(!acc.authenticate("koined", INTERNAL_PASSWORD, "ns:a").await);
+    acc.state.lock().await.pending_kicks.insert("ns:a".into());
+    assert!(acc.authenticate("koined", INTERNAL_PASSWORD, "ns:a").await);
+}
+
+#[tokio::test]
+async fn failure_burst_blocks_an_identity_without_checking_tokens() {
+    let w = World::new();
+    let a = w.agent("ns", "a").await;
+    let b = w.agent("ns", "b").await;
+    let wrong = AgentToken::from_random([0; 8], [0; 32]).reveal();
+    let burst = DEFAULT_AUTH_FAILURES.burst as usize;
+    for _ in 0..burst {
+        assert!(!w.access.authenticate("ns:a", &wrong, "ns:a").await);
+    }
+    let lookups = w.store.lookups.load(Ordering::SeqCst);
+    // Blocked: even the right token is refused, and no token is looked up.
+    for _ in 0..5 {
+        assert!(!w.access.authenticate("ns:a", &a.token, "ns:a").await);
+    }
+    assert_eq!(w.store.lookups.load(Ordering::SeqCst), lookups);
+    // Another identity is unaffected.
+    assert!(w.access.authenticate("ns:b", &b.token, "ns:b").await);
+    // The window passes and the legitimate client recovers.
+    w.clock.advance(Duration::seconds(60));
+    assert!(w.access.authenticate("ns:a", &a.token, "ns:a").await);
+}
+
+#[tokio::test]
+async fn sequential_probes_succeed_and_concurrent_ones_are_capped() {
+    let w = World::new();
+    let a = w.agent("ns", "a").await;
+    for n in 0..6 {
+        assert!(
+            w.access
+                .authenticate("ns:a", &a.token, &probe_id("ns:a", n))
+                .await,
+            "{n}"
+        );
+        w.clock.advance(Duration::seconds(31));
+    }
+    let base = 100;
+    for n in base..base + 4 {
+        assert!(
+            w.access
+                .authenticate("ns:a", &a.token, &probe_id("ns:a", n))
+                .await
+        );
+    }
+    assert!(
+        w.access
+            .authenticate("ns:a", &a.token, &probe_id("ns:a", base + 4))
+            .await
+    );
+    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let oldest = probe_id("ns:a", base);
+    assert!(w.kicked().contains(&oldest), "{:?}", w.kicked());
+    assert!(
+        !w.access
+            .acl("ns:a", &oldest, "koine/v1/ns/agents/+/card", 4)
+            .await
+    );
+    assert!(
+        w.access
+            .acl(
+                "ns:a",
+                &probe_id("ns:a", base + 4),
+                "koine/v1/ns/agents/+/card",
+                4
+            )
+            .await
+    );
+    let st = w.access.state.lock().await;
+    assert_eq!(
+        st.sessions
+            .probe_count(&AgentIdentity::parse("ns:a").unwrap()),
+        4
+    );
+}
+
+#[tokio::test]
+async fn expired_probes_lose_access_and_are_swept() {
+    let w = World::new();
+    let a = w.agent("ns", "a").await;
+    let probe = probe_id("ns:a", 42);
+    assert!(w.access.authenticate("ns:a", &a.token, &probe).await);
+    w.clock.advance(Duration::seconds(30));
+    assert!(
+        !w.access
+            .acl("ns:a", &probe, "koine/v1/ns/agents/+/card", 4)
+            .await,
+        "403 at once"
+    );
+    w.access.sweep_probes().await;
+    assert_eq!(w.kicked(), vec![probe.clone()]);
+    assert!(w.access.state.lock().await.pending_kicks.is_empty());
+}
+
+#[tokio::test]
+async fn revocation_kicks_main_and_probe_sessions() {
+    let w = World::new();
+    let a = w.agent("ns", "a").await;
+    let identity = AgentIdentity::parse("ns:a").unwrap();
+    let probe = probe_id("ns:a", 5);
+    assert!(w.access.authenticate("ns:a", &a.token, "ns:a").await);
+    assert!(w.access.authenticate("ns:a", &a.token, &probe).await);
+    w.access
+        .revoke(&identity, Revocation::Disable)
+        .await
+        .unwrap();
+    let mut kicked = w.kicked();
+    kicked.sort();
+    assert_eq!(kicked, vec!["ns:a".to_owned(), probe.clone()]);
+    assert!(!w.access.acl("ns:a", "ns:a", INBOX_A, 4).await);
+    assert!(
+        !w.access
+            .acl("ns:a", &probe, "koine/v1/ns/agents/+/card", 4)
+            .await
+    );
+    assert!(
+        !w.access.authenticate("ns:a", &a.token, "ns:a").await,
+        "old token refused"
+    );
+    assert!(w.access.state.lock().await.pending_kicks.is_empty());
+}
+
+#[tokio::test]
+async fn rotation_swaps_the_credential() {
+    let w = World::new();
+    let a = w.agent("ns", "a").await;
+    let identity = AgentIdentity::parse("ns:a").unwrap();
+    let new = AgentToken::from_random([9; 8], [9; 32]);
+    w.access
+        .revoke(&identity, Revocation::Rotate(new.clone()))
+        .await
+        .unwrap();
+    assert!(!w.access.authenticate("ns:a", &a.token, "ns:a").await);
+    assert!(w.access.authenticate("ns:a", &new.reveal(), "ns:a").await);
+    assert!(w.access.acl("ns:a", "ns:a", INBOX_A, 4).await);
+}
+
+#[tokio::test]
+async fn restart_restores_only_main_sessions_with_current_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("koined.db");
+    let world = World::with_store(SqliteStore::open(&db).unwrap());
+    let agent = world.agent("ns", "a").await;
+    let idle = world.agent("ns", "idle").await;
+    let probe = probe_id("ns:a", 1);
+    let identity = AgentIdentity::parse("ns:a").unwrap();
+    let original = world.store.agent(&identity).unwrap().unwrap();
+    assert!(
+        world
+            .access
+            .authenticate("ns:a", &agent.token, "ns:a")
+            .await
+    );
+    assert!(
+        world
+            .access
+            .authenticate("ns:a", &agent.token, &probe)
+            .await
+    );
+    drop(world);
+
+    let reopen = || {
+        AccessControl::new(
+            Arc::new(SqliteStore::open(&db).unwrap()),
+            Arc::new(FakeClock::new()),
+            Arc::new(FakeBroker::default()),
+            InternalAccount::new("koined", INTERNAL_PASSWORD),
+            DEFAULT_AUTH_FAILURES,
+        )
+        .unwrap()
+    };
+    let access = reopen();
+    assert!(access.acl("ns:a", "ns:a", INBOX_A, 4).await);
+    assert!(
+        !access
+            .acl("ns:a", &probe, "koine/v1/ns/agents/+/card", 4)
+            .await
+    );
+    assert!(
+        access
+            .authenticate("ns:idle", &idle.token, &probe_id("ns:idle", 1))
+            .await
+    );
+    assert!(
+        !access
+            .acl("ns:idle", "ns:idle", "koine/v1/ns/agents/idle/inbox", 4)
+            .await
+    );
+
+    let rotated = AgentToken::from_random([9; 8], [9; 32]);
+    access
+        .revoke(&identity, Revocation::Rotate(rotated.clone()))
+        .await
+        .unwrap();
+    assert!(!access.store.remember_mqtt_main(&original).unwrap());
+    drop(access);
+
+    let access = reopen();
+    assert!(!access.acl("ns:a", "ns:a", INBOX_A, 4).await);
+    assert!(!access.authenticate("ns:a", &agent.token, "ns:a").await);
+    assert!(access.authenticate("ns:a", &rotated.reveal(), "ns:a").await);
+    assert!(access.acl("ns:a", "ns:a", INBOX_A, 4).await);
+    access.revoke(&identity, Revocation::Disable).await.unwrap();
+    drop(access);
+    assert!(!reopen().acl("ns:a", "ns:a", INBOX_A, 4).await);
+}
+
+#[tokio::test]
+async fn reconnecting_main_sessions_write_storage_once_per_generation() {
+    let w = World::new();
+    let a = w.agent("ns", "a").await;
+    let identity = AgentIdentity::parse("ns:a").unwrap();
+    let remembers = || w.store.remembers.load(Ordering::SeqCst);
+    assert!(w.access.authenticate("ns:a", &a.token, "ns:a").await);
+    assert_eq!(remembers(), 1);
+    for _ in 0..5 {
+        assert!(w.access.authenticate("ns:a", &a.token, "ns:a").await);
+    }
+    assert!(
+        w.access
+            .authenticate("ns:a", &a.token, &probe_id("ns:a", 1))
+            .await
+    );
+    assert_eq!(remembers(), 1, "reconnects and probes do not write");
+    assert!(w.access.acl("ns:a", "ns:a", INBOX_A, 4).await);
+
+    // A new generation is persisted again on its first CONNECT.
+    let rotated = AgentToken::from_random([9; 8], [9; 32]);
+    w.access
+        .revoke(&identity, Revocation::Rotate(rotated.clone()))
+        .await
+        .unwrap();
+    assert!(
+        w.access
+            .authenticate("ns:a", &rotated.reveal(), "ns:a")
+            .await
+    );
+    assert!(
+        w.access
+            .authenticate("ns:a", &rotated.reveal(), "ns:a")
+            .await
+    );
+    assert_eq!(remembers(), 2);
+    assert_eq!(
+        w.store.mqtt_main_sessions().unwrap(),
+        vec![(identity, 2)],
+        "storage holds the current generation"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_main_session_leaves_no_state_behind() {
+    let w = World::new();
+    let a = w.agent("ns", "a").await;
+    let identity = AgentIdentity::parse("ns:a").unwrap();
+    w.store.refuse_remember.store(true, Ordering::SeqCst);
+    assert!(!w.access.authenticate("ns:a", &a.token, "ns:a").await);
+    {
+        let st = w.access.state.lock().await;
+        assert!(!st.generations.contains_key(&identity));
+    }
+    assert!(!w.access.acl("ns:a", "ns:a", INBOX_A, 4).await);
+
+    w.store.refuse_remember.store(false, Ordering::SeqCst);
+    assert!(w.access.authenticate("ns:a", &a.token, "ns:a").await);
+    assert!(w.access.acl("ns:a", "ns:a", INBOX_A, 4).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_authentications_never_outlive_a_revocation() {
+    for _ in 0..20 {
+        let w = World::new();
+        let a = w.agent("ns", "a").await;
+        let identity = AgentIdentity::parse("ns:a").unwrap();
+        let auths: Vec<_> = (0..16)
+            .map(|_| {
+                let (acc, token) = (w.access.clone(), a.token.clone());
+                tokio::spawn(async move { acc.authenticate("ns:a", &token, "ns:a").await })
+            })
+            .collect();
+        let revoke = {
+            let acc = w.access.clone();
+            let identity = identity.clone();
+            tokio::spawn(async move { acc.revoke(&identity, Revocation::Disable).await })
+        };
+        let mut accepted = 0;
+        for t in auths {
+            accepted += usize::from(t.await.unwrap());
+        }
+        revoke.await.unwrap().unwrap();
+        // Whatever happened in between, no session with the old credential
+        // keeps access, and any accepted session was kicked.
+        assert!(!w.access.acl("ns:a", "ns:a", INBOX_A, 4).await);
+        if accepted > 0 {
+            assert!(
+                w.kicked().contains(&"ns:a".to_owned()),
+                "accepted {accepted} but not kicked"
+            );
+        }
+        assert!(!w.access.authenticate("ns:a", &a.token, "ns:a").await);
+    }
+}
+
+// ---------------------------------------------------------------- attachments
+
+mod attachments {
+    use bytes::Bytes;
+    use futures_util::StreamExt;
+    use sha2::Digest;
+
+    use super::*;
+    use crate::app::attachments::{Attachments, DownloadError, UploadError, UploadRequest};
+    use crate::ports::ByteStream;
+    use crate::testing::MemoryObjects;
+
+    struct Setup {
+        w: World,
+        objects: Arc<MemoryObjects>,
+        att: Attachments,
+    }
+
+    async fn setup() -> Setup {
+        let w = World::new();
+        for (ns, id) in [
+            ("ns", "alice"),
+            ("ns", "bob"),
+            ("ns", "carol"),
+            ("other", "dave"),
+        ] {
+            w.agent(ns, id).await;
+        }
+        let objects = Arc::new(MemoryObjects::default());
+        let att = Attachments::new(
+            w.store.clone(),
+            objects.clone(),
+            w.clock.clone(),
+            1024,
+            Duration::days(7),
+        );
+        Setup { w, objects, att }
+    }
+
+    fn body(data: &[u8]) -> ByteStream {
+        let chunks: Vec<Result<Bytes, std::io::Error>> = data
+            .chunks(100)
+            .map(|c| Ok(Bytes::copy_from_slice(c)))
+            .collect();
+        Box::pin(futures_util::stream::iter(chunks))
+    }
+
+    fn req(name: &str, data: &[u8], declared: u64, to: Option<&str>) -> UploadRequest {
+        UploadRequest {
+            message_id: "m1".into(),
+            filename: name.into(),
+            sha256: hex::encode(sha2::Sha256::digest(data)),
+            declared_size: declared,
+            recipient: to.map(str::to_owned),
+        }
+    }
+
+    fn who(s: &str) -> AgentIdentity {
+        AgentIdentity::parse(s).unwrap()
+    }
+
+    async fn read(mut s: ByteStream) -> Vec<u8> {
+        let mut out = Vec::new();
+        while let Some(c) = s.next().await {
+            out.extend_from_slice(&c.unwrap());
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn direct_attachment_reaches_owner_and_recipient_only() {
+        let s = setup().await;
+        let data = vec![7u8; 500];
+        let a = s
+            .att
+            .upload(
+                &who("ns:alice"),
+                req("f.bin", &data, 500, Some("bob")),
+                body(&data),
+            )
+            .await
+            .unwrap();
+        assert_eq!(a.key.to_string(), "koine/ns/alice/m1/f.bin");
+        let key = a.key.to_string();
+        for ok in ["ns:alice", "ns:bob"] {
+            let (_, b) = s.att.download(&who(ok), &key).await.unwrap();
+            assert_eq!(read(b).await, data);
+        }
+        assert!(matches!(
+            s.att.download(&who("ns:carol"), &key).await,
+            Err(DownloadError::Forbidden)
+        ));
+        assert!(matches!(
+            s.att.download(&who("other:dave"), &key).await,
+            Err(DownloadError::Forbidden)
+        ));
+    }
+
+    #[tokio::test]
+    async fn broadcast_attachment_reaches_the_namespace_only() {
+        let s = setup().await;
+        let data = b"hello".to_vec();
+        let a = s
+            .att
+            .upload(&who("ns:alice"), req("b.txt", &data, 5, None), body(&data))
+            .await
+            .unwrap();
+        let key = a.key.to_string();
+        assert!(s.att.download(&who("ns:carol"), &key).await.is_ok());
+        assert!(matches!(
+            s.att.download(&who("other:dave"), &key).await,
+            Err(DownloadError::Forbidden)
+        ));
+    }
+
+    #[tokio::test]
+    async fn oversize_and_mismatched_uploads_leave_nothing() {
+        let s = setup().await;
+        let data = vec![1u8; 600];
+        // Declared above the 1024-byte quota.
+        let e = s
+            .att
+            .upload(
+                &who("ns:alice"),
+                req("q.bin", &data, 2000, None),
+                body(&data),
+            )
+            .await;
+        assert!(matches!(e, Err(UploadError::TooLarge)));
+        // Body larger than declared.
+        let e = s
+            .att
+            .upload(
+                &who("ns:alice"),
+                req("big.bin", &data, 300, None),
+                body(&data),
+            )
+            .await;
+        assert!(matches!(e, Err(UploadError::TooLarge)));
+        // Body shorter than declared.
+        let e = s
+            .att
+            .upload(
+                &who("ns:alice"),
+                req("short.bin", &data, 700, None),
+                body(&data),
+            )
+            .await;
+        assert!(matches!(e, Err(UploadError::Mismatch)));
+        // Wrong digest.
+        let mut r = req("sha.bin", &data, 600, None);
+        r.sha256 = "0".repeat(64);
+        let e = s.att.upload(&who("ns:alice"), r, body(&data)).await;
+        assert!(matches!(e, Err(UploadError::Mismatch)));
+        assert!(
+            s.objects.objects.lock().unwrap().is_empty(),
+            "no object kept"
+        );
+        for name in ["big.bin", "short.bin", "sha.bin"] {
+            let key = format!("koine/ns/alice/m1/{name}");
+            assert!(matches!(
+                s.att.download(&who("ns:alice"), &key).await,
+                Err(DownloadError::NotFound)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_recipient_duplicates_and_bad_names_are_refused() {
+        let s = setup().await;
+        let data = b"x".to_vec();
+        let e = s
+            .att
+            .upload(
+                &who("ns:alice"),
+                req("f", &data, 1, Some("dave")),
+                body(&data),
+            )
+            .await;
+        assert!(
+            matches!(e, Err(UploadError::Invalid(_))),
+            "dave lives in another namespace"
+        );
+        s.att
+            .upload(&who("ns:alice"), req("f", &data, 1, None), body(&data))
+            .await
+            .unwrap();
+        let e = s
+            .att
+            .upload(&who("ns:alice"), req("f", &data, 1, None), body(&data))
+            .await;
+        assert!(matches!(e, Err(UploadError::Exists)));
+        let e = s
+            .att
+            .upload(&who("ns:alice"), req("../x", &data, 1, None), body(&data))
+            .await;
+        assert!(matches!(e, Err(UploadError::Invalid(_))));
+    }
+
+    #[tokio::test]
+    async fn expired_attachments_are_swept() {
+        let s = setup().await;
+        let data = b"x".to_vec();
+        let a = s
+            .att
+            .upload(&who("ns:alice"), req("f", &data, 1, None), body(&data))
+            .await
+            .unwrap();
+        s.w.clock.advance(Duration::days(7));
+        assert!(matches!(
+            s.att.download(&who("ns:alice"), &a.key.to_string()).await,
+            Err(DownloadError::NotFound)
+        ));
+        assert_eq!(s.att.sweep_expired().await.unwrap(), 1);
+        assert!(s.objects.objects.lock().unwrap().is_empty());
+        assert!(s.w.store.attachment(&a.key).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn bearer_tokens_follow_revocation() {
+        let s = setup().await;
+        let e = s.w.agent("ns", "erin").await;
+        assert_eq!(
+            s.w.access.authenticate_bearer(&e.token),
+            Some(who("ns:erin"))
+        );
+        assert_eq!(s.w.access.authenticate_bearer("koi_bad"), None);
+        s.w.access
+            .revoke(&who("ns:erin"), crate::app::revoke::Revocation::Disable)
+            .await
+            .unwrap();
+        assert_eq!(s.w.access.authenticate_bearer(&e.token), None);
+    }
+}

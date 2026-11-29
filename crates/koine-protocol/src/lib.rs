@@ -1,0 +1,21 @@
+//! Wire protocol and pure domain types of the koine agent bus.
+//!
+//! This crate performs no I/O and depends on no runtime, MQTT, HTTP or
+//! storage library. Every identifier is validated when it is built or
+//! deserialized, so values from the network can be used in topics and
+//! storage keys without further checks.
+
+pub mod alias;
+pub mod card;
+pub mod envelope;
+pub mod ids;
+pub mod signing;
+pub mod topics;
+
+pub use card::{AgentCard, AgentKind};
+pub use envelope::{Attachment, AttachmentKey, Envelope, EnvelopeError, FileName};
+pub use ids::{
+    AgentId, AgentIdentity, Alias, InvalidId, MessageId, Namespace, ProbeClientId, Sha256,
+};
+pub use signing::{PublicKey, SigningKey, VerifyError};
+pub use topics::{Topic, Topics};

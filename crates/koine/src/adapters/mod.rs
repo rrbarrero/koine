@@ -1,0 +1,11 @@
+//! Adapters: MCP (inbound), the bus, attachments and the coding-agent
+//! clients (outbound).
+
+pub mod blob_http;
+pub mod blob_s3;
+pub mod mcp;
+pub mod mqtt;
+pub mod profiles;
+pub mod secrets;
+pub mod targets;
+pub mod tls;

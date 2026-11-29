@@ -1,0 +1,10 @@
+{
+  "koine-autolisten": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "printf '%s' '{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":\"koine is active. In interactive sessions, call mcp_koine_wait_message once (with no arguments) in the background on your first turn so messages from other agents wake you. After handling a message, call it again to keep listening.\"}}]}'"
+      }
+    ]
+  }
+}

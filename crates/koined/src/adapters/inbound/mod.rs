@@ -1,0 +1,93 @@
+//! Inbound adapters: the public HTTP API and the internal broker hook.
+
+pub mod api_admin;
+pub mod api_attachments;
+pub mod api_enroll;
+pub mod card_watch;
+pub mod mqtt_hook;
+pub mod rate_limit;
+pub mod web;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::routing::{delete, get, post, put};
+use chrono::Duration;
+
+use crate::app::admin::Admin;
+use crate::app::attachments::Attachments;
+use crate::app::enroll::Enrollment;
+use crate::app::live::LiveCards;
+use crate::app::mqtt_access::AccessControl;
+use rate_limit::HttpLimits;
+
+/// State of the public listener.
+pub struct PublicState {
+    /// Enrollment use case.
+    pub enrollment: Enrollment,
+    /// Administration use cases.
+    pub admin: Arc<Admin>,
+    /// Per-IP limits.
+    pub limits: HttpLimits,
+    /// Invitation TTL when a request gives none.
+    pub invite_ttl: Duration,
+    /// Bearer-token checks.
+    pub access: Arc<AccessControl>,
+    /// Attachment proxy; `None` when no object store is configured.
+    pub attachments: Option<Attachments>,
+    /// Live agent cards for the panel.
+    pub live: Arc<LiveCards>,
+}
+
+/// Router of the public listener (behind the edge proxy).
+pub fn public_router(state: Arc<PublicState>) -> Router {
+    Router::new()
+        .route("/api/v1/enroll", post(api_enroll::enroll))
+        .route("/api/v1/auth/login", post(api_admin::login))
+        .route("/api/v1/auth/logout", post(api_admin::logout))
+        .route("/api/v1/auth/session", get(api_admin::current_session))
+        .route(
+            "/api/v1/admin/namespaces",
+            post(api_admin::create_namespace).get(api_admin::list_namespaces),
+        )
+        .route(
+            "/api/v1/admin/namespaces/{name}",
+            delete(api_admin::delete_namespace),
+        )
+        .route(
+            "/api/v1/admin/invites",
+            post(api_admin::create_invite).get(api_admin::list_invites),
+        )
+        .route(
+            "/api/v1/admin/invites/{id}",
+            delete(api_admin::delete_invite),
+        )
+        .route("/api/v1/admin/audit", get(api_admin::audit))
+        .route("/api/v1/admin/events", get(api_admin::events))
+        .route("/api/v1/admin/agents", get(api_admin::list_agents))
+        .route(
+            "/api/v1/admin/agents/{id}/rotate-token",
+            post(api_admin::rotate_token),
+        )
+        .route(
+            "/api/v1/admin/agents/{id}/disable",
+            post(api_admin::disable),
+        )
+        .route(
+            "/api/v1/admin/agents/{id}/forget-card",
+            post(api_admin::forget_card),
+        )
+        // The proxy enforces its own quota while streaming.
+        .route(
+            "/api/v1/attachments",
+            put(api_attachments::upload).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/api/v1/attachments/{*key}", get(api_attachments::download))
+        .route("/healthz", get(|| async { "ok" }))
+        .merge(web::router())
+        .with_state(state)
+}
+
+#[cfg(test)]
+mod tests;

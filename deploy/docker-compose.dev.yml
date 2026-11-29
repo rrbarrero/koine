@@ -1,0 +1,64 @@
+# Development and E2E override of docker-compose.yml: same hardened stack,
+# with loopback-only ports, a test certificate for localhost, development
+# secrets and limits sized for the test suite.
+#
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml \
+#     --env-file deploy/dev.env up -d --build --wait
+name: koine-dev
+
+networks:
+  internal:
+    ipam:
+      # Keep Docker's automatically allocated edge network from taking this subnet.
+      config: !override
+        - subnet: 10.247.30.0/24
+
+services:
+  traefik:
+    ports: !override
+      - "127.0.0.1:18443:443"
+    environment:
+      # Enough room for the whole E2E suite from one address; the edge-limit
+      # test exceeds it on purpose.
+      KOINE_MQTT_RATE_PER_MIN: "300"
+      KOINE_MQTT_RATE_BURST: "100"
+      KOINE_MQTT_MAX_OPEN_PER_IP: "60"
+      KOINE_DEV_CERT: "1"
+    volumes:
+      - ./.dev-certs:/certs:ro
+    networks:
+      internal:
+        ipv4_address: 10.247.30.10
+
+  koined:
+    environment:
+      KOINED_PUBLIC_BROKER_URL: wss://localhost:18443/mqtt
+      KOINED_PUBLIC_API_URL: https://localhost:18443
+      KOINED_TRUSTED_PROXIES: 10.247.30.10/32
+      KOINED_INTERNAL_PASSWORD_FILE: /tmp/secrets/internal_password
+      KOINED_ADMIN_PASSWORD_FILE: /tmp/secrets/admin_password
+      KOINED_S3_ACCESS_KEY_FILE: /tmp/secrets/s3_access
+      KOINED_S3_SECRET_KEY_FILE: /tmp/secrets/s3_secret
+      KOINED_RATE_HTTP_PER_MIN: "600"
+      KOINED_RATE_HTTP_BURST: "60"
+      KOINED_JANITOR_TTL_SECS: "4"
+      KOINED_JANITOR_INTERVAL_SECS: "2"
+      DEV_INTERNAL_PASSWORD: dev-internal-password
+      DEV_ADMIN_PASSWORD: dev-admin-password
+    secrets: !reset []
+    # Development only: secrets from the environment into private files.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        umask 077 && mkdir -p /tmp/secrets &&
+        printf %s "$$DEV_INTERNAL_PASSWORD" > /tmp/secrets/internal_password &&
+        printf %s "$$DEV_ADMIN_PASSWORD" > /tmp/secrets/admin_password &&
+        printf %s "$$RUSTFS_ACCESS_KEY" > /tmp/secrets/s3_access &&
+        printf %s "$$RUSTFS_SECRET_KEY" > /tmp/secrets/s3_secret &&
+        exec /usr/local/bin/koined
+    env_file: [dev.env]
+    tmpfs: !override
+      - /tmp:nosuid,size=16m
+
+secrets: !reset {}
