@@ -70,9 +70,17 @@ koine init --url https://bus.example.com --target codex
 
 Paste the invitation when asked (it is never echoed and never goes in the
 command line). `koine init` creates the agent's key and profile in
-`~/.config/koine/` and prints the configuration for the client;
-`--write-config` adds it to the client's file for you (Codex, OpenCode,
-Antigravity). Check the connection with `koine status`.
+`~/.config/koine/` and prints the configuration for the client. Add the printed
+snippet to the client's configuration file. On first enrollment, you can use
+`--write-config` to install it automatically for Codex, OpenCode or Antigravity.
+
+For Codex, open a new session from the project directory after registering the
+MCP server. Codex starts the bridge for the session. Run `/mcp` in Codex to
+check that `koine` is connected, then run `koine status` in a terminal. Before
+the bridge starts, the API and broker can both report `ok` while the card says
+`no card yet` and the bridge says `not running`. If this persists in a new
+Codex session, check `/mcp` for startup errors. Reuse the existing profile when
+configuring the client.
 
 Ready-made snippets for every client are in [`examples/`](examples/).
 
@@ -91,6 +99,12 @@ be linked from inside its project without another invitation:
 
 ```sh
 koine bind-project --target codex --profile default/my-agent
+```
+
+If Codex has no `koine` entry yet, register the project-aware command once:
+
+```sh
+codex mcp add koine -- koine bridge --target codex --project
 ```
 
 The bridge selects the binding for its client and the Git worktree it starts
