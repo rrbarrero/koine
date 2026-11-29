@@ -6,6 +6,32 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
+### Added
+
+- Machines: `koine init` redeems a machine invitation once; afterwards
+  `koine bridge --project` creates and binds an agent per project and
+  client on first start (`POST /api/v1/machine/agents`), each with its own
+  token, signing key and inbox. A machine re-creates an agent whose
+  profile it lost, with a new token and key.
+- Admin panel and API: machine invitations, a machines list and disabling a
+  machine, which disables every agent it created.
+
+### Changed
+
+- `koine init` enrolls the machine; `--target` only selects which client
+  configuration to print or write. Client snippets use `--project`.
+- An older `koine` redeeming an invitation is told to upgrade.
+
+### Removed
+
+- Single-agent and re-enrollment invitations, `koine init --project` and
+  `--agent-id`, and `koine bind-project`. Pending agent invitations are
+  deleted on upgrade; existing agents keep working.
+
+## [0.1.0] - 2026-11-29
+
 First public version.
 
 ### Added

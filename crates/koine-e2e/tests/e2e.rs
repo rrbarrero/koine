@@ -130,14 +130,24 @@ impl Admin {
         Namespace::parse(name).unwrap()
     }
 
-    /// Invites and enrolls `id` in `ns`; returns its token and signing key.
+    /// Connects a machine named `id` to `ns` and has it create its agent
+    /// [`agent_id`]`(id)`; returns the agent's token and signing key.
     async fn enroll(&self, ns: &Namespace, id: &str) -> (String, SigningKey) {
         let invite = self
             .post(
                 "/api/v1/admin/invites",
-                json!({"namespace": ns, "agent_id": id}),
+                json!({"namespace": ns, "name": id}),
             )
             .await;
+        let r = self
+            .http
+            .post(format!("{API}/api/v1/enroll"))
+            .json(&json!({"invite_token": invite["token"], "machine": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 201);
+        let machine: Value = r.json().await.unwrap();
         let key = SigningKey::from_bytes(
             uuid::Uuid::new_v4().as_bytes().repeat(2)[..32]
                 .try_into()
@@ -145,14 +155,15 @@ impl Admin {
         );
         let r = self
             .http
-            .post(format!("{API}/api/v1/enroll"))
-            .json(&json!({"invite_token": invite["token"], "public_key": key.public_key().to_string()}))
+            .post(format!("{API}/api/v1/machine/agents"))
+            .bearer_auth(machine["token"].as_str().unwrap())
+            .json(&json!({"agent_id": agent_id(id), "public_key": key.public_key().to_string()}))
             .send()
             .await
             .unwrap();
         assert_eq!(r.status(), 201);
         let body: Value = r.json().await.unwrap();
-        assert_eq!(body["username"], format!("{ns}:{id}"));
+        assert_eq!(body["username"], format!("{ns}:{}", agent_id(id)));
         (body["token"].as_str().unwrap().to_owned(), key)
     }
 
@@ -188,9 +199,14 @@ struct Agent {
     rx: mpsc::Receiver<Envelope>,
 }
 
+/// Id of the agent the machine `name` creates in the tests.
+fn agent_id(name: &str) -> String {
+    format!("{name}-e2e")
+}
+
 async fn agent(admin: &Admin, ns: &Namespace, id: &str) -> Agent {
     let (token, key) = admin.enroll(ns, id).await;
-    let identity = AgentIdentity::new(ns.clone(), AgentId::parse(id).unwrap());
+    let identity = AgentIdentity::new(ns.clone(), AgentId::parse(agent_id(id)).unwrap());
     connect_agent(identity, token, key)
 }
 
@@ -654,13 +670,14 @@ async fn janitor_forgets_cards_of_agents_that_left_and_keeps_live_ones() {
     let alice = agent(&admin, &ns, "alice").await;
     let bob = agent(&admin, &ns, "bob").await;
     wait_for_card(&alice.bus, bob.identity.agent_id()).await;
+    let bob_id = bob.identity.agent_id().clone();
     // Bob leaves cleanly: his card stays retained as offline.
     bob.bus.shutdown().await;
     drop(bob);
     let forgotten = tokio::time::timeout(Duration::from_secs(40), async {
         loop {
             let cards = alice.bus.agents().await;
-            if cards.iter().all(|c| c.id.as_str() != "bob") {
+            if cards.iter().all(|c| c.id != bob_id) {
                 return cards;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -672,7 +689,7 @@ async fn janitor_forgets_cards_of_agents_that_left_and_keeps_live_ones() {
     assert!(
         forgotten
             .iter()
-            .any(|c| c.id.as_str() == "alice" && c.online)
+            .any(|c| &c.id == alice.identity.agent_id() && c.online)
     );
 }
 
@@ -801,7 +818,7 @@ async fn hardened_stack_runs_restricted_and_rejects_oversized_messages() {
     let admin = Admin::login().await;
     let ns = admin.namespace().await;
     let (token, _) = admin.enroll(&ns, "big").await;
-    let identity = format!("{ns}:big");
+    let identity = format!("{ns}:{}", agent_id("big"));
     let (client, mut events) = raw_with(&identity, &token, &identity, 4 * 1024 * 1024).await;
     connack(&mut events).await.unwrap();
     let topic = Topics::new(ns.clone()).broadcast();
@@ -886,7 +903,7 @@ async fn bad_connect_burst_for_one_identity_spares_other_agents() {
     let mut b = agent(&admin, &ns, "b").await;
     wait_for_card(&a.bus, b.identity.agent_id()).await;
     wait_for_card(&b.bus, a.identity.agent_id()).await;
-    let victim = format!("{ns}:victim");
+    let victim = format!("{ns}:{}", agent_id("victim"));
     let wrong = "koi_0000000000000000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     // Burst of invalid CONNECTs (below the edge limit): all refused.
     for _ in 0..15 {

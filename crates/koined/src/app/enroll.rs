@@ -1,15 +1,18 @@
-//! Enrollment: redeem a one-time invitation for an agent token.
+//! Enrollment: redeem a one-time invitation for a machine token, and let
+//! an enrolled machine create its own agents.
 
 use std::sync::Arc;
 
-use koine_protocol::{AgentId, AgentIdentity, PublicKey};
+use koine_protocol::{AgentId, AgentIdentity, Namespace, PublicKey};
 use serde::Serialize;
 
 use super::audit::record;
 use super::mqtt_access::AccessControl;
+use super::revoke::Revocation;
 use crate::domain::agent::Agent;
 use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::domain::credentials::{AgentToken, InviteToken};
+use crate::domain::machine::Machine;
 use crate::ports::{Clock, Random, StoreError};
 
 /// Why enrollment failed.
@@ -18,9 +21,46 @@ pub enum EnrollError {
     /// Bad request data.
     #[error("{0}")]
     Invalid(String),
-    /// Storage refused (used/expired invite, existing agent, …).
+    /// Storage refused (used/expired invite, existing machine, …).
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+/// Why a machine could not create an agent.
+#[derive(Debug, thiserror::Error)]
+pub enum ProvisionError {
+    /// Unknown, malformed or disabled machine token.
+    #[error("unauthorized")]
+    Unauthorized,
+    /// Bad request data.
+    #[error("{0}")]
+    Invalid(String),
+    /// The id belongs to an agent this machine did not create.
+    #[error("agent {0} exists and was not created by this machine")]
+    Taken(AgentIdentity),
+    /// An administrator disabled the agent.
+    #[error("agent {0} is disabled; ask an administrator to reactivate it")]
+    Disabled(AgentIdentity),
+    /// Storage failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// What a new machine needs. Contains its only copy of the token.
+#[derive(Debug, Serialize)]
+pub struct EnrolledMachine {
+    /// Always `machine`, so clients can tell the answers apart.
+    pub kind: &'static str,
+    /// Namespace its agents join.
+    pub namespace: Namespace,
+    /// Machine name: the prefix of the agent ids it creates.
+    pub machine: AgentId,
+    /// The machine token (API bearer token for creating agents).
+    pub token: String,
+    /// Broker URL for clients.
+    pub broker_url: String,
+    /// API URL for clients.
+    pub api_url: String,
 }
 
 /// What a new agent needs to connect. Contains its only copy of the token.
@@ -69,56 +109,13 @@ impl Enrollment {
         }
     }
 
-    /// Redeems `invite_token` for a new or recovering agent.
-    pub async fn enroll(
-        &self,
-        invite_token: &str,
-        agent_id: Option<&str>,
-        public_key: Option<&str>,
-    ) -> Result<Enrolled, EnrollError> {
-        let invite = InviteToken::parse(invite_token)
-            .map_err(|_| EnrollError::Invalid("malformed invite_token".into()))?;
-        let requested = agent_id
-            .map(AgentId::parse)
-            .transpose()
-            .map_err(|e| EnrollError::Invalid(e.to_string()))?;
-        let public_key = public_key
-            .map(PublicKey::parse)
-            .transpose()
-            .map_err(|e| EnrollError::Invalid(e.to_string()))?;
-        let token = new_agent_token(&*self.random);
-        let now = self.clock.now();
-        let store = &*self.access.store;
-        let (agent, invite_id) = {
-            // Credential changes must reach the ACL registry before the next CONNECT.
-            let mut state = self.access.state.lock().await;
-            let (agent, invite_id) =
-                store.enroll(&invite.hash(), requested, now, &mut |id: AgentIdentity| {
-                    Agent::enroll(id, &token, public_key, now)
-                })?;
-            if agent.generation > 1 {
-                state
-                    .generations
-                    .insert(agent.identity.clone(), agent.generation);
-            }
-            (agent, invite_id)
-        };
-        let action = if agent.generation == 1 {
-            AuditAction::AgentEnrolled
-        } else {
-            AuditAction::AgentReenrolled
-        };
-        let identity = agent.identity;
-        record(
-            store,
-            &AuditEvent::new(
-                now,
-                action,
-                identity.to_string(),
-                format!("invite:{invite_id}"),
-            ),
-        );
-        Ok(Enrolled {
+    fn parse_invite(invite_token: &str) -> Result<InviteToken, EnrollError> {
+        InviteToken::parse(invite_token)
+            .map_err(|_| EnrollError::Invalid("malformed invite_token".into()))
+    }
+
+    fn enrolled(&self, identity: &AgentIdentity, token: &AgentToken) -> Enrolled {
+        Enrolled {
             agent_id: identity.agent_id().clone(),
             namespace: identity.namespace().clone(),
             username: identity.to_string(),
@@ -126,7 +123,104 @@ impl Enrollment {
             token: token.reveal(),
             broker_url: self.broker_url.clone(),
             api_url: self.api_url.clone(),
+        }
+    }
+
+    /// Redeems a machine invitation for a machine token.
+    pub async fn enroll_machine(
+        &self,
+        invite_token: &str,
+        name: Option<&str>,
+    ) -> Result<EnrolledMachine, EnrollError> {
+        let invite = Self::parse_invite(invite_token)?;
+        let requested = name
+            .map(AgentId::parse)
+            .transpose()
+            .map_err(|e| EnrollError::Invalid(e.to_string()))?;
+        let token = new_agent_token(&*self.random);
+        let now = self.clock.now();
+        let store = &*self.access.store;
+        let (machine, invite_id) =
+            store.enroll_machine(&invite.hash(), requested, now, &mut |ns, name| {
+                Machine::enroll(ns, name, &token, now)
+            })?;
+        record(
+            store,
+            &AuditEvent::new(
+                now,
+                AuditAction::MachineEnrolled,
+                machine.identity().to_string(),
+                format!("invite:{invite_id}"),
+            ),
+        );
+        Ok(EnrolledMachine {
+            kind: "machine",
+            namespace: machine.namespace,
+            machine: machine.name,
+            token: token.reveal(),
+            broker_url: self.broker_url.clone(),
+            api_url: self.api_url.clone(),
         })
+    }
+
+    /// Creates the agent `agent_id` for the machine holding `machine_token`,
+    /// with its own token and the signing key `public_key`. If the machine
+    /// already created that agent (its profile was lost), the agent gets a
+    /// new token and key and its open sessions are closed.
+    pub async fn provision(
+        &self,
+        machine_token: &str,
+        agent_id: &str,
+        public_key: &str,
+    ) -> Result<Enrolled, ProvisionError> {
+        let token = AgentToken::parse(machine_token).map_err(|_| ProvisionError::Unauthorized)?;
+        let store = &*self.access.store;
+        let machine = store
+            .machine_by_token_id(token.token_id())?
+            .filter(|m| m.accepts(&token))
+            .ok_or(ProvisionError::Unauthorized)?;
+        let id = AgentId::parse(agent_id).map_err(|e| ProvisionError::Invalid(e.to_string()))?;
+        if !machine.may_create(&id) {
+            return Err(ProvisionError::Invalid(format!(
+                "machine {} can only create agent ids that start with `{}-`",
+                machine.name, machine.name
+            )));
+        }
+        let public_key =
+            PublicKey::parse(public_key).map_err(|e| ProvisionError::Invalid(e.to_string()))?;
+        let identity = AgentIdentity::new(machine.namespace.clone(), id);
+        let actor = format!("machine:{}", machine.identity());
+        let new_token = new_agent_token(&*self.random);
+        let now = self.clock.now();
+        let mut agent = Agent::enroll(identity.clone(), &new_token, Some(public_key), now);
+        agent.machine = Some(machine.name.clone());
+        let action = match store.insert_agent(&agent) {
+            Ok(()) => AuditAction::AgentEnrolled,
+            Err(StoreError::Conflict(_)) => {
+                let existing = store
+                    .agent(&identity)?
+                    .ok_or_else(|| StoreError::NotFound(format!("agent {identity}")))?;
+                if existing.machine.as_ref() != Some(&machine.name) {
+                    return Err(ProvisionError::Taken(identity));
+                }
+                if !existing.enabled {
+                    return Err(ProvisionError::Disabled(identity));
+                }
+                self.access
+                    .revoke(
+                        &identity,
+                        Revocation::Reprovision(new_token.clone(), public_key),
+                    )
+                    .await?;
+                AuditAction::AgentReenrolled
+            }
+            Err(e) => return Err(e.into()),
+        };
+        record(
+            store,
+            &AuditEvent::new(now, action, identity.to_string(), actor),
+        );
+        Ok(self.enrolled(&identity, &new_token))
     }
 }
 

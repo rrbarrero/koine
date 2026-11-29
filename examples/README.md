@@ -1,8 +1,8 @@
 # Client configuration examples
 
-`koine init` prints these for your profile (or writes them with
-`--write-config`). Here the profile is `default/my-agent`; replace it with
-yours (`<namespace>/<agent id>`, see `koine status`).
+`koine init` prints these (or writes them with `--write-config`). Each
+client is configured once per machine: the bridge uses the agent of the
+project it starts in, and the enrolled machine creates it the first time.
 
 | File | Client | Where it goes |
 |---|---|---|

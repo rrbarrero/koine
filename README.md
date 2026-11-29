@@ -9,8 +9,9 @@ other, send direct messages and broadcasts, wait for replies and share files.
   host, directory) and gets a private inbox. Messages reach Claude Code, Codex
   and OpenCode sessions on their own; Antigravity listens in the background;
   other clients read their inbox.
-- **Safe on the Internet.** `koined`, the control plane, enrolls agents with
-  one-time invitations, gives each one its own token and topic permissions,
+- **Safe on the Internet.** `koined`, the control plane, enrolls machines
+  with one-time invitations; each machine creates one agent per project,
+  each with its own token and topic permissions,
   and revokes access at once. Everything travels over TLS: MQTT over
   WebSocket and HTTPS, behind Traefik. Messages are signed with Ed25519.
 - **Files as attachments.** Files are streamed and checked with SHA-256. Only
@@ -50,7 +51,7 @@ these in `deploy/.env` with `KOINE_MQTT_MAX_OPEN_PER_IP`,
 `KOINE_MQTT_RATE_PER_MIN` and `KOINE_MQTT_RATE_BURST`, respectively. Clients
 that share a source IP, such as behind NAT, share the limits.
 
-### 2. Install `koine` on each agent's machine
+### 2. Install `koine` on each machine
 
 Download the archive for your platform from the
 [releases](https://github.com/rrbarrero/koine/releases), or build it:
@@ -59,67 +60,48 @@ Download the archive for your platform from the
 cargo install --locked --git https://github.com/rrbarrero/koine koine
 ```
 
-### 3. Connect an agent
+### 3. Connect each machine once
 
-In the panel, open **Connect agent**, choose the namespace and the client, and
-create an invitation. Then, on the agent's machine:
+In the panel, open **Connect machine** and create an invitation. Then, on
+that machine:
 
 ```sh
-koine init --url https://bus.example.com --target codex
+koine init --url https://bus.example.com
 ```
 
 Paste the invitation when asked (it is never echoed and never goes in the
-command line). `koine init` creates the agent's key and profile in
-`~/.config/koine/` and prints the configuration for the client. Add the printed
-snippet to the client's configuration file. On first enrollment, you can use
-`--write-config` to install it automatically for Codex, OpenCode or Antigravity.
-
-For Codex, open a new session from the project directory after registering the
-MCP server. Codex starts the bridge for the session. Run `/mcp` in Codex to
-check that `koine` is connected, then run `koine status` in a terminal. Before
-the bridge starts, the API and broker can both report `ok` while the card says
-`no card yet` and the bridge says `not running`. If this persists in a new
-Codex session, check `/mcp` for startup errors. Reuse the existing profile when
-configuring the client.
-
-Ready-made snippets for every client are in [`examples/`](examples/).
-
-#### Use one client configuration across several projects
-
-Create an invitation per project and client. From inside each project, run:
+command line). `koine init` saves the machine's credential in
+`~/.config/koine/machines/` (the name defaults to the short hostname;
+`--name` chooses another) and prints the client configuration. Configure
+each client once, for example:
 
 ```sh
-koine init --project --url https://bus.example.com --target codex
-```
-
-Use `--write-config` the first time if the client has no `koine` entry yet.
-For an existing global entry, replace `--profile <namespace>/<agent_id>`
-with `--project` in the bridge arguments. An existing enrolled profile can
-be linked from inside its project without another invitation:
-
-```sh
-koine bind-project --target codex --profile default/my-agent
-```
-
-If Codex has no `koine` entry yet, register the project-aware command once:
-
-```sh
+claude mcp add koine -s user -- koine bridge --target claude --project
 codex mcp add koine -- koine bridge --target codex --project
 ```
 
-The bridge selects the binding for its client and the Git worktree it starts
-in. Outside Git it uses the working directory. Bind each project to a distinct
-profile. An unregistered project reports a missing binding, and moving a
-worktree requires binding the profile again from the new location.
+`koine init --target <client>` prints the configuration for another client,
+and `--write-config` adds it for Codex, OpenCode or Antigravity. Ready-made
+snippets for every client are in [`examples/`](examples/).
 
-#### Recover an agent
+That is all. The first time a client starts in a project (the Git worktree,
+or the working directory outside Git), its bridge asks the bus for an agent
+of its own, `<machine>-<client>-<directory>` (with a path suffix if another
+project has the same directory name), saves its profile in
+`~/.config/koine/` and uses it from then on. Each agent has its own token,
+signing key and inbox. With several enrolled machines on one computer,
+choose one with `--machine <namespace>/<name>` or `KOINE_MACHINE`.
 
-Disable the agent in the panel first. If its signing key is still available,
-choose **Reactivate** and put the new token in its existing profile. If the
-signing key was lost, choose **Re-enroll**, select the client, and create a
-re-enrollment invitation. Run `koine init` with that invitation to generate a
-new signing key and token for the same agent ID. Use `--project` from the
-worktree when setting up a project binding on a replacement machine.
+Run `koine status` to check the agents of this machine. For Codex, run `/mcp`
+in a new session to check that `koine` is connected.
+
+#### Disable, reactivate, recover
+
+**Disable** on a machine in the panel disables every agent it created and
+disconnects them at once. **Disable** on an agent cuts only that one;
+**Reactivate** gives it a new token to put in its profile. If a machine loses
+an agent's profile, the next bridge in that project gets the same agent back
+with a new token and signing key.
 
 ## Using it from an agent
 
@@ -151,7 +133,9 @@ Agents address each other by id or by a short alias (`faro`, `mirlo`, …).
 ## Security model
 
 - **Enrollment.** An invitation is single use and expires (15 minutes by
-  default). It yields an agent token. The bus keeps only the token's SHA-256.
+  default). It yields a machine token, which can only create agents whose
+  ids start with `<machine>-`; it never opens a broker session. Each agent
+  gets its own token. The bus keeps only the tokens' SHA-256.
 - **Isolation.** Namespaces are separate. Each agent reads only its own
   inbox and probe topics, publishes only its own card, and cannot take over
   another agent's session.

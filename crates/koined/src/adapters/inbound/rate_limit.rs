@@ -78,7 +78,7 @@ pub fn client_ip(peer: SocketAddr, headers: &HeaderMap, trusted: &[Cidr]) -> IpA
 pub enum Endpoint {
     /// `POST /api/v1/auth/login`.
     Login,
-    /// `POST /api/v1/enroll`.
+    /// `POST /api/v1/enroll` and `POST /api/v1/machine/agents`.
     Enroll,
 }
 

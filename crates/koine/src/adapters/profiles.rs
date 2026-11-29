@@ -1,6 +1,7 @@
 //! Enrolled profiles on disk: `<config>/profiles/<ns>/<agent_id>.json` and
 //! the signing key at `<config>/keys/<ns>/<agent_id>.key`, both `0600` in
-//! `0700` directories. `<config>` is `$KOINE_CONFIG_DIR`, else
+//! `0700` directories. An enrolled machine lives at
+//! `<config>/machines/<ns>/<name>.json`. `<config>` is `$KOINE_CONFIG_DIR`, else
 //! `$XDG_CONFIG_HOME/koine`, else `~/.config/koine`.
 
 use std::fmt;
@@ -52,7 +53,7 @@ impl fmt::Display for ProfileRef {
     }
 }
 
-/// What `koine init` saved for one enrolled agent.
+/// The saved credentials of one agent.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Profile {
     /// Namespace joined.
@@ -109,6 +110,105 @@ impl Profile {
     pub fn signing_key(&self) -> anyhow::Result<SigningKey> {
         read_signing_key(&self.private_key_path)
     }
+}
+
+/// What `koine init` saved: the credential that lets this
+/// machine's bridges create their own agents.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachineProfile {
+    /// Namespace its agents join.
+    pub namespace: Namespace,
+    /// Machine name: the prefix of its agents' ids.
+    pub name: AgentId,
+    /// Machine token (API bearer token, never an MQTT password).
+    pub token: String,
+    /// Broker URL.
+    pub broker_url: String,
+    /// koined API URL.
+    pub api_url: String,
+    /// Private CA to trust, if the bus does not use a public one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert: Option<PathBuf>,
+}
+
+impl fmt::Debug for MachineProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MachineProfile")
+            .field("namespace", &self.namespace)
+            .field("name", &self.name)
+            .field("token", &"***")
+            .field("api_url", &self.api_url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MachineProfile {
+    /// `<namespace>/<name>`.
+    pub fn reference(&self) -> ProfileRef {
+        ProfileRef {
+            namespace: self.namespace.clone(),
+            agent_id: self.name.clone(),
+        }
+    }
+
+    /// The token as a secret.
+    pub fn token(&self) -> Secret {
+        Secret::new(self.token.clone())
+    }
+}
+
+/// What the bus returns for a new agent (`POST /api/v1/enroll` or
+/// `POST /api/v1/machine/agents`). Holds the only copy of its token.
+#[derive(Deserialize)]
+pub struct EnrolledAgent {
+    /// Agent id inside the namespace.
+    pub agent_id: AgentId,
+    /// Namespace joined.
+    pub namespace: Namespace,
+    /// MQTT username.
+    pub username: String,
+    /// MQTT client id.
+    pub client_id: String,
+    /// Agent token.
+    pub token: String,
+    /// Broker URL.
+    pub broker_url: String,
+    /// koined API URL.
+    pub api_url: String,
+}
+
+impl EnrolledAgent {
+    /// The profile to save under `dirs` for this agent.
+    pub fn into_profile(
+        self,
+        dirs: &ProfileDir,
+        ca_cert: Option<PathBuf>,
+        target: Target,
+    ) -> Profile {
+        let r = ProfileRef {
+            namespace: self.namespace.clone(),
+            agent_id: self.agent_id.clone(),
+        };
+        Profile {
+            namespace: self.namespace,
+            agent_id: self.agent_id,
+            username: self.username,
+            client_id: self.client_id,
+            token: self.token,
+            broker_url: self.broker_url,
+            api_url: self.api_url,
+            private_key_path: dirs.key_path(&r),
+            ca_cert,
+            target: target.as_str().to_owned(),
+        }
+    }
+}
+
+/// A new Ed25519 signing key from the OS randomness.
+pub fn new_signing_key() -> anyhow::Result<SigningKey> {
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).map_err(|e| anyhow::anyhow!("no OS randomness: {e}"))?;
+    Ok(SigningKey::from_bytes(&secret))
 }
 
 /// Reads an Ed25519 secret key: one line of 64 hex characters in a
@@ -190,22 +290,75 @@ impl ProfileDir {
         )
     }
 
-    /// Select the enrolled profile for this canonical project root and target.
-    pub fn project_profile(&self, target: Target, root: &Path) -> anyhow::Result<Profile> {
+    /// The profile bound to this canonical project root and target, if any.
+    pub fn project_binding(
+        &self,
+        target: Target,
+        root: &Path,
+    ) -> anyhow::Result<Option<ProfileRef>> {
         let binding = self.project_binding_path(target, root);
-        let name = match binding.symlink_metadata() {
-            Ok(_) => read_secret_file(&binding)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
-                "no koine profile for {} in {}; run `koine init --project --target {} --url <url>` \
-                 or `koine bind-project --target {} --profile <namespace>/<agent_id>`",
-                target.as_str(),
-                root.display(),
-                target.as_str(),
-                target.as_str()
-            ),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", binding.display())),
-        };
-        self.load(&name.expose().parse()?)
+        match binding.symlink_metadata() {
+            Ok(_) => Ok(Some(read_secret_file(&binding)?.expose().parse()?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {}", binding.display())),
+        }
+    }
+
+    /// Lock file serializing the creation of the profile for this project
+    /// root and target, so two bridges starting together create one agent.
+    pub fn project_lock_path(&self, target: Target, root: &Path) -> PathBuf {
+        let mut path = self.project_binding_path(target, root).into_os_string();
+        path.push(".lock");
+        PathBuf::from(path)
+    }
+
+    /// Where the machine `r` (`<namespace>/<name>`) lives.
+    pub fn machine_path(&self, r: &ProfileRef) -> PathBuf {
+        self.0
+            .join("machines")
+            .join(r.namespace.as_str())
+            .join(format!("{}.json", r.agent_id))
+    }
+
+    /// Saves `machine`, moving an older one with the same name aside.
+    /// Returns its path.
+    pub fn save_machine(&self, machine: &MachineProfile) -> anyhow::Result<PathBuf> {
+        let path = self.machine_path(&machine.reference());
+        if path.exists() {
+            let mut aside = path.clone().into_os_string();
+            aside.push(format!(".bak-{}", unix_now()));
+            std::fs::rename(&path, &aside)
+                .with_context(|| format!("moving {} aside", path.display()))?;
+        }
+        let mut json = serde_json::to_vec_pretty(machine)?;
+        json.push(b'\n');
+        write_private(&path, &json)?;
+        Ok(path)
+    }
+
+    /// Reads the machine `r` (refused if other users can read it).
+    pub fn load_machine(&self, r: &ProfileRef) -> anyhow::Result<MachineProfile> {
+        let path = self.machine_path(r);
+        if !path.exists() {
+            bail!(
+                "no machine {r} (looked for {}); run `koine init` first",
+                path.display()
+            );
+        }
+        check_private(&path)?;
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let machine: MachineProfile = serde_json::from_str(&text)
+            .with_context(|| format!("{} is not a valid machine profile", path.display()))?;
+        if &machine.reference() != r {
+            bail!("{} belongs to {}", path.display(), machine.reference());
+        }
+        Ok(machine)
+    }
+
+    /// Every enrolled machine, sorted.
+    pub fn list_machines(&self) -> anyhow::Result<Vec<ProfileRef>> {
+        list_json(&self.0.join("machines"))
     }
 
     /// Where the profile `r` lives.
@@ -234,7 +387,7 @@ impl ProfileDir {
         let path = self.profile_path(r);
         if !path.exists() {
             bail!(
-                "no profile {r} (looked for {}); run `koine init` first",
+                "no profile {r} (looked for {}); `koine status` lists the existing ones",
                 path.display()
             );
         }
@@ -251,42 +404,13 @@ impl ProfileDir {
 
     /// Every profile, sorted.
     pub fn list(&self) -> anyhow::Result<Vec<ProfileRef>> {
-        let base = self.0.join("profiles");
-        let mut out = Vec::new();
-        let Ok(namespaces) = std::fs::read_dir(&base) else {
-            return Ok(out);
-        };
-        for ns in namespaces {
-            let ns = ns?;
-            if !ns.file_type()?.is_dir() {
-                continue;
-            }
-            for file in std::fs::read_dir(ns.path())? {
-                let path = file?.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                    continue;
-                }
-                let (Some(n), Some(id)) = (
-                    ns.file_name().to_str().map(str::to_owned),
-                    path.file_stem().and_then(|s| s.to_str()).map(str::to_owned),
-                ) else {
-                    continue;
-                };
-                if let Ok(r) = format!("{n}/{id}").parse() {
-                    out.push(r);
-                }
-            }
-        }
-        out.sort();
-        Ok(out)
+        list_json(&self.0.join("profiles"))
     }
 
     /// Moves an existing profile `r` and its key aside (`*.bak-<unix
     /// time>`). Returns the moved profile path, if there was one.
     pub fn backup(&self, r: &ProfileRef) -> anyhow::Result<Option<PathBuf>> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let stamp = unix_now();
         let mut moved = None;
         for (i, path) in [self.profile_path(r), self.key_path(r)]
             .into_iter()
@@ -333,6 +457,43 @@ impl ProfileDir {
     }
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// `<ns>/<id>` for every `<base>/<ns>/<id>.json`, sorted.
+fn list_json(base: &Path) -> anyhow::Result<Vec<ProfileRef>> {
+    let mut out = Vec::new();
+    let Ok(namespaces) = std::fs::read_dir(base) else {
+        return Ok(out);
+    };
+    for ns in namespaces {
+        let ns = ns?;
+        if !ns.file_type()?.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(ns.path())? {
+            let path = file?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let (Some(n), Some(id)) = (
+                ns.file_name().to_str().map(str::to_owned),
+                path.file_stem().and_then(|s| s.to_str()).map(str::to_owned),
+            ) else {
+                continue;
+            };
+            if let Ok(r) = format!("{n}/{id}").parse() {
+                out.push(r);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Creates the directories of `path` (`0700`) and writes `content` to it
 /// through a private temporary file renamed into place.
 pub fn write_private(path: &Path, content: &[u8]) -> anyhow::Result<()> {
@@ -360,7 +521,7 @@ pub fn write_private(path: &Path, content: &[u8]) -> anyhow::Result<()> {
     result
 }
 
-fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -425,11 +586,17 @@ mod tests {
         dirs.save(&p, &SigningKey::from_bytes(&[7; 32]), false)
             .unwrap();
         dirs.bind_project(Target::Codex, &root, &name).unwrap();
-        assert_eq!(dirs.project_profile(Target::Codex, &root).unwrap(), p);
-        assert!(dirs.project_profile(Target::Opencode, &root).is_err());
+        assert_eq!(
+            dirs.project_binding(Target::Codex, &root).unwrap(),
+            Some(name.clone())
+        );
+        assert_eq!(dirs.project_binding(Target::Opencode, &root).unwrap(), None);
         let nested_root = project_root(&nested).unwrap();
         assert_eq!(nested_root, nested.canonicalize().unwrap());
-        assert!(dirs.project_profile(Target::Codex, &nested_root).is_err());
+        assert_eq!(
+            dirs.project_binding(Target::Codex, &nested_root).unwrap(),
+            None
+        );
         #[cfg(unix)]
         assert_eq!(
             mode(&dirs.project_binding_path(Target::Codex, &root)),
@@ -488,11 +655,43 @@ mod tests {
     }
 
     #[test]
+    fn machines_are_private_listed_apart_and_kept_aside_when_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = ProfileDir::new(tmp.path().join("koine"));
+        let m = MachineProfile {
+            namespace: "team".parse().unwrap(),
+            name: "ser5".parse().unwrap(),
+            token: "koi_0123456789abcdef.machine-secret".into(),
+            broker_url: "wss://bus.example.com/mqtt".into(),
+            api_url: "https://bus.example.com".into(),
+            ca_cert: None,
+        };
+        let path = dir.save_machine(&m).unwrap();
+        assert_eq!(path, tmp.path().join("koine/machines/team/ser5.json"));
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(dir.load_machine(&m.reference()).unwrap(), m);
+        assert_eq!(dir.list_machines().unwrap(), [m.reference()]);
+        assert!(
+            dir.list().unwrap().is_empty(),
+            "a machine is not an agent profile"
+        );
+        assert!(!format!("{m:?}").contains("secret"));
+        dir.save_machine(&m).unwrap();
+        let kept = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(kept, 2, "the older one is kept aside");
+        let err = dir
+            .load_machine(&"team/other".parse().unwrap())
+            .unwrap_err();
+        assert!(err.to_string().contains("koine init"), "{err}");
+    }
+
+    #[test]
     fn missing_profiles_say_how_to_create_them() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = ProfileDir::new(tmp.path().to_path_buf());
         assert!(dir.list().unwrap().is_empty());
         let err = dir.load(&"team/dev".parse().unwrap()).unwrap_err();
-        assert!(err.to_string().contains("koine init"), "{err}");
+        assert!(err.to_string().contains("koine status"), "{err}");
     }
 }

@@ -1,6 +1,6 @@
 //! Admin API: login sessions (cookie + CSRF header) and the operations
 //! needed to run the bus: namespaces, invitations, token rotation,
-//! disabling agents, forgetting cards, the audit trail and a live feed of
+//! disabling agents and machines, forgetting cards, the audit trail and a live feed of
 //! agent cards (SSE).
 
 use std::collections::VecDeque;
@@ -180,17 +180,15 @@ pub async fn create_namespace(
 #[derive(Debug, Deserialize)]
 pub struct InviteRequest {
     namespace: String,
+    /// Machine name to fix (default: the machine chooses, its hostname).
     #[serde(default)]
-    agent_id: Option<String>,
-    #[serde(default)]
-    target_hint: Option<String>,
+    name: Option<String>,
     #[serde(default)]
     ttl_secs: Option<i64>,
-    #[serde(default)]
-    recover: bool,
 }
 
-/// `POST /api/v1/admin/invites`: the token is in this response only.
+/// `POST /api/v1/admin/invites`: a machine invitation; the token is in this
+/// response only.
 pub async fn create_invite(
     State(state): State<Arc<PublicState>>,
     headers: HeaderMap,
@@ -201,23 +199,18 @@ pub async fn create_invite(
         Err(e) => return error(&e),
     };
     let ttl = req.ttl_secs.map_or(state.invite_ttl, Duration::seconds);
-    match state.admin.create_invite(
-        &by,
-        &req.namespace,
-        req.agent_id.as_deref(),
-        req.target_hint,
-        ttl,
-        req.recover,
-    ) {
+    match state
+        .admin
+        .create_invite(&by, &req.namespace, req.name.as_deref(), ttl)
+    {
         Ok(c) => (
             StatusCode::CREATED,
             Json(json!({
                 "id": c.invite.id,
                 "token": c.token,
                 "namespace": c.invite.namespace,
-                "agent_id": c.invite.agent_id,
+                "name": c.invite.name,
                 "expires_at": c.invite.expires_at,
-                "recover": c.invite.recovery_generation.is_some(),
             })),
         )
             .into_response(),
@@ -235,10 +228,9 @@ pub async fn list_invites(State(state): State<Arc<PublicState>>, headers: Header
             list.iter()
                 .map(|i| {
                     json!({
-                        "id": i.id, "namespace": i.namespace, "agent_id": i.agent_id,
-                        "target_hint": i.target_hint, "expires_at": i.expires_at,
-                        "used_at": i.used_at, "created_at": i.created_at,
-                        "recover": i.recovery_generation.is_some(),
+                        "id": i.id, "namespace": i.namespace, "name": i.name,
+                        "expires_at": i.expires_at, "used_at": i.used_at,
+                        "created_at": i.created_at,
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -261,12 +253,50 @@ pub async fn list_agents(State(state): State<Arc<PublicState>>, headers: HeaderM
                         "id": a.identity.to_string(), "namespace": a.identity.namespace(),
                         "agent_id": a.identity.agent_id(), "enabled": a.enabled,
                         "generation": a.generation, "public_key": a.public_key,
-                        "created_at": a.created_at,
+                        "created_at": a.created_at, "machine": a.machine,
                     })
                 })
                 .collect::<Vec<_>>(),
         )
         .into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `GET /api/v1/admin/machines`.
+pub async fn list_machines(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return error(&e);
+    }
+    match state.admin.list_machines() {
+        Ok(list) => Json(
+            list.iter()
+                .map(|m| {
+                    json!({
+                        "id": m.identity().to_string(), "namespace": m.namespace,
+                        "name": m.name, "enabled": m.enabled, "created_at": m.created_at,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => error(&e),
+    }
+}
+
+/// `POST /api/v1/admin/machines/{id}/disable`: also disables every agent
+/// the machine created.
+pub async fn disable_machine(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    match state.admin.disable_machine(&by, &id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => error(&e),
     }
 }

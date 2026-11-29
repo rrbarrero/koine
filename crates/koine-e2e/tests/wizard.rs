@@ -1,9 +1,9 @@
-//! The Hito 5 smoke test, with the real `koine` binary against the dev
-//! stack: invitation from the Admin API → `koine init` (token file `0600`,
-//! then stdin; a `0644` file is refused) → `koine bridge --profile` → the
-//! agents appear live in the panel feed → message with an attachment over
-//! MCP → disabling the sender revokes its token → re-enrolling restores the
-//! same identity with a new signing key.
+//! The smoke test, with the real `koine` binary against the dev stack:
+//! machine invitation from the Admin API → `koine init` (token file `0600`,
+//! then stdin; a `0644` file is refused) → `koine bridge --project` creates
+//! each project's agent → the agents appear live in the panel feed →
+//! message with an attachment over MCP → a lost profile is re-created with
+//! a new signing key → disabling the sender revokes its token.
 //!
 //! ```sh
 //! make test-e2e
@@ -102,11 +102,12 @@ impl Admin {
         r.json().await.unwrap_or(Value::Null)
     }
 
-    async fn invite(&self, ns: &str, id: Option<&str>) -> String {
+    /// A machine invitation into `ns` for the machine `name`.
+    async fn invite(&self, ns: &str, name: &str) -> String {
         let r = self
             .post(
                 "/api/v1/admin/invites",
-                json!({"namespace": ns, "agent_id": id, "target_hint": "generic"}),
+                json!({"namespace": ns, "name": name}),
             )
             .await;
         r["token"].as_str().unwrap().to_owned()
@@ -307,10 +308,12 @@ fn koine(config: &Path) -> Command {
     c
 }
 
-async fn bridge(config: &Path, profile: &str, port: u16, log: &Path) -> Child {
+/// A `generic` bridge for the project at `project`, serving MCP on `port`.
+async fn bridge(config: &Path, project: &Path, port: u16, log: &Path) -> Child {
     let log = std::fs::File::create(log).unwrap();
     let mut c = koine(config);
-    c.args(["bridge", "--target", "generic", "--profile", profile])
+    c.current_dir(project)
+        .args(["bridge", "--target", "generic", "--project"])
         .arg("--http-listen")
         .arg(format!("127.0.0.1:{port}"))
         .stdout(Stdio::null())
@@ -326,91 +329,106 @@ async fn bridge(config: &Path, profile: &str, port: u16, log: &Path) -> Child {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("bridge {profile} never listened");
+    panic!("bridge in {} never listened", project.display());
 }
 
 #[tokio::test]
 #[ignore = "needs the docker compose dev stack (make test-e2e)"]
-async fn one_global_codex_config_brings_two_project_identities_online() {
+async fn an_enrolled_machine_brings_each_project_online_without_invitations() {
     let admin = Admin::login().await;
-    let ns = unique("project");
+    let ns = unique("machine");
     admin
         .post("/api/v1/admin/namespaces", json!({"name": ns}))
         .await;
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config");
     let home = tmp.path().join("home");
-    let dirs = ProfileDir::new(config.clone());
-    let project_args = ["bridge", "--target", "codex", "--project"];
+
+    // One invitation for the whole machine.
+    let invite = admin
+        .post("/api/v1/admin/invites", json!({"namespace": ns}))
+        .await;
+    let init = koine(&config)
+        .env("HOME", &home)
+        .env("KOINE_INVITE_TOKEN", invite["token"].as_str().unwrap())
+        .args(["init", "--name", "e2e", "--url", API, "--ca-cert"])
+        .arg(ca())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    // Two projects with the same directory name, no invitation each.
     let mut bridges = Vec::new();
     let mut ids = Vec::new();
-
-    for (idx, parent) in ["first", "second"].into_iter().enumerate() {
-        // Same basename, distinct worktrees. Start the bridge below the root.
+    for parent in ["first", "second"] {
         let root = tmp.path().join(parent).join("app");
-        let subdir = root.join("src");
-        std::fs::create_dir_all(&subdir).unwrap();
-        std::fs::create_dir(root.join(".git")).unwrap();
-
-        let mut init = koine(&config);
-        init.current_dir(&root)
-            .env("HOME", &home)
-            .args([
-                "init",
-                "--project",
-                "--target",
-                "codex",
-                "--url",
-                API,
-                "--ca-cert",
-            ])
-            .arg(ca());
-        init.env("KOINE_INVITE_TOKEN", admin.invite(&ns, None).await);
-        if idx == 0 {
-            init.arg("--write-config");
-        }
-        let result = init.output().await.unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-
-        let profile = dirs
-            .project_profile(Target::Codex, &project_root(&subdir).unwrap())
-            .unwrap();
-        assert_eq!(profile.namespace.as_str(), ns);
-        ids.push(profile.agent_id.to_string());
-        let mut feed = Feed::open(&admin).await;
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let log = std::fs::File::create(tmp.path().join(format!("{parent}.log"))).unwrap();
         let child = koine(&config)
             .env("HOME", &home)
-            .current_dir(&subdir)
-            .args(project_args)
+            .current_dir(&root)
+            .args(["bridge", "--target", "codex", "--project"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
+            .stderr(log)
             .spawn()
             .unwrap();
         bridges.push(child);
-        feed.wait_online(&ns, &ids[idx]).await;
+        let id = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(r) = ProfileDir::new(config.clone())
+                    .project_binding(Target::Codex, &project_root(&root).unwrap())
+                    .unwrap()
+                {
+                    return r.agent_id.to_string();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{parent}: the bridge never created its agent"));
+        assert!(id.starts_with("e2e-codex-app"), "{id}");
+        Feed::open(&admin).await.wait_online(&ns, &id).await;
+        ids.push(id);
     }
     assert_ne!(ids[0], ids[1]);
-    let config = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
-    assert!(config.contains(r#"args = ["bridge", "--target", "codex", "--project"]"#));
-    Feed::open(&admin)
+
+    let agents = admin
+        .http
+        .get(format!("{API}/api/v1/admin/agents"))
+        .header("cookie", &admin.cookie)
+        .send()
         .await
-        .wait("both project agents online", |event, cards| {
-            event == "snapshot"
-                && cards.as_array().is_some_and(|cards| {
-                    ids.iter().all(|id| {
-                        cards.iter().any(|card| {
-                            card["namespace"] == ns
-                                && card["id"] == id.as_str()
-                                && card["online"] == true
-                        })
-                    })
-                })
-        })
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    for id in &ids {
+        let agent = agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == format!("{ns}:{id}"))
+            .unwrap_or_else(|| panic!("{id} enrolled: {agents}"));
+        assert_eq!(agent["machine"], "e2e");
+    }
+
+    // Disabling the machine takes its agents off the bus.
+    let mut feed = Feed::open(&admin).await;
+    admin
+        .post(
+            &format!("/api/v1/admin/machines/{ns}:e2e/disable"),
+            Value::Null,
+        )
         .await;
+    for id in &ids {
+        feed.wait_removed(&ns, id).await;
+    }
 }
 
 #[tokio::test]
@@ -422,19 +440,27 @@ async fn wizard_flow_from_invitation_to_revocation_and_recovery() {
         .post("/api/v1/admin/namespaces", json!({"name": ns}))
         .await;
     let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("config");
     let ca = ca();
     let init_args = |extra: &[&str]| -> Vec<String> {
-        let mut v: Vec<String> = ["init", "--url", API, "--target", "generic", "--ca-cert"]
+        let mut v: Vec<String> = ["init", "--url", API, "--ca-cert"]
             .map(str::to_owned)
             .to_vec();
         v.push(ca.display().to_string());
         v.extend(extra.iter().map(|s| (*s).to_owned()));
         v
     };
+    // Two machines, each with its own configuration and one project.
+    let (alice_config, bob_config) = (dir.path().join("alice"), dir.path().join("bob"));
+    let project = |name: &str| {
+        let root = dir.path().join(name).join("proj");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        root
+    };
+    let (alice_proj, bob_proj) = (project("alice-work"), project("bob-work"));
+    let (alice_id, bob_id) = ("alice-generic-proj", "bob-generic-proj");
 
     // Alice: a readable token file is refused, then accepted at 0600.
-    let alice_invite = admin.invite(&ns, Some("alice")).await;
+    let alice_invite = admin.invite(&ns, "alice").await;
     let token_file = dir.path().join("alice.tok");
     std::fs::write(&token_file, format!("{alice_invite}\n")).unwrap();
     let file_arg = token_file.display().to_string();
@@ -446,31 +472,28 @@ async fn wizard_flow_from_invitation_to_revocation_and_recovery() {
     #[cfg(unix)]
     {
         chmod(&token_file, 0o644);
-        let out = koine(&config).args(&args).output().await.unwrap();
+        let out = koine(&alice_config).args(&args).output().await.unwrap();
         assert!(!out.status.success());
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("chmod 600"), "{err}");
         chmod(&token_file, 0o600);
     }
-    let out = koine(&config).args(&args).output().await.unwrap();
+    let out = koine(&alice_config).args(&args).output().await.unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(
         out.status.success(),
         "init alice: {stdout}{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(
-        stdout.contains(&format!("--profile {ns}/alice")),
-        "{stdout}"
-    );
+    assert!(stdout.contains("--project"), "{stdout}");
     assert!(
         !stdout.contains(&alice_invite) && !stdout.contains("koi_"),
         "no secrets printed"
     );
 
     // Bob: token through stdin.
-    let bob_invite = admin.invite(&ns, Some("bob")).await;
-    let mut child = koine(&config)
+    let bob_invite = admin.invite(&ns, "bob").await;
+    let mut child = koine(&bob_config)
         .args(init_args(&["--invite-token-stdin"]))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -489,44 +512,40 @@ async fn wizard_flow_from_invitation_to_revocation_and_recovery() {
         "init bob: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-
     #[cfg(unix)]
-    for id in ["alice", "bob"] {
-        let profile = config.join(format!("profiles/{ns}/{id}.json"));
-        let key = config.join(format!("keys/{ns}/{id}.key"));
-        assert_eq!((mode(&profile), mode(&key)), (0o600, 0o600), "{id}");
-        assert_eq!(mode(profile.parent().unwrap()), 0o700);
+    for (config, name) in [(&alice_config, "alice"), (&bob_config, "bob")] {
+        let machine = config.join(format!("machines/{ns}/{name}.json"));
+        assert_eq!(mode(&machine), 0o600, "{name}");
+        assert_eq!(mode(machine.parent().unwrap()), 0o700);
     }
-    let alice_token = serde_json::from_str::<Value>(
-        &std::fs::read_to_string(config.join(format!("profiles/{ns}/alice.json"))).unwrap(),
-    )
-    .unwrap()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
 
-    // Bridges start from their profiles and show up live in the panel.
+    // The first bridge in each project creates its agent and shows up live.
     let mut feed = Feed::open(&admin).await;
     let (pa, pb) = (free_port(), free_port());
     let mut alice = bridge(
-        &config,
-        &format!("{ns}/alice"),
+        &alice_config,
+        &alice_proj,
         pa,
         &dir.path().join("alice.log"),
     )
     .await;
-    let _bob = bridge(
-        &config,
-        &format!("{ns}/bob"),
-        pb,
-        &dir.path().join("bob.log"),
-    )
-    .await;
-    feed.wait_online(&ns, "alice").await;
-    feed.wait_online(&ns, "bob").await;
+    let mut bob = bridge(&bob_config, &bob_proj, pb, &dir.path().join("bob.log")).await;
+    feed.wait_online(&ns, alice_id).await;
+    feed.wait_online(&ns, bob_id).await;
+    #[cfg(unix)]
+    for (config, id) in [(&alice_config, alice_id), (&bob_config, bob_id)] {
+        let profile = config.join(format!("profiles/{ns}/{id}.json"));
+        let key = config.join(format!("keys/{ns}/{id}.key"));
+        assert_eq!((mode(&profile), mode(&key)), (0o600, 0o600), "{id}");
+    }
+    let alice_profile = format!("{ns}/{alice_id}");
+    let alice_token = ProfileDir::new(alice_config.clone())
+        .load(&alice_profile.parse().unwrap())
+        .unwrap()
+        .token;
 
-    let status = koine(&config)
-        .args(["status", "--profile", &format!("{ns}/alice")])
+    let status = koine(&alice_config)
+        .args(["status", "--profile", &alice_profile])
         .output()
         .await
         .unwrap();
@@ -544,11 +563,11 @@ async fn wizard_flow_from_invitation_to_revocation_and_recovery() {
         .collect();
     std::fs::write(&file, &data).unwrap();
     let mut a = Mcp::connect(pa).await;
-    a.wait_for_agent("bob", None).await;
+    a.wait_for_agent(bob_id, None).await;
     let sent = a
         .tool(
             "send",
-            json!({"to": "bob", "text": "here is the report", "files": [file.display().to_string()]}),
+            json!({"to": bob_id, "text": "here is the report", "files": [file.display().to_string()]}),
         )
         .await;
     assert!(sent.contains("attached informe-año.bin"), "{sent}");
@@ -586,88 +605,48 @@ async fn wizard_flow_from_invitation_to_revocation_and_recovery() {
     );
     let key = msg["attachments"][0]["key"].as_str().unwrap().to_owned();
 
-    // Disabling alice kicks its open session at once (its card leaves the
-    // panel) and its token stops working for attachments.
-    admin
-        .post(
-            &format!("/api/v1/admin/agents/{ns}:alice/disable"),
-            Value::Null,
-        )
-        .await;
-    feed.wait_removed(&ns, "alice").await;
-    let http = http_client(&tls(), Duration::from_secs(10)).unwrap();
-    let r = http
-        .get(format!("{API}/api/v1/attachments/{key}"))
-        .bearer_auth(&alice_token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 401);
-    let status = koine(&config)
-        .args(["status", "--profile", &format!("{ns}/alice")])
-        .output()
-        .await
-        .unwrap();
-    assert!(
-        !status.status.success(),
-        "a disabled agent fails its status"
-    );
-    let _ = alice.kill().await;
-
-    // A replacement machine has neither the old profile nor its private key.
-    let ticket = admin
-        .post(
-            "/api/v1/admin/invites",
-            json!({
-                "namespace": ns, "agent_id": "alice", "recover": true,
-            }),
-        )
-        .await;
-    let replacement = dir.path().join("replacement");
-    let out = koine(&replacement)
-        .args(init_args(&[]))
-        .env("KOINE_INVITE_TOKEN", ticket["token"].as_str().unwrap())
-        .output()
-        .await
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let profile = format!("{ns}/alice");
-    let r = profile.parse().unwrap();
-    let old = ProfileDir::new(config).load(&r).unwrap();
-    let new = ProfileDir::new(replacement.clone()).load(&r).unwrap();
-    assert_ne!(
-        old.signing_key().unwrap().public_key(),
-        new.signing_key().unwrap().public_key()
-    );
-
-    let port = free_port();
-    let _recovered = bridge(
-        &replacement,
-        &profile,
-        port,
-        &dir.path().join("recovered.log"),
+    // Bob's machine loses its agent profile: the next bridge gets the same
+    // agent back with a new signing key, and alice verifies it.
+    let _ = bob.kill().await;
+    let bob_dirs = ProfileDir::new(bob_config.clone());
+    let bob_ref = format!("{ns}/{bob_id}").parse().unwrap();
+    let old_key = bob_dirs
+        .load(&bob_ref)
+        .unwrap()
+        .signing_key()
+        .unwrap()
+        .public_key();
+    std::fs::remove_dir_all(bob_config.join("profiles")).unwrap();
+    std::fs::remove_dir_all(bob_config.join("keys")).unwrap();
+    std::fs::remove_dir_all(bob_config.join("projects")).unwrap();
+    let pb = free_port();
+    let _bob = bridge(
+        &bob_config,
+        &bob_proj,
+        pb,
+        &dir.path().join("bob-again.log"),
     )
     .await;
-    feed.wait_online(&ns, "alice").await;
-    let mut recovered = Mcp::connect(port).await;
-    recovered.wait_for_agent("bob", None).await;
-    let new_key = new.signing_key().unwrap().public_key().to_string();
-    b.wait_for_agent("alice", Some(&new_key)).await;
-    recovered
-        .tool("send", json!({"to": "bob", "text": "recovered alice"}))
+    let new_key = bob_dirs
+        .load(&bob_ref)
+        .unwrap()
+        .signing_key()
+        .unwrap()
+        .public_key();
+    assert_ne!(old_key, new_key);
+    a.wait_for_agent(bob_id, Some(&new_key.to_string())).await;
+    let mut b = Mcp::connect(pb).await;
+    b.wait_for_agent(alice_id, None).await;
+    b.tool("send", json!({"to": alice_id, "text": "bob is back"}))
         .await;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let inbox: Value = serde_json::from_str(&b.tool("inbox", json!({})).await).unwrap();
+            let inbox: Value = serde_json::from_str(&a.tool("inbox", json!({})).await).unwrap();
             if let Some(msg) = inbox
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|m| m["text"] == "recovered alice")
+                .find(|m| m["text"] == "bob is back")
             {
                 assert_eq!(msg["verified"], "verified");
                 break;
@@ -676,5 +655,33 @@ async fn wizard_flow_from_invitation_to_revocation_and_recovery() {
         }
     })
     .await
-    .expect("bob receives a verified message from the recovered identity");
+    .expect("alice receives a verified message from the re-created agent");
+
+    // Disabling alice kicks its open session at once (its card leaves the
+    // panel) and its token stops working for attachments.
+    admin
+        .post(
+            &format!("/api/v1/admin/agents/{ns}:{alice_id}/disable"),
+            Value::Null,
+        )
+        .await;
+    feed.wait_removed(&ns, alice_id).await;
+    let http = http_client(&tls(), Duration::from_secs(10)).unwrap();
+    let r = http
+        .get(format!("{API}/api/v1/attachments/{key}"))
+        .bearer_auth(&alice_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let status = koine(&alice_config)
+        .args(["status", "--profile", &alice_profile])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        !status.status.success(),
+        "a disabled agent fails its status"
+    );
+    let _ = alice.kill().await;
 }

@@ -7,5 +7,6 @@ pub mod audit;
 pub mod credentials;
 pub mod invite;
 pub mod janitor;
+pub mod machine;
 pub mod rate;
 pub mod sessions;

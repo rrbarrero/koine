@@ -41,7 +41,9 @@ if [ -f .private-patterns ]; then
   done < .private-patterns
 fi
 
-authors=$(git log --format='%ae%n%ce' | sort -u | grep -vE "$allowed_mail" || true)
+# Optional revisions select the histories whose commit metadata we check.
+commit_emails=$(git log --format='%ae%n%ce' "$@" --)
+authors=$(printf '%s\n' "$commit_emails" | sort -u | grep -vE "$allowed_mail" || true)
 if [ -n "$authors" ]; then
   report "commit author or committer e-mails outside the allowed domains:"
   report "$authors"

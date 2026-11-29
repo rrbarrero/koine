@@ -16,7 +16,7 @@ const INVITE: &str = "kinv_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 #[derive(Default)]
 struct Fake {
-    /// Agent id fixed by the invitation.
+    /// Machine name fixed by the invitation.
     fixed: Option<String>,
     /// Answer every request with this code.
     fail: Option<&'static str>,
@@ -28,36 +28,29 @@ type Shared = Arc<Mutex<Fake>>;
 async fn enroll(State(state): State<Shared>, Json(req): Json<Value>) -> impl IntoResponse {
     let mut s = state.lock().unwrap();
     s.requests.push(req.clone());
-    if let Some(code) = s.fail {
-        return (
+    let refuse = |code: &str| {
+        (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "refused", "code": code})),
         )
-            .into_response();
+            .into_response()
+    };
+    if let Some(code) = s.fail {
+        return refuse(code);
     }
-    if req["invite_token"] != INVITE {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "unknown invitation", "code": "unknown_invite"})),
-        )
-            .into_response();
+    if req["invite_token"] != INVITE || req["machine"] != true {
+        return refuse("unknown_invite");
     }
-    let id = match (s.fixed.clone(), req["agent_id"].as_str()) {
+    let name = match (s.fixed.clone(), req["name"].as_str()) {
         (Some(f), _) => f,
-        (None, Some(id)) => id.to_owned(),
-        (None, None) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "agent_id is required", "code": "agent_id_required"})),
-            )
-                .into_response();
-        }
+        (None, Some(n)) => n.to_owned(),
+        (None, None) => return refuse("name_required"),
     };
     (
         StatusCode::CREATED,
         Json(json!({
-            "agent_id": id, "namespace": "team", "username": format!("team:{id}"),
-            "client_id": format!("team:{id}"), "token": "koi_0123456789abcdef.agent-secret",
+            "kind": "machine", "namespace": "team", "machine": name,
+            "token": "koi_00000000000000aa.machine-secret",
             "broker_url": "wss://bus.example.com/mqtt", "api_url": "https://bus.example.com",
         })),
     )
@@ -77,7 +70,7 @@ async fn serve(fake: Fake) -> (String, Shared) {
 
 fn args(url: &str, extra: &[&str]) -> InitArgs {
     use clap::Parser;
-    let mut argv = vec!["koine", "init", "--url", url, "--target", "codex"];
+    let mut argv = vec!["koine", "init", "--url", url];
     argv.extend_from_slice(extra);
     match crate::config::Cli::try_parse_from(argv).unwrap().command {
         crate::config::Command::Init(a) => a,
@@ -117,11 +110,10 @@ impl World {
             *prompted += 1;
             Ok(format!("{INVITE}\n"))
         };
-        let m = Machine {
+        let m = Host {
             dirs: ProfileDir::new(self.tmp.path().join("config")),
             home: self.tmp.path().join("home"),
             host: "Mac.lan".into(),
-            cwd: "/work/api".into(),
             env_token: self.env_token.take(),
             stdin: &mut self.stdin,
             stdin_is_tty: self.tty,
@@ -148,56 +140,66 @@ impl World {
 }
 
 #[tokio::test]
-async fn enrolls_from_a_private_file_and_saves_a_private_profile() {
-    let (url, state) = serve(Fake {
-        fixed: Some("dev".into()),
-        ..Fake::default()
-    })
-    .await;
+async fn connects_the_machine_with_its_hostname_and_creates_no_agent() {
+    let (url, state) = serve(Fake::default()).await;
     let mut w = World::new();
     let file = w.token_file(0o600);
     let r = w
         .run(&args(&url, &["--invite-token-file", &file]))
         .await
         .unwrap();
-    assert_eq!(r.to_string(), "team/dev");
-
-    let profile = w.dirs().load(&r).unwrap();
-    assert_eq!(profile.token, "koi_0123456789abcdef.agent-secret");
-    assert_eq!(profile.broker_url, "wss://bus.example.com/mqtt");
-    assert_eq!(profile.target, "codex");
-    let key = profile.signing_key().unwrap();
-    let sent = &state.lock().unwrap().requests[0];
+    assert_eq!(r.to_string(), "team/mac_lan");
+    let sent = state.lock().unwrap().requests.clone();
+    assert_eq!(sent.len(), 2, "first without a name, then the hostname");
     assert_eq!(
-        sent["public_key"],
-        key.public_key().to_string(),
-        "the key we keep is the one enrolled"
+        (&sent[0]["machine"], &sent[0]["name"]),
+        (&json!(true), &Value::Null)
     );
-    assert_eq!(sent["agent_id"], Value::Null);
+    assert_eq!(sent[1]["name"], "mac_lan");
+
+    let m = w.dirs().load_machine(&r).unwrap();
+    assert_eq!(m.token, "koi_00000000000000aa.machine-secret");
+    assert_eq!(m.broker_url, "wss://bus.example.com/mqtt");
+    assert!(w.dirs().list().unwrap().is_empty(), "no agent yet");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&w.dirs().profile_path(&r)), 0o600);
-        assert_eq!(mode(&w.dirs().key_path(&r)), 0o600);
+        let path = w.dirs().machine_path(&r);
         assert_eq!(
-            w.dirs().profile_path(&r),
-            w.tmp.path().join("config/profiles/team/dev.json")
-        );
-        assert_eq!(
-            w.dirs().key_path(&r),
-            w.tmp.path().join("config/keys/team/dev.key")
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
         );
     }
     let out = w.output();
+    assert!(out.contains("--target claude --project"), "{out}");
     assert!(
-        out.contains("[mcp_servers.koine]") && out.contains("--profile\", \"team/dev\""),
+        out.contains("\"--target\", \"codex\", \"--project\""),
         "{out}"
     );
     assert!(
-        !out.contains("agent-secret") && !out.contains(INVITE),
+        !out.contains("machine-secret") && !out.contains(INVITE),
         "no secrets printed: {out}"
     );
+}
+
+#[tokio::test]
+async fn a_fixed_or_requested_name_is_used() {
+    let (url, state) = serve(Fake {
+        fixed: Some("ser5".into()),
+        ..Fake::default()
+    })
+    .await;
+    let mut w = World::new();
+    w.env_token = Some(INVITE.into());
+    let r = w.run(&args(&url, &[])).await.unwrap();
+    assert_eq!(r.to_string(), "team/ser5");
+    assert_eq!(state.lock().unwrap().requests.len(), 1);
+
+    let (url, _) = serve(Fake::default()).await;
+    let mut w = World::new();
+    w.env_token = Some(INVITE.into());
+    let r = w.run(&args(&url, &["--name", "laptop"])).await.unwrap();
+    assert_eq!(r.to_string(), "team/laptop");
 }
 
 #[cfg(unix)]
@@ -212,13 +214,13 @@ async fn a_readable_token_file_is_refused_before_any_request() {
         .unwrap_err();
     assert!(err.to_string().contains("chmod 600"), "{err}");
     assert!(state.lock().unwrap().requests.is_empty());
-    assert!(w.dirs().list().unwrap().is_empty());
+    assert!(w.dirs().list_machines().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn stdin_env_and_prompt_sources() {
     let (url, state) = serve(Fake {
-        fixed: Some("dev".into()),
+        fixed: Some("ser5".into()),
         ..Fake::default()
     })
     .await;
@@ -252,36 +254,12 @@ async fn stdin_env_and_prompt_sources() {
 }
 
 #[tokio::test]
-async fn an_open_invitation_gets_the_default_id_or_the_requested_one() {
-    let (url, state) = serve(Fake::default()).await;
-    let mut w = World::new();
-    w.env_token = Some(INVITE.into());
-    let r = w.run(&args(&url, &[])).await.unwrap();
-    assert_eq!(r.to_string(), "team/mac_lan-codex-api");
-    let ids: Vec<Value> = state
-        .lock()
-        .unwrap()
-        .requests
-        .iter()
-        .map(|r| r["agent_id"].clone())
-        .collect();
-    assert_eq!(ids, [Value::Null, json!("mac_lan-codex-api")]);
-
-    let mut w = World::new();
-    w.env_token = Some(INVITE.into());
-    let r = w
-        .run(&args(&url, &["--agent-id", "reviewer"]))
-        .await
-        .unwrap();
-    assert_eq!(r.to_string(), "team/reviewer");
-}
-
-#[tokio::test]
 async fn refusals_explain_what_to_do() {
     for (code, hint) in [
         ("already_used", "already used"),
         ("expired", "expired"),
-        ("agent_exists", "--agent-id"),
+        ("machine_exists", "--name"),
+        ("name_mismatch", "--name"),
     ] {
         let (url, _) = serve(Fake {
             fail: Some(code),
@@ -292,52 +270,34 @@ async fn refusals_explain_what_to_do() {
         w.env_token = Some(INVITE.into());
         let err = w.run(&args(&url, &[])).await.unwrap_err();
         assert!(err.to_string().contains(hint), "{code}: {err}");
-        assert!(w.dirs().list().unwrap().is_empty(), "nothing saved");
+        assert!(
+            w.dirs().list_machines().unwrap().is_empty(),
+            "nothing saved"
+        );
     }
-}
-
-#[tokio::test]
-async fn an_old_profile_with_the_same_name_is_kept_aside() {
-    let (url, _) = serve(Fake {
-        fixed: Some("dev".into()),
-        ..Fake::default()
-    })
-    .await;
-    let mut w = World::new();
-    w.env_token = Some(INVITE.into());
-    let r = w.run(&args(&url, &[])).await.unwrap();
-    let first_key = w.dirs().load(&r).unwrap().signing_key().unwrap().to_bytes();
-    w.env_token = Some(INVITE.into());
-    w.run(&args(&url, &[])).await.unwrap();
-    assert_ne!(
-        w.dirs().load(&r).unwrap().signing_key().unwrap().to_bytes(),
-        first_key
-    );
-    let kept: Vec<_> = std::fs::read_dir(w.tmp.path().join("config/profiles/team"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| n.starts_with("dev.json.bak-"))
-        .collect();
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    assert!(w.output().contains("moved to"));
 }
 
 #[tokio::test]
 async fn write_config_and_url_rules() {
     let (url, _) = serve(Fake {
-        fixed: Some("dev".into()),
+        fixed: Some("ser5".into()),
         ..Fake::default()
     })
     .await;
     let mut w = World::new();
     w.env_token = Some(INVITE.into());
-    w.run(&args(&url, &["--write-config"])).await.unwrap();
+    w.run(&args(&url, &["--target", "codex", "--write-config"]))
+        .await
+        .unwrap();
     let toml = std::fs::read_to_string(w.tmp.path().join("home/.codex/config.toml")).unwrap();
-    assert!(toml.contains("\"--profile\", \"team/dev\""), "{toml}");
+    assert!(toml.contains("\"--project\""), "{toml}");
 
     let mut w = World::new();
     w.env_token = Some(INVITE.into());
-    let err = w.run(&args(&url, &["--install-hook"])).await.unwrap_err();
+    let err = w
+        .run(&args(&url, &["--target", "codex", "--install-hook"]))
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("antigravity"), "{err}");
 
     assert!(api_base("http://bus.example.com").is_err());

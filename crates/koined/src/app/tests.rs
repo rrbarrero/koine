@@ -17,6 +17,7 @@ use crate::domain::audit::AuditEvent;
 use crate::domain::credentials::{AgentToken, InviteToken};
 use crate::domain::invite::Invite;
 use crate::domain::janitor::Observation;
+use crate::domain::machine::Machine;
 use crate::ports::{Clock, NamespaceInfo, Store, StoreError};
 use crate::testing::{CountingRandom, FakeBroker, FakeClock};
 
@@ -64,14 +65,29 @@ impl Store for CountingStore {
     fn list_invites(&self) -> Result<Vec<Invite>, StoreError> {
         self.inner.list_invites()
     }
-    fn enroll(
+    fn enroll_machine(
         &self,
         h: &str,
         r: Option<AgentId>,
         now: chrono::DateTime<chrono::Utc>,
-        make: &mut dyn FnMut(AgentIdentity) -> Agent,
-    ) -> Result<(Agent, String), StoreError> {
-        self.inner.enroll(h, r, now, make)
+        make: &mut dyn FnMut(Namespace, AgentId) -> Machine,
+    ) -> Result<(Machine, String), StoreError> {
+        self.inner.enroll_machine(h, r, now, make)
+    }
+    fn machine(&self, id: &AgentIdentity) -> Result<Option<Machine>, StoreError> {
+        self.inner.machine(id)
+    }
+    fn machine_by_token_id(&self, t: &str) -> Result<Option<Machine>, StoreError> {
+        self.inner.machine_by_token_id(t)
+    }
+    fn save_machine(&self, m: &Machine) -> Result<(), StoreError> {
+        self.inner.save_machine(m)
+    }
+    fn list_machines(&self) -> Result<Vec<Machine>, StoreError> {
+        self.inner.list_machines()
+    }
+    fn insert_agent(&self, a: &Agent) -> Result<(), StoreError> {
+        self.inner.insert_agent(a)
     }
     fn agent(&self, id: &AgentIdentity) -> Result<Option<Agent>, StoreError> {
         self.inner.agent(id)
@@ -200,7 +216,6 @@ impl World {
             &token,
             Namespace::parse(ns).unwrap(),
             None,
-            None,
             Duration::minutes(15),
             self.clock.now(),
         )
@@ -209,12 +224,28 @@ impl World {
         token.reveal()
     }
 
-    /// Enrolls `ns:id` and returns its token.
+    /// Stores the agent `ns:id` (as if a machine had created it, without
+    /// the id prefix rule) and returns its token.
     pub async fn agent(&self, ns: &str, id: &str) -> Enrolled {
-        self.enrollment
-            .enroll(&self.invite(ns), Some(id), None)
-            .await
-            .unwrap()
+        let identity = AgentIdentity::parse(&format!("{ns}:{id}")).unwrap();
+        let token = super::enroll::new_agent_token(&*self.random);
+        self.store
+            .insert_agent(&Agent::enroll(
+                identity.clone(),
+                &token,
+                None,
+                self.clock.now(),
+            ))
+            .unwrap();
+        Enrolled {
+            agent_id: identity.agent_id().clone(),
+            namespace: identity.namespace().clone(),
+            username: identity.to_string(),
+            client_id: identity.to_string(),
+            token: token.reveal(),
+            broker_url: "mqtts://bus.example.com".into(),
+            api_url: "https://bus.example.com".into(),
+        }
     }
 
     pub fn kicked(&self) -> Vec<String> {
@@ -229,13 +260,28 @@ fn probe_id(identity: &str, n: u32) -> String {
 const INBOX_A: &str = "koine/v1/ns/agents/a/inbox";
 
 #[tokio::test]
-async fn enrollment_issues_a_single_use_token() {
+async fn a_single_use_machine_invitation_lets_the_machine_create_agents() {
     let w = World::new();
     let invite = w.invite("ns");
-    let e = w.enrollment.enroll(&invite, Some("a"), None).await.unwrap();
+    let m = w
+        .enrollment
+        .enroll_machine(&invite, Some("m"))
+        .await
+        .unwrap();
+    assert!(
+        w.enrollment
+            .enroll_machine(&invite, Some("x"))
+            .await
+            .is_err(),
+        "second use"
+    );
+    let key = koine_protocol::SigningKey::from_bytes(&[1; 32])
+        .public_key()
+        .to_string();
+    let e = w.enrollment.provision(&m.token, "m-a", &key).await.unwrap();
     assert_eq!(
         (e.username.as_str(), e.client_id.as_str()),
-        ("ns:a", "ns:a")
+        ("ns:m-a", "ns:m-a")
     );
     let token = AgentToken::parse(&e.token).unwrap();
     let stored = w
@@ -245,15 +291,13 @@ async fn enrollment_issues_a_single_use_token() {
         .unwrap();
     assert_eq!(stored.token_hash, token.secret_hash());
     assert!(!stored.token_hash.contains(&e.token[21..]));
-    assert!(
-        w.enrollment.enroll(&invite, Some("b"), None).await.is_err(),
-        "second use"
-    );
+    assert_eq!(stored.machine.as_ref().map(AgentId::as_str), Some("m"));
+    assert!(w.access.authenticate("ns:m-a", &e.token, "ns:m-a").await);
     let expired = w.invite("ns");
     w.clock.advance(Duration::minutes(16));
     assert!(
         w.enrollment
-            .enroll(&expired, Some("c"), None)
+            .enroll_machine(&expired, Some("n"))
             .await
             .is_err(),
         "expired"

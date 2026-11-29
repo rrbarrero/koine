@@ -1,4 +1,4 @@
-//! Client configuration for an enrolled profile: the snippet `koine init`
+//! Client configuration: the snippet `koine init`
 //! prints for each client and, for clients configured by a file, writing it
 //! (`--write-config`). The admin panel shows the same snippets
 //! (`crates/koined/web/app.js`, `clientConfig`).
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
-use crate::adapters::profiles::{ProfileRef, write_private};
+use crate::adapters::profiles::write_private;
 use crate::config::Target;
 
 /// MCP server name used in every client.
@@ -32,19 +32,15 @@ const ANTIGRAVITY_TOOLS: [&str; 8] = [
 /// Hook that reminds Antigravity to start listening on its first turn.
 const ANTIGRAVITY_HOOK: &str = "koine-autolisten";
 
-fn bridge_args(target: Target, profile: Option<&ProfileRef>) -> Vec<String> {
-    let mut args = ["bridge", "--target", target.as_str()]
+/// The bridge uses (or, through the enrolled machine, creates) the agent of
+/// the project it starts in.
+fn bridge_args(target: Target) -> Vec<String> {
+    ["bridge", "--target", target.as_str(), "--project"]
         .map(str::to_owned)
-        .to_vec();
-    if let Some(profile) = profile {
-        args.extend(["--profile".to_owned(), profile.to_string()]);
-    } else {
-        args.push("--project".to_owned());
-    }
-    args
+        .to_vec()
 }
 
-fn antigravity_entry(profile: Option<&ProfileRef>) -> Value {
+fn antigravity_entry() -> Value {
     let mut tools = serde_json::Map::new();
     for t in ANTIGRAVITY_TOOLS {
         tools.insert(t.into(), json!({ "eager": true }));
@@ -55,15 +51,15 @@ fn antigravity_entry(profile: Option<&ProfileRef>) -> Value {
     );
     json!({
         "command": "koine",
-        "args": bridge_args(Target::Antigravity, profile),
+        "args": bridge_args(Target::Antigravity),
         "timeoutSeconds": -1,
         "tools": tools,
     })
 }
 
-fn opencode_entry(profile: Option<&ProfileRef>) -> Value {
+fn opencode_entry() -> Value {
     let mut command = vec!["koine".to_owned()];
-    command.extend(bridge_args(Target::Opencode, profile));
+    command.extend(bridge_args(Target::Opencode));
     json!({
         "type": "local",
         "command": command,
@@ -79,29 +75,29 @@ fn toml_list(items: &[String]) -> String {
     format!("[{}]", quoted.join(", "))
 }
 
-fn codex_block(profile: Option<&ProfileRef>) -> String {
+fn codex_block() -> String {
     format!(
         "[mcp_servers.{SERVER}]\ncommand = \"koine\"\nargs = {}\n",
-        toml_list(&bridge_args(Target::Codex, profile))
+        toml_list(&bridge_args(Target::Codex))
     )
 }
 
-/// The configuration to give `target` for `profile`, as shown to the user.
-pub fn snippet(target: Target, profile: Option<&ProfileRef>) -> String {
-    let bridge = bridge_args(target, profile).join(" ");
+/// The configuration to give `target`, as shown to the user.
+pub fn snippet(target: Target) -> String {
+    let bridge = bridge_args(target).join(" ");
     match target {
         Target::Claude => format!(
             "claude mcp add {SERVER} -s user -- koine {bridge}\n\
              claude --dangerously-load-development-channels server:{SERVER}"
         ),
-        Target::Codex => format!("# ~/.codex/config.toml\n{}", codex_block(profile)),
+        Target::Codex => format!("# ~/.codex/config.toml\n{}", codex_block()),
         Target::Opencode => format!(
             "// opencode.json\n{}",
-            pretty(&json!({ "mcp": { "servers": { SERVER: opencode_entry(profile) } } }))
+            pretty(&json!({ "mcp": { "servers": { SERVER: opencode_entry() } } }))
         ),
         Target::Antigravity => format!(
             "// ~/.gemini/config/mcp_config.json\n{}",
-            pretty(&json!({ "mcpServers": { SERVER: antigravity_entry(profile) } }))
+            pretty(&json!({ "mcpServers": { SERVER: antigravity_entry() } }))
         ),
         Target::Zeroclaw => format!(
             "# Run the bridge as a service (one per host):\n\
@@ -169,12 +165,8 @@ fn insert_json(file: &Path, path_keys: &[&str], entry: Value) -> anyhow::Result<
     write_private(file, &text)
 }
 
-/// Writes the client configuration for `profile`. Returns the edited file.
-pub fn write_config(
-    target: Target,
-    profile: Option<&ProfileRef>,
-    home: &Path,
-) -> anyhow::Result<PathBuf> {
+/// Writes the client configuration. Returns the edited file.
+pub fn write_config(target: Target, home: &Path) -> anyhow::Result<PathBuf> {
     let Some(file) = config_file(target, home) else {
         bail!(
             "--write-config is not supported for {}: use the printed configuration",
@@ -202,14 +194,14 @@ pub fn write_config(
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str(&codex_block(profile));
+            text.push_str(&codex_block());
             write_private(&file, text.as_bytes())?;
         }
         Target::Antigravity => {
-            insert_json(&file, &["mcpServers", SERVER], antigravity_entry(profile))?;
+            insert_json(&file, &["mcpServers", SERVER], antigravity_entry())?;
         }
         Target::Opencode => {
-            insert_json(&file, &["mcp", "servers", SERVER], opencode_entry(profile))?;
+            insert_json(&file, &["mcp", "servers", SERVER], opencode_entry())?;
         }
         Target::Claude | Target::Zeroclaw | Target::Generic => unreachable!("no config file"),
     }
@@ -239,12 +231,8 @@ pub fn install_antigravity_hook(home: &Path) -> anyhow::Result<PathBuf> {
 mod tests {
     use super::*;
 
-    fn r() -> ProfileRef {
-        "team/dev".parse().unwrap()
-    }
-
     #[test]
-    fn every_snippet_runs_the_bridge_with_the_profile() {
+    fn every_snippet_runs_the_project_bridge() {
         for target in [
             Target::Claude,
             Target::Codex,
@@ -253,14 +241,13 @@ mod tests {
             Target::Zeroclaw,
             Target::Generic,
         ] {
-            let s = snippet(target, Some(&r()));
-            assert!(s.contains("--profile"), "{target:?}: {s}");
-            assert!(s.contains("team/dev"), "{target:?}: {s}");
+            let s = snippet(target);
+            assert!(s.contains("--project"), "{target:?}: {s}");
             assert!(s.contains(target.as_str()), "{target:?}: {s}");
             assert!(!s.contains("koi_") && !s.contains("kinv_"), "no secrets");
         }
-        assert!(snippet(Target::Claude, Some(&r())).contains("server:koine"));
-        assert!(snippet(Target::Zeroclaw, Some(&r())).contains("--http-listen 127.0.0.1:18765"));
+        assert!(snippet(Target::Claude).contains("server:koine"));
+        assert!(snippet(Target::Zeroclaw).contains("--http-listen 127.0.0.1:18765"));
     }
 
     #[test]
@@ -274,7 +261,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            write_config(Target::Antigravity, Some(&r()), home.path()).unwrap(),
+            write_config(Target::Antigravity, home.path()).unwrap(),
             file
         );
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -286,10 +273,10 @@ mod tests {
         );
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["zeta", "mcpServers", "alpha"], "key order kept");
-        let again = write_config(Target::Antigravity, Some(&r()), home.path()).unwrap_err();
+        let again = write_config(Target::Antigravity, home.path()).unwrap_err();
         assert!(again.to_string().contains("already has"), "{again}");
 
-        let oc = write_config(Target::Opencode, Some(&r()), home.path()).unwrap();
+        let oc = write_config(Target::Opencode, home.path()).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(oc).unwrap()).unwrap();
         assert_eq!(v["mcp"]["servers"]["koine"]["command"][0], "koine");
     }
@@ -304,14 +291,14 @@ mod tests {
             "model = \"o4\"\n[mcp_servers.other]\ncommand = \"x\"",
         )
         .unwrap();
-        write_config(Target::Codex, Some(&r()), home.path()).unwrap();
+        write_config(Target::Codex, home.path()).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("model = \"o4\"\n[mcp_servers.other]\ncommand = \"x\"\n\n"));
         assert!(text.contains(
-            "[mcp_servers.koine]\ncommand = \"koine\"\nargs = [\"bridge\", \"--target\", \"codex\", \"--profile\", \"team/dev\"]\n"
+            "[mcp_servers.koine]\ncommand = \"koine\"\nargs = [\"bridge\", \"--target\", \"codex\", \"--project\"]\n"
         ));
-        assert!(write_config(Target::Codex, Some(&r()), home.path()).is_err());
-        assert!(write_config(Target::Claude, Some(&r()), home.path()).is_err());
+        assert!(write_config(Target::Codex, home.path()).is_err());
+        assert!(write_config(Target::Claude, home.path()).is_err());
     }
 
     #[test]
@@ -336,9 +323,8 @@ mod tests {
     }
 }
 
-/// `examples/` holds what `koine init` prints for a profile named
-/// `default/my-agent`; this keeps them in step (`KOINE_BLESS=1` rewrites
-/// them).
+/// `examples/` holds what `koine init` prints; this keeps them in step
+/// (`KOINE_BLESS=1` rewrites them).
 #[cfg(test)]
 mod examples {
     use super::*;
@@ -358,8 +344,7 @@ mod examples {
     /// The snippet as a file: JSON and TOML lose the leading comment that
     /// names the destination.
     fn file_content(target: Target) -> String {
-        let profile: ProfileRef = "default/my-agent".parse().unwrap();
-        let text = snippet(target, Some(&profile));
+        let text = snippet(target);
         let body = match target {
             Target::Opencode | Target::Antigravity | Target::Codex => text
                 .split_once('\n')
@@ -401,7 +386,7 @@ mod examples {
         assert!(zeroclaw.contains(&format!("url = \"http://127.0.0.1:{ZEROCLAW_PORT}/\"")));
         let unit = std::fs::read_to_string(dir().join("koine-zeroclaw.service")).unwrap();
         assert!(unit.contains(&format!(
-            "koine bridge --target zeroclaw --profile default/my-agent --http-listen 127.0.0.1:{ZEROCLAW_PORT}"
+            "koine bridge --target zeroclaw --project --http-listen 127.0.0.1:{ZEROCLAW_PORT}"
         )));
     }
 }

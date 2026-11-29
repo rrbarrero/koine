@@ -13,6 +13,7 @@ use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::AuditEvent;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
+use crate::domain::machine::Machine;
 
 /// A stream of bytes (request or object bodies).
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>;
@@ -103,8 +104,9 @@ pub trait Store: Send + Sync {
     ) -> Result<(), StoreError>;
     /// Every namespace, by name.
     fn list_namespaces(&self) -> Result<Vec<NamespaceInfo>, StoreError>;
-    /// Deletes `ns` with its disabled agents, invitations and attachment
-    /// records. `Conflict` while it holds an enabled agent.
+    /// Deletes `ns` with its disabled agents and machines, invitations and
+    /// attachment records. `Conflict` while it holds an enabled agent or
+    /// machine.
     fn delete_namespace(&self, ns: &Namespace) -> Result<(), StoreError>;
     /// Whether `ns` exists.
     fn namespace_exists(&self, ns: &Namespace) -> Result<bool, StoreError>;
@@ -116,16 +118,27 @@ pub trait Store: Send + Sync {
     /// already redeemed.
     fn delete_invite(&self, id: &str) -> Result<Invite, StoreError>;
     /// Atomically redeems the invitation whose token hashes to
-    /// `invite_hash` and applies the credentials `make` builds for the
-    /// resulting identity. Nothing changes if any step fails. Returns the
-    /// agent and the id of the redeemed invitation.
-    fn enroll(
+    /// `invite_hash` and stores the machine `make` builds for its namespace
+    /// and name. Nothing changes if any step fails. Returns the machine and
+    /// the id of the redeemed invitation. `Conflict` if the namespace
+    /// already has a machine with that name.
+    fn enroll_machine(
         &self,
         invite_hash: &str,
         requested: Option<AgentId>,
         now: DateTime<Utc>,
-        make: &mut dyn FnMut(AgentIdentity) -> Agent,
-    ) -> Result<(Agent, String), StoreError>;
+        make: &mut dyn FnMut(Namespace, AgentId) -> Machine,
+    ) -> Result<(Machine, String), StoreError>;
+    /// The machine `<namespace>:<name>`.
+    fn machine(&self, identity: &AgentIdentity) -> Result<Option<Machine>, StoreError>;
+    /// The machine whose current token has `token_id`.
+    fn machine_by_token_id(&self, token_id: &str) -> Result<Option<Machine>, StoreError>;
+    /// Persists a machine's state.
+    fn save_machine(&self, machine: &Machine) -> Result<(), StoreError>;
+    /// Every machine.
+    fn list_machines(&self) -> Result<Vec<Machine>, StoreError>;
+    /// Stores a new agent created by a machine. `Conflict` if it exists.
+    fn insert_agent(&self, agent: &Agent) -> Result<(), StoreError>;
     /// An agent by identity.
     fn agent(&self, identity: &AgentIdentity) -> Result<Option<Agent>, StoreError>;
     /// The agent whose current token has `token_id`.
