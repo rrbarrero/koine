@@ -20,7 +20,6 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, zig: true }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, zig: true }
-          - { target: x86_64-apple-darwin, os: macos-latest, zig: false }
           - { target: aarch64-apple-darwin, os: macos-latest, zig: false }
     steps:
       - uses: actions/checkout@v4
