@@ -338,7 +338,10 @@ function renderAgents() {
     if (agent && agent.enabled) {
       buttons.push(button("Rotate token", () => rotate(id)), button("Disable", () => disable(id), "destructive"));
     } else if (agent) {
-      buttons.push(button("Reactivate", () => rotate(id, true)));
+      buttons.push(
+        button("Reactivate", () => rotate(id, true)),
+        button("Delete", () => deleteAgent(agent), "destructive"),
+      );
     }
     if (card && !online) buttons.push(button("Forget card", () => forget(id), "ghost"));
     body.append(el("tr", {},
@@ -407,6 +410,19 @@ async function disable(id) {
     flash(`${id} disabled.`);
     loadAgents();
   } catch (e) { if (e.status !== 401) flash(`Disable failed: ${e.message}`, true); }
+}
+
+async function deleteAgent(agent) {
+  const id = agent.id;
+  const after = agent.machine
+    ? `Its machine ${agent.machine} creates it again, with a new token and key, the next time a client starts in that project.`
+    : "It was not created by a machine, so it cannot come back.";
+  if (!await ask(`Delete ${id}?`, `${after} The audit trail keeps its history.`, "Delete agent")) return;
+  try {
+    await api("DELETE", `/api/v1/admin/agents/${encodeURIComponent(id)}`);
+    flash(`${id} deleted.`);
+    loadAgents();
+  } catch (e) { if (e.status !== 401) flash(`Delete failed: ${e.message}`, true); }
 }
 
 async function forget(id) {

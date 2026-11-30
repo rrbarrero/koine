@@ -2,7 +2,8 @@
 //! `--project` in a project with no bound profile asks the bus, with the
 //! machine token, for an agent of its own (`<machine>-<client>-<directory>`),
 //! saves its profile and binds it to the project. Later bridges there use
-//! that profile like any other.
+//! that profile like any other, after asking the bus whether the agent
+//! still exists: if an administrator deleted it, they create it again.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -23,6 +24,8 @@ use crate::config::{Target, default_id};
 const MAX_ATTEMPTS: u32 = 4;
 /// Longest wait between two attempts.
 const MAX_WAIT: Duration = Duration::from_secs(60);
+/// Longest wait for the bus to say whether a bound agent still exists.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The profile for `target` in the project at `root`: the bound one, else a
 /// new agent created by the enrolled machine (`choice`, or the only one).
@@ -34,7 +37,7 @@ pub async fn project_profile(
     choice: Option<&str>,
 ) -> anyhow::Result<Profile> {
     if let Some(r) = dirs.project_binding(target, root)? {
-        return dirs.load(&r);
+        return bound(dirs, target, root, choice, r).await;
     }
     let machine = choose(dirs, target, root, choice)?;
     // Two bridges starting together in the same project must create one
@@ -49,8 +52,72 @@ pub async fn project_profile(
             agent_id: id.clone(),
         })
     });
+    create(dirs, &machine, target, root, &id).await
+}
+
+/// The bound profile `r`. If a local machine created that agent and the bus
+/// says it no longer exists (an administrator deleted it), the machine
+/// creates it again with a new token and key. When the bus cannot answer,
+/// the local profile is used as it is.
+async fn bound(
+    dirs: &ProfileDir,
+    target: Target,
+    root: &Path,
+    choice: Option<&str>,
+    r: ProfileRef,
+) -> anyhow::Result<Profile> {
+    let Some(machine) = creator(dirs, &r, choice) else {
+        return dirs.load(&r);
+    };
+    match exists(&machine, &r.agent_id).await {
+        Ok(false) => {}
+        Ok(true) => return dirs.load(&r),
+        Err(e) => {
+            tracing::debug!(agent = %r.identity(), "could not check the agent on the bus: {e:#}");
+            return dirs.load(&r);
+        }
+    }
+    let _lock = lock(dirs.project_lock_path(target, root)).await?;
+    // Another bridge may have created it again while this one waited.
+    if let Some(current) = dirs.project_binding(target, root)?
+        && (current != r || exists(&machine, &r.agent_id).await.unwrap_or(true))
+    {
+        return dirs.load(&current);
+    }
+    tracing::warn!(agent = %r.identity(), "this project's agent was deleted on the bus; creating it again");
+    create(dirs, &machine, target, root, &r.agent_id).await
+}
+
+/// The local machine that created the agent of `r`: the chosen one, or
+/// the one of its namespace whose name prefixes the agent id.
+fn creator(dirs: &ProfileDir, r: &ProfileRef, choice: Option<&str>) -> Option<MachineProfile> {
+    let refs = match choice {
+        Some(c) => vec![c.parse().ok()?],
+        None => dirs.list_machines().ok()?,
+    };
+    refs.iter()
+        .filter_map(|m| dirs.load_machine(m).ok())
+        .filter(|m| {
+            m.namespace == r.namespace
+                && r.agent_id
+                    .as_str()
+                    .strip_prefix(m.name.as_str())
+                    .is_some_and(|rest| rest.len() > 1 && rest.starts_with('-'))
+        })
+        .max_by_key(|m| m.name.as_str().len())
+}
+
+/// Creates the agent `id` with `machine`, saves its profile and binds it to
+/// the project. The previous profile with that id, if any, is backed up.
+async fn create(
+    dirs: &ProfileDir,
+    machine: &MachineProfile,
+    target: Target,
+    root: &Path,
+    id: &AgentId,
+) -> anyhow::Result<Profile> {
     let key = new_signing_key()?;
-    let enrolled = request(&machine, &id, &key).await?;
+    let enrolled = request(machine, id, &key).await?;
     let profile = enrolled.into_profile(dirs, machine.ca_cert.clone(), target);
     let r = profile.reference();
     dirs.backup(&r)?;
@@ -142,6 +209,35 @@ fn api_url(machine: &MachineProfile) -> anyhow::Result<reqwest::Url> {
         base.set_path(&path);
     }
     Ok(base.join("api/v1/machine/agents").expect("valid path"))
+}
+
+/// Whether the agent `id` of `machine` exists on the bus.
+async fn exists(machine: &MachineProfile, id: &AgentId) -> anyhow::Result<bool> {
+    let mut url = api_url(machine)?;
+    url.path_segments_mut()
+        .expect("an http(s) URL has a path")
+        .push(id.as_str());
+    let tls_config = tls::client_config(machine.ca_cert.as_deref())?;
+    let http = tls::http_client(&tls_config, CHECK_TIMEOUT)?;
+    let resp = http
+        .get(url)
+        .bearer_auth(machine.token().expose())
+        .send()
+        .await
+        .with_context(|| format!("cannot reach {}", machine.api_url))?;
+    match resp.status() {
+        reqwest::StatusCode::OK => Ok(true),
+        reqwest::StatusCode::NOT_FOUND => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            // Only a koined that knows this endpoint says the agent is gone.
+            if body["code"] == "agent_not_found" {
+                Ok(false)
+            } else {
+                bail!("the bus does not report agents")
+            }
+        }
+        status => bail!("HTTP {}", status.as_u16()),
+    }
 }
 
 /// Asks the bus for the agent `id` with the signing key `key`.

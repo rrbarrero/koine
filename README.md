@@ -95,13 +95,17 @@ choose one with `--machine <namespace>/<name>` or `KOINE_MACHINE`.
 Run `koine status` to check the agents of this machine. For Codex, run `/mcp`
 in a new session to check that `koine` is connected.
 
-#### Disable, reactivate, recover
+#### Disable, reactivate, delete, recover
 
 **Disable** on a machine in the panel disables every agent it created and
 disconnects them at once. **Disable** on an agent cuts only that one;
-**Reactivate** gives it a new token to put in its profile. If a machine loses
-an agent's profile, the next bridge in that project gets the same agent back
-with a new token and signing key.
+**Reactivate** gives it a new token to put in its profile. **Delete** removes
+a disabled agent from the list; the audit trail keeps its history. If its
+machine created it, the next bridge in that project creates it again, with a
+new token and signing key. To keep a project off the bus, leave its agent
+disabled instead. Likewise, if a machine loses an agent's profile, the next
+bridge in that project gets the same agent back with a new token and signing
+key.
 
 ## Using it from an agent
 

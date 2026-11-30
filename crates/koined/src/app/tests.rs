@@ -99,6 +99,9 @@ impl Store for CountingStore {
     fn save_agent(&self, a: &Agent) -> Result<(), StoreError> {
         self.inner.save_agent(a)
     }
+    fn delete_agent(&self, id: &AgentIdentity) -> Result<(), StoreError> {
+        self.inner.delete_agent(id)
+    }
     fn remember_mqtt_main(&self, a: &Agent) -> Result<bool, StoreError> {
         self.remembers.fetch_add(1, Ordering::SeqCst);
         if self.refuse_remember.load(Ordering::SeqCst) {

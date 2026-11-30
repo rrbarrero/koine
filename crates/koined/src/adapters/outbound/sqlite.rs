@@ -774,6 +774,29 @@ impl Store for SqliteStore {
         })
     }
 
+    fn delete_agent(&self, identity: &AgentIdentity) -> Result<(), StoreError> {
+        self.with(|c| {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let enabled: bool = tx
+                .query_row(
+                    "SELECT enabled FROM agents WHERE id = ?1",
+                    [identity.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(backend)?
+                .ok_or_else(|| StoreError::NotFound(format!("agent {identity}")))?;
+            if enabled {
+                return Err(StoreError::Conflict(format!("enabled agent {identity}")));
+            }
+            tx.execute("DELETE FROM agents WHERE id = ?1", [identity.to_string()])
+                .map_err(backend)?;
+            tx.commit().map_err(backend)
+        })
+    }
+
     fn delete_invite(&self, id: &str) -> Result<Invite, StoreError> {
         self.with(|c| {
             let tx = c

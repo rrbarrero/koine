@@ -52,4 +52,21 @@ impl AccessControl {
         self.kick_all(to_kick).await;
         Ok(())
     }
+
+    /// Deletes a disabled agent and forgets its credential generation, so
+    /// its machine can create the same id again (starting at generation 1).
+    /// Under the access lock, like a revocation.
+    pub async fn delete(&self, identity: &AgentIdentity) -> Result<(), StoreError> {
+        let to_kick = {
+            let mut st = self.state.lock().await;
+            self.store.delete_agent(identity)?;
+            st.generations.remove(identity);
+            let ids = st.sessions.drain(identity);
+            st.pending_kicks.extend(ids.iter().cloned());
+            ids
+        };
+        tracing::info!(%identity, "agent deleted");
+        self.kick_all(to_kick).await;
+        Ok(())
+    }
 }

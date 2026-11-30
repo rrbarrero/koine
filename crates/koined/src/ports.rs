@@ -143,6 +143,9 @@ pub trait Store: Send + Sync {
     fn agent(&self, identity: &AgentIdentity) -> Result<Option<Agent>, StoreError>;
     /// The agent whose current token has `token_id`.
     fn agent_by_token_id(&self, token_id: &str) -> Result<Option<Agent>, StoreError>;
+    /// Deletes a disabled agent. `NotFound` if it does not exist,
+    /// `Conflict` while it is enabled.
+    fn delete_agent(&self, identity: &AgentIdentity) -> Result<(), StoreError>;
     /// Persists credential changes and invalidates the agent's MQTT session.
     fn save_agent(&self, agent: &Agent) -> Result<(), StoreError>;
     /// Records a main MQTT session if the authenticated credential is still current.

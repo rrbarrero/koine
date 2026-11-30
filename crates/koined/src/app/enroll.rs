@@ -173,19 +173,8 @@ impl Enrollment {
         agent_id: &str,
         public_key: &str,
     ) -> Result<Enrolled, ProvisionError> {
-        let token = AgentToken::parse(machine_token).map_err(|_| ProvisionError::Unauthorized)?;
         let store = &*self.access.store;
-        let machine = store
-            .machine_by_token_id(token.token_id())?
-            .filter(|m| m.accepts(&token))
-            .ok_or(ProvisionError::Unauthorized)?;
-        let id = AgentId::parse(agent_id).map_err(|e| ProvisionError::Invalid(e.to_string()))?;
-        if !machine.may_create(&id) {
-            return Err(ProvisionError::Invalid(format!(
-                "machine {} can only create agent ids that start with `{}-`",
-                machine.name, machine.name
-            )));
-        }
+        let (machine, id) = self.machine_and_id(machine_token, agent_id)?;
         let public_key =
             PublicKey::parse(public_key).map_err(|e| ProvisionError::Invalid(e.to_string()))?;
         let identity = AgentIdentity::new(machine.namespace.clone(), id);
@@ -221,6 +210,49 @@ impl Enrollment {
             &AuditEvent::new(now, action, identity.to_string(), actor),
         );
         Ok(self.enrolled(&identity, &new_token))
+    }
+
+    /// Whether the agent `agent_id` of the machine holding `machine_token`
+    /// exists (`Some(enabled)`) or not (`None`). Bridges ask this when they
+    /// start, so a project whose agent was deleted gets a new one.
+    pub fn machine_agent(
+        &self,
+        machine_token: &str,
+        agent_id: &str,
+    ) -> Result<Option<bool>, ProvisionError> {
+        let (machine, id) = self.machine_and_id(machine_token, agent_id)?;
+        let identity = AgentIdentity::new(machine.namespace.clone(), id);
+        match self.access.store.agent(&identity)? {
+            None => Ok(None),
+            Some(agent) if agent.machine.as_ref() != Some(&machine.name) => {
+                Err(ProvisionError::Taken(identity))
+            }
+            Some(agent) => Ok(Some(agent.enabled)),
+        }
+    }
+
+    /// The enabled machine holding `machine_token`, and `agent_id` if that
+    /// machine may create it.
+    fn machine_and_id(
+        &self,
+        machine_token: &str,
+        agent_id: &str,
+    ) -> Result<(Machine, AgentId), ProvisionError> {
+        let token = AgentToken::parse(machine_token).map_err(|_| ProvisionError::Unauthorized)?;
+        let machine = self
+            .access
+            .store
+            .machine_by_token_id(token.token_id())?
+            .filter(|m| m.accepts(&token))
+            .ok_or(ProvisionError::Unauthorized)?;
+        let id = AgentId::parse(agent_id).map_err(|e| ProvisionError::Invalid(e.to_string()))?;
+        if !machine.may_create(&id) {
+            return Err(ProvisionError::Invalid(format!(
+                "machine {} can only create agent ids that start with `{}-`",
+                machine.name, machine.name
+            )));
+        }
+        Ok((machine, id))
     }
 }
 

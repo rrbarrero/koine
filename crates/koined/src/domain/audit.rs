@@ -36,9 +36,11 @@ pub enum AuditAction {
     MachineEnrolled,
     /// A machine was disabled, with every agent it created.
     MachineDisabled,
+    /// A disabled agent was deleted.
+    AgentDeleted,
 }
 
-const ACTIONS: [(AuditAction, &str); 12] = [
+const ACTIONS: [(AuditAction, &str); 13] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -51,6 +53,7 @@ const ACTIONS: [(AuditAction, &str); 12] = [
     (AuditAction::CardExpired, "card_expired"),
     (AuditAction::MachineEnrolled, "machine_enrolled"),
     (AuditAction::MachineDisabled, "machine_disabled"),
+    (AuditAction::AgentDeleted, "agent_deleted"),
 ];
 
 impl AuditAction {
@@ -130,6 +133,6 @@ mod tests {
             assert_eq!(name.parse::<AuditAction>().unwrap(), action);
             assert!(names.insert(name), "duplicate name {name}");
         }
-        assert!("agent_deleted".parse::<AuditAction>().is_err());
+        assert!("agent_renamed".parse::<AuditAction>().is_err());
     }
 }

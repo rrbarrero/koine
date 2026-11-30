@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Delete disabled agents from the panel (`DELETE /api/v1/admin/agents/{id}`,
+  audited as `agent_deleted`). When a bridge starts in a project whose
+  agent was deleted, its machine creates the agent again with a new token
+  and key (`GET /api/v1/machine/agents/{id}` tells it). If the bus cannot
+  answer, the bridge uses its local profile as before.
+
 ### Changed
 
 - Admin panel restyled with Tailwind and Basecoat (shadcn/ui look, light

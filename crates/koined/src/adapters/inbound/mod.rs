@@ -45,6 +45,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
     Router::new()
         .route("/api/v1/enroll", post(api_enroll::enroll))
         .route("/api/v1/machine/agents", post(api_enroll::provision))
+        .route(
+            "/api/v1/machine/agents/{id}",
+            get(api_enroll::machine_agent),
+        )
         .route("/api/v1/auth/login", post(api_admin::login))
         .route("/api/v1/auth/logout", post(api_admin::logout))
         .route("/api/v1/auth/session", get(api_admin::current_session))
@@ -67,6 +71,7 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route("/api/v1/admin/audit", get(api_admin::audit))
         .route("/api/v1/admin/events", get(api_admin::events))
         .route("/api/v1/admin/agents", get(api_admin::list_agents))
+        .route("/api/v1/admin/agents/{id}", delete(api_admin::delete_agent))
         .route("/api/v1/admin/machines", get(api_admin::list_machines))
         .route(
             "/api/v1/admin/machines/{id}/disable",

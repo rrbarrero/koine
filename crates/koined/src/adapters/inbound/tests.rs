@@ -1365,3 +1365,103 @@ async fn a_machine_enrolls_once_and_creates_its_own_agents() {
     .await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn a_deleted_agent_can_be_created_again_by_its_machine() {
+    let api = api_with(
+        cheap_pool(),
+        Rate {
+            per_minute: 600.0,
+            burst: 100.0,
+        },
+    );
+    let s = login(&api).await;
+    let ns = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/namespaces",
+        "203.0.113.1",
+        &s.write(),
+        json!({"name": "team"}),
+    )
+    .await;
+    assert_eq!(ns.status, StatusCode::CREATED);
+    let (_, _, machine) = enroll_machine(&api, &s, "team", "m").await;
+    let bearer = format!("Bearer {machine}");
+    let status = |id: &'static str| {
+        let (router, bearer) = (api.public.clone(), bearer.clone());
+        async move {
+            let uri = format!("/api/v1/machine/agents/{id}");
+            call(
+                &router,
+                "GET",
+                &uri,
+                "198.51.100.1",
+                &[("authorization", bearer.as_str())],
+                Value::Null,
+            )
+            .await
+        }
+    };
+    let admin = |method: &'static str, uri: &'static str| {
+        let (router, headers) = (api.public.clone(), s.write());
+        async move { call(&router, method, uri, "203.0.113.1", &headers, Value::Null).await }
+    };
+
+    let first = provision(&api, &machine, "m-dev", 1).await;
+    let token = first.body["token"].as_str().unwrap().to_owned();
+    let acc = &api.world.access;
+    assert!(acc.authenticate("team:m-dev", &token, "team:m-dev").await);
+    let r = status("m-dev").await;
+    assert_eq!(
+        (r.status, &r.body["enabled"]),
+        (StatusCode::OK, &json!(true))
+    );
+    let r = status("m-other").await;
+    assert_eq!(
+        (r.status, r.body["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("agent_not_found"))
+    );
+    let r = status("x-dev").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "not under its prefix");
+
+    let r = admin("DELETE", "/api/v1/admin/agents/team:m-dev").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "only disabled agents");
+    let r = admin("POST", "/api/v1/admin/agents/team:m-dev/disable").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(status("m-dev").await.body["enabled"], json!(false));
+    let r = admin("DELETE", "/api/v1/admin/agents/team:m-dev").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    let r = admin("DELETE", "/api/v1/admin/agents/team:m-dev").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(status("m-dev").await.status, StatusCode::NOT_FOUND);
+
+    // The machine creates it again from scratch (generation 1), and the
+    // broker accepts it although it remembered a later generation.
+    let again = provision(&api, &machine, "m-dev", 2).await;
+    assert_eq!(again.status, StatusCode::CREATED, "{:?}", again.body);
+    let renewed = again.body["token"].as_str().unwrap().to_owned();
+    assert!(!acc.authenticate("team:m-dev", &token, "team:m-dev").await);
+    assert!(acc.authenticate("team:m-dev", &renewed, "team:m-dev").await);
+
+    let audit = call(
+        &api.public,
+        "GET",
+        "/api/v1/admin/audit?limit=3",
+        "203.0.113.1",
+        &s.read(),
+        Value::Null,
+    )
+    .await;
+    let actions: Vec<_> = audit
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        ["agent_enrolled", "agent_deleted", "agent_disabled"]
+    );
+}

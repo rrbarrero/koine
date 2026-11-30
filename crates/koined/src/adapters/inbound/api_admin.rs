@@ -334,6 +334,22 @@ pub async fn disable(
     }
 }
 
+/// `DELETE /api/v1/admin/agents/{id}`: deletes a disabled agent.
+pub async fn delete_agent(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    match state.admin.delete_agent(&by, &id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(&e),
+    }
+}
+
 /// `GET /api/v1/admin/namespaces`.
 pub async fn list_namespaces(
     State(state): State<Arc<PublicState>>,

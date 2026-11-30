@@ -102,6 +102,18 @@ impl Admin {
         r.json().await.unwrap_or(Value::Null)
     }
 
+    async fn delete(&self, path: &str) {
+        let r = self
+            .http
+            .delete(format!("{API}{path}"))
+            .header("cookie", &self.cookie)
+            .header("x-koine-csrf", &self.csrf)
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{path}: {}", r.status());
+    }
+
     /// A machine invitation into `ns` for the machine `name`.
     async fn invite(&self, ns: &str, name: &str) -> String {
         let r = self
@@ -363,13 +375,11 @@ async fn an_enrolled_machine_brings_each_project_online_without_invitations() {
     );
 
     // Two projects with the same directory name, no invitation each.
-    let mut bridges = Vec::new();
-    let mut ids = Vec::new();
-    for parent in ["first", "second"] {
+    let bridge = |parent: &str, run: u32| {
         let root = tmp.path().join(parent).join("app");
         std::fs::create_dir_all(root.join(".git")).unwrap();
-        let log = std::fs::File::create(tmp.path().join(format!("{parent}.log"))).unwrap();
-        let child = koine(&config)
+        let log = std::fs::File::create(tmp.path().join(format!("{parent}-{run}.log"))).unwrap();
+        koine(&config)
             .env("HOME", &home)
             .current_dir(&root)
             .args(["bridge", "--target", "codex", "--project"])
@@ -377,8 +387,13 @@ async fn an_enrolled_machine_brings_each_project_online_without_invitations() {
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
-            .unwrap();
-        bridges.push(child);
+            .unwrap()
+    };
+    let mut bridges = Vec::new();
+    let mut ids = Vec::new();
+    for parent in ["first", "second"] {
+        let root = tmp.path().join(parent).join("app");
+        bridges.push(bridge(parent, 1));
         let id = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 if let Some(r) = ProfileDir::new(config.clone())
@@ -417,6 +432,23 @@ async fn an_enrolled_machine_brings_each_project_online_without_invitations() {
             .unwrap_or_else(|| panic!("{id} enrolled: {agents}"));
         assert_eq!(agent["machine"], "e2e");
     }
+
+    // An administrator disables and deletes one project's agent; the next
+    // bridge there creates it again, with a new token and key.
+    let mut feed = Feed::open(&admin).await;
+    admin
+        .post(
+            &format!("/api/v1/admin/agents/{ns}:{}/disable", ids[0]),
+            Value::Null,
+        )
+        .await;
+    feed.wait_removed(&ns, &ids[0]).await;
+    bridges[0].kill().await.unwrap();
+    admin
+        .delete(&format!("/api/v1/admin/agents/{ns}:{}", ids[0]))
+        .await;
+    bridges[0] = bridge("first", 2);
+    Feed::open(&admin).await.wait_online(&ns, &ids[0]).await;
 
     // Disabling the machine takes its agents off the bus.
     let mut feed = Feed::open(&admin).await;

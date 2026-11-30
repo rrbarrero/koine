@@ -1,6 +1,7 @@
 //! Administration: login sessions and the operations the panel and the
 //! Admin API offer (namespaces, invitations, token rotation, disabling
-//! agents and machines, forgetting cards, audit trail). Every change is recorded with the
+//! agents and machines, deleting disabled agents, forgetting cards, audit
+//! trail). Every change is recorded with the
 //! administrator who made it.
 
 use std::collections::HashMap;
@@ -359,6 +360,15 @@ impl Admin {
         self.access.revoke(&identity, Revocation::Disable).await?;
         self.clear_card(&identity).await;
         self.audit(by, AuditAction::AgentDisabled, identity.to_string());
+        Ok(())
+    }
+
+    /// Deletes a disabled agent. Its machine, if any, can create the same id
+    /// again; the audit trail keeps its history.
+    pub async fn delete_agent(&self, by: &AdminSession, identity: &str) -> Result<(), AdminError> {
+        let identity = parse_identity(identity)?;
+        self.access.delete(&identity).await?;
+        self.audit(by, AuditAction::AgentDeleted, identity.to_string());
         Ok(())
     }
 

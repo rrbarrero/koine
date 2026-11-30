@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::post;
+use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use super::*;
@@ -21,6 +21,12 @@ struct Fake {
     throttle: usize,
     /// Answer every request with 401.
     refuse: bool,
+    /// Agents an administrator deleted (until created again).
+    deleted: Vec<String>,
+    /// A koined without the endpoint that reports agents.
+    legacy: bool,
+    /// Agents asked about.
+    checks: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -52,6 +58,7 @@ async fn create(
             .into_response();
     }
     let id = req["agent_id"].as_str().unwrap();
+    s.deleted.retain(|d| d != id);
     (
         StatusCode::CREATED,
         Json(json!({
@@ -63,10 +70,27 @@ async fn create(
         .into_response()
 }
 
+async fn check(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> impl IntoResponse {
+    let mut s = state.lock().unwrap();
+    s.checks.push(id.clone());
+    if s.legacy {
+        (StatusCode::NOT_FOUND, Json(json!({}))).into_response()
+    } else if s.deleted.contains(&id) {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "gone", "code": "agent_not_found"})),
+        )
+            .into_response()
+    } else {
+        Json(json!({"agent_id": id, "enabled": true})).into_response()
+    }
+}
+
 async fn serve(fake: Fake) -> (String, Shared) {
     let state = Arc::new(Mutex::new(fake));
     let app = Router::new()
         .route("/api/v1/machine/agents", post(create))
+        .route("/api/v1/machine/agents/{id}", get(check))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -255,4 +279,70 @@ fn ids_keep_the_machine_prefix() {
     let taken = agent_id(&name, Target::Antigravity, &root, |_| true);
     assert!(taken.as_str().starts_with(&format!("{name}-")), "{taken}");
     assert_eq!(taken.as_str().len(), 64);
+}
+
+#[tokio::test]
+async fn a_deleted_agent_is_created_again_with_a_new_key() {
+    let (url, state) = serve(Fake::default()).await;
+    let w = World::new();
+    w.machine(&url, "ser5");
+    let root = w.project("work/koine");
+    let first = project_profile(&w.dirs(), Target::Claude, &root, None)
+        .await
+        .unwrap();
+    let first_key = first.signing_key().unwrap().public_key();
+
+    state
+        .lock()
+        .unwrap()
+        .deleted
+        .push("ser5-claude-koine".into());
+    let again = project_profile(&w.dirs(), Target::Claude, &root, None)
+        .await
+        .unwrap();
+    assert_eq!(again.reference(), first.reference(), "same id");
+    assert_ne!(again.signing_key().unwrap().public_key(), first_key);
+    {
+        let s = state.lock().unwrap();
+        assert_eq!(s.requests.len(), 2);
+        assert_eq!(
+            s.requests[1]["public_key"],
+            again.signing_key().unwrap().public_key().to_string()
+        );
+        // Asked once, and again under the project lock.
+        assert_eq!(s.checks, ["ser5-claude-koine"; 2]);
+    }
+
+    let reused = project_profile(&w.dirs(), Target::Claude, &root, None)
+        .await
+        .unwrap();
+    assert_eq!(reused, again);
+    assert_eq!(state.lock().unwrap().requests.len(), 2);
+}
+
+#[tokio::test]
+async fn the_local_profile_is_kept_when_the_bus_cannot_tell() {
+    let (url, state) = serve(Fake::default()).await;
+    let w = World::new();
+    w.machine(&url, "ser5");
+    let root = w.project("work/koine");
+    let first = project_profile(&w.dirs(), Target::Claude, &root, None)
+        .await
+        .unwrap();
+    {
+        let mut s = state.lock().unwrap();
+        s.legacy = true;
+        s.deleted.push("ser5-claude-koine".into());
+    }
+    let same = project_profile(&w.dirs(), Target::Claude, &root, None)
+        .await
+        .unwrap();
+    assert_eq!(same, first, "an older koined");
+
+    // Bus unreachable.
+    w.machine("http://127.0.0.1:9", "ser5");
+    let offline = project_profile(&w.dirs(), Target::Claude, &root, None)
+        .await
+        .unwrap();
+    assert_eq!(offline, first);
 }

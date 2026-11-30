@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -111,6 +111,52 @@ fn coded(status: StatusCode, msg: impl std::fmt::Display, code: &str) -> Respons
         .into_response()
 }
 
+/// Handler of `GET /api/v1/machine/agents/{id}`, authenticated with the
+/// machine token: `200 {"agent_id", "enabled"}`, or `404 agent_not_found`
+/// once an administrator deleted the agent.
+pub async fn machine_agent(
+    State(state): State<Arc<PublicState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(retry) = state.limits.take(Endpoint::Enroll, peer, &headers) {
+        return too_many(retry);
+    }
+    match state.enrollment.machine_agent(bearer(&headers), &id) {
+        Ok(Some(enabled)) => Json(json!({ "agent_id": id, "enabled": enabled })).into_response(),
+        Ok(None) => coded(
+            StatusCode::NOT_FOUND,
+            format!("agent {id} does not exist"),
+            "agent_not_found",
+        ),
+        Err(e) => provision_error(e),
+    }
+}
+
+/// The bearer token of the request, or an empty string.
+fn bearer(headers: &HeaderMap) -> &str {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .unwrap_or_default()
+}
+
+fn provision_error(e: ProvisionError) -> Response {
+    match e {
+        e @ ProvisionError::Unauthorized => coded(StatusCode::UNAUTHORIZED, e, "unauthorized"),
+        ProvisionError::Invalid(m) => coded(StatusCode::BAD_REQUEST, m, "invalid"),
+        e @ ProvisionError::Taken(_) => coded(StatusCode::CONFLICT, e, "agent_exists"),
+        e @ ProvisionError::Disabled(_) => coded(StatusCode::FORBIDDEN, e, "agent_disabled"),
+        ProvisionError::Store(e) => {
+            tracing::error!("provisioning failed: {e}");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
+    }
+}
+
 /// Handler of `POST /api/v1/machine/agents`, authenticated with the
 /// machine token as a bearer token.
 pub async fn provision(
@@ -122,25 +168,12 @@ pub async fn provision(
     if let Err(retry) = state.limits.take(Endpoint::Enroll, peer, &headers) {
         return too_many(retry);
     }
-    let token = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim)
-        .unwrap_or_default();
     match state
         .enrollment
-        .provision(token, &req.agent_id, &req.public_key)
+        .provision(bearer(&headers), &req.agent_id, &req.public_key)
         .await
     {
         Ok(enrolled) => (StatusCode::CREATED, Json(enrolled)).into_response(),
-        Err(e @ ProvisionError::Unauthorized) => coded(StatusCode::UNAUTHORIZED, e, "unauthorized"),
-        Err(ProvisionError::Invalid(m)) => coded(StatusCode::BAD_REQUEST, m, "invalid"),
-        Err(e @ ProvisionError::Taken(_)) => coded(StatusCode::CONFLICT, e, "agent_exists"),
-        Err(e @ ProvisionError::Disabled(_)) => coded(StatusCode::FORBIDDEN, e, "agent_disabled"),
-        Err(ProvisionError::Store(e)) => {
-            tracing::error!("provisioning failed: {e}");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-        }
+        Err(e) => provision_error(e),
     }
 }
