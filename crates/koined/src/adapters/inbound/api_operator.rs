@@ -79,8 +79,8 @@ pub async fn conversation(
 async fn read_form(
     mut form: Multipart,
     max_bytes: Option<u64>,
-) -> Result<(String, Vec<OutgoingFile>), Response> {
-    let bad = |m: String| error(StatusCode::BAD_REQUEST, m);
+) -> Result<(String, Vec<OutgoingFile>), (StatusCode, String)> {
+    let bad = |message| (StatusCode::BAD_REQUEST, message);
     let mut text = String::new();
     let mut files = Vec::new();
     while let Some(mut field) = form
@@ -110,7 +110,7 @@ async fn read_form(
                     .map_err(|e| bad(format!("bad file: {e}")))?
                 {
                     if (data.len() + chunk.len()) as u64 > max_bytes {
-                        return Err(error(
+                        return Err((
                             StatusCode::PAYLOAD_TOO_LARGE,
                             format!("{name} is larger than {max_bytes} bytes"),
                         ));
@@ -143,7 +143,7 @@ pub async fn send(
     };
     let (text, files) = match read_form(form, state.operator.max_file_bytes()).await {
         Ok(read) => read,
-        Err(resp) => return resp,
+        Err((status, message)) => return error(status, message),
     };
     match state.operator.send(&by.username, &id, text, files).await {
         Ok(m) => (StatusCode::CREATED, Json(message_json(&m))).into_response(),
