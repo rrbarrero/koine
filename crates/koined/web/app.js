@@ -6,6 +6,7 @@ const state = {
   csrf: null,
   username: null,
   agents: [],          // enrolled agents (koined database)
+  agentsLoaded: false,
   machines: [],        // enrolled machines
   cards: new Map(),    // "<ns>:<id>" -> live card
   feed: null,
@@ -186,12 +187,19 @@ function stopFeed() {
 
 // ---------- agents ----------
 
+const agentFilterIds = ["agents-ns", "agents-status", "agents-client", "agents-host", "agents-access"];
+const clientNames = new Map(Object.entries({
+  antigravity: "Antigravity", claude: "Claude Code", codex: "Codex",
+  generic: "Generic MCP", opencode: "OpenCode", zeroclaw: "ZeroClaw",
+}));
+
 async function loadAgents() {
   try {
     [state.agents, state.machines] = await Promise.all([
       api("GET", "/api/v1/admin/agents"),
       api("GET", "/api/v1/admin/machines"),
     ]);
+    state.agentsLoaded = true;
     renderAgents();
     renderMachines();
   } catch (e) {
@@ -216,7 +224,9 @@ function renderMachines() {
         : null),
     );
   }));
-  $("machines-empty").hidden = shown.length > 0;
+  const empty = $("machines-empty");
+  empty.textContent = filter ? "No machines in this namespace." : "No machines yet.";
+  empty.hidden = shown.length > 0;
 }
 
 async function disableMachine(id) {
@@ -236,19 +246,59 @@ function signatureCell(agent, card) {
     : el("td", { class: "bad", text: "✗ key differs" });
 }
 
-function renderAgents() {
-  const filter = $("agents-ns").value;
+function agentRows() {
   const rows = new Map();
   for (const a of state.agents) rows.set(a.id, { id: a.id, agent: a, card: state.cards.get(a.id) });
   for (const [id, card] of state.cards) if (!rows.has(id)) rows.set(id, { id, agent: null, card });
+  return [...rows.values()].map(({ id, agent, card }) => {
+    const [namespace, agentId] = id.split(":");
+    const kind = card?.kind || "";
+    const client = clientNames.get(kind) || kind;
+    const host = card?.host || "";
+    const status = card ? (card.online ? "online" : "offline") : "no-card";
+    const access = agent ? (agent.enabled ? "enabled" : "disabled") : "not-enrolled";
+    return { id, namespace, agentId, agent, card, kind, client, host, status, access };
+  });
+}
+
+function updateAgentOptions(id, choices) {
+  const select = $(id);
+  const selected = select.value;
+  // Keep the active filter when the last matching card disappears from the feed.
+  if (selected && !choices.has(selected)) {
+    choices.set(selected, select.selectedOptions[0].textContent);
+  }
+  const sorted = [...choices].sort((a, b) => a[1].localeCompare(b[1]));
+  const options = [...select.options].slice(1);
+  if (options.length === sorted.length && sorted.every(([value], i) => options[i].value === value)) return;
+  select.replaceChildren(select.options[0], ...sorted.map(([value, label]) =>
+    el("option", { value, text: label })));
+  select.value = selected;
+}
+
+function renderAgents() {
+  const rows = agentRows();
+  updateAgentOptions("agents-client", new Map(rows.filter((r) => r.kind).map((r) => [r.kind, r.client])));
+  updateAgentOptions("agents-host", new Map(rows.filter((r) => r.host).map((r) => [r.host, r.host])));
+  const [namespace, presence, kind, host, accessFilter] = agentFilterIds.map((id) => $(id).value);
+  const query = $("agents-search").value.trim().toLowerCase();
+  const terms = query ? query.split(/\s+/) : [];
+  const filtered = Boolean(namespace || presence || kind || host || accessFilter || query);
+  const shown = rows.filter((r) => {
+    if (namespace && r.namespace !== namespace) return false;
+    if (presence && r.status !== presence) return false;
+    if (kind && r.kind !== kind) return false;
+    if (host && r.host !== host) return false;
+    if (accessFilter && r.access !== accessFilter) return false;
+    if (!terms.length) return true;
+    const text = [r.id, r.card?.alias, r.client, r.host, r.card?.cwd, r.agent?.machine].join(" ").toLowerCase();
+    return terms.every((term) => text.includes(term));
+  }).sort((x, y) => x.id.localeCompare(y.id));
+
   const body = $("agents-body");
   body.replaceChildren();
-  const sorted = [...rows.values()]
-    .filter((r) => !filter || r.id.startsWith(`${filter}:`))
-    .sort((x, y) => x.id.localeCompare(y.id));
-  for (const { id, agent, card } of sorted) {
-    const [ns, agentId] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
-    const online = card && card.online;
+  for (const { id, namespace, agentId, agent, card, client, host, status: presence } of shown) {
+    const online = presence === "online";
     const status = card
       ? el("td", {}, el("span", { class: `dot${online ? " on" : ""}` }), online ? "online" : "offline")
       : el("td", { class: "muted", text: "no card" });
@@ -273,10 +323,10 @@ function renderAgents() {
     body.append(el("tr", {},
       el("td", {}, el("span", { class: "alias", text: (card && card.alias) || agentId }),
         el("span", { class: "sub", text: agentId })),
-      el("td", { text: ns }),
-      el("td", { text: card ? card.kind : "—" }),
+      el("td", { text: namespace }),
+      el("td", { text: client || "—" }),
       status,
-      el("td", { text: card ? card.host : "—" }),
+      el("td", { text: host || "—" }),
       el("td", { class: "path", text: card ? card.cwd : "—" }),
       el("td", { text: card ? card.version : "—" }),
       signatureCell(agent, card),
@@ -284,10 +334,31 @@ function renderAgents() {
       actions,
     ));
   }
-  $("agents-empty").hidden = sorted.length > 0;
+  const hasRows = rows.length > 0;
+  const ready = state.agentsLoaded || hasRows;
+  const total = `${rows.length} ${rows.length === 1 ? "agent" : "agents"}`;
+  const count = !ready ? "" : filtered && hasRows ? `${shown.length} of ${total}` : total;
+  if ($("agents-count").textContent !== count) $("agents-count").textContent = count;
+  $("agents-table").hidden = ready && shown.length === 0;
+  $("agents-empty").hidden = !ready || hasRows;
+  $("agents-no-matches").hidden = !hasRows || shown.length > 0;
+  $("agents-clear").disabled = !filtered && !$("agents-search").value;
 }
 
-$("agents-ns").addEventListener("change", () => { renderAgents(); renderMachines(); });
+for (const id of agentFilterIds) {
+  $(id).addEventListener("change", () => {
+    renderAgents();
+    if (id === "agents-ns") renderMachines();
+  });
+}
+$("agents-search").addEventListener("input", renderAgents);
+$("agents-clear").addEventListener("click", () => {
+  for (const id of agentFilterIds) $(id).value = "";
+  $("agents-search").value = "";
+  renderAgents();
+  renderMachines();
+  $("agents-search").focus();
+});
 
 async function rotate(id, reactivate = false) {
   const question = reactivate
@@ -336,9 +407,10 @@ async function loadNamespaces() {
   for (const [selectId, withAll] of [["agents-ns", true], ["invite-ns", false]]) {
     const select = $(selectId);
     const keep = select.value;
-    select.replaceChildren(...(withAll ? [el("option", { value: "", text: "All" })] : []),
+    select.replaceChildren(...(withAll ? [el("option", { value: "", text: "All namespaces" })] : []),
       ...state.namespaces.map((n) => el("option", { value: n.name, text: n.name })));
     if ([...select.options].some((o) => o.value === keep)) select.value = keep;
+    if (withAll && select.value !== keep) { renderAgents(); renderMachines(); }
   }
   const body = $("ns-body");
   body.replaceChildren(...state.namespaces.map((n) => el("tr", {},

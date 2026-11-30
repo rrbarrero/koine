@@ -98,6 +98,24 @@ nav { display: flex; gap: .25rem; flex: 1; flex-wrap: wrap; }
 
 .view { padding: 1rem 1.25rem 3rem; max-width: 1400px; margin: 0 auto; }
 .toolbar { display: flex; align-items: center; gap: 1rem; margin-bottom: .75rem; flex-wrap: wrap; }
+.namespace-scope { margin-inline-start: auto; }
+.agent-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .75rem;
+  margin: 0 0 .65rem;
+}
+.agent-filters label { flex: 1 1 8rem; min-width: 0; }
+.agent-filters .agent-search { flex: 2 1 14rem; }
+.agent-filters :is(input, select) { width: 100%; min-width: 0; }
+.agent-filters :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.agents-count { margin: 0 0 .5rem; }
+.agents-count:empty { display: none; }
+@media (max-width: 36rem) {
+  .namespace-scope { margin-inline-start: 0; }
+  .agent-filters .agent-search { flex-basis: 100%; }
+}
 .flash {
   margin: .75rem 1.25rem 0;
   padding: .5rem .75rem;

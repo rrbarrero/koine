@@ -35,19 +35,45 @@
   <section id="view-agents" class="view">
     <div class="toolbar">
       <h2>Agents</h2>
-      <label class="inline">Namespace <select id="agents-ns"><option value="">All</option></select></label>
       <span id="feed-state" class="pill">connecting…</span>
+      <label class="inline namespace-scope">Namespace <select id="agents-ns"><option value="">All namespaces</option></select></label>
     </div>
-    <div class="scroll">
+    <div class="card agent-filters" role="group" aria-label="Agent filters">
+      <label class="agent-search">Search
+        <input id="agents-search" type="search" placeholder="Alias, ID, host, or directory" autocomplete="off">
+      </label>
+      <label>Status
+        <select id="agents-status">
+          <option value="">All statuses</option>
+          <option value="online">Online</option>
+          <option value="offline">Offline</option>
+          <option value="no-card">No card</option>
+        </select>
+      </label>
+      <label>Client <select id="agents-client"><option value="">All clients</option></select></label>
+      <label>Host <select id="agents-host"><option value="">All hosts</option></select></label>
+      <label>Access
+        <select id="agents-access">
+          <option value="">Any access</option>
+          <option value="enabled">Enabled</option>
+          <option value="disabled">Disabled</option>
+          <option value="not-enrolled">Not enrolled</option>
+        </select>
+      </label>
+      <button id="agents-clear" type="button" class="secondary" disabled>Clear filters</button>
+    </div>
+    <p id="agents-count" class="muted agents-count" role="status"></p>
+    <div id="agents-table" class="scroll">
       <table class="grid">
         <thead><tr>
-          <th>Agent</th><th>Namespace</th><th>Kind</th><th>Status</th><th>Host</th>
+          <th>Agent</th><th>Namespace</th><th>Client</th><th>Status</th><th>Host</th>
           <th>Directory</th><th>Version</th><th>Signature</th><th>Access</th><th></th>
         </tr></thead>
         <tbody id="agents-body"></tbody>
       </table>
     </div>
     <p id="agents-empty" class="muted" hidden>No agents yet. Use <em>Connect machine</em> to add a computer; its agents appear here on their own.</p>
+    <p id="agents-no-matches" class="muted" hidden>No agents match these filters.</p>
 
     <h2>Machines</h2>
     <p class="muted">An enrolled machine creates one agent per project and client on its own, the first time a client starts there.</p>
