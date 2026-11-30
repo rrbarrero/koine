@@ -27,6 +27,38 @@
       <button class="btn w-full" type="submit">Sign in</button>
     </section>
   </form>
+
+  <form id="code-form" class="card w-full max-w-sm" hidden>
+    <header>
+      <h2 id="code-title" class="text-xl! font-semibold!">Two-factor authentication</h2>
+      <p id="code-intro">Enter the 6-digit code from your authenticator app, or one of your recovery codes.</p>
+    </header>
+    <section class="grid gap-4">
+      <div id="enroll-setup" class="grid gap-3" hidden>
+        <img id="enroll-qr" class="mx-auto size-48 rounded-md bg-white p-1" alt="QR code to add koine to an authenticator app">
+        <p class="text-muted-foreground text-sm">Can't scan it? Enter this key in the app:</p>
+        <div class="secret"><code id="enroll-secret" class="break-normal!"></code><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="enroll-secret">Copy</button></div>
+      </div>
+      <div class="grid gap-2">
+        <label class="label" for="code-input">Code</label>
+        <input class="input font-mono tracking-widest" id="code-input" name="code" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="20" required>
+      </div>
+      <p id="code-error" class="text-destructive min-h-5 text-sm" role="alert"></p>
+      <button id="code-submit" class="btn w-full" type="submit">Verify</button>
+      <button id="code-restart" class="btn w-full" data-variant="ghost" type="button">Start again</button>
+    </section>
+  </form>
+
+  <section id="recovery-view" class="card w-full max-w-sm" hidden>
+    <header>
+      <h2 class="text-xl! font-semibold!">Save your recovery codes</h2>
+      <p>Each one signs you in once if you lose your authenticator app. They are shown only now: keep them somewhere safe, away from this password.</p>
+    </header>
+    <section class="grid gap-4">
+      <div class="secret"><code id="recovery-codes" class="grid grid-cols-1 gap-x-4 gap-y-1 break-normal! whitespace-nowrap! min-[22rem]:grid-cols-2"></code><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="recovery-codes">Copy</button></div>
+      <button id="recovery-done" class="btn w-full" type="button">I have saved them</button>
+    </section>
+  </section>
 </main>
 
 <div id="app-view" hidden>

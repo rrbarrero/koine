@@ -20,11 +20,28 @@ use crate::app::enroll::Enrollment;
 use crate::app::passwords::{PasswordPool, PoolConfig};
 use crate::app::tests::{INTERNAL_PASSWORD, World};
 use crate::domain::rate::Rate;
-use crate::ports::Store;
+use crate::domain::totp::{self, TotpSecret};
+use crate::ports::{Clock, Store};
 use crate::testing::CountingRandom;
 
 const ADMIN_PASSWORD: &str = "correct horse battery staple";
 const PROXY: &str = "172.30.0.10";
+
+/// The test administrator's second-factor secret.
+fn admin_totp() -> TotpSecret {
+    TotpSecret::from_bytes([42; 20])
+}
+
+impl Api {
+    /// The current code of `secret`, one step after the last one used (a
+    /// code works only once).
+    fn next_code(&self, secret: &TotpSecret) -> String {
+        self.world
+            .clock
+            .advance(chrono::Duration::seconds(totp::STEP_SECS));
+        secret.code(totp::step(self.world.clock.now()))
+    }
+}
 
 struct Api {
     world: World,
@@ -66,6 +83,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         DEFAULT_LOGIN_FAILURES,
     ));
     admin.bootstrap("admin", Some(ADMIN_PASSWORD)).unwrap();
+    admin.bootstrap_totp("admin", &admin_totp()).unwrap();
     let objects = Arc::new(crate::testing::MemoryObjects::default());
     let attachments = Arc::new(crate::app::attachments::Attachments::new(
         world.store.clone(),
@@ -106,6 +124,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         attachments: Some(attachments),
         live: live.clone(),
         operator: operator.clone(),
+        public_host: "bus.example.com".into(),
     });
     Api {
         public: public_router(state),
@@ -209,6 +228,8 @@ fn form(text: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
 struct Session {
     cookie: String,
     csrf: String,
+    /// The answer that opened it.
+    body: Value,
 }
 
 async fn login(api: &Api) -> Session {
@@ -222,6 +243,24 @@ async fn login(api: &Api) -> Session {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["step"], "code", "{:?}", r.body);
+    assert!(r.headers.get("set-cookie").is_none(), "no session yet");
+    let code = api.next_code(&admin_totp());
+    second_factor(api, r.body["ticket"].as_str().unwrap(), &code).await
+}
+
+/// Completes a sign-in; asserts it succeeds.
+async fn second_factor(api: &Api, ticket: &str, code: &str) -> Session {
+    let r = call(
+        &api.public,
+        "POST",
+        "/api/v1/auth/totp",
+        "203.0.113.1",
+        &[],
+        json!({"ticket": ticket, "code": code}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let set_cookie = r.headers["set-cookie"].to_str().unwrap().to_owned();
     for attr in ["HttpOnly", "SameSite=Strict", "Secure"] {
         assert!(set_cookie.contains(attr), "{set_cookie}");
@@ -229,6 +268,7 @@ async fn login(api: &Api) -> Session {
     Session {
         cookie: set_cookie.split(';').next().unwrap().to_owned(),
         csrf: r.body["csrf"].as_str().unwrap().to_owned(),
+        body: r.body,
     }
 }
 
@@ -470,6 +510,256 @@ async fn login_burst_is_limited_before_hashing() {
         api.pool.verifications(),
         hashed,
         "no Argon2id after the limit"
+    );
+}
+
+/// Signs in with the password only; returns the answer.
+async fn password_step(api: &Api) -> Resp {
+    let r = call(
+        &api.public,
+        "POST",
+        "/api/v1/auth/login",
+        "203.0.113.1",
+        &[],
+        json!({"username": "admin", "password": ADMIN_PASSWORD}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert!(
+        r.headers.get("set-cookie").is_none(),
+        "a password alone opens no session"
+    );
+    assert_eq!(r.headers["cache-control"], "no-store");
+    r
+}
+
+/// Tries a code; returns the status.
+async fn try_code(api: &Api, ticket: &str, code: &str) -> StatusCode {
+    call(
+        &api.public,
+        "POST",
+        "/api/v1/auth/totp",
+        "203.0.113.1",
+        &[],
+        json!({"ticket": ticket, "code": code}),
+    )
+    .await
+    .status
+}
+
+/// `(action, subject, actor)` of the newest `n` audit events.
+async fn latest_events(api: &Api, s: &Session, n: usize) -> Vec<(String, String, String)> {
+    let audit = call(
+        &api.public,
+        "GET",
+        "/api/v1/admin/audit",
+        "203.0.113.1",
+        &s.read(),
+        Value::Null,
+    )
+    .await;
+    audit.body.as_array().unwrap()[..n]
+        .iter()
+        .map(|e| {
+            let f = |k: &str| e[k].as_str().unwrap().to_owned();
+            (f("action"), f("subject"), f("actor"))
+        })
+        .collect()
+}
+
+fn ev(a: &str, s: &str, by: &str) -> (String, String, String) {
+    (a.to_owned(), s.to_owned(), by.to_owned())
+}
+
+#[tokio::test]
+async fn the_second_factor_is_set_up_at_first_sign_in() {
+    let api = api();
+    assert!(crate::app::admin::reset_totp(&*api.world.store, &*api.world.clock, "admin").unwrap());
+
+    let r = password_step(&api).await;
+    assert_eq!(r.body["step"], "enroll");
+    let ticket = r.body["ticket"].as_str().unwrap();
+    let secret = TotpSecret::parse_base32(r.body["secret"].as_str().unwrap()).unwrap();
+    let uri = r.body["uri"].as_str().unwrap();
+    assert!(
+        uri.starts_with("otpauth://totp/koine%20%28bus.example.com%29:admin?secret="),
+        "{uri}"
+    );
+    assert!(
+        r.body["qr"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/svg+xml;base64,")
+    );
+    // Nothing is stored until a code proves the app has the secret.
+    assert!(api.world.store.admin_totp("admin").unwrap().is_none());
+
+    assert_eq!(
+        try_code(&api, ticket, "000000").await,
+        StatusCode::UNAUTHORIZED
+    );
+    let code = api.next_code(&secret);
+    let s = second_factor(&api, ticket, &code).await;
+    assert_eq!(s.body["username"], "admin");
+    let codes: Vec<String> = s.body["recovery_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(codes.len(), 10);
+    assert_eq!(
+        api.world.store.admin_totp("admin").unwrap(),
+        Some(secret.clone())
+    );
+
+    // From now on the password leads to a code, and the secret is not shown.
+    let r = password_step(&api).await;
+    assert_eq!(r.body["step"], "code");
+    assert!(r.body.get("secret").is_none());
+    let ticket = r.body["ticket"].as_str().unwrap();
+    // A recovery code works once, in any case or spacing.
+    let s2 = second_factor(&api, ticket, &codes[0].to_uppercase().replace('-', " ")).await;
+    assert_eq!(s2.body["recovery_left"], 9);
+    assert!(s2.body["recovery_codes"].as_array().unwrap().is_empty());
+    let r = password_step(&api).await;
+    let ticket = r.body["ticket"].as_str().unwrap();
+    assert_eq!(
+        try_code(&api, ticket, &codes[0]).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    assert_eq!(
+        latest_events(&api, &s2, 5).await,
+        [
+            ev("login_code_failed", "203.0.113.1", "admin"),
+            ev("login", "203.0.113.1", "admin"),
+            ev("recovery_code_used", "203.0.113.1", "admin"),
+            ev("login", "203.0.113.1", "admin"),
+            ev("totp_enrolled", "admin", "admin"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_code_works_once_and_a_sign_in_expires() {
+    let api = api_with(
+        cheap_pool(),
+        Rate {
+            per_minute: 1000.0,
+            burst: 1000.0,
+        },
+    );
+    let secret = admin_totp();
+    let r = password_step(&api).await;
+    let code = api.next_code(&secret);
+    second_factor(&api, r.body["ticket"].as_str().unwrap(), &code).await;
+
+    // The same code cannot open a second session, even with the password.
+    let r = password_step(&api).await;
+    let ticket = r.body["ticket"].as_str().unwrap().to_owned();
+    assert_eq!(
+        try_code(&api, &ticket, &code).await,
+        StatusCode::UNAUTHORIZED
+    );
+    // A code from two steps ago or ahead is refused too.
+    let now = totp::step(api.world.clock.now());
+    for step in [now - 2, now + 2] {
+        assert_eq!(
+            try_code(&api, &ticket, &secret.code(step)).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    // The next step's code works (clock drift).
+    second_factor(&api, &ticket, &secret.code(now + 1)).await;
+    // A finished sign-in cannot be reused.
+    assert_eq!(
+        try_code(&api, &ticket, &secret.code(now + 1)).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A sign-in left waiting expires.
+    let r = password_step(&api).await;
+    let ticket = r.body["ticket"].as_str().unwrap();
+    api.world.clock.advance(chrono::Duration::minutes(6));
+    let code = api.next_code(&secret);
+    assert_eq!(
+        try_code(&api, ticket, &code).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        try_code(&api, "made-up", &code).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn wrong_codes_count_as_failed_logins() {
+    let api = api_with(
+        cheap_pool(),
+        Rate {
+            per_minute: 1000.0,
+            burst: 1000.0,
+        },
+    );
+    let r = password_step(&api).await;
+    let ticket = r.body["ticket"].as_str().unwrap();
+    for _ in 0..5 {
+        assert_eq!(
+            try_code(&api, ticket, "000000").await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    // Five wrong codes limit the user, even with the right password...
+    let r = call(
+        &api.public,
+        "POST",
+        "/api/v1/auth/login",
+        "203.0.113.1",
+        &[],
+        json!({"username": "admin", "password": ADMIN_PASSWORD}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    // ...and end that sign-in: once the limit refills, its code is refused.
+    api.world.clock.advance(chrono::Duration::minutes(1));
+    let code = api.next_code(&admin_totp());
+    assert_eq!(
+        try_code(&api, ticket, &code).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn sign_out_is_audited_and_a_reset_asks_for_a_new_second_factor() {
+    let api = api();
+    let s = login(&api).await;
+    let out = call(
+        &api.public,
+        "POST",
+        "/api/v1/auth/logout",
+        "203.0.113.1",
+        &s.write(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(out.status, StatusCode::NO_CONTENT);
+
+    assert!(crate::app::admin::reset_totp(&*api.world.store, &*api.world.clock, "admin").unwrap());
+    assert!(!crate::app::admin::reset_totp(&*api.world.store, &*api.world.clock, "admin").unwrap());
+    let r = password_step(&api).await;
+    assert_eq!(r.body["step"], "enroll");
+    let secret = TotpSecret::parse_base32(r.body["secret"].as_str().unwrap()).unwrap();
+    let code = api.next_code(&secret);
+    let s = second_factor(&api, r.body["ticket"].as_str().unwrap(), &code).await;
+    assert_eq!(
+        latest_events(&api, &s, 4).await,
+        [
+            ev("login", "203.0.113.1", "admin"),
+            ev("totp_enrolled", "admin", "admin"),
+            ev("totp_reset", "admin", "console"),
+            ev("logout", "admin", "admin"),
+        ]
     );
 }
 
@@ -1007,6 +1297,7 @@ async fn panel_admin_operations_are_checked_and_audited() {
             ev("invite_revoked", &unused_id, "admin"),
             ev("invite_created", &unused_id, "admin"),
             ev("namespace_created", "team", "admin"),
+            ev("login", "203.0.113.1", "admin"),
         ],
         "newest first"
     );

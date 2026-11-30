@@ -43,6 +43,8 @@ pub struct PublicState {
     pub live: Arc<LiveCards>,
     /// Messages between the panel and the agents.
     pub operator: Arc<Operator>,
+    /// Public host name, shown in authenticator apps.
+    pub public_host: String,
 }
 
 /// Router of the public listener (behind the edge proxy).
@@ -55,6 +57,7 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             get(api_enroll::machine_agent),
         )
         .route("/api/v1/auth/login", post(api_admin::login))
+        .route("/api/v1/auth/totp", post(api_admin::second_factor))
         .route("/api/v1/auth/logout", post(api_admin::logout))
         .route("/api/v1/auth/session", get(api_admin::current_session))
         .route(

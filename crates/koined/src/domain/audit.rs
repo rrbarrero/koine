@@ -40,9 +40,24 @@ pub enum AuditAction {
     AgentDeleted,
     /// An administrator sent a message from the panel.
     MessageSent,
+    /// An administrator signed in (subject: the client IP).
+    LoginSucceeded,
+    /// The password was right but the second factor was wrong (subject:
+    /// the client IP).
+    LoginCodeFailed,
+    /// An administrator signed in with a recovery code (subject: the
+    /// client IP).
+    RecoveryCodeUsed,
+    /// An administrator set up the second factor.
+    TotpEnrolled,
+    /// An administrator's second factor was removed from the server's
+    /// console.
+    TotpReset,
+    /// An administrator signed out.
+    LoggedOut,
 }
 
-const ACTIONS: [(AuditAction, &str); 14] = [
+const ACTIONS: [(AuditAction, &str); 20] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -57,6 +72,12 @@ const ACTIONS: [(AuditAction, &str); 14] = [
     (AuditAction::MachineDisabled, "machine_disabled"),
     (AuditAction::AgentDeleted, "agent_deleted"),
     (AuditAction::MessageSent, "message_sent"),
+    (AuditAction::LoginSucceeded, "login"),
+    (AuditAction::LoginCodeFailed, "login_code_failed"),
+    (AuditAction::RecoveryCodeUsed, "recovery_code_used"),
+    (AuditAction::TotpEnrolled, "totp_enrolled"),
+    (AuditAction::TotpReset, "totp_reset"),
+    (AuditAction::LoggedOut, "logout"),
 ];
 
 impl AuditAction {

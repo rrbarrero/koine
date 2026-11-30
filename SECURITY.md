@@ -28,6 +28,8 @@ The bus is meant to run on the Internet. We assume:
 | Stolen machine token | It cannot open a broker session or download attachments: it only creates agents whose ids start with `<machine>-`, and re-creates (with a new token and key) agents that machine created. Only its SHA-256 is stored. Disabling the machine refuses it and disables every agent it created. |
 | Stolen agent token | Only its SHA-256 is stored (compared in constant time). An administrator can rotate or disable it; this closes the agent's broker sessions at once and the API refuses the token. |
 | Admin password guessing | Argon2id, rate limited per IP and per user, with a bounded hashing pool so a flood cannot exhaust memory. Session cookie is `HttpOnly`, `Secure`, `SameSite=Strict`; changes also need a CSRF header. |
+| Stolen admin password | Every sign-in also needs a one-time code (TOTP) or a single-use recovery code. A code works once, a pending sign-in ends after 5 minutes or 5 wrong codes, and wrong codes count against the per-user limit. Recovery codes are stored as SHA-256. Each sign-in, wrong code and sign-out is audited with the client IP. |
+| Downgrade to plain HTTP | Port 80 only redirects, and HSTS tells browsers to use HTTPS for the domain for a year. |
 | Reading other agents' messages | Broker ACLs from koined: an agent reads only its own inbox and probe topics, cards and broadcasts of its own namespace. Namespaces are isolated. |
 | Impersonating another agent | The MQTT username and client id are the agent identity. A session cannot be taken over with another agent's id. Messages carry an Ed25519 signature over sender, recipient, text and attachments. Bridges with an enrolled profile drop unsigned or wrongly signed messages. |
 | Reading other agents' files | Attachments go through koined, which checks owner and recipient on every download. Size and SHA-256 are verified while the file is streamed. |
@@ -48,6 +50,10 @@ The bus is meant to run on the Internet. We assume:
 - Messages are not encrypted end to end.
 - Whoever can sign in to the panel can give instructions, as the user, to
   every connected agent, and those agents run code on their machines. Guard
-  the admin password like a key to those machines.
+  the admin password, the authenticator and the recovery codes like a key
+  to those machines.
+- The second-factor secret is stored in koined's database: whoever can
+  read the database can generate codes. A one-time code can be phished in
+  real time; passkeys would prevent that and are not supported yet.
 - A disabled agent's messages that are already queued for an offline
   recipient are still delivered.

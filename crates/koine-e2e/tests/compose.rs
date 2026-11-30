@@ -107,6 +107,17 @@ fn edge_limits_mqtt_per_ip() {
 }
 
 #[test]
+fn the_panel_is_https_only_in_production() {
+    let dynamic = std::fs::read_to_string(deploy().join("traefik/dynamic/dynamic.yml")).unwrap();
+    for needle in [
+        r#"middlewares: [panel-compress{{ if not (env "KOINE_DEV_CERT") }}, hsts{{ end }}]"#,
+        "hsts:\n      headers:\n        stsSeconds: 31536000",
+    ] {
+        assert!(dynamic.contains(needle), "dynamic.yml lacks {needle}");
+    }
+}
+
+#[test]
 fn production_compose_passes_mqtt_limits_to_traefik() {
     let config = compose_config();
     let default = &config["services"]["traefik"]["environment"];

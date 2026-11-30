@@ -9,6 +9,8 @@
 //! make test-e2e
 //! ```
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -71,21 +73,8 @@ struct Admin {
 impl Admin {
     async fn login() -> Self {
         let http = http_client(&tls(), Duration::from_secs(30)).unwrap();
-        let r = http
-            .post(format!("{API}/api/v1/auth/login"))
-            .json(&json!({"username": "admin", "password": "dev-admin-password"}))
-            .send()
-            .await
-            .expect("koined is up (make dev-up)");
-        assert!(r.status().is_success(), "login: {}", r.status());
-        let cookie = r.headers()["set-cookie"].to_str().unwrap();
-        let cookie = cookie.split(';').next().unwrap().to_owned();
-        let body: Value = r.json().await.unwrap();
-        Self {
-            http,
-            cookie,
-            csrf: body["csrf"].as_str().unwrap().to_owned(),
-        }
+        let (cookie, csrf) = common::admin_session(&http, API).await;
+        Self { http, cookie, csrf }
     }
 
     async fn post(&self, path: &str, body: Value) -> Value {

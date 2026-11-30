@@ -55,6 +55,17 @@ pub struct Config {
     #[arg(long, env = "KOINED_ADMIN_PASSWORD_FILE")]
     pub admin_password_file: Option<PathBuf>,
 
+    /// File (mode 0600) with a base32 second-factor secret for the first
+    /// administrator, set if it has none yet. For automated set-ups (the
+    /// development stack); otherwise the panel sets it up at first sign-in.
+    #[arg(long, env = "KOINED_ADMIN_TOTP_SECRET_FILE")]
+    pub admin_totp_secret_file: Option<PathBuf>,
+
+    /// Remove this administrator's second factor and exit; the next sign-in
+    /// sets up a new one. For a lost authenticator without recovery codes.
+    #[arg(long, value_name = "USERNAME")]
+    pub reset_totp: Option<String>,
+
     /// Proxies whose `X-Real-Ip` header is trusted (comma separated
     /// CIDRs). Default: the edge proxy's fixed address.
     #[arg(

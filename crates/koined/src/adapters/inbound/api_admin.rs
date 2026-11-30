@@ -22,7 +22,7 @@ use tokio::sync::broadcast::error::RecvError;
 use super::PublicState;
 use super::api_enroll::too_many;
 use super::rate_limit::Endpoint;
-use crate::app::admin::{Admin, AdminError, AdminSession};
+use crate::app::admin::{Admin, AdminError, AdminSession, LoginStep};
 use crate::app::live::{CardChange, LiveCards};
 use crate::domain::operator::OperatorMessage;
 use crate::ports::StoreError;
@@ -104,7 +104,10 @@ pub struct LoginRequest {
     password: String,
 }
 
-/// `POST /api/v1/auth/login`.
+/// `POST /api/v1/auth/login`: checks the password. No session yet: the
+/// answer says whether to enter a code (`step: "code"`) or to set up the
+/// second factor first (`step: "enroll"`, with the secret, its `otpauth://`
+/// URI and a QR code of it).
 pub async fn login(
     State(state): State<Arc<PublicState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -114,20 +117,95 @@ pub async fn login(
     if let Err(retry) = state.limits.take(Endpoint::Login, peer, &headers) {
         return too_many(retry);
     }
-    match state.admin.login(&req.username, &req.password).await {
-        Ok((id, s)) => {
+    let from = state.limits.client_ip(peer, &headers).to_string();
+    match state.admin.login(&req.username, &req.password, &from).await {
+        Ok(LoginStep::Code { ticket }) => {
+            no_store(Json(json!({ "step": "code", "ticket": ticket })))
+        }
+        Ok(LoginStep::Enroll {
+            ticket,
+            username,
+            secret,
+        }) => {
+            let uri = secret.uri(&state.public_host, &username);
+            no_store(Json(json!({
+                "step": "enroll", "ticket": ticket, "secret": secret.to_base32(),
+                "uri": uri, "qr": qr_data_url(&uri),
+            })))
+        }
+        Err(e) => error(&e),
+    }
+}
+
+/// `POST /api/v1/auth/totp` body.
+#[derive(Debug, Deserialize)]
+pub struct CodeRequest {
+    ticket: String,
+    code: String,
+}
+
+/// `POST /api/v1/auth/totp`: completes a sign-in with a code from the
+/// authenticator app or a recovery code, and opens the session. Right
+/// after setting up the second factor the answer carries the recovery
+/// codes, once.
+pub async fn second_factor(
+    State(state): State<Arc<PublicState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<CodeRequest>,
+) -> Response {
+    if let Err(retry) = state.limits.take(Endpoint::Login, peer, &headers) {
+        return too_many(retry);
+    }
+    let from = state.limits.client_ip(peer, &headers).to_string();
+    match state
+        .admin
+        .second_factor(&req.ticket, &req.code, &from)
+        .await
+    {
+        Ok(signed) => {
+            let s = &signed.session;
             let max_age = (s.expires_at - chrono::Utc::now()).num_seconds().max(0);
             let cookie = format!(
-                "{SESSION_COOKIE}={id}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age={max_age}"
+                "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age={max_age}",
+                signed.id
             );
             (
-                [("set-cookie", cookie)],
-                Json(json!({ "csrf": s.csrf, "expires_at": s.expires_at })),
+                [
+                    ("set-cookie", cookie),
+                    ("cache-control", "no-store".to_owned()),
+                ],
+                Json(json!({
+                    "username": s.username, "csrf": s.csrf, "expires_at": s.expires_at,
+                    "recovery_codes": signed.recovery_codes,
+                    "recovery_left": signed.recovery_left,
+                })),
             )
                 .into_response()
         }
         Err(e) => error(&e),
     }
+}
+
+/// A response that must not be cached (it carries secrets).
+fn no_store(body: impl IntoResponse) -> Response {
+    ([("cache-control", "no-store")], body).into_response()
+}
+
+/// `uri` as a QR code, in a `data:` URL the panel can show (its Content
+/// Security Policy allows `data:` images).
+fn qr_data_url(uri: &str) -> Option<String> {
+    use base64::Engine;
+    let code = qrcode::QrCode::with_error_correction_level(uri, qrcode::EcLevel::M).ok()?;
+    let svg = code
+        .render::<qrcode::render::svg::Color<'_>>()
+        .min_dimensions(200, 200)
+        .quiet_zone(true)
+        .build();
+    Some(format!(
+        "data:image/svg+xml;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(svg)
+    ))
 }
 
 /// `GET /api/v1/auth/session`: the current session, so a reloaded page
@@ -147,11 +225,12 @@ pub async fn current_session(
 
 /// `POST /api/v1/auth/logout`.
 pub async fn logout(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
-    if let Err(e) = session(&state, &headers, true).await {
-        return error(&e);
-    }
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
     if let Some(id) = cookie(&headers) {
-        state.admin.logout(&id).await;
+        state.admin.logout(&by, &id).await;
     }
     StatusCode::NO_CONTENT.into_response()
 }

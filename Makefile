@@ -1,7 +1,7 @@
 # Crates the pure domain must never depend on (see the architecture rules).
 FORBIDDEN_DOMAIN_DEPS := tokio rmcp rumqttc reqwest axum hyper rusqlite sqlx
 
-.PHONY: css check-css check fmt clippy test check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password
+.PHONY: css check-css check fmt clippy test check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password reset-totp
 
 check: fmt clippy test check-deps
 
@@ -81,6 +81,11 @@ update:
 
 deploy-logs:
 	$(COMPOSE_PROD) logs -f --tail 100
+
+# A lost authenticator with no recovery codes left: the next sign-in of
+# ADMIN (default: admin) sets up a new second factor.
+reset-totp:
+	$(COMPOSE_PROD) exec koined koined --reset-totp '$(or $(ADMIN),admin)'
 
 # The secret files belong to koined's user; read it from a throwaway container.
 admin-password:

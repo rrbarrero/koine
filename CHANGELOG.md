@@ -8,6 +8,19 @@ uses [semantic versioning](https://semver.org/).
 
 ### Added
 
+- Two-factor sign-in to the panel. After the password, the panel asks for
+  a code from an authenticator app (TOTP, RFC 6238) or a single-use recovery
+  code; each code works once. The first sign-in after upgrading sets it up:
+  a QR code, then 10 recovery codes shown once. `koined --reset-totp
+  <user>` (`make reset-totp` on the server) removes it so the next sign-in
+  sets up a new one. `KOINED_ADMIN_TOTP_SECRET_FILE` sets it for automated
+  set-ups. `POST /api/v1/auth/login` no longer opens a session: it answers
+  `{step, ticket}` and `POST /api/v1/auth/totp` completes the sign-in.
+- Sign-ins are audited: `login` and `login_code_failed` (with the client
+  IP), `recovery_code_used`, `totp_enrolled`, `totp_reset` and `logout`.
+  Wrong passwords are logged, not audited, so a flood cannot push real
+  events out of the trail.
+- HSTS (one year) on the panel and API in production.
 - Write to an agent from the panel: click it in the agents list to open its
   conversation, send text and files, and see its replies live. koined signs
   these messages as the reserved agent `operator`, whose card it keeps in

@@ -15,6 +15,7 @@ use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
 use crate::domain::operator::OperatorMessage;
+use crate::domain::totp::TotpSecret;
 
 /// A stream of bytes (request or object bodies).
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>;
@@ -178,6 +179,26 @@ pub trait Store: Send + Sync {
     ) -> Result<(), StoreError>;
     /// How many administrators exist.
     fn admin_count(&self) -> Result<u64, StoreError>;
+    /// The administrator's second-factor secret; `None` if not set up (or
+    /// no such administrator).
+    fn admin_totp(&self, username: &str) -> Result<Option<TotpSecret>, StoreError>;
+    /// Sets up the second factor with the step of its first accepted code
+    /// and the hashes of the recovery codes. `Conflict` if already set up.
+    fn enable_totp(
+        &self,
+        username: &str,
+        secret: &TotpSecret,
+        step: u64,
+        recovery_hashes: &[String],
+    ) -> Result<(), StoreError>;
+    /// Records `step` as used if it is later than the last used one, so a
+    /// code works only once; `false` if it is not.
+    fn use_totp_step(&self, username: &str, step: u64) -> Result<bool, StoreError>;
+    /// Spends a recovery code; the codes left, or `None` if it was not one.
+    fn use_recovery_code(&self, username: &str, hash: &str) -> Result<Option<u64>, StoreError>;
+    /// Removes the second factor and its recovery codes; `false` if there
+    /// was none.
+    fn reset_totp(&self, username: &str) -> Result<bool, StoreError>;
     /// Records a verified attachment.
     fn insert_attachment(&self, attachment: &StoredAttachment) -> Result<(), StoreError>;
     /// An attachment by key.

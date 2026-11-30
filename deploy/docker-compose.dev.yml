@@ -37,6 +37,7 @@ services:
       KOINED_TRUSTED_PROXIES: 10.247.30.10/32
       KOINED_INTERNAL_PASSWORD_FILE: /tmp/secrets/internal_password
       KOINED_ADMIN_PASSWORD_FILE: /tmp/secrets/admin_password
+      KOINED_ADMIN_TOTP_SECRET_FILE: /tmp/secrets/admin_totp
       KOINED_S3_ACCESS_KEY_FILE: /tmp/secrets/s3_access
       KOINED_S3_SECRET_KEY_FILE: /tmp/secrets/s3_secret
       KOINED_RATE_HTTP_PER_MIN: "600"
@@ -45,6 +46,8 @@ services:
       KOINED_JANITOR_INTERVAL_SECS: "2"
       DEV_INTERNAL_PASSWORD: dev-internal-password
       DEV_ADMIN_PASSWORD: dev-admin-password
+      # Add it to an authenticator app to sign in to the development panel.
+      DEV_ADMIN_TOTP_SECRET: JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
     secrets: !reset []
     # Development only: secrets from the environment into private files.
     entrypoint:
@@ -54,6 +57,7 @@ services:
         umask 077 && mkdir -p /tmp/secrets &&
         printf %s "$$DEV_INTERNAL_PASSWORD" > /tmp/secrets/internal_password &&
         printf %s "$$DEV_ADMIN_PASSWORD" > /tmp/secrets/admin_password &&
+        printf %s "$$DEV_ADMIN_TOTP_SECRET" > /tmp/secrets/admin_totp &&
         printf %s "$$RUSTFS_ACCESS_KEY" > /tmp/secrets/s3_access &&
         printf %s "$$RUSTFS_SECRET_KEY" > /tmp/secrets/s3_secret &&
         exec /usr/local/bin/koined

@@ -14,6 +14,7 @@ anyhow = "1.0.105"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 koine = { path = "../koine" }
 koine-protocol = { path = "../koine-protocol" }
+koined = { path = "../koined" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
 rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider", "websocket"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }

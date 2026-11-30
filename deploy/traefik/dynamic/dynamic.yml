@@ -17,7 +17,9 @@ http:
       rule: Host(`{{ env "KOINE_DOMAIN" }}`)
       entryPoints: [websecure]
       service: koined
-      middlewares: [panel-compress]
+      # No HSTS with the development certificate: it would pin localhost
+      # to HTTPS in the browser.
+      middlewares: [panel-compress{{ if not (env "KOINE_DEV_CERT") }}, hsts{{ end }}]
       tls:
 {{- if env "ACME_EMAIL" }}
         certResolver: le
@@ -26,6 +28,11 @@ http:
 {{- end }}
 
   middlewares:
+    # Browsers only use HTTPS for the domain from the first visit on, so
+    # nobody on the path can serve a plain-HTTP panel. One year.
+    hsts:
+      headers:
+        stsSeconds: 31536000
     # The admin panel's assets only; the live feed (text/event-stream)
     # and the API stay uncompressed.
     panel-compress:

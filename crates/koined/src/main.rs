@@ -15,7 +15,7 @@ use koined::adapters::outbound::mqtt::{MqttBrokerControl, MqttCards};
 use koined::adapters::outbound::rustfs::RustFs;
 use koined::adapters::outbound::sqlite::SqliteStore;
 use koined::adapters::outbound::{OsRandom, SystemClock};
-use koined::app::admin::{Admin, DEFAULT_LOGIN_FAILURES};
+use koined::app::admin::{Admin, DEFAULT_LOGIN_FAILURES, reset_totp};
 use koined::app::attachments::Attachments;
 use koined::app::enroll::Enrollment;
 use koined::app::janitor::Janitor;
@@ -25,6 +25,7 @@ use koined::app::operator::Operator;
 use koined::app::passwords::{PasswordPool, PoolConfig};
 use koined::config::{Config, read_secret_file};
 use koined::domain::rate::Rate;
+use koined::domain::totp::TotpSecret;
 use koined::ports::{Clock, Random, Store};
 use tracing_subscriber::EnvFilter;
 
@@ -42,6 +43,14 @@ async fn main() -> anyhow::Result<()> {
         SqliteStore::open(&cfg.db).with_context(|| format!("opening {}", cfg.db.display()))?,
     );
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    if let Some(username) = &cfg.reset_totp {
+        if reset_totp(&*store, &*clock, username)? {
+            println!("removed the second factor of {username}; the next sign-in sets up a new one");
+        } else {
+            println!("{username} has no second factor");
+        }
+        return Ok(());
+    }
     let random: Arc<dyn Random> = Arc::new(OsRandom);
     let internal_password = read_secret_file(&cfg.internal_password_file)?;
     let broker = Arc::new(MqttBrokerControl::new(
@@ -102,6 +111,13 @@ async fn main() -> anyhow::Result<()> {
             "created the first administrator with a generated password; read it from {} and delete the file",
             path.display()
         );
+    }
+    if let Some(path) = &cfg.admin_totp_secret_file {
+        let secret = TotpSecret::parse_base32(&read_secret_file(path)?)
+            .context("KOINED_ADMIN_TOTP_SECRET_FILE must hold a 20-byte base32 secret")?;
+        if admin.bootstrap_totp(&cfg.admin_user, &secret)? {
+            tracing::info!(user = %cfg.admin_user, "second factor set from KOINED_ADMIN_TOTP_SECRET_FILE");
+        }
     }
     let default_ns = Namespace::default();
     if !store.namespace_exists(&default_ns)? {
@@ -166,6 +182,7 @@ async fn main() -> anyhow::Result<()> {
         attachments,
         live: live.clone(),
         operator: operator.clone(),
+        public_host: public_host(&cfg.public_api_url),
     });
 
     let sweeper = access.clone();
@@ -223,6 +240,12 @@ async fn main() -> anyhow::Result<()> {
         async { axum::serve(internal_listener, internal_app).await },
     )?;
     Ok(())
+}
+
+/// Host (and port) of the public API URL.
+fn public_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split('/').next().unwrap_or(rest).to_owned()
 }
 
 /// Writes `secret` to a new file only its owner can read.

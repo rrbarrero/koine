@@ -18,6 +18,7 @@ use crate::domain::credentials::{AgentToken, InviteToken};
 use crate::domain::invite::Invite;
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
+use crate::domain::totp::TotpSecret;
 use crate::ports::{Clock, NamespaceInfo, Store, StoreError};
 use crate::testing::{CountingRandom, FakeBroker, FakeClock};
 
@@ -144,6 +145,27 @@ impl Store for CountingStore {
     }
     fn admin_count(&self) -> Result<u64, StoreError> {
         self.inner.admin_count()
+    }
+    fn admin_totp(&self, u: &str) -> Result<Option<TotpSecret>, StoreError> {
+        self.inner.admin_totp(u)
+    }
+    fn enable_totp(
+        &self,
+        u: &str,
+        s: &TotpSecret,
+        step: u64,
+        h: &[String],
+    ) -> Result<(), StoreError> {
+        self.inner.enable_totp(u, s, step, h)
+    }
+    fn use_totp_step(&self, u: &str, step: u64) -> Result<bool, StoreError> {
+        self.inner.use_totp_step(u, step)
+    }
+    fn use_recovery_code(&self, u: &str, h: &str) -> Result<Option<u64>, StoreError> {
+        self.inner.use_recovery_code(u, h)
+    }
+    fn reset_totp(&self, u: &str) -> Result<bool, StoreError> {
+        self.inner.reset_totp(u)
     }
     fn insert_attachment(&self, a: &StoredAttachment) -> Result<(), StoreError> {
         self.inner.insert_attachment(a)

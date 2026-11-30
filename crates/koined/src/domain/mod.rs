@@ -11,3 +11,4 @@ pub mod machine;
 pub mod operator;
 pub mod rate;
 pub mod sessions;
+pub mod totp;

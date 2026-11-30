@@ -14,6 +14,7 @@ use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
 use crate::domain::operator::{Direction, OperatorMessage};
+use crate::domain::totp::TotpSecret;
 use crate::ports::{NamespaceInfo, Store, StoreError};
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
@@ -124,6 +125,15 @@ CREATE TABLE operator_messages (
 );
 CREATE INDEX operator_messages_peer ON operator_messages(peer, id);
 ",
+    r"
+ALTER TABLE admins ADD COLUMN totp_secret TEXT;
+ALTER TABLE admins ADD COLUMN totp_last_step INTEGER;
+CREATE TABLE admin_recovery_codes (
+    username      TEXT NOT NULL REFERENCES admins(username) ON DELETE CASCADE,
+    code_hash     TEXT NOT NULL,
+    PRIMARY KEY (username, code_hash)
+);
+",
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -131,6 +141,10 @@ const AUDIT_KEEP: i64 = 10_000;
 
 /// Operator messages kept; older ones are pruned as new ones arrive.
 const MESSAGES_KEEP: i64 = 10_000;
+
+fn step_sql(step: u64) -> Result<i64, StoreError> {
+    i64::try_from(step).map_err(|_| backend(format!("time step {step} out of range")))
+}
 
 fn backend(e: impl std::fmt::Display) -> StoreError {
     StoreError::Backend(e.to_string())
@@ -643,6 +657,139 @@ impl Store for SqliteStore {
             c.query_row("SELECT COUNT(*) FROM admins", [], |r| r.get::<_, i64>(0))
                 .map_err(backend)
                 .map(|n| n.unsigned_abs())
+        })
+    }
+
+    fn admin_totp(&self, username: &str) -> Result<Option<TotpSecret>, StoreError> {
+        let secret: Option<Option<String>> = self.with(|c| {
+            c.query_row(
+                "SELECT totp_secret FROM admins WHERE username = ?1",
+                [username],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(backend)
+        })?;
+        secret
+            .flatten()
+            .map(|s| {
+                let bytes: [u8; 20] = hex::decode(&s)
+                    .ok()
+                    .and_then(|b| b.try_into().ok())
+                    .ok_or_else(|| backend(format!("bad second factor of {username}")))?;
+                Ok(TotpSecret::from_bytes(bytes))
+            })
+            .transpose()
+    }
+
+    fn enable_totp(
+        &self,
+        username: &str,
+        secret: &TotpSecret,
+        step: u64,
+        recovery_hashes: &[String],
+    ) -> Result<(), StoreError> {
+        self.with(|c| {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let current: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT totp_secret FROM admins WHERE username = ?1",
+                    [username],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(backend)?;
+            match current {
+                None => return Err(StoreError::NotFound(format!("admin {username}"))),
+                Some(Some(_)) => {
+                    return Err(StoreError::Conflict(format!(
+                        "admin {username} already has a second factor"
+                    )));
+                }
+                Some(None) => {}
+            }
+            tx.execute(
+                "UPDATE admins SET totp_secret = ?2, totp_last_step = ?3 WHERE username = ?1",
+                params![username, hex::encode(secret.as_bytes()), step_sql(step)?],
+            )
+            .map_err(backend)?;
+            tx.execute(
+                "DELETE FROM admin_recovery_codes WHERE username = ?1",
+                [username],
+            )
+            .map_err(backend)?;
+            for h in recovery_hashes {
+                tx.execute(
+                    "INSERT OR IGNORE INTO admin_recovery_codes (username, code_hash) VALUES (?1, ?2)",
+                    params![username, h],
+                )
+                .map_err(backend)?;
+            }
+            tx.commit().map_err(backend)
+        })
+    }
+
+    fn use_totp_step(&self, username: &str, step: u64) -> Result<bool, StoreError> {
+        let step = step_sql(step)?;
+        self.with(|c| {
+            c.execute(
+                "UPDATE admins SET totp_last_step = ?2 WHERE username = ?1
+                 AND totp_secret IS NOT NULL
+                 AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+                params![username, step],
+            )
+            .map(|n| n == 1)
+            .map_err(backend)
+        })
+    }
+
+    fn use_recovery_code(&self, username: &str, hash: &str) -> Result<Option<u64>, StoreError> {
+        self.with(|c| {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let spent = tx
+                .execute(
+                    "DELETE FROM admin_recovery_codes WHERE username = ?1 AND code_hash = ?2",
+                    params![username, hash],
+                )
+                .map_err(backend)?;
+            if spent == 0 {
+                return Ok(None);
+            }
+            let left: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM admin_recovery_codes WHERE username = ?1",
+                    [username],
+                    |r| r.get(0),
+                )
+                .map_err(backend)?;
+            tx.commit().map_err(backend)?;
+            Ok(Some(left.unsigned_abs()))
+        })
+    }
+
+    fn reset_totp(&self, username: &str) -> Result<bool, StoreError> {
+        self.with(|c| {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let n = tx
+                .execute(
+                    "UPDATE admins SET totp_secret = NULL, totp_last_step = NULL
+                     WHERE username = ?1 AND totp_secret IS NOT NULL",
+                    [username],
+                )
+                .map_err(backend)?;
+            tx.execute(
+                "DELETE FROM admin_recovery_codes WHERE username = ?1",
+                [username],
+            )
+            .map_err(backend)?;
+            tx.commit().map_err(backend)?;
+            Ok(n == 1)
         })
     }
 

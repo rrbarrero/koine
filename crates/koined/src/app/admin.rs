@@ -24,12 +24,20 @@ use crate::domain::credentials::{InviteToken, digest_eq};
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::machine::Machine;
 use crate::domain::rate::{Limiter, Rate};
+use crate::domain::totp::{self, TotpSecret};
 use crate::ports::{CardBus, Clock, NamespaceInfo, Random, Store, StoreError};
 
 /// Default lifetime of an admin session (12 h).
 pub const DEFAULT_SESSION_TTL: Duration = Duration::hours(12);
 /// Default invitation lifetime (15 min).
 pub const DEFAULT_INVITE_TTL: Duration = Duration::minutes(15);
+/// How long a sign-in may wait between the password and the code.
+pub const PENDING_LOGIN_TTL: Duration = Duration::minutes(5);
+/// Wrong codes a pending sign-in takes before it must start again.
+const PENDING_LOGIN_ATTEMPTS: u8 = 5;
+/// Actor recorded for changes made from the server's console.
+pub const CONSOLE: &str = "console";
+
 /// Default limit of failed logins per username.
 pub const DEFAULT_LOGIN_FAILURES: Rate = Rate {
     per_minute: 5.0,
@@ -82,6 +90,65 @@ pub struct AdminSession {
     pub expires_at: DateTime<Utc>,
 }
 
+/// What a right password leads to: every administrator needs a second
+/// factor.
+#[derive(Debug)]
+pub enum LoginStep {
+    /// Enter the code from the authenticator app (or a recovery code).
+    Code {
+        /// Identifies this sign-in in the next request.
+        ticket: String,
+    },
+    /// No second factor yet: add this secret to an authenticator app, then
+    /// enter its code.
+    Enroll {
+        /// Identifies this sign-in in the next request.
+        ticket: String,
+        /// Who is signing in.
+        username: String,
+        /// The new secret; it is stored only once a code proves the app
+        /// has it.
+        secret: TotpSecret,
+    },
+}
+
+/// A completed sign-in.
+#[derive(Debug)]
+pub struct SignedIn {
+    /// Value of the session cookie.
+    pub id: String,
+    /// The session.
+    pub session: AdminSession,
+    /// Recovery codes, shown once: only when the second factor was just set
+    /// up.
+    pub recovery_codes: Vec<String>,
+    /// Recovery codes left, when one was just spent.
+    pub recovery_left: Option<u64>,
+}
+
+/// A sign-in between the password and the code.
+struct PendingLogin {
+    username: String,
+    enroll: Option<TotpSecret>,
+    expires_at: DateTime<Utc>,
+    attempts: u8,
+}
+
+/// Removes `username`'s second factor, from the server's console: the
+/// next sign-in sets up a new one. `false` if it had none.
+pub fn reset_totp(
+    store: &dyn Store,
+    clock: &dyn Clock,
+    username: &str,
+) -> Result<bool, StoreError> {
+    let reset = store.reset_totp(username)?;
+    if reset {
+        let event = AuditEvent::new(clock.now(), AuditAction::TotpReset, username, CONSOLE);
+        record(store, &event);
+    }
+    Ok(reset)
+}
+
 /// A created invitation, with the only copy of its token.
 #[derive(Debug)]
 pub struct CreatedInvite {
@@ -100,6 +167,7 @@ pub struct Admin {
     cards: Arc<dyn CardBus>,
     pool: Arc<PasswordPool>,
     sessions: Mutex<HashMap<String, AdminSession>>,
+    pending: Mutex<HashMap<String, PendingLogin>>,
     failures: std::sync::Mutex<Limiter>,
     session_ttl: Duration,
     /// Hash of a random password nobody knows: verifying an unknown username
@@ -132,6 +200,7 @@ impl Admin {
             cards,
             pool,
             sessions: Mutex::default(),
+            pending: Mutex::default(),
             failures: std::sync::Mutex::new(Limiter::new(login_failures)),
             session_ttl,
         }
@@ -160,12 +229,24 @@ impl Admin {
         Ok(generated)
     }
 
-    /// Checks credentials and opens a session. Returns `(session_id, csrf)`.
+    /// Sets up `username`'s second factor with `secret` if it has none (for
+    /// automated set-ups). `true` if it was set.
+    pub fn bootstrap_totp(&self, username: &str, secret: &TotpSecret) -> Result<bool, AdminError> {
+        if self.store.admin_totp(username)?.is_some() {
+            return Ok(false);
+        }
+        self.store.enable_totp(username, secret, 0, &[])?;
+        Ok(true)
+    }
+
+    /// Checks the password; the sign-in then needs a code (see
+    /// [`Self::second_factor`]). `from` is the client IP, for the logs.
     pub async fn login(
         &self,
         username: &str,
         password: &str,
-    ) -> Result<(String, AdminSession), AdminError> {
+        from: &str,
+    ) -> Result<LoginStep, AdminError> {
         let now = self.clock.now();
         self.failures
             .lock()
@@ -179,19 +260,133 @@ impl Admin {
         let ok = self.pool.verify(phc, password.to_owned()).await? && known;
         if !ok {
             self.failures.lock().expect("limiter").record(username, now);
+            tracing::warn!(username = ?username, from, "failed admin login");
             return Err(AdminError::Unauthorized);
         }
-        let session = AdminSession {
-            username: username.to_owned(),
-            csrf: self.random_token(),
-            expires_at: now + self.session_ttl,
+        let enroll = match self.store.admin_totp(username)? {
+            Some(_) => None,
+            None => {
+                let mut bytes = [0u8; 20];
+                self.random.fill(&mut bytes);
+                Some(TotpSecret::from_bytes(bytes))
+            }
         };
-        let id = self.random_token();
+        let ticket = self.random_token();
+        let mut pending = self.pending.lock().await;
+        pending.retain(|_, p| p.expires_at > now);
+        pending.insert(
+            ticket.clone(),
+            PendingLogin {
+                username: username.to_owned(),
+                enroll: enroll.clone(),
+                expires_at: now + PENDING_LOGIN_TTL,
+                attempts: 0,
+            },
+        );
+        Ok(match enroll {
+            None => LoginStep::Code { ticket },
+            Some(secret) => LoginStep::Enroll {
+                ticket,
+                username: username.to_owned(),
+                secret,
+            },
+        })
+    }
+
+    /// Completes the sign-in `ticket` with a code from the authenticator
+    /// app or a recovery code, and opens a session. `from` is the client
+    /// IP, recorded in the audit trail.
+    pub async fn second_factor(
+        &self,
+        ticket: &str,
+        code: &str,
+        from: &str,
+    ) -> Result<SignedIn, AdminError> {
+        let now = self.clock.now();
+        let mut pending = self.pending.lock().await;
+        pending.retain(|_, p| p.expires_at > now);
+        let p = pending.get_mut(ticket).ok_or(AdminError::Unauthorized)?;
+        let username = p.username.clone();
+        self.failures
+            .lock()
+            .expect("limiter")
+            .check(&username, now)
+            .map_err(AdminError::RateLimited)?;
+        let mut signed = SignedIn {
+            id: String::new(),
+            session: self.new_session(&username, now),
+            recovery_codes: Vec::new(),
+            recovery_left: None,
+        };
+        let accepted = if let Some(secret) = &p.enroll {
+            match secret.verify(code, now) {
+                Some(step) => {
+                    signed.recovery_codes = (0..totp::RECOVERY_CODES)
+                        .map(|_| {
+                            let mut bytes = [0u8; 8];
+                            self.random.fill(&mut bytes);
+                            totp::recovery_code(bytes)
+                        })
+                        .collect();
+                    let hashes: Vec<String> = signed
+                        .recovery_codes
+                        .iter()
+                        .map(|c| totp::recovery_hash(c))
+                        .collect();
+                    self.store.enable_totp(&username, secret, step, &hashes)?;
+                    self.audit_as(&username, AuditAction::TotpEnrolled, &username);
+                    true
+                }
+                None => false,
+            }
+        } else if totp::is_recovery_code(code) {
+            signed.recovery_left = self
+                .store
+                .use_recovery_code(&username, &totp::recovery_hash(code))?;
+            if signed.recovery_left.is_some() {
+                self.audit_as(&username, AuditAction::RecoveryCodeUsed, from);
+            }
+            signed.recovery_left.is_some()
+        } else {
+            // A code works once: its step must be later than the last used.
+            match self
+                .store
+                .admin_totp(&username)?
+                .and_then(|secret| secret.verify(code, now))
+            {
+                Some(step) => self.store.use_totp_step(&username, step)?,
+                None => false,
+            }
+        };
+        if !accepted {
+            p.attempts += 1;
+            if p.attempts >= PENDING_LOGIN_ATTEMPTS {
+                pending.remove(ticket);
+            }
+            self.failures
+                .lock()
+                .expect("limiter")
+                .record(&username, now);
+            self.audit_as(&username, AuditAction::LoginCodeFailed, from);
+            return Err(AdminError::Unauthorized);
+        }
+        pending.remove(ticket);
+        drop(pending);
+        self.audit_as(&username, AuditAction::LoginSucceeded, from);
+        signed.id = self.random_token();
         self.sessions
             .lock()
             .await
-            .insert(id.clone(), session.clone());
-        Ok((id, session))
+            .insert(signed.id.clone(), signed.session.clone());
+        Ok(signed)
+    }
+
+    fn new_session(&self, username: &str, now: DateTime<Utc>) -> AdminSession {
+        AdminSession {
+            username: username.to_owned(),
+            csrf: self.random_token(),
+            expires_at: now + self.session_ttl,
+        }
     }
 
     /// The session for `session_id`. Mutations must pass the CSRF token.
@@ -215,12 +410,17 @@ impl Admin {
     }
 
     /// Ends a session.
-    pub async fn logout(&self, session_id: &str) {
+    pub async fn logout(&self, by: &AdminSession, session_id: &str) {
         self.sessions.lock().await.remove(session_id);
+        self.audit(by, AuditAction::LoggedOut, by.username.clone());
     }
 
     fn audit(&self, by: &AdminSession, action: AuditAction, subject: impl Into<String>) {
-        let event = AuditEvent::new(self.clock.now(), action, subject, by.username.clone());
+        self.audit_as(&by.username, action, subject);
+    }
+
+    fn audit_as(&self, username: &str, action: AuditAction, subject: impl Into<String>) {
+        let event = AuditEvent::new(self.clock.now(), action, subject, username);
         record(&*self.store, &event);
     }
 

@@ -101,6 +101,11 @@ impl HttpLimits {
         }
     }
 
+    /// The client's IP (see [`client_ip`]).
+    pub fn client_ip(&self, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
+        client_ip(peer, headers, &self.trusted)
+    }
+
     /// Takes one request from the client's budget. `Err(retry_after_secs)`
     /// when exhausted.
     pub fn take(

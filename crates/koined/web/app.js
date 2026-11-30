@@ -4,6 +4,7 @@
 
 const state = {
   csrf: null,
+  ticket: null,
   username: null,
   agents: [],          // enrolled agents (koined database)
   agentsLoaded: false,
@@ -89,7 +90,7 @@ async function api(method, path, body) {
     credentials: "same-origin",
     body: body === undefined || form ? body : JSON.stringify(body),
   });
-  if (resp.status === 401 && path !== "/api/v1/auth/login") {
+  if (resp.status === 401 && path !== "/api/v1/auth/login" && path !== "/api/v1/auth/totp") {
     showLogin();
     throw new ApiError(401, "session expired");
   }
@@ -108,8 +109,11 @@ async function api(method, path, body) {
 function showLogin() {
   stopFeed();
   state.csrf = null;
+  state.ticket = null;
   $("app-view").hidden = true;
   $("login-view").hidden = false;
+  for (const id of ["code-form", "recovery-view"]) $(id).hidden = true;
+  $("login-form").hidden = false;
 }
 
 function showApp() {
@@ -129,13 +133,74 @@ $("login-form").addEventListener("submit", async (ev) => {
       username: form.username.value,
       password: form.password.value,
     });
-    state.csrf = s.csrf;
-    state.username = form.username.value;
     form.password.value = "";
-    showApp();
+    showCodeStep(s);
   } catch (e) {
     $("login-error").textContent = e.status === 401 ? "Wrong username or password." : e.message;
   }
+});
+
+// The password is right: ask for the code, or set up the second factor.
+function showCodeStep(s) {
+  state.ticket = s.ticket;
+  const enroll = s.step === "enroll";
+  $("code-title").textContent = enroll ? "Set up two-factor authentication" : "Two-factor authentication";
+  $("code-intro").textContent = enroll
+    ? "Scan this QR code with an authenticator app (1Password, Aegis, Google Authenticator...), then enter the code it shows."
+    : "Enter the 6-digit code from your authenticator app, or one of your recovery codes.";
+  $("enroll-setup").hidden = !enroll;
+  if (enroll) {
+    if (s.qr) $("enroll-qr").src = s.qr; else $("enroll-qr").removeAttribute("src");
+    $("enroll-qr").hidden = !s.qr;
+    $("enroll-secret").textContent = s.secret.replace(/(.{4})/g, "$1 ").trim();
+    $("enroll-secret").dataset.value = s.secret;
+  }
+  $("code-submit").textContent = enroll ? "Turn on and sign in" : "Verify";
+  $("code-error").textContent = "";
+  $("code-input").value = "";
+  $("login-form").hidden = true;
+  $("code-form").hidden = false;
+  $("code-input").focus();
+}
+
+$("code-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("code-error").textContent = "";
+  try {
+    const s = await api("POST", "/api/v1/auth/totp", { ticket: state.ticket, code: $("code-input").value });
+    state.ticket = null;
+    state.csrf = s.csrf;
+    state.username = s.username;
+    $("enroll-qr").removeAttribute("src");
+    $("enroll-secret").textContent = "";
+    delete $("enroll-secret").dataset.value;
+    if (s.recovery_codes && s.recovery_codes.length) {
+      $("recovery-codes").replaceChildren(...s.recovery_codes.map((c) => el("span", { text: c })));
+      $("recovery-codes").dataset.value = s.recovery_codes.join("\n");
+      $("code-form").hidden = true;
+      $("recovery-view").hidden = false;
+      return;
+    }
+    showApp();
+    if (s.recovery_left !== null && s.recovery_left !== undefined) {
+      flash(s.recovery_left === 0
+        ? "You used your last recovery code. If you lose your authenticator, reset it from the server: koined --reset-totp."
+        : `Signed in with a recovery code; ${s.recovery_left} left.`, s.recovery_left === 0);
+    }
+  } catch (e) {
+    $("code-input").value = "";
+    $("code-error").textContent = e.status === 401
+      ? "Wrong or used code. After 5 tries, sign in again."
+      : e.message;
+  }
+});
+
+$("code-restart").addEventListener("click", () => showLogin());
+
+$("recovery-done").addEventListener("click", () => {
+  $("recovery-codes").replaceChildren();
+  delete $("recovery-codes").dataset.value;
+  showApp();
 });
 
 $("logout").addEventListener("click", async () => {
@@ -162,7 +227,8 @@ document.addEventListener("click", async (ev) => {
   const id = ev.target.dataset?.copy;
   if (!id) return;
   try {
-    await navigator.clipboard.writeText($(id).textContent);
+    const src = $(id);
+    await navigator.clipboard.writeText(src.dataset.value ?? src.textContent);
     ev.target.textContent = "Copied";
     setTimeout(() => { ev.target.textContent = "Copy"; }, 1500);
   } catch {

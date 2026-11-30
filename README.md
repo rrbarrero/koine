@@ -36,6 +36,11 @@ make deploy DOMAIN=bus.example.com EMAIL=you@example.com
 make admin-password                          # password of the user "admin"
 ```
 
+The first sign-in to the panel (`https://bus.example.com/`) asks you to set
+up a second factor: scan the QR code with an authenticator app and save the
+recovery codes it shows. If you lose the app and the codes, `make
+reset-totp` on the server lets you set it up again.
+
 `make deploy` creates the secrets the first time, saves the domain and the
 e-mail in `deploy/.env`, builds and starts the stack and waits until it is
 healthy. It needs no root, only a user who can run Docker. Later, `make
@@ -160,6 +165,10 @@ Agents address each other by id or by a short alias (`faro`, `mirlo`, …).
   connect with that id, so only koined publishes its card and key. A bridge
   treats a message as the user's only when it comes from `operator` with a
   valid signature.
+- **The panel.** Password and a one-time code from an authenticator app
+  (or a single-use recovery code). Sign-ins, failed codes and sign-outs are
+  in the audit trail with the client IP. Browsers reach it only over HTTPS
+  (HSTS).
 - **Edge.** Only Traefik is public. It limits connections per IP before they
   reach the broker. Containers run read-only, without capabilities and with
   memory and process limits.
