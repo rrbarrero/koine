@@ -24,12 +24,18 @@ use super::api_enroll::too_many;
 use super::rate_limit::Endpoint;
 use crate::app::admin::{Admin, AdminError, AdminSession};
 use crate::app::live::{CardChange, LiveCards};
+use crate::domain::operator::OperatorMessage;
 use crate::ports::StoreError;
 
 /// Session cookie name.
 pub const SESSION_COOKIE: &str = "koine_session";
 /// CSRF header name.
 pub const CSRF_HEADER: &str = "x-koine-csrf";
+
+/// The response for an admin error.
+pub(super) fn admin_error(e: &AdminError) -> Response {
+    error(e)
+}
 
 fn error(e: &AdminError) -> Response {
     let (status, msg) = match e {
@@ -78,7 +84,8 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
         })
 }
 
-async fn session(
+/// The caller's session; mutations must carry the CSRF header.
+pub(super) async fn session(
     state: &PublicState,
     headers: &HeaderMap,
     mutation: bool,
@@ -466,6 +473,7 @@ const FEED_RECHECK: std::time::Duration = std::time::Duration::from_secs(15);
 struct Feed {
     pending: VecDeque<Event>,
     changes: tokio::sync::broadcast::Receiver<CardChange>,
+    messages: tokio::sync::broadcast::Receiver<OperatorMessage>,
     live: Arc<LiveCards>,
     admin: Arc<Admin>,
     session_id: String,
@@ -509,6 +517,17 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
                     }
                     Err(RecvError::Closed) => return None,
                 },
+                message = feed.messages.recv() => match message {
+                    Ok(m) => feed.pending.push_back(
+                        Event::default()
+                            .event("message")
+                            .json_data(super::api_operator::message_json(&m))
+                            .expect("messages serialize"),
+                    ),
+                    // The panel reloads a conversation when it opens it.
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return None,
+                },
                 _ = feed.recheck.tick() => {
                     // Logout or expiry ends the feed.
                     if feed.admin.authorize(Some(&feed.session_id), None, false).await.is_err() {
@@ -521,7 +540,8 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
 }
 
 /// `GET /api/v1/admin/events`: server-sent events with every agent card
-/// (`snapshot`), then each change (`card`, `removed`).
+/// (`snapshot`), then each change (`card`, `removed`) and each message the
+/// operator sends or receives (`message`).
 pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return error(&e);
@@ -535,6 +555,7 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
     let feed = Feed {
         pending: VecDeque::from([snapshot_event(&cards)]),
         changes,
+        messages: state.operator.subscribe(),
         live: state.live.clone(),
         admin: state.admin.clone(),
         session_id,

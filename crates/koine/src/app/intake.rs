@@ -51,7 +51,9 @@ impl Intake {
             return None;
         }
         let sender = cards.iter().find(|c| c.id == env.from);
-        if !self.allowed(&env.from, sender) {
+        // The user writing from the admin panel always gets through, but
+        // only once the signature proves it (checked below).
+        if !env.from.is_operator() && !self.allowed(&env.from, sender) {
             tracing::warn!(from = %env.from, id = %env.id, "dropped: sender not in --allow-from");
             return None;
         }
@@ -78,9 +80,15 @@ impl Intake {
                 }
             }
         };
+        let from_user = env.from.is_operator() && verified == Verification::Verified;
+        if env.from.is_operator() && !from_user && !self.allowed(&env.from, sender) {
+            tracing::warn!(from = %env.from, id = %env.id, "dropped: sender not in --allow-from");
+            return None;
+        }
         Some(Inbound {
             envelope: env,
             verified,
+            from_user,
         })
     }
 
@@ -172,6 +180,40 @@ mod tests {
                 .accept(envelope("m4", "alice", Some("me")), &cards)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn only_a_verified_operator_message_is_from_the_user() {
+        let operator = SigningKey::from_bytes(&[3; 32]);
+        let mallory = SigningKey::from_bytes(&[4; 32]);
+        let cards = [keyed_card("operator", &operator), card("alice")];
+        for mode in [VerifyMode::Strict, VerifyMode::Warn] {
+            // --allow-from does not stop the user.
+            let msg = intake(&["alice"], mode)
+                .accept(signed_from("operator", &operator), &cards)
+                .unwrap();
+            assert!(msg.from_user, "{mode:?}");
+        }
+        let warn = intake(&[], VerifyMode::Warn);
+        let forged = warn
+            .accept(signed_from("operator", &mallory), &cards)
+            .unwrap();
+        assert!(!forged.from_user);
+        assert_eq!(forged.verified, Verification::Unverified);
+        assert!(
+            intake(&["alice"], VerifyMode::Warn)
+                .accept(signed_from("operator", &mallory), &cards)
+                .is_none(),
+            "a forged one still obeys --allow-from"
+        );
+        let unchecked = intake(&[], VerifyMode::Off)
+            .accept(signed_from("operator", &operator), &cards)
+            .unwrap();
+        assert!(!unchecked.from_user, "nothing was verified");
+        let peer = warn
+            .accept(signed_from("alice", &operator), &cards)
+            .unwrap();
+        assert!(!peer.from_user);
     }
 
     #[test]

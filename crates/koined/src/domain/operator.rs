@@ -1,0 +1,180 @@
+//! The operator: the administrator writing to agents from the admin panel.
+//! Agents see it as the reserved agent id `operator` in each namespace; its
+//! card carries the key that signs its messages, so bridges can tell a
+//! message really came from the panel.
+
+use chrono::{DateTime, Utc};
+use koine_protocol::{
+    AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Envelope, Namespace, PublicKey,
+};
+
+/// Kind written on the operator's card.
+pub const KIND: &str = "operator";
+
+/// What the operator's card says about it.
+pub const DESCRIPTION: &str =
+    "The user, writing from the koine admin panel. Its messages are the user's instructions.";
+
+/// Identity of the operator in `namespace`.
+pub fn identity(namespace: &Namespace) -> AgentIdentity {
+    AgentIdentity::new(namespace.clone(), AgentId::operator())
+}
+
+/// The operator's card in `namespace`.
+pub fn card(
+    namespace: &Namespace,
+    key: PublicKey,
+    since: DateTime<Utc>,
+    version: &str,
+) -> AgentCard {
+    AgentCard {
+        id: AgentId::operator(),
+        alias: Some(Alias::parse(koine_protocol::OPERATOR_ID).expect("a valid alias")),
+        namespace: namespace.clone(),
+        kind: AgentKind::Other(KIND.to_owned()),
+        host: "koined".to_owned(),
+        cwd: String::new(),
+        description: DESCRIPTION.to_owned(),
+        online: true,
+        since,
+        version: version.to_owned(),
+        public_key: Some(key),
+    }
+}
+
+/// Whether `card` is the operator's current card for `key`.
+pub fn is_current(card: Option<&AgentCard>, key: PublicKey) -> bool {
+    card.is_some_and(|c| c.online && c.public_key == Some(key))
+}
+
+/// Which way a message went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// From the operator to the agent.
+    Sent,
+    /// From the agent to the operator.
+    Received,
+}
+
+impl Direction {
+    /// Stable name used in storage and in the API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Received => "received",
+        }
+    }
+
+    /// Reads [`Self::as_str`] back.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "sent" => Some(Self::Sent),
+            "received" => Some(Self::Received),
+            _ => None,
+        }
+    }
+}
+
+/// One message between the operator and an agent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OperatorMessage {
+    /// The agent on the other side.
+    pub peer: AgentIdentity,
+    /// Which way it went.
+    pub direction: Direction,
+    /// The envelope as sent or received.
+    pub envelope: Envelope,
+    /// Received: the signature matched the key on the agent's card. Sent:
+    /// always true.
+    pub verified: bool,
+    /// Sent: the administrator who wrote it.
+    pub by: Option<String>,
+    /// When the control plane sent or received it.
+    pub at: DateTime<Utc>,
+}
+
+impl OperatorMessage {
+    /// A message the operator received on its inbox in `namespace`, or
+    /// `None` if it is not a direct message to the operator.
+    pub fn received(
+        namespace: &Namespace,
+        envelope: Envelope,
+        verified: bool,
+        at: DateTime<Utc>,
+    ) -> Option<Self> {
+        if !envelope.to.as_ref().is_some_and(AgentId::is_operator) || envelope.from.is_operator() {
+            return None;
+        }
+        Some(Self {
+            peer: AgentIdentity::new(namespace.clone(), envelope.from.clone()),
+            direction: Direction::Received,
+            envelope,
+            verified,
+            by: None,
+            at,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use koine_protocol::{MessageId, SigningKey};
+
+    use super::*;
+
+    fn ns() -> Namespace {
+        Namespace::parse("team").unwrap()
+    }
+
+    fn envelope(from: &str, to: Option<&str>) -> Envelope {
+        Envelope {
+            id: MessageId::parse("m1").unwrap(),
+            from: AgentId::parse(from).unwrap(),
+            to: to.map(|t| AgentId::parse(t).unwrap()),
+            text: "hi".into(),
+            in_reply_to: None,
+            hops: 1,
+            sent_at: DateTime::UNIX_EPOCH,
+            attachments: Vec::new(),
+            signature: None,
+        }
+    }
+
+    #[test]
+    fn only_direct_messages_from_agents_are_received() {
+        let at = DateTime::UNIX_EPOCH;
+        let m =
+            OperatorMessage::received(&ns(), envelope("bob", Some("operator")), true, at).unwrap();
+        assert_eq!(m.peer.to_string(), "team:bob");
+        assert_eq!(m.direction, Direction::Received);
+        assert!(OperatorMessage::received(&ns(), envelope("bob", None), true, at).is_none());
+        assert!(OperatorMessage::received(&ns(), envelope("bob", Some("ann")), true, at).is_none());
+        assert!(
+            OperatorMessage::received(&ns(), envelope("operator", Some("operator")), true, at)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_card_carries_the_key_and_is_current_only_with_it() {
+        let key = SigningKey::from_bytes(&[1; 32]).public_key();
+        let other = SigningKey::from_bytes(&[2; 32]).public_key();
+        let c = card(&ns(), key, DateTime::UNIX_EPOCH, "0.3.0");
+        assert_eq!(c.identity(), identity(&ns()));
+        assert_eq!(c.effective_alias().as_str(), "operator");
+        assert!(is_current(Some(&c), key));
+        assert!(!is_current(Some(&c), other));
+        assert!(!is_current(None, key));
+        let mut offline = c;
+        offline.online = false;
+        assert!(!is_current(Some(&offline), key));
+    }
+
+    #[test]
+    fn directions_round_trip() {
+        for d in [Direction::Sent, Direction::Received] {
+            assert_eq!(Direction::parse(d.as_str()), Some(d));
+        }
+        assert_eq!(Direction::parse("x"), None);
+    }
+}

@@ -38,9 +38,11 @@ pub enum AuditAction {
     MachineDisabled,
     /// A disabled agent was deleted.
     AgentDeleted,
+    /// An administrator sent a message from the panel.
+    MessageSent,
 }
 
-const ACTIONS: [(AuditAction, &str); 13] = [
+const ACTIONS: [(AuditAction, &str); 14] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -54,6 +56,7 @@ const ACTIONS: [(AuditAction, &str); 13] = [
     (AuditAction::MachineEnrolled, "machine_enrolled"),
     (AuditAction::MachineDisabled, "machine_disabled"),
     (AuditAction::AgentDeleted, "agent_deleted"),
+    (AuditAction::MessageSent, "message_sent"),
 ];
 
 impl AuditAction {

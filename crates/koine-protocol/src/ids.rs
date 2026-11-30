@@ -190,6 +190,23 @@ string_id!(
     check_sha256
 );
 
+/// Agent id of the administrator writing from the admin panel. It is
+/// reserved: no agent can authenticate with it, so only the control plane
+/// publishes its card and signs its messages.
+pub const OPERATOR_ID: &str = "operator";
+
+impl AgentId {
+    /// The reserved [`OPERATOR_ID`].
+    pub fn operator() -> Self {
+        Self(OPERATOR_ID.to_owned())
+    }
+
+    /// Whether this is the reserved [`OPERATOR_ID`].
+    pub fn is_operator(&self) -> bool {
+        self.0 == OPERATOR_ID
+    }
+}
+
 /// Name of the namespace used when none is configured.
 pub const DEFAULT_NAMESPACE: &str = "default";
 

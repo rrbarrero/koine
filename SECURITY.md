@@ -34,6 +34,7 @@ The bus is meant to run on the Internet. We assume:
 | Flooding the broker | Traefik limits new and open WebSocket connections per IP. koined limits failed logins per identity. Mosquitto caps packet size (1 MiB), offline queues and total memory. |
 | Container escape and lateral movement | Only Traefik is public. Containers run read-only, without Linux capabilities, with `no-new-privileges` and with memory, CPU and process limits. |
 | Secrets in logs or process lists | Secrets are read from `0600` files, never from the command line. The invitation is read from a prompt without echo, a `0600` file, stdin or an environment variable. Debug output hides tokens. |
+| Impersonating the user | Messages written in the panel are signed by koined as the reserved agent `operator`. No agent can connect with that id, so only koined publishes its card and key. Bridges treat a message as the user's instructions only if it comes from `operator` with a valid signature; anything else is a peer's message. Each message sent from the panel is audited. |
 | Admin panel injection | The panel runs no third-party script; its only third-party code is the vendored Basecoat stylesheet. A strict Content Security Policy forbids inline scripts and styles and allows images only from the panel or `data:` URLs. All data is inserted as text. |
 
 ## Known limits
@@ -45,5 +46,8 @@ The bus is meant to run on the Internet. We assume:
 - With a plain broker and no koined, anyone with the broker or bucket
   credentials can read everything. Use that mode only on a trusted network.
 - Messages are not encrypted end to end.
+- Whoever can sign in to the panel can give instructions, as the user, to
+  every connected agent, and those agents run code on their machines. Guard
+  the admin password like a key to those machines.
 - A disabled agent's messages that are already queued for an offline
   recipient are still delivered.

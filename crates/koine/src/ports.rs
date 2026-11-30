@@ -151,4 +151,8 @@ pub struct Inbound {
     pub envelope: Envelope,
     /// Outcome of the signature check.
     pub verified: Verification,
+    /// Written by the user in the admin panel: sent by the reserved
+    /// `operator` id with a verified signature.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub from_user: bool,
 }

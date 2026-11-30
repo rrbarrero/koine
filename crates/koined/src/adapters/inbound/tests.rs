@@ -33,6 +33,9 @@ struct Api {
     pool: Arc<PasswordPool>,
     cards: Arc<crate::testing::FakeCards>,
     live: Arc<crate::app::live::LiveCards>,
+    operator: Arc<crate::app::operator::Operator>,
+    operator_bus: Arc<crate::testing::FakeOperatorBus>,
+    objects: Arc<crate::testing::MemoryObjects>,
 }
 
 fn cheap_pool() -> PoolConfig {
@@ -63,6 +66,27 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         DEFAULT_LOGIN_FAILURES,
     ));
     admin.bootstrap("admin", Some(ADMIN_PASSWORD)).unwrap();
+    let objects = Arc::new(crate::testing::MemoryObjects::default());
+    let attachments = Arc::new(crate::app::attachments::Attachments::new(
+        world.store.clone(),
+        objects.clone(),
+        world.clock.clone(),
+        1024,
+        chrono::Duration::days(7),
+    ));
+    let operator_bus = Arc::new(crate::testing::FakeOperatorBus::new(live.clone()));
+    let operator = Arc::new(
+        crate::app::operator::Operator::new(
+            world.store.clone(),
+            world.clock.clone(),
+            &CountingRandom::default(),
+            operator_bus.clone(),
+            live.clone(),
+            Some(attachments.clone()),
+            "test".into(),
+        )
+        .unwrap(),
+    );
     let state = Arc::new(PublicState {
         enrollment: Enrollment::new(
             world.access.clone(),
@@ -79,14 +103,9 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         ),
         invite_ttl: chrono::Duration::minutes(15),
         access: world.access.clone(),
-        attachments: Some(crate::app::attachments::Attachments::new(
-            world.store.clone(),
-            Arc::new(crate::testing::MemoryObjects::default()),
-            world.clock.clone(),
-            1024,
-            chrono::Duration::days(7),
-        )),
+        attachments: Some(attachments),
         live: live.clone(),
+        operator: operator.clone(),
     });
     Api {
         public: public_router(state),
@@ -95,6 +114,9 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         pool,
         cards,
         live,
+        operator,
+        operator_bus,
+        objects,
     }
 }
 
@@ -136,6 +158,52 @@ async fn call(
         headers,
         body,
     }
+}
+
+/// Sends a raw body; returns status and body bytes.
+async fn call_raw(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    content_type: &str,
+    body: Vec<u8>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", content_type);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let mut req = req.body(Body::from(body)).unwrap();
+    let peer: SocketAddr = "203.0.113.1:40000".parse().unwrap();
+    req.extensions_mut().insert(ConnectInfo(peer));
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let (status, headers) = (resp.status(), resp.headers().clone());
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, bytes.to_vec())
+}
+
+const BOUNDARY: &str = "koine-test-boundary";
+
+/// A multipart form with `text` and one `file` field per file.
+fn form(text: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body =
+        format!("--{BOUNDARY}\r\ncontent-disposition: form-data; name=\"text\"\r\n\r\n{text}\r\n")
+            .into_bytes();
+    for (name, data) in files {
+        body.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"{name}\"\r\ncontent-type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    body
 }
 
 struct Session {
@@ -1463,5 +1531,224 @@ async fn a_deleted_agent_can_be_created_again_by_its_machine() {
     assert_eq!(
         actions,
         ["agent_enrolled", "agent_deleted", "agent_disabled"]
+    );
+}
+
+#[tokio::test]
+async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
+    use crate::app::live::CardChange;
+    use koine_protocol::{AgentCard, AgentId, AgentKind, Envelope, MessageId, SigningKey};
+
+    let api = api();
+    let s = login(&api).await;
+    let ns = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/namespaces",
+        "203.0.113.1",
+        &s.write(),
+        json!({"name": "team"}),
+    )
+    .await;
+    assert_eq!(ns.status, StatusCode::CREATED);
+    let (_, _, machine) = enroll_machine(&api, &s, "team", "m").await;
+    let bob = provision(&api, &machine, "m-bob", 9).await;
+    let bob_token = bob.body["token"].as_str().unwrap().to_owned();
+    let bob_key = SigningKey::from_bytes(&[9; 32]);
+    let mut card = AgentCard {
+        id: AgentId::parse("m-bob").unwrap(),
+        alias: None,
+        namespace: koine_protocol::Namespace::parse("team").unwrap(),
+        kind: AgentKind::Codex,
+        host: "m".into(),
+        cwd: "/w".into(),
+        description: String::new(),
+        online: true,
+        since: chrono::DateTime::UNIX_EPOCH,
+        version: String::new(),
+        public_key: Some(bob_key.public_key()),
+    };
+    api.live.apply(CardChange::Updated(Box::new(card.clone())));
+    let uri = "/api/v1/admin/conversations/team:m-bob";
+    let ct = format!("multipart/form-data; boundary={BOUNDARY}");
+    let send = |headers: Vec<(&'static str, String)>, body: Vec<u8>| {
+        let (router, ct) = (api.public.clone(), ct.clone());
+        async move {
+            let headers: Vec<(&str, &str)> =
+                headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            call_raw(&router, "POST", uri, &headers, &ct, body).await
+        }
+    };
+    let write: Vec<(&'static str, String)> = vec![
+        ("cookie", s.cookie.clone()),
+        ("x-koine-csrf", s.csrf.clone()),
+    ];
+
+    let (status, _, _) = send(vec![("cookie", s.cookie.clone())], form("hola", &[])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "CSRF is required");
+    let (status, _, body) = send(write.clone(), form("hola", &[("notes.txt", b"abc")])).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let sent: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        (sent["direction"].as_str(), sent["by"].as_str()),
+        (Some("sent"), Some("admin"))
+    );
+    let (env_ns, env) = api.operator_bus.delivered.lock().unwrap()[0].clone();
+    assert_eq!(env_ns.as_str(), "team");
+    assert!(env.from.is_operator());
+    assert_eq!(env.to.as_ref().unwrap().as_str(), "m-bob");
+    let op = koine_protocol::AgentIdentity::parse("team:operator").unwrap();
+    let op_card = api.live.get(&op).expect("the card went out first");
+    assert_eq!(op_card.public_key.unwrap().verify(&env), Ok(()), "signed");
+    // The agent fetches the file with its own token.
+    let key = env.attachments[0].key.to_string();
+    let bearer = format!("Bearer {bob_token}");
+    let (status, _, data) = call_raw(
+        &api.public,
+        "GET",
+        &format!("/api/v1/attachments/{key}"),
+        &[("authorization", bearer.as_str())],
+        "application/json",
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        (status, data.as_slice()),
+        (StatusCode::OK, b"abc".as_slice())
+    );
+
+    let (status, _, _) = send(write.clone(), form("", &[])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "empty");
+    let (status, _, _) = send(write.clone(), form("big", &[("big.bin", &[0; 2048])])).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    card.online = false;
+    api.live.apply(CardChange::Updated(Box::new(card.clone())));
+    let (status, _, _) = send(write.clone(), form("hola", &[])).await;
+    assert_eq!(status, StatusCode::CONFLICT, "offline");
+
+    // Bob answers; a copy of the same delivery and a forgery follow.
+    let reply = |id: &str, key: &SigningKey| {
+        let mut e = Envelope {
+            id: MessageId::parse(id).unwrap(),
+            from: AgentId::parse("m-bob").unwrap(),
+            to: Some(AgentId::operator()),
+            text: format!("reply {id}"),
+            in_reply_to: Some(env.id.clone()),
+            hops: 1,
+            sent_at: chrono::DateTime::UNIX_EPOCH,
+            attachments: Vec::new(),
+            signature: None,
+        };
+        key.sign(&mut e);
+        serde_json::to_vec(&e).unwrap()
+    };
+    let inbox = "koine/v1/team/agents/operator/inbox";
+    let mut feed = api.operator.subscribe();
+    api.operator.receive(inbox, &reply("r1", &bob_key));
+    api.operator.receive(inbox, &reply("r1", &bob_key));
+    api.operator
+        .receive(inbox, &reply("r2", &SigningKey::from_bytes(&[7; 32])));
+    api.operator
+        .receive("koine/v1/team/agents/m-bob/inbox", &reply("r3", &bob_key));
+    assert_eq!(feed.try_recv().unwrap().envelope.id.as_str(), "r1");
+    assert_eq!(feed.try_recv().unwrap().envelope.id.as_str(), "r2");
+    assert!(feed.try_recv().is_err(), "the copy is not announced");
+
+    let r = call(
+        &api.public,
+        "GET",
+        uri,
+        "203.0.113.1",
+        &s.read(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["attachments"], json!(true));
+    let messages = r.body["messages"].as_array().unwrap();
+    let seen: Vec<_> = messages
+        .iter()
+        .map(|m| {
+            (
+                m["id"].as_str().unwrap(),
+                m["direction"].as_str().unwrap(),
+                m["verified"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (env.id.as_str(), "sent", true),
+            ("r1", "received", true),
+            ("r2", "received", false),
+        ]
+    );
+
+    let (status, headers, data) = call_raw(
+        &api.public,
+        "GET",
+        &format!("/api/v1/admin/operator/files/{key}"),
+        &s.read(),
+        "application/json",
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        (status, data.as_slice()),
+        (StatusCode::OK, b"abc".as_slice())
+    );
+    assert!(
+        headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .contains("notes.txt")
+    );
+    let (status, _, _) = call_raw(
+        &api.public,
+        "GET",
+        &format!("/api/v1/admin/operator/files/{key}"),
+        &[],
+        "application/json",
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let audit = api.world.store.recent_events(10).unwrap();
+    assert_eq!(audit[0].action.as_str(), "message_sent");
+    assert_eq!(audit[0].subject, "team:m-bob");
+    assert!(api.objects.objects.lock().unwrap().contains_key(&key));
+}
+
+#[tokio::test]
+async fn the_operators_card_follows_the_namespaces() {
+    let api = api();
+    let ns = koine_protocol::Namespace::parse("ops").unwrap();
+    api.world
+        .store
+        .create_namespace(&ns, "", chrono::DateTime::UNIX_EPOCH)
+        .unwrap();
+    api.operator.ensure_cards().await.unwrap();
+    let default = koine_protocol::AgentIdentity::parse("ops:operator").unwrap();
+    let card = api.live.get(&default).expect("published");
+    assert!(card.online && card.public_key.is_some());
+    let published = api.operator_bus.cards.lock().unwrap().len();
+    api.operator.ensure_cards().await.unwrap();
+    assert_eq!(
+        api.operator_bus.cards.lock().unwrap().len(),
+        published,
+        "a current card is left alone"
+    );
+    api.world.store.delete_namespace(&ns).unwrap();
+    api.operator.ensure_cards().await.unwrap();
+    assert!(
+        api.live.get(&default).is_none(),
+        "cleared with its namespace"
     );
 }

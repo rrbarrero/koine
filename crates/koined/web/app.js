@@ -11,6 +11,8 @@ const state = {
   cards: new Map(),    // "<ns>:<id>" -> live card
   feed: null,
   namespaces: [],
+  chat: null,          // open conversation: { id, attachments, files }
+  unread: new Map(),   // "<ns>:<id>" -> replies not seen yet
 };
 
 const $ = (id) => document.getElementById(id);
@@ -78,13 +80,14 @@ class ApiError extends Error {
 
 async function api(method, path, body) {
   const headers = {};
-  if (body !== undefined) headers["content-type"] = "application/json";
+  const form = body instanceof FormData;
+  if (body !== undefined && !form) headers["content-type"] = "application/json";
   if (method !== "GET" && state.csrf) headers["x-koine-csrf"] = state.csrf;
   const resp = await fetch(path, {
     method,
     headers,
     credentials: "same-origin",
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined || form ? body : JSON.stringify(body),
   });
   if (resp.status === 401 && path !== "/api/v1/auth/login") {
     showLogin();
@@ -197,6 +200,7 @@ function startFeed() {
     state.cards.delete(JSON.parse(ev.data).id);
     renderAgents();
   });
+  feed.addEventListener("message", (ev) => onMessage(JSON.parse(ev.data)));
   feed.addEventListener("error", async () => {
     setFeedState("reconnecting…", false);
     if (feed.readyState === EventSource.CLOSED) {
@@ -274,7 +278,10 @@ function signatureCell(agent, card) {
 function agentRows() {
   const rows = new Map();
   for (const a of state.agents) rows.set(a.id, { id: a.id, agent: a, card: state.cards.get(a.id) });
-  for (const [id, card] of state.cards) if (!rows.has(id)) rows.set(id, { id, agent: null, card });
+  for (const [id, card] of state.cards) {
+    // The operator is this panel itself.
+    if (!rows.has(id) && card.id !== "operator") rows.set(id, { id, agent: null, card });
+  }
   return [...rows.values()].map(({ id, agent, card }) => {
     const [namespace, agentId] = id.split(":");
     const kind = card?.kind || "";
@@ -302,6 +309,7 @@ function updateAgentOptions(id, choices) {
 }
 
 function renderAgents() {
+  renderChatHeader();
   const rows = agentRows();
   updateAgentOptions("agents-client", new Map(rows.filter((r) => r.kind).map((r) => [r.kind, r.client])));
   updateAgentOptions("agents-host", new Map(rows.filter((r) => r.host).map((r) => [r.host, r.host])));
@@ -335,6 +343,7 @@ function renderAgents() {
             .filter(Boolean).join(" · ") }))
       : el("td", {}, badge("not enrolled", "outline"));
     const buttons = [];
+    const unread = state.unread.get(id) || 0;
     if (agent && agent.enabled) {
       buttons.push(button("Rotate token", () => rotate(id)), button("Disable", () => disable(id), "destructive"));
     } else if (agent) {
@@ -344,8 +353,18 @@ function renderAgents() {
       );
     }
     if (card && !online) buttons.push(button("Forget card", () => forget(id), "ghost"));
-    body.append(el("tr", {},
-      el("td", {}, el("span", { class: "block font-medium", text: card?.alias || agentId }),
+    const row = el("tr", card ? {
+      class: "cursor-pointer",
+      title: "Open the conversation",
+      onclick: (ev) => { if (!ev.target.closest("button")) openChat(id); },
+    } : {},
+      el("td", {},
+        el("span", { class: "flex items-center gap-1.5" },
+          card
+            ? el("button", { type: "button", class: "font-medium underline-offset-3 hover:underline",
+              title: "Write to this agent", onclick: () => openChat(id), text: card.alias || agentId })
+            : el("span", { class: "font-medium", text: agentId }),
+          unread ? badge(`${unread} new`, "default") : null),
         el("span", { class: "text-muted-foreground block text-xs", text: agentId })),
       el("td", { text: namespace }),
       el("td", { text: client || "—" }),
@@ -356,7 +375,8 @@ function renderAgents() {
       signatureCell(agent, card),
       access,
       actionsCell(...buttons),
-    ));
+    );
+    body.append(row);
   }
   const hasRows = rows.length > 0;
   const ready = state.agentsLoaded || hasRows;
@@ -432,6 +452,136 @@ async function forget(id) {
     flash(`Card of ${id} removed.`);
   } catch (e) { if (e.status !== 401) flash(`Forget failed: ${e.message}`, true); }
 }
+
+// ---------- conversations ----------
+
+const fileUrl = (key) => `/api/v1/admin/operator/files/${key.split("/").map(encodeURIComponent).join("/")}`;
+
+function fmtSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function messageNode(m) {
+  const sent = m.direction === "sent";
+  const meta = [fmtTime(m.at), sent ? `you (${m.by})` : null].filter(Boolean).join(" · ");
+  const files = m.attachments.map((a) => el("li", {},
+    el("a", { href: fileUrl(a.key), download: a.name, class: "underline underline-offset-3", text: a.name }),
+    ` (${fmtSize(a.size)})`));
+  return el("div", { "data-id": m.id, class: `grid max-w-[85%] gap-1 ${sent ? "justify-self-end" : "justify-self-start"}` },
+    el("div", { class: `rounded-lg px-3 py-2 ${sent ? "bg-primary text-primary-foreground" : "bg-muted"}` },
+      m.text ? el("p", { class: "break-words whitespace-pre-wrap", text: m.text }) : null,
+      files.length ? el("ul", { class: "mt-1 grid gap-0.5 text-xs" }, files) : null),
+    el("p", { class: `text-muted-foreground flex items-center gap-1 text-xs ${sent ? "justify-end" : ""}` },
+      meta, !sent && !m.verified ? badge("unverified signature", "destructive") : null));
+}
+
+function appendMessage(m) {
+  const log = $("chat-log");
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  log.querySelector("[data-empty]")?.remove();
+  log.append(messageNode(m));
+  if (atBottom || m.direction === "sent") log.scrollTop = log.scrollHeight;
+}
+
+function renderChatHeader() {
+  if (!state.chat) return;
+  const { id } = state.chat;
+  const card = state.cards.get(id);
+  const agentId = id.slice(id.indexOf(":") + 1);
+  const online = Boolean(card && card.online);
+  $("chat-name").textContent = card?.alias || agentId;
+  $("chat-dot").className = `dot${online ? " on" : ""}`;
+  $("chat-id").textContent = id;
+  $("chat-where").textContent = card
+    ? [online ? "online" : "offline", clientNames.get(card.kind) || card.kind, card.host].filter(Boolean).join(" · ")
+    : "no card";
+  $("chat-send").disabled = !online;
+  $("chat-attach").hidden = !state.chat.attachments;
+  $("chat-note").textContent = online
+    ? "The agent treats it as your instructions. Ctrl+Enter sends."
+    : "Offline: messages only reach connected agents.";
+}
+
+function renderChatFiles() {
+  $("chat-files").replaceChildren(...state.chat.files.map((f, i) => el("li", { class: "flex items-center gap-2" },
+    `${f.name} (${fmtSize(f.size)})`,
+    el("button", { type: "button", class: "btn", "data-variant": "ghost", "data-size": "sm", text: "Remove",
+      onclick: () => { state.chat.files.splice(i, 1); renderChatFiles(); } }))));
+}
+
+async function openChat(id) {
+  state.chat = { id, attachments: false, files: [] };
+  state.unread.delete(id);
+  renderAgents();
+  $("chat-log").replaceChildren(el("p", { "data-empty": "", class: "text-muted-foreground py-6 text-center", text: "Loading…" }));
+  $("chat-text").value = "";
+  renderChatFiles();
+  renderChatHeader();
+  $("chat-dialog").showModal();
+  $("chat-text").focus();
+  try {
+    const r = await api("GET", `/api/v1/admin/conversations/${encodeURIComponent(id)}`);
+    if (state.chat?.id !== id) return;
+    state.chat.attachments = r.attachments;
+    renderChatHeader();
+    $("chat-log").replaceChildren(r.messages.length ? [] : el("p", {
+      "data-empty": "", class: "text-muted-foreground py-6 text-center", text: "No messages yet.",
+    }));
+    for (const m of r.messages) appendMessage(m);
+    $("chat-log").scrollTop = $("chat-log").scrollHeight;
+  } catch (e) { if (e.status !== 401) flash(`Could not load the conversation: ${e.message}`, true); }
+}
+
+function onMessage(m) {
+  if (state.chat?.id === m.peer && $("chat-dialog").open) {
+    // Our own sends are already shown.
+    if (!$("chat-log").querySelector(`[data-id="${CSS.escape(m.id)}"]`)) appendMessage(m);
+    return;
+  }
+  if (m.direction !== "received") return;
+  state.unread.set(m.peer, (state.unread.get(m.peer) || 0) + 1);
+  const card = state.cards.get(m.peer);
+  flash(`New message from ${card?.alias || m.peer}.`);
+  renderAgents();
+}
+
+$("chat-file-input").addEventListener("change", (ev) => {
+  state.chat.files.push(...ev.target.files);
+  ev.target.value = "";
+  renderChatFiles();
+});
+
+$("chat-text").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) $("chat-form").requestSubmit();
+});
+
+$("chat-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const chat = state.chat;
+  const text = $("chat-text").value;
+  if (!text.trim() && !chat.files.length) return;
+  const form = new FormData();
+  form.append("text", text);
+  for (const f of chat.files) form.append("file", f, f.name);
+  $("chat-send").disabled = true;
+  try {
+    const m = await api("POST", `/api/v1/admin/conversations/${encodeURIComponent(chat.id)}`, form);
+    if (state.chat === chat) {
+      if (!$("chat-log").querySelector(`[data-id="${CSS.escape(m.id)}"]`)) appendMessage(m);
+      $("chat-text").value = "";
+      chat.files = [];
+      renderChatFiles();
+    }
+  } catch (e) {
+    if (e.status !== 401) flash(`Not sent: ${e.message}`, true);
+  } finally {
+    if (state.chat === chat) renderChatHeader();
+  }
+});
+
+$("chat-dialog").addEventListener("close", () => { state.chat = null; });
 
 // ---------- namespaces ----------
 

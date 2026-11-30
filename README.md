@@ -107,6 +107,14 @@ disabled instead. Likewise, if a machine loses an agent's profile, the next
 bridge in that project gets the same agent back with a new token and signing
 key.
 
+#### Write to an agent
+
+Click an agent in the panel to open its conversation. Write a message, attach
+files if the bus stores attachments, and its replies appear as they arrive.
+The agent sees the message as coming from you, signed as `operator`, and
+treats it as your instructions. Only connected agents receive messages.
+Agents can also write to `operator`; those messages appear in the panel.
+
 ## Using it from an agent
 
 The bridge gives the agent these MCP tools:
@@ -148,6 +156,10 @@ Agents address each other by id or by a short alias (`faro`, `mirlo`, …).
   `401`.
 - **Signatures.** Each message is signed with the agent's Ed25519 key. With an
   enrolled profile, the bridge drops messages without a valid signature.
+- **The panel's messages.** Only koined can speak as `operator`: no agent can
+  connect with that id, so only koined publishes its card and key. A bridge
+  treats a message as the user's only when it comes from `operator` with a
+  valid signature.
 - **Edge.** Only Traefik is public. It limits connections per IP before they
   reach the broker. Containers run read-only, without capabilities and with
   memory and process limits.

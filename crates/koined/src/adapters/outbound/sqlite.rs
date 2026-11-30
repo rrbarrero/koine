@@ -13,6 +13,7 @@ use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
+use crate::domain::operator::{Direction, OperatorMessage};
 use crate::ports::{NamespaceInfo, Store, StoreError};
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
@@ -105,10 +106,31 @@ ALTER TABLE agents ADD COLUMN machine TEXT;
 -- Every invitation so far enrolled one agent; only machines are invited now.
 DELETE FROM invite_tokens;
 ",
+    r"
+CREATE TABLE operator_key (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    secret        TEXT NOT NULL
+);
+CREATE TABLE operator_messages (
+    id            INTEGER PRIMARY KEY,
+    peer          TEXT NOT NULL,
+    direction     TEXT NOT NULL,
+    message_id    TEXT NOT NULL,
+    envelope      TEXT NOT NULL,
+    verified      INTEGER NOT NULL,
+    by_admin      TEXT,
+    at            TEXT NOT NULL,
+    UNIQUE(peer, direction, message_id)
+);
+CREATE INDEX operator_messages_peer ON operator_messages(peer, id);
+",
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
 const AUDIT_KEEP: i64 = 10_000;
+
+/// Operator messages kept; older ones are pruned as new ones arrive.
+const MESSAGES_KEEP: i64 = 10_000;
 
 fn backend(e: impl std::fmt::Display) -> StoreError {
     StoreError::Backend(e.to_string())
@@ -293,6 +315,23 @@ fn attachment_row(row: &Row<'_>) -> rusqlite::Result<StoredAttachment> {
         sha256: Sha256::parse(row.get::<_, String>(3)?).map_err(invalid)?,
         created_at: parse_ts(&row.get::<_, String>(4)?)?,
         expires_at: parse_ts(&row.get::<_, String>(5)?)?,
+    })
+}
+
+fn message_row(row: &Row<'_>) -> rusqlite::Result<OperatorMessage> {
+    let direction: String = row.get(1)?;
+    let envelope: String = row.get(2)?;
+    Ok(OperatorMessage {
+        peer: AgentIdentity::parse(&row.get::<_, String>(0)?).map_err(invalid)?,
+        direction: Direction::parse(&direction).ok_or_else(|| {
+            invalid(StoreError::Backend(format!(
+                "unknown direction {direction}"
+            )))
+        })?,
+        envelope: serde_json::from_str(&envelope).map_err(invalid)?,
+        verified: row.get(3)?,
+        by: row.get(4)?,
+        at: parse_ts(&row.get::<_, String>(5)?)?,
     })
 }
 
@@ -861,6 +900,74 @@ impl Store for SqliteStore {
             rows.collect::<Result<_, _>>().map_err(backend)
         })
     }
+
+    fn operator_key(&self, fresh: &[u8; 32]) -> Result<[u8; 32], StoreError> {
+        self.with(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO operator_key (id, secret) VALUES (1, ?1)",
+                [hex::encode(fresh)],
+            )
+            .map_err(backend)?;
+            let secret: String = c
+                .query_row("SELECT secret FROM operator_key WHERE id = 1", [], |r| {
+                    r.get(0)
+                })
+                .map_err(backend)?;
+            let mut key = [0u8; 32];
+            hex::decode_to_slice(&secret, &mut key).map_err(backend)?;
+            Ok(key)
+        })
+    }
+
+    fn record_message(&self, m: &OperatorMessage) -> Result<bool, StoreError> {
+        self.with(|c| {
+            let n = c
+                .execute(
+                    "INSERT OR IGNORE INTO operator_messages (peer, direction, message_id, envelope, verified, by_admin, at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        m.peer.to_string(),
+                        m.direction.as_str(),
+                        m.envelope.id.as_str(),
+                        serde_json::to_string(&m.envelope).map_err(backend)?,
+                        m.verified,
+                        m.by,
+                        ts(m.at),
+                    ],
+                )
+                .map_err(backend)?;
+            if n == 0 {
+                return Ok(false);
+            }
+            let last = c.last_insert_rowid();
+            c.execute(
+                "DELETE FROM operator_messages WHERE id <= ?1",
+                [last - MESSAGES_KEEP],
+            )
+            .map_err(backend)?;
+            Ok(true)
+        })
+    }
+
+    fn conversation(
+        &self,
+        peer: &AgentIdentity,
+        limit: u32,
+    ) -> Result<Vec<OperatorMessage>, StoreError> {
+        self.with(|c| {
+            let mut stmt = c
+                .prepare(
+                    "SELECT peer, direction, envelope, verified, by_admin, at FROM (
+                         SELECT * FROM operator_messages WHERE peer = ?1 ORDER BY id DESC LIMIT ?2
+                     ) ORDER BY id",
+                )
+                .map_err(backend)?;
+            let rows = stmt
+                .query_map(params![peer.to_string(), limit], message_row)
+                .map_err(backend)?;
+            rows.collect::<Result<_, _>>().map_err(backend)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1066,6 +1173,52 @@ mod tests {
         }
         let s = SqliteStore::open(&path).unwrap();
         assert!(s.list_invites().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_operator_key_is_created_once_and_messages_are_kept_once() {
+        let s = SqliteStore::in_memory().unwrap();
+        let first = s.operator_key(&[1; 32]).unwrap();
+        assert_eq!(first, [1; 32]);
+        assert_eq!(s.operator_key(&[2; 32]).unwrap(), first, "kept");
+
+        let bob = AgentIdentity::parse("team:bob").unwrap();
+        let message = |id: &str, direction| OperatorMessage {
+            peer: bob.clone(),
+            direction,
+            envelope: koine_protocol::Envelope {
+                id: koine_protocol::MessageId::parse(id).unwrap(),
+                from: AgentId::operator(),
+                to: Some(AgentId::parse("bob").unwrap()),
+                text: format!("text {id}"),
+                in_reply_to: None,
+                hops: 0,
+                sent_at: now(),
+                attachments: Vec::new(),
+                signature: Some("ab".into()),
+            },
+            verified: true,
+            by: Some("admin".into()),
+            at: now(),
+        };
+        assert!(s.record_message(&message("m1", Direction::Sent)).unwrap());
+        assert!(!s.record_message(&message("m1", Direction::Sent)).unwrap());
+        assert!(
+            s.record_message(&message("m1", Direction::Received))
+                .unwrap()
+        );
+        assert!(s.record_message(&message("m2", Direction::Sent)).unwrap());
+        let all = s.conversation(&bob, 10).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0], message("m1", Direction::Sent));
+        let latest = s.conversation(&bob, 1).unwrap();
+        assert_eq!(
+            latest[0].envelope.id.as_str(),
+            "m2",
+            "the newest, oldest first"
+        );
+        let other = AgentIdentity::parse("team:ann").unwrap();
+        assert!(s.conversation(&other, 10).unwrap().is_empty());
     }
 
     #[test]

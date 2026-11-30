@@ -115,6 +115,10 @@ impl AccessControl {
         let Ok(identity) = AgentIdentity::parse(username) else {
             return false;
         };
+        // Only koined speaks as the operator.
+        if identity.agent_id().is_operator() {
+            return false;
+        }
         // A client id that is not this identity's would let one agent kick
         // another: refuse before anything else.
         let Some(role) = classify(&identity, client_id) else {
@@ -196,7 +200,8 @@ impl AccessControl {
     pub fn authenticate_bearer(&self, token: &str) -> Option<AgentIdentity> {
         let token = AgentToken::parse(token).ok()?;
         let agent = self.store.agent_by_token_id(token.token_id()).ok()??;
-        agent.accepts(&token).then_some(agent.identity)
+        (agent.accepts(&token) && !agent.identity.agent_id().is_operator())
+            .then_some(agent.identity)
     }
 
     async fn authenticate_internal(&self, password: &str, client_id: &str) -> bool {

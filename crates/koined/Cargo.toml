@@ -12,7 +12,7 @@ workspace = true
 anyhow = "1.0.105"
 argon2 = "0.6.0"
 async-trait = "0.1.92"
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["multipart"] }
 base64 = "0.23.1"
 bytes = "1.12.2"
 chrono = { version = "0.4.45", default-features = false, features = ["serde", "std", "clock"] }

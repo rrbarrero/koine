@@ -1,0 +1,188 @@
+//! Admin API for writing to agents from the panel: the conversation with
+//! one agent, sending a message (multipart, with files), and downloading
+//! the files of those messages. Same session and CSRF rules as the rest of
+//! the Admin API.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::Body;
+use axum::extract::{Multipart, Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
+
+use super::PublicState;
+use super::api_admin::{admin_error, session};
+use crate::app::attachments::{DownloadError, UploadError};
+use crate::app::operator::{MAX_FILES, OperatorError, OutgoingFile};
+use crate::domain::operator::OperatorMessage;
+use crate::ports::StoreError;
+
+fn error(status: StatusCode, msg: impl std::fmt::Display) -> Response {
+    (status, Json(json!({ "error": msg.to_string() }))).into_response()
+}
+
+fn operator_error(e: &OperatorError) -> Response {
+    match e {
+        OperatorError::Invalid(_) | OperatorError::Upload(UploadError::Invalid(_)) => {
+            error(StatusCode::BAD_REQUEST, e)
+        }
+        OperatorError::Offline(_) | OperatorError::Upload(UploadError::Exists) => {
+            error(StatusCode::CONFLICT, e)
+        }
+        OperatorError::Upload(UploadError::TooLarge) => error(StatusCode::PAYLOAD_TOO_LARGE, e),
+        OperatorError::Broker(_) => {
+            tracing::warn!("operator message failed: {e}");
+            error(StatusCode::BAD_GATEWAY, e)
+        }
+        OperatorError::Store(StoreError::NotFound(_)) => error(StatusCode::NOT_FOUND, e),
+        OperatorError::Upload(_) | OperatorError::Store(_) => {
+            tracing::error!("operator message failed: {e}");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
+    }
+}
+
+/// A message as the panel reads it.
+pub(super) fn message_json(m: &OperatorMessage) -> Value {
+    let env = &m.envelope;
+    json!({
+        "id": env.id, "peer": m.peer.to_string(), "direction": m.direction.as_str(),
+        "from": env.from, "to": env.to, "text": env.text, "attachments": env.attachments,
+        "in_reply_to": env.in_reply_to, "at": m.at, "by": m.by, "verified": m.verified,
+    })
+}
+
+/// `GET /api/v1/admin/conversations/{id}`: the latest messages with the
+/// agent `<ns>:<agent_id>`, oldest first.
+pub async fn conversation(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    match state.operator.conversation(&id) {
+        Ok(list) => Json(json!({
+            "attachments": state.operator.attachments_enabled(),
+            "messages": list.iter().map(message_json).collect::<Vec<_>>(),
+        }))
+        .into_response(),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// Reads the `text` field and every `file` field, keeping each file within
+/// `max_bytes` (`None`: attachments are disabled).
+async fn read_form(
+    mut form: Multipart,
+    max_bytes: Option<u64>,
+) -> Result<(String, Vec<OutgoingFile>), Response> {
+    let bad = |m: String| error(StatusCode::BAD_REQUEST, m);
+    let mut text = String::new();
+    let mut files = Vec::new();
+    while let Some(mut field) = form
+        .next_field()
+        .await
+        .map_err(|e| bad(format!("bad form: {e}")))?
+    {
+        match field.name() {
+            Some("text") => {
+                text = field
+                    .text()
+                    .await
+                    .map_err(|e| bad(format!("bad text: {e}")))?;
+            }
+            Some("file") => {
+                let Some(max_bytes) = max_bytes else {
+                    return Err(bad("attachments are disabled".into()));
+                };
+                if files.len() == MAX_FILES {
+                    return Err(bad(format!("at most {MAX_FILES} files per message")));
+                }
+                let name = field.file_name().unwrap_or_default().to_owned();
+                let mut data = bytes::BytesMut::new();
+                while let Some(chunk) = field
+                    .chunk()
+                    .await
+                    .map_err(|e| bad(format!("bad file: {e}")))?
+                {
+                    if (data.len() + chunk.len()) as u64 > max_bytes {
+                        return Err(error(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            format!("{name} is larger than {max_bytes} bytes"),
+                        ));
+                    }
+                    data.extend_from_slice(&chunk);
+                }
+                files.push(OutgoingFile {
+                    name,
+                    data: data.freeze(),
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok((text, files))
+}
+
+/// `POST /api/v1/admin/conversations/{id}`: sends a message to the
+/// connected agent `<ns>:<agent_id>`. Multipart form: `text` and any
+/// number of `file` fields (at most [`MAX_FILES`]).
+pub async fn send(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    form: Multipart,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    let (text, files) = match read_form(form, state.operator.max_file_bytes()).await {
+        Ok(read) => read,
+        Err(resp) => return resp,
+    };
+    match state.operator.send(&by.username, &id, text, files).await {
+        Ok(m) => (StatusCode::CREATED, Json(message_json(&m))).into_response(),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// `GET /api/v1/admin/operator/files/{*key}`: a file the operator
+/// sent or received.
+pub async fn download(
+    State(state): State<Arc<PublicState>>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    match state.operator.download(&key).await {
+        Ok((stored, body)) => {
+            let name = stored.name().to_header_value();
+            (
+                [
+                    ("content-type", "application/octet-stream".to_owned()),
+                    ("content-length", stored.size.to_string()),
+                    (
+                        "content-disposition",
+                        format!("attachment; filename*=UTF-8''{name}"),
+                    ),
+                    ("x-content-type-options", "nosniff".to_owned()),
+                ],
+                Body::from_stream(body),
+            )
+                .into_response()
+        }
+        Err(e @ DownloadError::NotFound) => error(StatusCode::NOT_FOUND, e),
+        Err(e @ DownloadError::Forbidden) => error(StatusCode::FORBIDDEN, e),
+        Err(e @ DownloadError::Backend(_)) => {
+            tracing::error!("operator download failed: {e}");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
+    }
+}

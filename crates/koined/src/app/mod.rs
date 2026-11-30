@@ -7,6 +7,7 @@ pub mod enroll;
 pub mod janitor;
 pub mod live;
 pub mod mqtt_access;
+pub mod operator;
 pub mod passwords;
 pub mod revoke;
 

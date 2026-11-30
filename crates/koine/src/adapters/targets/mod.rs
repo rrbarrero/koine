@@ -17,7 +17,14 @@ use crate::ports::{Inbound, PushError, Verification};
 /// Plain-text form for clients without a structured channel.
 pub fn render(msg: &Inbound) -> String {
     let env = &msg.envelope;
-    let mut head = format!("[koine] Message from {} (message_id={}", env.from, env.id);
+    let mut head = if msg.from_user {
+        format!(
+            "[koine] Message from the user, written in the koine admin panel (from={}, message_id={}",
+            env.from, env.id
+        )
+    } else {
+        format!("[koine] Message from {} (message_id={}", env.from, env.id)
+    };
     if let Some(parent) = &env.in_reply_to {
         let _ = write!(head, ", in reply to {parent}");
     }

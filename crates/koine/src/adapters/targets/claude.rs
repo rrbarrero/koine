@@ -47,6 +47,9 @@ pub fn channel_params(msg: &Inbound) -> serde_json::Value {
     if msg.verified == Verification::Unverified {
         meta["unverified"] = json!("true");
     }
+    if msg.from_user {
+        meta["from_user"] = json!("true");
+    }
     json!({ "content": format!("{}{}", env.text, attachment_note(env)), "meta": meta })
 }
 

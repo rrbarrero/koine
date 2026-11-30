@@ -53,6 +53,7 @@ pub fn inbound(id: &str, from: &str, in_reply_to: Option<&str>) -> Inbound {
     Inbound {
         envelope: env,
         verified: Verification::Unchecked,
+        from_user: false,
     }
 }
 

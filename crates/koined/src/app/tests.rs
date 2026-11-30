@@ -59,6 +59,22 @@ impl Store for CountingStore {
     fn recent_events(&self, limit: u32) -> Result<Vec<AuditEvent>, StoreError> {
         self.inner.recent_events(limit)
     }
+    fn operator_key(&self, fresh: &[u8; 32]) -> Result<[u8; 32], StoreError> {
+        self.inner.operator_key(fresh)
+    }
+    fn record_message(
+        &self,
+        m: &crate::domain::operator::OperatorMessage,
+    ) -> Result<bool, StoreError> {
+        self.inner.record_message(m)
+    }
+    fn conversation(
+        &self,
+        peer: &AgentIdentity,
+        limit: u32,
+    ) -> Result<Vec<crate::domain::operator::OperatorMessage>, StoreError> {
+        self.inner.conversation(peer, limit)
+    }
     fn create_invite(&self, i: &Invite) -> Result<(), StoreError> {
         self.inner.create_invite(i)
     }
@@ -939,4 +955,19 @@ mod attachments {
             .unwrap();
         assert_eq!(s.w.access.authenticate_bearer(&e.token), None);
     }
+}
+
+#[tokio::test]
+async fn nobody_can_connect_as_the_operator() {
+    let w = World::new();
+    // Even a record left from before the id was reserved.
+    let legacy = w.agent("ns", "operator").await;
+    assert!(
+        !w.access
+            .authenticate("ns:operator", &legacy.token, "ns:operator")
+            .await
+    );
+    assert_eq!(w.access.authenticate_bearer(&legacy.token), None);
+    let other = w.agent("ns", "a").await;
+    assert!(w.access.authenticate("ns:a", &other.token, "ns:a").await);
 }

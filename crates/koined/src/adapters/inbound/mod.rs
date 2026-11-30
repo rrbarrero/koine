@@ -3,8 +3,10 @@
 pub mod api_admin;
 pub mod api_attachments;
 pub mod api_enroll;
+pub mod api_operator;
 pub mod card_watch;
 pub mod mqtt_hook;
+pub mod operator_link;
 pub mod rate_limit;
 pub mod web;
 
@@ -20,6 +22,7 @@ use crate::app::attachments::Attachments;
 use crate::app::enroll::Enrollment;
 use crate::app::live::LiveCards;
 use crate::app::mqtt_access::AccessControl;
+use crate::app::operator::Operator;
 use rate_limit::HttpLimits;
 
 /// State of the public listener.
@@ -35,9 +38,11 @@ pub struct PublicState {
     /// Bearer-token checks.
     pub access: Arc<AccessControl>,
     /// Attachment proxy; `None` when no object store is configured.
-    pub attachments: Option<Attachments>,
+    pub attachments: Option<Arc<Attachments>>,
     /// Live agent cards for the panel.
     pub live: Arc<LiveCards>,
+    /// Messages between the panel and the agents.
+    pub operator: Arc<Operator>,
 }
 
 /// Router of the public listener (behind the edge proxy).
@@ -73,6 +78,17 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route("/api/v1/admin/agents", get(api_admin::list_agents))
         .route("/api/v1/admin/agents/{id}", delete(api_admin::delete_agent))
         .route("/api/v1/admin/machines", get(api_admin::list_machines))
+        // The handler keeps each file within the attachment quota.
+        .route(
+            "/api/v1/admin/conversations/{id}",
+            get(api_operator::conversation)
+                .post(api_operator::send)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/v1/admin/operator/files/{*key}",
+            get(api_operator::download),
+        )
         .route(
             "/api/v1/admin/machines/{id}/disable",
             post(api_admin::disable_machine),

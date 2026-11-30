@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures_util::Stream;
-use koine_protocol::{AgentCard, AgentId, AgentIdentity, AttachmentKey, Namespace};
+use koine_protocol::{AgentCard, AgentId, AgentIdentity, AttachmentKey, Envelope, Namespace};
 
 use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
@@ -14,6 +14,7 @@ use crate::domain::audit::AuditEvent;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
+use crate::domain::operator::OperatorMessage;
 
 /// A stream of bytes (request or object bodies).
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>;
@@ -41,6 +42,18 @@ pub trait CardBus: Send + Sync {
     async fn alive(&self, identity: &AgentIdentity) -> anyhow::Result<bool>;
     /// Clears the retained card.
     async fn delete_card(&self, identity: &AgentIdentity) -> anyhow::Result<()>;
+}
+
+/// The operator's side of the broker, with the internal account.
+#[async_trait]
+pub trait OperatorBus: Send + Sync {
+    /// Publishes (retained) the operator's card and waits for the broker.
+    async fn publish_card(&self, card: &AgentCard) -> anyhow::Result<()>;
+    /// Clears a retained card.
+    async fn clear_card(&self, identity: &AgentIdentity) -> anyhow::Result<()>;
+    /// Publishes `envelope` on the inbox of its recipient in `namespace` and
+    /// waits for the broker.
+    async fn deliver(&self, namespace: &Namespace, envelope: &Envelope) -> anyhow::Result<()>;
 }
 
 /// Current time.
@@ -181,4 +194,16 @@ pub trait Store: Send + Sync {
     fn record_event(&self, event: &AuditEvent) -> Result<(), StoreError>;
     /// The latest `limit` audit events, newest first.
     fn recent_events(&self, limit: u32) -> Result<Vec<AuditEvent>, StoreError>;
+    /// The operator's signing key, storing `fresh` if there is none yet.
+    fn operator_key(&self, fresh: &[u8; 32]) -> Result<[u8; 32], StoreError>;
+    /// Keeps a message of the operator (old ones may be pruned). `false` if
+    /// it was already kept (a redelivery).
+    fn record_message(&self, message: &OperatorMessage) -> Result<bool, StoreError>;
+    /// The latest `limit` messages between the operator and `peer`, oldest
+    /// first.
+    fn conversation(
+        &self,
+        peer: &AgentIdentity,
+        limit: u32,
+    ) -> Result<Vec<OperatorMessage>, StoreError>;
 }

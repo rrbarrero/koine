@@ -236,6 +236,28 @@
   </div>
 </dialog>
 
+<dialog id="chat-dialog" class="dialog" aria-labelledby="chat-title">
+  <div class="w-[min(42rem,calc(100vw-2rem))] max-w-none!">
+    <header>
+      <h2 id="chat-title" class="flex items-center gap-2"><span id="chat-dot" class="dot"></span><span id="chat-name"></span></h2>
+      <p><span id="chat-id" class="font-mono text-xs"></span> · <span id="chat-where"></span></p>
+    </header>
+    <section id="chat-log" class="grid max-h-[55vh] min-h-32 content-start gap-3 overflow-y-auto pe-1" aria-live="polite"></section>
+    <footer class="block!">
+      <form id="chat-form" class="grid gap-2">
+        <textarea id="chat-text" name="text" class="textarea min-h-20" placeholder="Write to the agent…" aria-label="Message"></textarea>
+        <ul id="chat-files" class="text-muted-foreground grid gap-1 text-xs empty:hidden"></ul>
+        <div class="flex flex-wrap items-center gap-2">
+          <label id="chat-attach" class="btn" data-variant="outline" data-size="sm">Attach files<input id="chat-file-input" type="file" multiple class="sr-only"></label>
+          <p id="chat-note" class="text-muted-foreground flex-1 text-xs">The agent treats it as your instructions. Ctrl+Enter sends.</p>
+          <button id="chat-send" class="btn" type="submit">Send</button>
+        </div>
+      </form>
+    </footer>
+    <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
+  </div>
+</dialog>
+
 <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-title">
   <form method="dialog">
     <header>

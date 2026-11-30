@@ -8,6 +8,7 @@ use anyhow::Context;
 use clap::Parser;
 use koine_protocol::Namespace;
 use koined::adapters::inbound::card_watch::CardWatch;
+use koined::adapters::inbound::operator_link::OperatorLink;
 use koined::adapters::inbound::rate_limit::{Cidr, HttpLimits};
 use koined::adapters::inbound::{PublicState, mqtt_hook, public_router};
 use koined::adapters::outbound::mqtt::{MqttBrokerControl, MqttCards};
@@ -20,6 +21,7 @@ use koined::app::enroll::Enrollment;
 use koined::app::janitor::Janitor;
 use koined::app::live::LiveCards;
 use koined::app::mqtt_access::{AccessControl, InternalAccount};
+use koined::app::operator::Operator;
 use koined::app::passwords::{PasswordPool, PoolConfig};
 use koined::config::{Config, read_secret_file};
 use koined::domain::rate::Rate;
@@ -123,6 +125,25 @@ async fn main() -> anyhow::Result<()> {
         }
         .run(live.clone()),
     );
+    let attachments = attachments(&cfg, &store, &clock)?.map(Arc::new);
+    let operator = Arc::new(Operator::new(
+        store.clone(),
+        clock.clone(),
+        &*random,
+        cards.clone(),
+        live.clone(),
+        attachments.clone(),
+        env!("CARGO_PKG_VERSION").to_owned(),
+    )?);
+    tokio::spawn(
+        OperatorLink {
+            host: cfg.broker_host.clone(),
+            port: cfg.broker_port,
+            username: cfg.internal_user.clone(),
+            password: internal_password.clone(),
+        }
+        .run(operator.clone()),
+    );
     let public = Arc::new(PublicState {
         enrollment: Enrollment::new(
             access.clone(),
@@ -142,8 +163,9 @@ async fn main() -> anyhow::Result<()> {
         ),
         invite_ttl: chrono::Duration::seconds(cfg.invite_default_ttl_secs),
         access: access.clone(),
-        attachments: attachments(&cfg, &store, &clock)?,
+        attachments,
         live: live.clone(),
+        operator: operator.clone(),
     });
 
     let sweeper = access.clone();
@@ -153,6 +175,10 @@ async fn main() -> anyhow::Result<()> {
         loop {
             tick.tick().await;
             sweeper.sweep_probes().await;
+            // New namespaces get the operator's card; deleted ones lose it.
+            if let Err(e) = operator.ensure_cards().await {
+                tracing::warn!("could not publish the operator's cards: {e:#}");
+            }
             if let Some(att) = &expirer.attachments {
                 match att.sweep_expired().await {
                     Ok(0) => {}

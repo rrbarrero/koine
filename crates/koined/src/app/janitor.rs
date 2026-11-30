@@ -49,7 +49,9 @@ impl Janitor {
     /// Runs one pass. Returns the identities whose cards were forgotten.
     pub async fn pass(&self) -> anyhow::Result<Vec<AgentIdentity>> {
         let now = self.clock.now();
-        let cards = self.bus.cards().await?;
+        // koined keeps the operator's cards itself and never answers probes.
+        let mut cards = self.bus.cards().await?;
+        cards.retain(|c| !c.id.is_operator());
         let previous: HashMap<AgentIdentity, Observation> = self
             .store
             .observations()?

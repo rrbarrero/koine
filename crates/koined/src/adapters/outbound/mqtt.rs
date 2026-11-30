@@ -106,22 +106,11 @@ impl MqttCards {
         Ok((client, eventloop))
     }
 
-    /// Publishes a retained card (empty payload clears it) and waits for
-    /// the broker's acknowledgement.
-    async fn publish_retained(
-        &self,
-        identity: &koine_protocol::AgentIdentity,
-        payload: Vec<u8>,
-    ) -> anyhow::Result<()> {
-        let topics = koine_protocol::Topics::new(identity.namespace().clone());
+    /// Publishes on `topic` and waits for the broker's acknowledgement.
+    async fn publish(&self, topic: String, payload: Vec<u8>, retain: bool) -> anyhow::Result<()> {
         let (client, mut eventloop) = self.connect().await?;
         client
-            .publish(
-                topics.card(identity.agent_id()),
-                rumqttc::QoS::AtLeastOnce,
-                true,
-                payload,
-            )
+            .publish(topic, rumqttc::QoS::AtLeastOnce, retain, payload)
             .await?;
         tokio::time::timeout(KICK_TIMEOUT, async {
             loop {
@@ -131,9 +120,20 @@ impl MqttCards {
             }
         })
         .await
-        .map_err(|_| anyhow::anyhow!("broker did not confirm the card update"))??;
+        .map_err(|_| anyhow::anyhow!("broker did not confirm the publish"))??;
         let _ = client.disconnect().await;
         Ok(())
+    }
+
+    /// Publishes a retained card (empty payload clears it).
+    async fn publish_retained(
+        &self,
+        identity: &koine_protocol::AgentIdentity,
+        payload: Vec<u8>,
+    ) -> anyhow::Result<()> {
+        let topics = koine_protocol::Topics::new(identity.namespace().clone());
+        self.publish(topics.card(identity.agent_id()), payload, true)
+            .await
     }
 
     async fn read_cards(&self, filter: String) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
@@ -236,5 +236,31 @@ impl crate::ports::CardBus for MqttCards {
 
     async fn delete_card(&self, identity: &koine_protocol::AgentIdentity) -> anyhow::Result<()> {
         self.publish_retained(identity, Vec::new()).await
+    }
+}
+
+#[async_trait]
+impl crate::ports::OperatorBus for MqttCards {
+    async fn publish_card(&self, card: &koine_protocol::AgentCard) -> anyhow::Result<()> {
+        self.publish_retained(&card.identity(), serde_json::to_vec(card)?)
+            .await
+    }
+
+    async fn clear_card(&self, identity: &koine_protocol::AgentIdentity) -> anyhow::Result<()> {
+        self.publish_retained(identity, Vec::new()).await
+    }
+
+    async fn deliver(
+        &self,
+        namespace: &koine_protocol::Namespace,
+        envelope: &koine_protocol::Envelope,
+    ) -> anyhow::Result<()> {
+        let to = envelope
+            .to
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("the operator only sends direct messages"))?;
+        let topics = koine_protocol::Topics::new(namespace.clone());
+        self.publish(topics.inbox(to), serde_json::to_vec(envelope)?, false)
+            .await
     }
 }

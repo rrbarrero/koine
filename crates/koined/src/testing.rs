@@ -151,3 +151,53 @@ impl crate::ports::CardBus for FakeCards {
         Ok(())
     }
 }
+
+/// Operator side of the broker in memory. Published cards show up in
+/// `live`, as the card watch would make them.
+pub struct FakeOperatorBus {
+    /// Where published cards land.
+    pub live: std::sync::Arc<crate::app::live::LiveCards>,
+    /// Cards published, in order.
+    pub cards: Mutex<Vec<koine_protocol::AgentCard>>,
+    /// Messages delivered, in order.
+    pub delivered: Mutex<Vec<(koine_protocol::Namespace, koine_protocol::Envelope)>>,
+}
+
+impl FakeOperatorBus {
+    /// Bus echoing cards into `live`.
+    pub fn new(live: std::sync::Arc<crate::app::live::LiveCards>) -> Self {
+        Self {
+            live,
+            cards: Mutex::default(),
+            delivered: Mutex::default(),
+        }
+    }
+}
+
+#[async_trait]
+impl crate::ports::OperatorBus for FakeOperatorBus {
+    async fn publish_card(&self, card: &koine_protocol::AgentCard) -> anyhow::Result<()> {
+        self.cards.lock().unwrap().push(card.clone());
+        self.live
+            .apply(crate::app::live::CardChange::Updated(Box::new(
+                card.clone(),
+            )));
+        Ok(())
+    }
+    async fn clear_card(&self, identity: &koine_protocol::AgentIdentity) -> anyhow::Result<()> {
+        self.live
+            .apply(crate::app::live::CardChange::Removed(identity.clone()));
+        Ok(())
+    }
+    async fn deliver(
+        &self,
+        namespace: &koine_protocol::Namespace,
+        envelope: &koine_protocol::Envelope,
+    ) -> anyhow::Result<()> {
+        self.delivered
+            .lock()
+            .unwrap()
+            .push((namespace.clone(), envelope.clone()));
+        Ok(())
+    }
+}

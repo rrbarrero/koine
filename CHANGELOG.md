@@ -8,6 +8,14 @@ uses [semantic versioning](https://semver.org/).
 
 ### Added
 
+- Write to an agent from the panel: click it in the agents list to open its
+  conversation, send text and files, and see its replies live. koined signs
+  these messages as the reserved agent `operator`, whose card it keeps in
+  every namespace. Bridges mark a verified message from `operator` as
+  `from_user` and tell the agent to treat it as the user's instructions;
+  `--allow-from` does not block it. Agents can also write to `operator`.
+  Each message sent is audited as `message_sent`. Only connected agents
+  receive messages.
 - Delete disabled agents from the panel (`DELETE /api/v1/admin/agents/{id}`,
   audited as `agent_deleted`). When a bridge starts in a project whose
   agent was deleted, its machine creates the agent again with a new token

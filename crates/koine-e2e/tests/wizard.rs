@@ -637,6 +637,114 @@ async fn wizard_flow_from_invitation_to_revocation_and_recovery() {
     );
     let key = msg["attachments"][0]["key"].as_str().unwrap().to_owned();
 
+    // The administrator writes to alice from the panel, with a file: alice
+    // sees it as from the user, and her reply comes back to the panel.
+    let boundary = "koine-e2e-boundary";
+    let mut form = format!(
+        "--{boundary}\r\ncontent-disposition: form-data; name=\"text\"\r\n\r\nrun the tests\r\n\
+         --{boundary}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"plan.txt\"\r\n\r\n"
+    )
+    .into_bytes();
+    form.extend_from_slice(b"step one\r\n");
+    form.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let conversation = format!("{API}/api/v1/admin/conversations/{ns}:{alice_id}");
+    let r = admin
+        .http
+        .post(&conversation)
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201, "{}", r.text().await.unwrap());
+    let from_panel = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let inbox: Value = serde_json::from_str(&a.tool("inbox", json!({})).await).unwrap();
+            if let Some(m) = inbox
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["text"] == "run the tests")
+            {
+                return m.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("alice receives the panel's message");
+    assert_eq!(
+        (
+            &from_panel["from"],
+            &from_panel["from_user"],
+            &from_panel["verified"]
+        ),
+        (&json!("operator"), &json!(true), &json!("verified")),
+        "{from_panel}"
+    );
+    let plan_dir = dir.path().join("plan");
+    std::fs::create_dir(&plan_dir).unwrap();
+    a.tool(
+        "fetch_attachment",
+        json!({"message_id": from_panel["id"], "name": "plan.txt", "dest": plan_dir.display().to_string()}),
+    )
+    .await;
+    assert_eq!(
+        std::fs::read(plan_dir.join("plan.txt")).unwrap(),
+        b"step one"
+    );
+    let result = dir.path().join("result.txt");
+    std::fs::write(&result, "all green").unwrap();
+    a.tool(
+        "reply",
+        json!({"message_id": from_panel["id"], "text": "done", "files": [result.display().to_string()]}),
+    )
+    .await;
+    let reply = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let c: Value = admin
+                .http
+                .get(&conversation)
+                .header("cookie", &admin.cookie)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if let Some(m) = c["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["direction"] == "received")
+            {
+                return m.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the reply reaches the panel");
+    assert_eq!(
+        (&reply["text"], &reply["verified"]),
+        (&json!("done"), &json!(true))
+    );
+    let file_key = reply["attachments"][0]["key"].as_str().unwrap();
+    let r = admin
+        .http
+        .get(format!("{API}/api/v1/admin/operator/files/{file_key}"))
+        .header("cookie", &admin.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.bytes().await.unwrap().as_ref(), b"all green");
+
     // Bob's machine loses its agent profile: the next bridge gets the same
     // agent back with a new signing key, and alice verifies it.
     let _ = bob.kill().await;

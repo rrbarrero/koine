@@ -46,6 +46,11 @@ impl LiveCards {
             .collect()
     }
 
+    /// The card of `identity`, if any.
+    pub fn get(&self, identity: &AgentIdentity) -> Option<AgentCard> {
+        self.cards.lock().expect("cards").get(identity).cloned()
+    }
+
     /// The current cards and a receiver of every later change, taken
     /// together so no change falls between them.
     pub fn follow(&self) -> (Vec<AgentCard>, broadcast::Receiver<CardChange>) {

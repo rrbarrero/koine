@@ -106,6 +106,11 @@ impl Attachments {
         }
     }
 
+    /// Largest file accepted.
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
     /// Streams `body` into storage for `caller`, verifying it on the fly.
     pub async fn upload(
         &self,
@@ -125,7 +130,8 @@ impl Attachments {
             .map(AgentId::parse)
             .transpose()
             .map_err(invalid)?;
-        if let Some(to) = &recipient {
+        // The operator (the admin panel) has no agent record.
+        if let Some(to) = recipient.as_ref().filter(|to| !to.is_operator()) {
             let target = AgentIdentity::new(caller.namespace().clone(), to.clone());
             if self.store.agent(&target).map_err(backend)?.is_none() {
                 return Err(UploadError::Invalid(format!("unknown recipient {to}")));
