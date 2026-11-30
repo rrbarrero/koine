@@ -34,7 +34,7 @@ The bus is meant to run on the Internet. We assume:
 | Flooding the broker | Traefik limits new and open WebSocket connections per IP. koined limits failed logins per identity. Mosquitto caps packet size (1 MiB), offline queues and total memory. |
 | Container escape and lateral movement | Only Traefik is public. Containers run read-only, without Linux capabilities, with `no-new-privileges` and with memory, CPU and process limits. |
 | Secrets in logs or process lists | Secrets are read from `0600` files, never from the command line. The invitation is read from a prompt without echo, a `0600` file, stdin or an environment variable. Debug output hides tokens. |
-| Admin panel injection | The panel has no third-party code. A strict Content Security Policy forbids inline scripts. All data is inserted as text. |
+| Admin panel injection | The panel runs no third-party script; its only third-party code is the vendored Basecoat stylesheet. A strict Content Security Policy forbids inline scripts and styles and allows images only from the panel or `data:` URLs. All data is inserted as text. |
 
 ## Known limits
 

@@ -7,161 +7,246 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
 </head>
-<body>
-<main id="login-view" class="login" hidden>
-  <form id="login-form" class="card narrow">
-    <h1>koine</h1>
-    <p class="muted">Sign in to manage the agent bus.</p>
-    <label>Username <input name="username" autocomplete="username" required></label>
-    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-    <button type="submit">Sign in</button>
-    <p id="login-error" class="error" role="alert"></p>
+<body class="min-h-screen bg-muted/40 antialiased">
+<main id="login-view" class="grid min-h-screen place-items-center p-4" hidden>
+  <form id="login-form" class="card w-full max-w-sm">
+    <header>
+      <h2 class="text-xl! font-semibold!">koine</h2>
+      <p>Sign in to manage the agent bus.</p>
+    </header>
+    <section class="grid gap-4">
+      <div class="grid gap-2">
+        <label class="label" for="login-username">Username</label>
+        <input class="input" id="login-username" name="username" autocomplete="username" required>
+      </div>
+      <div class="grid gap-2">
+        <label class="label" for="login-password">Password</label>
+        <input class="input" id="login-password" name="password" type="password" autocomplete="current-password" required>
+      </div>
+      <p id="login-error" class="text-destructive min-h-5 text-sm" role="alert"></p>
+      <button class="btn w-full" type="submit">Sign in</button>
+    </section>
   </form>
 </main>
 
 <div id="app-view" hidden>
-  <header class="top">
-    <strong class="brand">koine</strong>
-    <nav>
-      <button class="tab" data-view="agents" aria-current="page">Agents</button>
-      <button class="tab" data-view="connect">Connect machine</button>
-      <button class="tab" data-view="namespaces">Namespaces &amp; audit</button>
-    </nav>
-    <span class="who"><span id="who"></span> <button id="logout" class="link">Sign out</button></span>
+  <header class="bg-background sticky top-0 z-10 border-b">
+    <div class="mx-auto flex max-w-screen-2xl flex-wrap items-center gap-x-6 gap-y-2 px-4 sm:px-6">
+      <strong class="py-3 text-base font-semibold tracking-tight">koine</strong>
+      <nav class="tabs flex-1">
+        <div role="tablist" data-variant="line" aria-label="Sections">
+          <button type="button" role="tab" data-view="agents" aria-selected="true">Agents</button>
+          <button type="button" role="tab" data-view="connect" aria-selected="false">Connect machine</button>
+          <button type="button" role="tab" data-view="namespaces" aria-selected="false">Namespaces &amp; audit</button>
+        </div>
+      </nav>
+      <div class="text-muted-foreground flex items-center gap-2 text-sm">
+        <span id="who"></span>
+        <button id="logout" type="button" class="btn" data-variant="ghost" data-size="sm">Sign out</button>
+      </div>
+    </div>
   </header>
 
-  <p id="flash" class="flash" role="status" hidden></p>
+  <div id="flash" class="alert fixed right-4 bottom-4 z-50 w-auto max-w-md shadow-lg" role="status" hidden></div>
 
-  <section id="view-agents" class="view">
-    <div class="toolbar">
-      <h2>Agents</h2>
-      <span id="feed-state" class="pill">connecting…</span>
-      <label class="inline namespace-scope">Namespace <select id="agents-ns"><option value="">All namespaces</option></select></label>
-    </div>
-    <div class="card agent-filters" role="group" aria-label="Agent filters">
-      <label class="agent-search">Search
-        <input id="agents-search" type="search" placeholder="Alias, ID, host, or directory" autocomplete="off">
-      </label>
-      <label>Status
-        <select id="agents-status">
-          <option value="">All statuses</option>
-          <option value="online">Online</option>
-          <option value="offline">Offline</option>
-          <option value="no-card">No card</option>
-        </select>
-      </label>
-      <label>Client <select id="agents-client"><option value="">All clients</option></select></label>
-      <label>Host <select id="agents-host"><option value="">All hosts</option></select></label>
-      <label>Access
-        <select id="agents-access">
-          <option value="">Any access</option>
-          <option value="enabled">Enabled</option>
-          <option value="disabled">Disabled</option>
-          <option value="not-enrolled">Not enrolled</option>
-        </select>
-      </label>
-      <button id="agents-clear" type="button" class="secondary" disabled>Clear filters</button>
-    </div>
-    <p id="agents-count" class="muted agents-count" role="status"></p>
-    <div id="agents-table" class="scroll">
-      <table class="grid">
-        <thead><tr>
-          <th>Agent</th><th>Namespace</th><th>Client</th><th>Status</th><th>Host</th>
-          <th>Directory</th><th>Version</th><th>Signature</th><th>Access</th><th></th>
-        </tr></thead>
-        <tbody id="agents-body"></tbody>
-      </table>
-    </div>
-    <p id="agents-empty" class="muted" hidden>No agents yet. Use <em>Connect machine</em> to add a computer; its agents appear here on their own.</p>
-    <p id="agents-no-matches" class="muted" hidden>No agents match these filters.</p>
+  <main class="mx-auto max-w-screen-2xl px-4 py-6 sm:px-6">
+    <section id="view-agents" class="grid gap-6">
+      <div class="flex flex-wrap items-center gap-3">
+        <h1 class="text-2xl font-semibold tracking-tight">Agents</h1>
+        <span id="feed-state" class="badge" data-variant="outline">connecting…</span>
+        <label class="label text-muted-foreground ms-auto gap-2 font-normal">Namespace
+          <select id="agents-ns" class="select w-auto"><option value="">All namespaces</option></select>
+        </label>
+      </div>
 
-    <h2>Machines</h2>
-    <p class="muted">An enrolled machine creates one agent per project and client on its own, the first time a client starts there.</p>
-    <div class="scroll">
-      <table class="grid">
-        <thead><tr><th>Machine</th><th>Namespace</th><th>Agents</th><th>Access</th><th>Enrolled</th><th></th></tr></thead>
-        <tbody id="machines-body"></tbody>
-      </table>
-    </div>
-    <p id="machines-empty" class="muted" hidden>No machines yet.</p>
-  </section>
+      <div class="card" data-size="sm">
+        <section class="grid grid-cols-2 items-end gap-3 md:grid-cols-3 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr_auto]" role="group" aria-label="Agent filters">
+          <div class="col-span-2 grid gap-1.5 md:col-span-3 xl:col-span-1">
+            <label class="label text-muted-foreground text-xs" for="agents-search">Search</label>
+            <input id="agents-search" class="input" type="search" placeholder="Alias, ID, host, or directory" autocomplete="off">
+          </div>
+          <div class="grid gap-1.5">
+            <label class="label text-muted-foreground text-xs" for="agents-status">Status</label>
+            <select id="agents-status" class="select w-full">
+              <option value="">All statuses</option>
+              <option value="online">Online</option>
+              <option value="offline">Offline</option>
+              <option value="no-card">No card</option>
+            </select>
+          </div>
+          <div class="grid gap-1.5">
+            <label class="label text-muted-foreground text-xs" for="agents-client">Client</label>
+            <select id="agents-client" class="select w-full"><option value="">All clients</option></select>
+          </div>
+          <div class="grid gap-1.5">
+            <label class="label text-muted-foreground text-xs" for="agents-host">Host</label>
+            <select id="agents-host" class="select w-full"><option value="">All hosts</option></select>
+          </div>
+          <div class="grid gap-1.5">
+            <label class="label text-muted-foreground text-xs" for="agents-access">Access</label>
+            <select id="agents-access" class="select w-full">
+              <option value="">Any access</option>
+              <option value="enabled">Enabled</option>
+              <option value="disabled">Disabled</option>
+              <option value="not-enrolled">Not enrolled</option>
+            </select>
+          </div>
+          <button id="agents-clear" type="button" class="btn" data-variant="outline" disabled>Clear filters</button>
+        </section>
+      </div>
 
-  <section id="view-connect" class="view" hidden>
-    <h2>Connect a machine</h2>
-    <p class="muted">Once a machine is connected, every client on it joins from any project with an agent of its own, created the first time it starts there.</p>
-    <form id="invite-form" class="card form-grid">
-      <label>Namespace <select name="namespace" id="invite-ns" required></select></label>
-      <label><span>Machine name <span class="muted">(optional)</span></span>
-        <input name="name" placeholder="its hostname" pattern="[a-z0-9][a-z0-9_\-]{0,31}">
-      </label>
-      <label>Show the setup for
-        <select name="target" id="invite-target">
-          <option value="claude">Claude Code</option>
-          <option value="codex">Codex</option>
-          <option value="opencode">OpenCode</option>
-          <option value="antigravity">Antigravity</option>
-          <option value="zeroclaw">ZeroClaw</option>
-          <option value="generic">Other MCP client</option>
-        </select>
-      </label>
-      <label>Invitation valid for (minutes)
-        <input name="ttl" type="number" min="1" max="1440" value="15" required>
-      </label>
-      <button id="create-invite" type="submit">Create invitation</button>
-    </form>
+      <div class="grid gap-2">
+        <p id="agents-count" class="text-muted-foreground text-sm empty:hidden" role="status"></p>
+        <div id="agents-table" class="bg-background table-container rounded-xl border">
+          <table class="table">
+            <thead><tr>
+              <th>Agent</th><th>Namespace</th><th>Client</th><th>Status</th><th>Host</th>
+              <th>Directory</th><th>Version</th><th>Signature</th><th>Access</th><th></th>
+            </tr></thead>
+            <tbody id="agents-body"></tbody>
+          </table>
+        </div>
+        <p id="agents-empty" class="text-muted-foreground bg-background rounded-xl border border-dashed p-8 text-center text-sm" hidden>No agents yet. Use <em>Connect machine</em> to add a computer; its agents appear here on their own.</p>
+        <p id="agents-no-matches" class="text-muted-foreground bg-background rounded-xl border border-dashed p-8 text-center text-sm" hidden>No agents match these filters.</p>
+      </div>
 
-    <div id="invite-result" class="card" hidden>
-      <h3>Invitation token</h3>
-      <p class="warn">Shown only once. It expires at <span id="invite-expires"></span>.</p>
-      <div class="secret"><code id="invite-token"></code><button type="button" data-copy="invite-token">Copy</button></div>
-      <h3>On the machine</h3>
-      <p>Run this and paste the token when asked (it is never echoed):</p>
-      <div class="secret"><pre id="init-cmd"></pre><button type="button" data-copy="init-cmd">Copy</button></div>
-      <p class="muted">Without a terminal: save the token in a file only you can read (<code>chmod 600</code>), then</p>
-      <div class="secret"><pre id="init-cmd-file"></pre><button type="button" data-copy="init-cmd-file">Copy</button></div>
-      <h3>Client configuration (once per client)</h3>
-      <p class="muted"><code>koine init</code> prints this for you.</p>
-      <div class="secret"><pre id="client-config"></pre><button type="button" data-copy="client-config">Copy</button></div>
-    </div>
+      <div class="grid gap-2">
+        <h2 class="text-lg font-semibold tracking-tight">Machines</h2>
+        <p class="text-muted-foreground text-sm">An enrolled machine creates one agent per project and client on its own, the first time a client starts there.</p>
+        <div class="bg-background table-container rounded-xl border">
+          <table class="table">
+            <thead><tr><th>Machine</th><th>Namespace</th><th>Agents</th><th>Access</th><th>Enrolled</th><th></th></tr></thead>
+            <tbody id="machines-body"></tbody>
+          </table>
+        </div>
+        <p id="machines-empty" class="text-muted-foreground text-sm" hidden>No machines yet.</p>
+      </div>
+    </section>
 
-    <h3>Invitations</h3>
-    <div class="scroll">
-      <table class="grid">
-        <thead><tr><th>Id</th><th>Namespace</th><th>Machine</th><th>Expires</th><th>State</th><th></th></tr></thead>
-        <tbody id="invites-body"></tbody>
-      </table>
-    </div>
-  </section>
+    <section id="view-connect" class="grid max-w-4xl gap-6" hidden>
+      <div class="grid gap-1">
+        <h1 class="text-2xl font-semibold tracking-tight">Connect a machine</h1>
+        <p class="text-muted-foreground text-sm">Once a machine is connected, every client on it joins from any project with an agent of its own, created the first time it starts there.</p>
+      </div>
+      <form id="invite-form" class="card">
+        <section class="grid gap-4 sm:grid-cols-2">
+          <div class="grid gap-2">
+            <label class="label" for="invite-ns">Namespace</label>
+            <select name="namespace" id="invite-ns" class="select w-full" required></select>
+          </div>
+          <div class="grid gap-2">
+            <label class="label" for="invite-name">Machine name <span class="text-muted-foreground font-normal">(optional)</span></label>
+            <input class="input" id="invite-name" name="name" placeholder="its hostname" pattern="[a-z0-9][a-z0-9_\-]{0,31}">
+          </div>
+          <div class="grid gap-2">
+            <label class="label" for="invite-target">Show the setup for</label>
+            <select name="target" id="invite-target" class="select w-full">
+              <option value="claude">Claude Code</option>
+              <option value="codex">Codex</option>
+              <option value="opencode">OpenCode</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="zeroclaw">ZeroClaw</option>
+              <option value="generic">Other MCP client</option>
+            </select>
+          </div>
+          <div class="grid gap-2">
+            <label class="label" for="invite-ttl">Invitation valid for (minutes)</label>
+            <input class="input" id="invite-ttl" name="ttl" type="number" min="1" max="1440" value="15" required>
+          </div>
+        </section>
+        <footer class="flex justify-end">
+          <button id="create-invite" class="btn" type="submit">Create invitation</button>
+        </footer>
+      </form>
 
-  <section id="view-namespaces" class="view" hidden>
-    <h2>Namespaces</h2>
-    <form id="ns-form" class="card form-row">
-      <input name="name" placeholder="name" required pattern="[a-z0-9][a-z0-9_\-]{0,31}">
-      <input name="description" placeholder="description">
-      <button type="submit">Create</button>
-    </form>
-    <div class="scroll">
-      <table class="grid">
-        <thead><tr><th>Name</th><th>Description</th><th>Enabled agents</th><th>Created</th><th></th></tr></thead>
-        <tbody id="ns-body"></tbody>
-      </table>
-    </div>
-    <h2>Audit</h2>
-    <div class="scroll">
-      <table class="grid">
-        <thead><tr><th>When</th><th>Event</th><th>Subject</th><th>By</th></tr></thead>
-        <tbody id="audit-body"></tbody>
-      </table>
-    </div>
-  </section>
+      <div id="invite-result" class="card" hidden>
+        <header>
+          <h2>Invitation token</h2>
+          <p>Shown only once. It expires at <span id="invite-expires"></span>.</p>
+        </header>
+        <section class="grid gap-4">
+          <div class="secret"><code id="invite-token"></code><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="invite-token">Copy</button></div>
+          <div class="grid gap-2">
+            <h3 class="font-medium">On the machine</h3>
+            <p class="text-muted-foreground">Run this and paste the token when asked (it is never echoed):</p>
+            <div class="secret"><pre id="init-cmd"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="init-cmd">Copy</button></div>
+            <p class="text-muted-foreground">Without a terminal: save the token in a file only you can read (<code>chmod 600</code>), then</p>
+            <div class="secret"><pre id="init-cmd-file"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="init-cmd-file">Copy</button></div>
+          </div>
+          <div class="grid gap-2">
+            <h3 class="font-medium">Client configuration (once per client)</h3>
+            <p class="text-muted-foreground"><code>koine init</code> prints this for you.</p>
+            <div class="secret"><pre id="client-config"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="client-config">Copy</button></div>
+          </div>
+        </section>
+      </div>
+
+      <div class="grid gap-2">
+        <h2 class="text-lg font-semibold tracking-tight">Invitations</h2>
+        <div class="bg-background table-container rounded-xl border">
+          <table class="table">
+            <thead><tr><th>Id</th><th>Namespace</th><th>Machine</th><th>Expires</th><th>State</th><th></th></tr></thead>
+            <tbody id="invites-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-namespaces" class="grid gap-6" hidden>
+      <div class="grid gap-2">
+        <h1 class="text-2xl font-semibold tracking-tight">Namespaces</h1>
+        <form id="ns-form" class="flex flex-wrap gap-2">
+          <input class="input w-48" name="name" placeholder="name" aria-label="Name" required pattern="[a-z0-9][a-z0-9_\-]{0,31}">
+          <input class="input min-w-48 flex-1" name="description" placeholder="description" aria-label="Description">
+          <button class="btn" type="submit">Create</button>
+        </form>
+        <div class="bg-background table-container rounded-xl border">
+          <table class="table">
+            <thead><tr><th>Name</th><th>Description</th><th>Enabled agents</th><th>Created</th><th></th></tr></thead>
+            <tbody id="ns-body"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="grid gap-2">
+        <h2 class="text-lg font-semibold tracking-tight">Audit</h2>
+        <div class="bg-background table-container rounded-xl border">
+          <table class="table">
+            <thead><tr><th>When</th><th>Event</th><th>Subject</th><th>By</th></tr></thead>
+            <tbody id="audit-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
 </div>
 
-<dialog id="token-dialog">
-  <h3>New token for <span id="token-agent"></span></h3>
-  <p class="warn">Shown only once. Every session of the old token was closed.</p>
-  <div class="secret"><code id="token-value"></code><button type="button" data-copy="token-value">Copy</button></div>
-  <p class="muted">Put it in the agent's profile (<code>token</code> in <code id="token-profile"></code>) and restart the bridge.</p>
-  <form method="dialog"><button>Done</button></form>
+<dialog id="token-dialog" class="dialog" aria-labelledby="token-title">
+  <div class="sm:max-w-lg!">
+    <header>
+      <h2 id="token-title">New token for <span id="token-agent"></span></h2>
+      <p>Shown only once. Every session of the old token was closed.</p>
+    </header>
+    <section class="grid gap-3">
+      <div class="secret"><code id="token-value"></code><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="token-value">Copy</button></div>
+      <p class="text-muted-foreground">Put it in the agent's profile (<code>token</code> in <code id="token-profile"></code>) and restart the bridge.</p>
+    </section>
+    <footer>
+      <form method="dialog"><button class="btn">Done</button></form>
+    </footer>
+  </div>
+</dialog>
+
+<dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <header>
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text"></p>
+    </header>
+    <footer class="gap-2">
+      <button class="btn" data-variant="outline" value="cancel">Cancel</button>
+      <button id="confirm-ok" class="btn" value="ok"></button>
+    </footer>
+  </form>
 </dialog>
 </body>
 </html>

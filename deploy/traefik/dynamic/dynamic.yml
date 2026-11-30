@@ -17,6 +17,7 @@ http:
       rule: Host(`{{ env "KOINE_DOMAIN" }}`)
       entryPoints: [websecure]
       service: koined
+      middlewares: [panel-compress]
       tls:
 {{- if env "ACME_EMAIL" }}
         certResolver: le
@@ -25,6 +26,11 @@ http:
 {{- end }}
 
   middlewares:
+    # The admin panel's assets only; the live feed (text/event-stream)
+    # and the API stay uncompressed.
+    panel-compress:
+      compress:
+        includedContentTypes: [text/html, text/css, text/javascript]
     # Per client IP (Traefik's remote address), applied to the WebSocket
     # upgrade before the broker or koined see the connection.
     mqtt-rate:

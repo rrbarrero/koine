@@ -5,3 +5,4 @@ deploy/.env
 deploy/secrets/
 deploy/.dev-certs/
 .private-patterns
+/.tools

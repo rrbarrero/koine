@@ -45,6 +45,8 @@ jobs:
         run: cargo audit # ignores, with reasons: .cargo/audit.toml
       - name: Shell scripts
         run: make shellcheck
+      - name: Panel stylesheet is up to date
+        run: make check-css
       - name: No private data
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then

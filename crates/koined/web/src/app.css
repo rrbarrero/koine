@@ -1,0 +1,47 @@
+/* Source of the admin panel's stylesheet. Edit this file, then run
+   `make css` to regenerate ../app.css (committed, embedded in koined). */
+@import "tailwindcss" source(none);
+@import "./basecoat.css";
+
+@source "../index.html";
+@source "../app.js";
+
+@layer base {
+  html {
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  code,
+  pre {
+    @apply font-mono text-[0.8125rem];
+  }
+  [hidden] {
+    display: none !important;
+  }
+}
+
+@layer components {
+  /* A value the administrator copies: a secret or a command. */
+  .secret {
+    @apply bg-muted flex items-start gap-2 rounded-lg p-3;
+  }
+  .secret > :first-child {
+    @apply min-w-0 flex-1 break-all whitespace-pre-wrap;
+  }
+  .secret > button {
+    @apply shrink-0;
+  }
+
+  .dot {
+    @apply bg-muted-foreground/50 inline-block size-2 rounded-full;
+  }
+  .dot.on {
+    @apply bg-emerald-500;
+  }
+
+  .table td.path {
+    @apply max-w-72 wrap-anywhere whitespace-normal;
+  }
+  .table td.actions > div {
+    @apply flex justify-end gap-1.5;
+  }
+}

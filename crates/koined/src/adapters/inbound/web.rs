@@ -12,7 +12,7 @@ const STYLE: &str = include_str!("../../../web/app.css");
 
 /// Content Security Policy of every panel response.
 pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-     connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; \
+     connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; \
      frame-ancestors 'none'";
 
 fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
@@ -60,10 +60,16 @@ mod tests {
     fn the_panel_has_no_inline_code_or_external_resources() {
         // No external resource in the markup or the styles (the script
         // only shows local URLs in snippets and calls same-origin paths).
-        for (name, text) in [("index.html", INDEX), ("app.css", STYLE)] {
+        assert!(!INDEX.contains("http:") && !INDEX.contains("https:"));
+        // The stylesheet only embeds its icons as data: URLs (whose SVG
+        // carries an xmlns URL) and imports nothing.
+        assert!(!STYLE.contains("@import"));
+        for (i, _) in STYLE.match_indices("url(") {
+            let arg = STYLE[i + 4..].trim_start_matches(['\'', '"']);
             assert!(
-                !text.contains("http:") && !text.contains("https:"),
-                "{name}"
+                arg.starts_with("data:"),
+                "app.css loads {}",
+                arg.chars().take(40).collect::<String>()
             );
         }
         for banned in [

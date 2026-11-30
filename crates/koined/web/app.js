@@ -30,6 +30,33 @@ function el(tag, props, ...children) {
   return node;
 }
 
+// Basecoat's dark theme hangs off a class on <html>; follow the system.
+const darkScheme = window.matchMedia("(prefers-color-scheme: dark)");
+const applyScheme = () => document.documentElement.classList.toggle("dark", darkScheme.matches);
+applyScheme();
+darkScheme.addEventListener("change", applyScheme);
+
+// Small Basecoat pieces built from code.
+const button = (text, onclick, variant = "outline") =>
+  el("button", { type: "button", class: "btn", "data-variant": variant, "data-size": "sm", onclick, text });
+const badge = (text, variant = "secondary") => el("span", { class: "badge", "data-variant": variant, text });
+const actionsCell = (...buttons) => el("td", { class: "actions" }, el("div", {}, ...buttons));
+
+// Asks in a modal; resolves to true when the administrator confirms.
+function ask(title, text, action, destructive = true) {
+  const dialog = $("confirm-dialog");
+  $("confirm-title").textContent = title;
+  $("confirm-text").textContent = text;
+  const ok = $("confirm-ok");
+  ok.textContent = action;
+  ok.dataset.variant = destructive ? "destructive" : "primary";
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+  });
+}
+
 function fmtTime(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -39,7 +66,7 @@ function fmtTime(iso) {
 function flash(message, isError) {
   const f = $("flash");
   f.textContent = message;
-  f.classList.toggle("error-flash", !!isError);
+  if (isError) f.dataset.variant = "destructive"; else delete f.dataset.variant;
   f.hidden = false;
   clearTimeout(flash.timer);
   flash.timer = setTimeout(() => { f.hidden = true; }, 6000);
@@ -116,21 +143,20 @@ $("logout").addEventListener("click", async () => {
 // ---------- navigation ----------
 
 function showView(name) {
-  for (const tab of document.querySelectorAll(".tab")) {
-    if (tab.dataset.view === name) tab.setAttribute("aria-current", "page");
-    else tab.removeAttribute("aria-current");
+  for (const tab of document.querySelectorAll("[role=tab]")) {
+    tab.setAttribute("aria-selected", String(tab.dataset.view === name));
   }
   for (const v of ["agents", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
   if (name === "connect") loadInvites();
   if (name === "namespaces") { loadNamespaces(); loadAudit(); }
 }
 
-for (const tab of document.querySelectorAll(".tab")) {
+for (const tab of document.querySelectorAll("[role=tab]")) {
   tab.addEventListener("click", () => showView(tab.dataset.view));
 }
 
 document.addEventListener("click", async (ev) => {
-  const id = ev.target.dataset && ev.target.dataset.copy;
+  const id = ev.target.dataset?.copy;
   if (!id) return;
   try {
     await navigator.clipboard.writeText($(id).textContent);
@@ -146,7 +172,7 @@ document.addEventListener("click", async (ev) => {
 function setFeedState(text, live) {
   const p = $("feed-state");
   p.textContent = text;
-  p.classList.toggle("ok", !!live);
+  p.dataset.variant = live ? "secondary" : "outline";
 }
 
 function startFeed() {
@@ -217,11 +243,9 @@ function renderMachines() {
       el("td", { text: m.name }),
       el("td", { text: m.namespace }),
       el("td", { text: `${enabled} enabled of ${created.length}` }),
-      el("td", { class: m.enabled ? "" : "bad", text: m.enabled ? "enabled" : "disabled" }),
-      el("td", { text: fmtTime(m.created_at) }),
-      el("td", { class: "actions" }, m.enabled
-        ? el("button", { class: "danger", onclick: () => disableMachine(m.id), text: "Disable" })
-        : null),
+      el("td", {}, m.enabled ? badge("enabled") : badge("disabled", "destructive")),
+      el("td", { class: "text-muted-foreground", text: fmtTime(m.created_at) }),
+      actionsCell(m.enabled ? button("Disable", () => disableMachine(m.id), "destructive") : null),
     );
   }));
   const empty = $("machines-empty");
@@ -230,7 +254,8 @@ function renderMachines() {
 }
 
 async function disableMachine(id) {
-  if (!confirm(`Disable machine ${id}? Every agent it created is disconnected at once and cannot reconnect.`)) return;
+  if (!await ask(`Disable machine ${id}?`,
+    "Every agent it created is disconnected at once and cannot reconnect.", "Disable machine")) return;
   try {
     await api("POST", `/api/v1/admin/machines/${encodeURIComponent(id)}/disable`);
     flash(`Machine ${id} disabled.`);
@@ -239,11 +264,11 @@ async function disableMachine(id) {
 }
 
 function signatureCell(agent, card) {
-  if (!card || !card.public_key) return el("td", { class: "muted", text: "none" });
-  if (!agent || !agent.public_key) return el("td", { text: "unregistered key", class: "muted" });
+  if (!card || !card.public_key) return el("td", { class: "text-muted-foreground", text: "none" });
+  if (!agent || !agent.public_key) return el("td", {}, badge("unregistered key", "outline"));
   return card.public_key === agent.public_key
-    ? el("td", { class: "ok", text: "✓ enrolled key" })
-    : el("td", { class: "bad", text: "✗ key differs" });
+    ? el("td", {}, badge("✓ enrolled key"))
+    : el("td", {}, badge("✗ key differs", "destructive"));
 }
 
 function agentRows() {
@@ -300,38 +325,34 @@ function renderAgents() {
   for (const { id, namespace, agentId, agent, card, client, host, status: presence } of shown) {
     const online = presence === "online";
     const status = card
-      ? el("td", {}, el("span", { class: `dot${online ? " on" : ""}` }), online ? "online" : "offline")
-      : el("td", { class: "muted", text: "no card" });
-    const via = agent && agent.machine ? ` · machine ${agent.machine}` : "";
+      ? el("td", {}, el("span", { class: "inline-flex items-center gap-2" },
+        el("span", { class: `dot${online ? " on" : ""}` }), online ? "online" : "offline"))
+      : el("td", { class: "text-muted-foreground", text: "no card" });
     const access = agent
-      ? el("td", { class: agent.enabled ? "" : "bad", text: (agent.enabled ? `enabled (gen ${agent.generation})` : "disabled") + via })
-      : el("td", { class: "muted", text: "not enrolled" });
-    const actions = el("td", { class: "actions" });
+      ? el("td", {}, agent.enabled ? badge("enabled") : badge("disabled", "destructive"),
+        el("span", { class: "text-muted-foreground block text-xs",
+          text: [agent.enabled ? `gen ${agent.generation}` : "", agent.machine ? `machine ${agent.machine}` : ""]
+            .filter(Boolean).join(" · ") }))
+      : el("td", {}, badge("not enrolled", "outline"));
+    const buttons = [];
     if (agent && agent.enabled) {
-      actions.append(
-        el("button", { class: "secondary", onclick: () => rotate(id), text: "Rotate token" }),
-        el("button", { class: "danger", onclick: () => disable(id), text: "Disable" }),
-      );
+      buttons.push(button("Rotate token", () => rotate(id)), button("Disable", () => disable(id), "destructive"));
     } else if (agent) {
-      actions.append(
-        el("button", { class: "secondary", onclick: () => rotate(id, true), text: "Reactivate" }),
-      );
+      buttons.push(button("Reactivate", () => rotate(id, true)));
     }
-    if (card && !online) {
-      actions.append(el("button", { class: "secondary", onclick: () => forget(id), text: "Forget card" }));
-    }
+    if (card && !online) buttons.push(button("Forget card", () => forget(id), "ghost"));
     body.append(el("tr", {},
-      el("td", {}, el("span", { class: "alias", text: (card && card.alias) || agentId }),
-        el("span", { class: "sub", text: agentId })),
+      el("td", {}, el("span", { class: "block font-medium", text: card?.alias || agentId }),
+        el("span", { class: "text-muted-foreground block text-xs", text: agentId })),
       el("td", { text: namespace }),
       el("td", { text: client || "—" }),
       status,
       el("td", { text: host || "—" }),
-      el("td", { class: "path", text: card ? card.cwd : "—" }),
-      el("td", { text: card ? card.version : "—" }),
+      el("td", { class: "path text-muted-foreground font-mono text-xs", text: card ? card.cwd : "—" }),
+      el("td", { class: "text-muted-foreground", text: card ? card.version : "—" }),
       signatureCell(agent, card),
       access,
-      actions,
+      actionsCell(...buttons),
     ));
   }
   const hasRows = rows.length > 0;
@@ -362,9 +383,10 @@ $("agents-clear").addEventListener("click", () => {
 
 async function rotate(id, reactivate = false) {
   const question = reactivate
-    ? `Reactivate ${id} with a new token and its current signing key?`
-    : `Issue a new token for ${id}? Its current sessions are closed at once.`;
-  if (!confirm(question)) return;
+    ? "It gets a new token and keeps its current signing key."
+    : "It gets a new token and its current sessions are closed at once.";
+  const title = reactivate ? `Reactivate ${id}?` : `Rotate the token of ${id}?`;
+  if (!await ask(title, question, reactivate ? "Reactivate" : "Rotate token", !reactivate)) return;
   try {
     const r = await api("POST", `/api/v1/admin/agents/${encodeURIComponent(id)}/rotate-token`);
     const [ns, agentId] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
@@ -379,7 +401,7 @@ async function rotate(id, reactivate = false) {
 $("token-dialog").addEventListener("close", () => { $("token-value").textContent = ""; });
 
 async function disable(id) {
-  if (!confirm(`Disable ${id}? It is disconnected at once and cannot reconnect.`)) return;
+  if (!await ask(`Disable ${id}?`, "It is disconnected at once and cannot reconnect.", "Disable")) return;
   try {
     await api("POST", `/api/v1/admin/agents/${encodeURIComponent(id)}/disable`);
     flash(`${id} disabled.`);
@@ -388,7 +410,7 @@ async function disable(id) {
 }
 
 async function forget(id) {
-  if (!confirm(`Remove the card of ${id} from the bus?`)) return;
+  if (!await ask(`Forget the card of ${id}?`, "Its card is removed from the bus until the agent connects again.", "Forget card")) return;
   try {
     await api("POST", `/api/v1/admin/agents/${encodeURIComponent(id)}/forget-card`);
     flash(`Card of ${id} removed.`);
@@ -414,12 +436,15 @@ async function loadNamespaces() {
   }
   const body = $("ns-body");
   body.replaceChildren(...state.namespaces.map((n) => el("tr", {},
-    el("td", { text: n.name }),
-    el("td", { text: n.description }),
+    el("td", { class: "font-medium", text: n.name }),
+    el("td", { class: "text-muted-foreground", text: n.description }),
     el("td", { text: n.enabled_agents }),
-    el("td", { text: fmtTime(n.created_at) }),
-    el("td", { class: "actions" }, el("button", {
-      class: "danger",
+    el("td", { class: "text-muted-foreground", text: fmtTime(n.created_at) }),
+    actionsCell(el("button", {
+      type: "button",
+      class: "btn",
+      "data-variant": "destructive",
+      "data-size": "sm",
       disabled: n.enabled_agents > 0,
       title: n.enabled_agents > 0 ? "Disable its agents first" : "",
       onclick: () => deleteNamespace(n.name),
@@ -444,7 +469,7 @@ $("ns-form").addEventListener("submit", async (ev) => {
 });
 
 async function deleteNamespace(name) {
-  if (!confirm(`Delete namespace ${name} with its disabled agents and invitations?`)) return;
+  if (!await ask(`Delete namespace ${name}?`, "Its disabled agents and machines and its invitations are deleted too.", "Delete namespace")) return;
   try {
     await api("DELETE", `/api/v1/admin/namespaces/${encodeURIComponent(name)}`);
     flash(`Namespace ${name} deleted.`);
@@ -457,8 +482,8 @@ async function loadAudit() {
   try {
     const events = await api("GET", "/api/v1/admin/audit?limit=200");
     $("audit-body").replaceChildren(...events.map((e) => el("tr", {},
-      el("td", { text: fmtTime(e.at) }),
-      el("td", { text: e.action.replaceAll("_", " ") }),
+      el("td", { class: "text-muted-foreground", text: fmtTime(e.at) }),
+      el("td", {}, badge(e.action.replaceAll("_", " "), "outline")),
       el("td", { text: e.subject }),
       el("td", { text: e.actor }),
     )));
@@ -474,16 +499,15 @@ async function loadInvites() {
     const now = Date.now();
     $("invites-body").replaceChildren(...invites.map((i) => {
       const expired = new Date(i.expires_at).getTime() <= now;
-      const label = i.used_at ? `used ${fmtTime(i.used_at)}` : expired ? "expired" : "pending";
+      const state = i.used_at ? badge(`used ${fmtTime(i.used_at)}`, "outline")
+        : expired ? badge("expired", "destructive") : badge("pending");
       return el("tr", {},
         el("td", {}, el("code", { text: i.id })),
         el("td", { text: i.namespace }),
         el("td", { text: i.name || "(its hostname)" }),
-        el("td", { text: fmtTime(i.expires_at) }),
-        el("td", { text: label }),
-        el("td", { class: "actions" }, i.used_at ? null : el("button", {
-          class: "danger", onclick: () => revokeInvite(i.id), text: expired ? "Delete" : "Revoke",
-        })),
+        el("td", { class: "text-muted-foreground", text: fmtTime(i.expires_at) }),
+        el("td", {}, state),
+        actionsCell(i.used_at ? null : button(expired ? "Delete" : "Revoke", () => revokeInvite(i.id), "destructive")),
       );
     }));
   } catch (e) { if (e.status !== 401) flash(`Could not load invitations: ${e.message}`, true); }

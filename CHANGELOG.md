@@ -6,6 +6,17 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Admin panel restyled with Tailwind and Basecoat (shadcn/ui look, light
+  and dark). Confirmations use modal dialogs. `make css` rebuilds the
+  stylesheet without Node; Traefik compresses the panel's assets.
+
+### Fixed
+
+- `make check-public` accepts the committer address GitHub uses for merges
+  made on github.com.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

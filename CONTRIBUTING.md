@@ -12,7 +12,15 @@ open an issue first so we can agree on the approach.
 make check      # fmt, clippy (warnings are errors), tests, architecture rules
 make test-e2e   # dev stack in Docker + end-to-end tests (needs ports 18443 free)
 make dev-down   # stop the dev stack
+make css        # rebuild the admin panel's stylesheet
 ```
+
+The admin panel (`crates/koined/web/`) is plain HTML and JavaScript styled
+with Tailwind and [Basecoat](https://basecoatui.com) (shadcn/ui components
+without React). `make css` builds `app.css` from `web/src/app.css` with the
+standalone Tailwind CLI, downloaded once into `.tools/`; no Node is needed.
+Commit the generated `app.css`: koined embeds it, and CI checks it is up to
+date.
 
 Every pull request must pass `make check`. CI also runs the end-to-end
 tests, `cargo audit`, `shellcheck` and `make check-public`, which fails if

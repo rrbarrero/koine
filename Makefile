@@ -1,9 +1,17 @@
 # Crates the pure domain must never depend on (see the architecture rules).
 FORBIDDEN_DOMAIN_DEPS := tokio rmcp rumqttc reqwest axum hyper rusqlite sqlx
 
-.PHONY: check fmt clippy test check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password
+.PHONY: css check-css check fmt clippy test check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password
 
 check: fmt clippy test check-deps
+
+# The admin panel's stylesheet (Tailwind + Basecoat, no Node): edit
+# crates/koined/web/src/app.css or the panel's classes, then run make css.
+css:
+	sh scripts/tailwind.sh
+
+check-css:
+	sh scripts/tailwind.sh --check
 
 fmt:
 	cargo fmt --check
@@ -30,7 +38,7 @@ check-deps:
 check-public:
 	sh scripts/check-public.sh
 
-SHELL_SCRIPTS := deploy/scripts/init-secrets.sh deploy/scripts/deploy.sh deploy/rustfs/init.sh scripts/check-public.sh scripts/test-e2e-gitea.sh
+SHELL_SCRIPTS := deploy/scripts/init-secrets.sh deploy/scripts/deploy.sh deploy/rustfs/init.sh scripts/check-public.sh scripts/test-e2e-gitea.sh scripts/tailwind.sh
 
 shellcheck:
 	@if command -v shellcheck >/dev/null; then shellcheck $(SHELL_SCRIPTS); \

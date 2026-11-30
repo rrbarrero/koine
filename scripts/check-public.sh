@@ -12,8 +12,9 @@ report() {
   status=1
 }
 
-# Allowed e-mail domains: placeholders, GitHub no-reply and bot addresses.
-allowed_mail='@(([A-Za-z0-9-]+\.)*example\.(com|org|net)|users\.noreply\.github\.com|noreply\.github\.com|anthropic\.com)$'
+# Allowed e-mail domains: placeholders, GitHub no-reply and bot addresses
+# (noreply@github.com commits merges made on github.com).
+allowed_mail='@(([A-Za-z0-9-]+\.)*example\.(com|org|net)|users\.noreply\.github\.com|noreply\.github\.com|anthropic\.com)$|^noreply@github\.com$'
 files=$(git ls-files | grep -v '^scripts/check-public\.sh$' | grep -v '^Cargo\.lock$' | grep -v '^deploy/\.dev-certs/')
 
 check() {
