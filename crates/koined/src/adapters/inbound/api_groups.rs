@@ -179,13 +179,13 @@ pub async fn send(
         Ok(g) => g,
         Err(e) => return group_error(&e),
     };
-    let (text, files) = match read_form(form, state.operator.max_file_bytes()).await {
+    let form = match read_form(form, state.operator.max_file_bytes()).await {
         Ok(read) => read,
         Err((status, message)) => return error(status, message),
     };
     match state
         .operator
-        .send_group(&by.username, &ns, &group, text, files)
+        .send_group(&by.username, &ns, &group, form.text, form.files)
         .await
     {
         Ok(s) => (

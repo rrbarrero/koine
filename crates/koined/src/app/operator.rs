@@ -79,7 +79,22 @@ fn check_message(text: &str, files: &[OutgoingFile]) -> Result<(), OperatorError
     Ok(())
 }
 
+/// Most agents one circular can go to.
+pub const MAX_RECIPIENTS: usize = 200;
+
+/// What a circular did for each agent it was meant for.
+#[derive(Debug, Default)]
+pub struct CircularSent {
+    /// One message per connected agent.
+    pub sent: Vec<OperatorMessage>,
+    /// Agents that were not connected and got nothing.
+    pub offline: Vec<AgentIdentity>,
+    /// Agents it could not be sent to, with why.
+    pub failed: Vec<(String, String)>,
+}
+
 /// A file to send.
+#[derive(Clone)]
 pub struct OutgoingFile {
     /// File name.
     pub name: String,
@@ -222,6 +237,59 @@ impl Operator {
             &AuditEvent::new(message.at, AuditAction::MessageSent, to.to_string(), by),
         );
         Ok(message)
+    }
+
+    /// Sends the same `text` and `files` from administrator `by` to each of
+    /// `to` (`<ns>:<agent_id>`, any namespace), as one separate message per
+    /// agent, like writing to each in turn. Agents that are not connected
+    /// are reported, not queued.
+    pub async fn send_many(
+        &self,
+        by: &str,
+        to: &[String],
+        text: String,
+        files: Vec<OutgoingFile>,
+    ) -> Result<CircularSent, OperatorError> {
+        check_message(&text, &files)?;
+        let mut recipients: Vec<AgentIdentity> = Vec::with_capacity(to.len());
+        for id in to {
+            let id = AgentIdentity::parse(id.trim())
+                .map_err(|e| OperatorError::Invalid(e.to_string()))?;
+            if id.agent_id().is_operator() {
+                return Err(OperatorError::Invalid(
+                    "cannot write to the operator".into(),
+                ));
+            }
+            if !recipients.contains(&id) {
+                recipients.push(id);
+            }
+        }
+        if recipients.is_empty() {
+            return Err(OperatorError::Invalid("choose at least one agent".into()));
+        }
+        if recipients.len() > MAX_RECIPIENTS {
+            return Err(OperatorError::Invalid(format!(
+                "at most {MAX_RECIPIENTS} agents per circular"
+            )));
+        }
+        let mut out = CircularSent::default();
+        for id in recipients {
+            match self
+                .send(by, &id.to_string(), text.clone(), files.clone())
+                .await
+            {
+                Ok(m) => out.sent.push(m),
+                Err(OperatorError::Offline(id)) => out.offline.push(id),
+                // A bad request is the same for everyone: stop.
+                Err(e @ (OperatorError::Invalid(_) | OperatorError::Upload(_)))
+                    if out.sent.is_empty() =>
+                {
+                    return Err(e);
+                }
+                Err(e) => out.failed.push((id.to_string(), e.to_string())),
+            }
+        }
+        Ok(out)
     }
 
     /// Sends `text` and `files` from administrator `by` to every connected

@@ -93,6 +93,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
                 .layer(DefaultBodyLimit::disable()),
         )
         .route(
+            "/api/v1/admin/messages",
+            post(api_operator::send_many).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
             "/api/v1/admin/groups",
             get(api_groups::list).post(api_groups::create),
         )

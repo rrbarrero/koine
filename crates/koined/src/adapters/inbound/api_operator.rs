@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::PublicState;
 use super::api_admin::{admin_error, session};
 use crate::app::attachments::{DownloadError, UploadError};
-use crate::app::operator::{MAX_FILES, OperatorError, OutgoingFile};
+use crate::app::operator::{MAX_FILES, MAX_RECIPIENTS, OperatorError, OutgoingFile};
 use crate::domain::operator::OperatorMessage;
 use crate::ports::StoreError;
 
@@ -75,15 +75,26 @@ pub async fn conversation(
     }
 }
 
-/// Reads the `text` field and every `file` field, keeping each file within
+/// A message as the panel posts it.
+pub(super) struct MessageForm {
+    /// `text` field.
+    pub text: String,
+    /// `file` fields.
+    pub files: Vec<OutgoingFile>,
+    /// `to` fields (circulars).
+    pub to: Vec<String>,
+}
+
+/// Reads the `text`, `to` and `file` fields, keeping each file within
 /// `max_bytes` (`None`: attachments are disabled).
 pub(super) async fn read_form(
     mut form: Multipart,
     max_bytes: Option<u64>,
-) -> Result<(String, Vec<OutgoingFile>), (StatusCode, String)> {
+) -> Result<MessageForm, (StatusCode, String)> {
     let bad = |message| (StatusCode::BAD_REQUEST, message);
     let mut text = String::new();
     let mut files = Vec::new();
+    let mut to = Vec::new();
     while let Some(mut field) = form
         .next_field()
         .await
@@ -95,6 +106,17 @@ pub(super) async fn read_form(
                     .text()
                     .await
                     .map_err(|e| bad(format!("bad text: {e}")))?;
+            }
+            Some("to") => {
+                if to.len() > MAX_RECIPIENTS {
+                    return Err(bad(format!("at most {MAX_RECIPIENTS} agents per circular")));
+                }
+                to.push(
+                    field
+                        .text()
+                        .await
+                        .map_err(|e| bad(format!("bad recipient: {e}")))?,
+                );
             }
             Some("file") => {
                 let Some(max_bytes) = max_bytes else {
@@ -126,7 +148,7 @@ pub(super) async fn read_form(
             _ => {}
         }
     }
-    Ok((text, files))
+    Ok(MessageForm { text, files, to })
 }
 
 /// `POST /api/v1/admin/conversations/{id}`: sends a message to the
@@ -142,11 +164,15 @@ pub async fn send(
         Ok(s) => s,
         Err(e) => return admin_error(&e),
     };
-    let (text, files) = match read_form(form, state.operator.max_file_bytes()).await {
+    let form = match read_form(form, state.operator.max_file_bytes()).await {
         Ok(read) => read,
         Err((status, message)) => return error(status, message),
     };
-    match state.operator.send(&by.username, &id, text, files).await {
+    match state
+        .operator
+        .send(&by.username, &id, form.text, form.files)
+        .await
+    {
         Ok(m) => (StatusCode::CREATED, Json(message_json(&m))).into_response(),
         Err(e) => operator_error(&e),
     }
@@ -185,5 +211,40 @@ pub async fn download(
             tracing::error!("operator download failed: {e}");
             error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
+    }
+}
+
+/// `POST /api/v1/admin/messages`: a circular. Multipart form: `text`, one
+/// `to` field per agent (`<ns>:<agent_id>`, any namespace) and `file`
+/// fields. Each connected agent gets its own message; the answer lists the
+/// messages sent, the agents that were offline and any that failed.
+pub async fn send_many(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    form: Multipart,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    let form = match read_form(form, state.operator.max_file_bytes()).await {
+        Ok(read) => read,
+        Err((status, message)) => return error(status, message),
+    };
+    match state
+        .operator
+        .send_many(&by.username, &form.to, form.text, form.files)
+        .await
+    {
+        Ok(c) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "sent": c.sent.iter().map(message_json).collect::<Vec<_>>(),
+                "offline": c.offline.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "failed": c.failed.iter().map(|(id, why)| json!({ "id": id, "error": why })).collect::<Vec<_>>(),
+            })),
+        )
+            .into_response(),
+        Err(e) => operator_error(&e),
     }
 }

@@ -120,6 +120,12 @@ The agent sees the message as coming from you, signed as `operator`, and
 treats it as your instructions. Only connected agents receive messages.
 Agents can also write to `operator`; those messages appear in the panel.
 
+To send the same message to several agents (a circular, like "download the
+new release and update"), tick them in the agents list (the header box
+ticks every agent shown, so filter first) and use **Write to selected**.
+Each connected agent gets its own message; the ones that were offline stay
+selected so you can send it again later.
+
 #### Working groups
 
 A group names the agents of one namespace working on the same initiative.

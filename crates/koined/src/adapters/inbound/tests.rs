@@ -2360,3 +2360,132 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
     assert_eq!(audit.body[0]["action"], "group_message_sent");
     assert_eq!(audit.body[0]["subject"], "team:payments");
 }
+
+/// A multipart form with `text` and one `to` field per agent.
+fn circular(text: &str, to: &[&str]) -> Vec<u8> {
+    let mut body =
+        format!("--{BOUNDARY}\r\ncontent-disposition: form-data; name=\"text\"\r\n\r\n{text}\r\n");
+    for id in to {
+        body.push_str(&format!(
+            "--{BOUNDARY}\r\ncontent-disposition: form-data; name=\"to\"\r\n\r\n{id}\r\n"
+        ));
+    }
+    body.push_str(&format!("--{BOUNDARY}--\r\n"));
+    body.into_bytes()
+}
+
+#[tokio::test]
+async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
+    use crate::app::live::CardChange;
+    use koine_protocol::{AgentCard, AgentId, AgentKind};
+
+    let api = api();
+    let s = login(&api).await;
+    for ns in ["team", "side"] {
+        post(&api, &s, "/api/v1/admin/namespaces", json!({"name": ns})).await;
+    }
+    let (_, _, m1) = enroll_machine(&api, &s, "team", "m").await;
+    let (_, _, m2) = enroll_machine(&api, &s, "side", "x").await;
+    provision(&api, &m1, "m-api", 1).await;
+    provision(&api, &m1, "m-web", 2).await;
+    provision(&api, &m2, "x-ops", 3).await;
+    for id in ["team:m-api", "side:x-ops"] {
+        let id = koine_protocol::AgentIdentity::parse(id).unwrap();
+        api.live.apply(CardChange::Updated(Box::new(AgentCard {
+            id: id.agent_id().clone(),
+            alias: None,
+            namespace: id.namespace().clone(),
+            kind: AgentKind::Codex,
+            host: "m".into(),
+            cwd: "/w".into(),
+            description: String::new(),
+            online: true,
+            since: chrono::DateTime::UNIX_EPOCH,
+            version: String::new(),
+            public_key: None,
+        })));
+    }
+    let uri = "/api/v1/admin/messages";
+    let ct = format!("multipart/form-data; boundary={BOUNDARY}");
+    let write = [
+        ("cookie", s.cookie.as_str()),
+        ("x-koine-csrf", s.csrf.as_str()),
+    ];
+    let to = ["team:m-api", "side:x-ops", "team:m-web", "team:m-api"];
+
+    let (status, _, _) = call_raw(
+        &api.public,
+        "POST",
+        uri,
+        &[("cookie", s.cookie.as_str())],
+        &ct,
+        circular("update", &to),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "CSRF is required");
+    for bad in [&[][..], &["team:operator"][..], &["nope"][..]] {
+        let (status, _, _) = call_raw(
+            &api.public,
+            "POST",
+            uri,
+            &write,
+            &ct,
+            circular("update", bad),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}");
+    }
+    assert!(api.operator_bus.delivered.lock().unwrap().is_empty());
+
+    let (status, _, body) = call_raw(
+        &api.public,
+        "POST",
+        uri,
+        &write,
+        &ct,
+        circular("download v0.4 and update", &to),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["offline"], json!(["team:m-web"]));
+    assert_eq!(body["failed"], json!([]));
+    let peers: Vec<&str> = body["sent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["peer"].as_str().unwrap())
+        .collect();
+    assert_eq!(peers, ["team:m-api", "side:x-ops"], "once each");
+
+    let delivered = api.operator_bus.delivered.lock().unwrap().clone();
+    let got: Vec<(String, String)> = delivered
+        .iter()
+        .map(|(ns, e)| (ns.to_string(), e.to.as_ref().unwrap().to_string()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("team".to_owned(), "m-api".to_owned()),
+            ("side".to_owned(), "x-ops".to_owned())
+        ]
+    );
+    assert_ne!(delivered[0].1.id, delivered[1].1.id, "separate messages");
+    for (ns, env) in &delivered {
+        assert!(env.group.is_none());
+        let op = koine_protocol::AgentIdentity::new(ns.clone(), AgentId::operator());
+        let key = api.live.get(&op).unwrap().public_key.unwrap();
+        assert_eq!(key.verify(env), Ok(()), "signed with the operator's key");
+    }
+    let audit = get(&api, &s, "/api/v1/admin/audit").await;
+    let sent: Vec<&str> = audit.body.as_array().unwrap()[..2]
+        .iter()
+        .map(|e| e["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(sent, ["side:x-ops", "team:m-api"]);
+}

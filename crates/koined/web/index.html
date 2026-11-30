@@ -133,10 +133,18 @@
       </div>
 
       <div class="grid gap-2">
-        <p id="agents-count" class="text-muted-foreground text-sm empty:hidden" role="status"></p>
+        <div class="flex min-h-8 flex-wrap items-center gap-3">
+          <p id="agents-count" class="text-muted-foreground text-sm empty:hidden" role="status"></p>
+          <div id="agents-selection" class="ms-auto flex flex-wrap items-center gap-2" hidden>
+            <span id="agents-selected" class="text-sm font-medium"></span>
+            <button id="agents-write" type="button" class="btn" data-size="sm">Write to selected</button>
+            <button id="agents-unselect" type="button" class="btn" data-variant="ghost" data-size="sm">Clear selection</button>
+          </div>
+        </div>
         <div id="agents-table" class="bg-background table-container rounded-xl border">
           <table class="table">
             <thead><tr>
+              <th class="w-8"><input id="agents-all" type="checkbox" class="input" aria-label="Select every agent shown"></th>
               <th>Agent</th><th>Namespace</th><th>Client</th><th>Status</th><th>Host</th>
               <th>Directory</th><th>Version</th><th>Signature</th><th>Access</th><th></th>
             </tr></thead>
@@ -331,11 +339,11 @@
     </header>
     <footer class="block!">
       <form id="group-msg-form" class="grid gap-2">
-        <textarea id="group-msg-text" name="text" class="textarea min-h-24" placeholder="Write to every connected member…" aria-label="Message"></textarea>
+        <textarea id="group-msg-text" name="text" class="textarea min-h-24" placeholder="Write to every connected agent…" aria-label="Message"></textarea>
         <ul id="group-msg-files" class="text-muted-foreground grid gap-1 text-xs empty:hidden"></ul>
         <div class="flex flex-wrap items-center gap-2">
           <label id="group-msg-attach" class="btn" data-variant="outline" data-size="sm">Attach files<input id="group-msg-file-input" type="file" multiple class="sr-only"></label>
-          <p class="text-muted-foreground flex-1 text-xs">Each member treats it as your instructions. Ctrl+Enter sends.</p>
+          <p class="text-muted-foreground flex-1 text-xs">Each agent treats it as your instructions. Ctrl+Enter sends.</p>
           <button id="group-msg-send" class="btn" type="submit">Send</button>
         </div>
       </form>

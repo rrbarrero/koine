@@ -8,6 +8,12 @@ uses [semantic versioning](https://semver.org/).
 
 ### Added
 
+- Circulars: tick agents in the panel's list (or every agent a filter
+  shows) and **Write to selected** sends each connected one its own signed
+  message, in any namespace (`POST /api/v1/admin/messages`, up to 200
+  agents, each audited as `message_sent`). Agents that were offline are
+  reported and stay selected; nothing is queued for them. These are plain
+  direct messages, so bridges of any version receive them.
 - Working groups: named sets of agents of a namespace working on the same
   initiative, with a description their members read. The panel creates,
   describes and deletes them, adds and removes agents, filters the agents

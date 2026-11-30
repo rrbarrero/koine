@@ -15,7 +15,8 @@ const state = {
   chat: null,          // open conversation: { id, attachments, files }
   unread: new Map(),   // "<ns>:<id>" -> replies not seen yet
   groups: [],          // working groups: { id, namespace, name, description, members }
-  groupMsg: null,      // group being written to: { id, files }
+  groupMsg: null,      // message being written: { group } or { to: [ids] }, plus files
+  selected: new Set(), // "<ns>:<id>" of the agents chosen for a circular
 };
 
 const $ = (id) => document.getElementById(id);
@@ -425,11 +426,17 @@ function renderAgents() {
       );
     }
     if (card && !online) buttons.push(button("Forget card", () => forget(id), "ghost"));
+    const pick = card
+      ? el("input", { type: "checkbox", class: "input", "aria-label": `Select ${card.alias || agentId}`,
+        onchange: (ev) => { if (ev.target.checked) state.selected.add(id); else state.selected.delete(id); renderSelection(); } })
+      : null;
+    if (pick) pick.checked = state.selected.has(id);
     const row = el("tr", card ? {
       class: "cursor-pointer",
       title: "Open the conversation",
-      onclick: (ev) => { if (!ev.target.closest("button")) openChat(id); },
+      onclick: (ev) => { if (!ev.target.closest("button, input")) openChat(id); },
     } : {},
+      el("td", {}, pick),
       el("td", {},
         el("span", { class: "flex items-center gap-1.5" },
           card
@@ -460,7 +467,33 @@ function renderAgents() {
   $("agents-empty").hidden = !ready || hasRows;
   $("agents-no-matches").hidden = !hasRows || shown.length > 0;
   $("agents-clear").disabled = !filtered && !$("agents-search").value;
+  state.shownSelectable = shown.filter((r) => r.card).map((r) => r.id);
+  renderSelection();
 }
+
+// Agents that can be chosen: the ones with a card (the operator has none here).
+function renderSelection() {
+  for (const id of state.selected) if (!state.cards.has(id)) state.selected.delete(id);
+  const n = state.selected.size;
+  $("agents-selection").hidden = n === 0;
+  $("agents-selected").textContent = `${n} selected`;
+  const shown = state.shownSelectable || [];
+  const picked = shown.filter((id) => state.selected.has(id)).length;
+  const all = $("agents-all");
+  all.disabled = shown.length === 0;
+  all.checked = shown.length > 0 && picked === shown.length;
+  all.indeterminate = picked > 0 && picked < shown.length;
+}
+
+$("agents-all").addEventListener("change", (ev) => {
+  for (const id of state.shownSelectable || []) {
+    if (ev.target.checked) state.selected.add(id); else state.selected.delete(id);
+  }
+  renderAgents();
+});
+
+$("agents-unselect").addEventListener("click", () => { state.selected.clear(); renderAgents(); });
+$("agents-write").addEventListener("click", () => openCircular([...state.selected]));
 
 for (const id of agentFilterIds) {
   $(id).addEventListener("change", () => {
@@ -795,19 +828,29 @@ function renderGroupFiles() {
       onclick: () => { state.groupMsg.files.splice(i, 1); renderGroupFiles(); } }))));
 }
 
-function openGroupMessage(g) {
-  state.groupMsg = { id: g.id, files: [] };
-  const connected = g.members.filter((m) => state.cards.get(`${g.namespace}:${m}`)?.online);
-  $("group-msg-name").textContent = g.name;
+function openCompose(msg, title, ids) {
+  state.groupMsg = { ...msg, files: [] };
+  const name = (id) => state.cards.get(id)?.alias || id.slice(id.indexOf(":") + 1);
+  const connected = ids.filter((id) => state.cards.get(id)?.online);
+  const offline = ids.length - connected.length;
+  $("group-msg-name").textContent = title;
   $("group-msg-who").textContent = connected.length
-    ? `Reaches ${connected.map((m) => agentName(g.namespace, m)).join(", ")}` +
-      (connected.length < g.members.length ? `; ${g.members.length - connected.length} offline get nothing.` : ".")
-    : "No member is connected: nobody would get it.";
+    ? `Reaches ${connected.map(name).join(", ")}` +
+      (offline ? `; ${offline} offline ${offline === 1 ? "gets" : "get"} nothing.` : ".")
+    : "No agent here is connected: nobody would get it.";
   $("group-msg-send").disabled = !connected.length;
   $("group-msg-text").value = "";
   renderGroupFiles();
   $("group-dialog").showModal();
   $("group-msg-text").focus();
+}
+
+function openGroupMessage(g) {
+  openCompose({ group: g.id }, g.name, g.members.map((m) => `${g.namespace}:${m}`));
+}
+
+function openCircular(ids) {
+  openCompose({ to: ids }, `${ids.length} ${ids.length === 1 ? "agent" : "agents"}`, ids);
 }
 
 $("group-msg-file-input").addEventListener("change", (ev) => {
@@ -827,13 +870,25 @@ $("group-msg-form").addEventListener("submit", async (ev) => {
   if (!text.trim() && !msg.files.length) return;
   const form = new FormData();
   form.append("text", text);
+  for (const id of msg.to || []) form.append("to", id);
   for (const f of msg.files) form.append("file", f, f.name);
   $("group-msg-send").disabled = true;
   try {
-    const r = await api("POST", `/api/v1/admin/groups/${encodeURIComponent(msg.id)}/messages`, form);
+    const url = msg.group
+      ? `/api/v1/admin/groups/${encodeURIComponent(msg.group)}/messages`
+      : "/api/v1/admin/messages";
+    const r = await api("POST", url, form);
     $("group-dialog").close();
+    const failed = r.failed || [];
+    if (msg.to) {
+      // Keep selected only the agents it did not reach, to try again later.
+      state.selected = new Set([...r.offline, ...failed.map((f) => f.id)]);
+      renderAgents();
+    }
     const off = r.offline.length ? ` Offline, not sent: ${r.offline.join(", ")}.` : "";
-    flash(`Sent to ${r.sent.length} ${r.sent.length === 1 ? "agent" : "agents"}.${off}`);
+    const bad = failed.length ? ` Failed: ${failed.map((f) => `${f.id} (${f.error})`).join(", ")}.` : "";
+    const left = msg.to && (r.offline.length || failed.length) ? " They stay selected." : "";
+    flash(`Sent to ${r.sent.length} ${r.sent.length === 1 ? "agent" : "agents"}.${off}${bad}${left}`, failed.length > 0);
   } catch (e) {
     if (e.status !== 401) flash(`Not sent: ${e.message}`, true);
     $("group-msg-send").disabled = false;
