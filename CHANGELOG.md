@@ -6,6 +6,16 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-30
+
+Same code as 0.3.0, whose release run never finished: it has no GitHub
+release or binaries, only its container images.
+
+### Changed
+
+- Releases no longer ship an Intel macOS binary (`x86_64-apple-darwin`).
+  Binaries: Linux x86_64 and aarch64 (musl), macOS on Apple silicon.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added
