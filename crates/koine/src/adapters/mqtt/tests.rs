@@ -197,6 +197,7 @@ fn envelope(id: &str, from: &AgentId, to: Option<&AgentId>) -> Envelope {
         id: koine_protocol::MessageId::parse(id).unwrap(),
         from: from.clone(),
         to: to.cloned(),
+        group: None,
         text: format!("body of {id}"),
         in_reply_to: None,
         hops: 0,

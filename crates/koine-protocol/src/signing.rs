@@ -2,8 +2,9 @@
 //!
 //! The signed bytes are the domain tag [`DOMAIN`] followed by a JSON object
 //! with a fixed field order: `id`, `from`, `to`, `text`, `in_reply_to`,
-//! `hops`, `sent_at` (RFC 3339, nanoseconds, `Z`) and `attachments` (`key`,
-//! `name`, `size`, `sha256`). The `signature` field itself is not signed.
+//! `hops`, `sent_at` (RFC 3339, nanoseconds, `Z`), `attachments` (`key`,
+//! `name`, `size`, `sha256`) and, only when set, `group`. The `signature`
+//! field itself is not signed.
 
 use std::fmt;
 
@@ -12,7 +13,7 @@ use ed25519_dalek::{Signature, Signer, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::envelope::{Attachment, Envelope};
-use crate::ids::{AgentId, InvalidId, MessageId};
+use crate::ids::{AgentId, GroupName, InvalidId, MessageId};
 
 /// Domain separation tag prepended to every signed payload.
 pub const DOMAIN: &[u8] = b"koine-envelope-v1\n";
@@ -27,6 +28,9 @@ struct CanonicalEnvelope<'a> {
     hops: u32,
     sent_at: String,
     attachments: &'a [Attachment],
+    // Absent when unset, so messages without a group sign as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<&'a GroupName>,
 }
 
 /// Bytes an envelope's signature covers.
@@ -40,6 +44,7 @@ pub fn canonical_payload(env: &Envelope) -> Vec<u8> {
         hops: env.hops,
         sent_at: env.sent_at.to_rfc3339_opts(SecondsFormat::Nanos, true),
         attachments: &env.attachments,
+        group: env.group.as_ref(),
     };
     let mut payload = DOMAIN.to_vec();
     serde_json::to_writer(&mut payload, &canonical).expect("canonical envelope serializes");
@@ -206,6 +211,10 @@ mod tests {
                 Box::new(|e| e.attachments.push(attachment("x.bin"))),
             ),
             ("attachments.removed", Box::new(|e| e.attachments.clear())),
+            (
+                "group",
+                Box::new(|e| e.group = Some(crate::GroupName::parse("ops").unwrap())),
+            ),
         ];
         for (field, tamper) in tampered {
             let mut env = signed();
@@ -235,6 +244,26 @@ mod tests {
             r#"{"id":"m1","from":"alice","to":"bob","text":"hi","in_reply_to":null,"hops":0,"sent_at":"2026-01-01T00:00:00.123456789Z","attachments":[{"key":"koine/default/alice/m1/notes.txt","name":"notes.txt","size":3,"sha256":""#
         ), "{json}");
         assert!(!json.contains("signature"));
+        // Without a group the payload is the same as before groups existed.
+        assert!(!json.contains("group"));
+        let mut grouped = envelope();
+        grouped.group = Some(crate::GroupName::parse("payments").unwrap());
+        let payload = String::from_utf8(canonical_payload(&grouped)).unwrap();
+        assert!(payload.ends_with(r#","group":"payments"}"#), "{payload}");
+    }
+
+    #[test]
+    fn a_group_message_verifies_and_its_group_cannot_be_changed() {
+        let pk = key(1).public_key();
+        let mut env = envelope();
+        env.group = Some(crate::GroupName::parse("payments").unwrap());
+        key(1).sign(&mut env);
+        assert_eq!(pk.verify(&env), Ok(()));
+        let wire: Envelope = serde_json::from_str(&serde_json::to_string(&env).unwrap()).unwrap();
+        assert_eq!(pk.verify(&wire), Ok(()));
+        let mut dropped = env;
+        dropped.group = None;
+        assert_eq!(pk.verify(&dropped), Err(VerifyError::Invalid));
     }
 
     #[test]

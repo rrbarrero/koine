@@ -5,7 +5,7 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{AgentId, InvalidId, MessageId, Namespace, Sha256};
+use crate::ids::{AgentId, GroupName, InvalidId, MessageId, Namespace, Sha256};
 
 /// Longest reply chain a message may belong to.
 pub const MAX_HOPS: u32 = 6;
@@ -28,6 +28,10 @@ pub struct Envelope {
     pub from: AgentId,
     /// Recipient, or `None` for a broadcast.
     pub to: Option<AgentId>,
+    /// Working group the message was sent to: each member gets its own
+    /// copy, with `to` set to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupName>,
     /// Message body.
     pub text: String,
     /// Message this one answers.
@@ -295,6 +299,7 @@ pub(crate) mod tests {
             id: MessageId::parse("m1").unwrap(),
             from: AgentId::parse("alice").unwrap(),
             to: Some(AgentId::parse("bob").unwrap()),
+            group: None,
             text: "hi".into(),
             in_reply_to: None,
             hops: 0,

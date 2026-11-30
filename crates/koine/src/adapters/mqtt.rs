@@ -352,6 +352,7 @@ pub struct MqttBus {
     card: AgentCard,
     alias: Alias,
     cards: Mutex<BTreeMap<koine_protocol::AgentId, AgentCard>>,
+    groups: Mutex<koine_protocol::Groups>,
     acks: std::sync::Mutex<Acks>,
     publish_lock: Mutex<()>,
     error: Mutex<Option<String>>,
@@ -388,6 +389,7 @@ impl MqttBus {
             card,
             alias,
             cards: Mutex::default(),
+            groups: Mutex::default(),
             acks: std::sync::Mutex::default(),
             publish_lock: Mutex::default(),
             error: Mutex::default(),
@@ -492,7 +494,13 @@ impl MqttBus {
         let t = &self.topics;
         let me = &self.card.id;
         // Idempotent; covers brokers that dropped the session.
-        for topic in [t.inbox(me), t.broadcast(), t.all_cards(), t.probe(me)] {
+        for topic in [
+            t.inbox(me),
+            t.broadcast(),
+            t.all_cards(),
+            t.probe(me),
+            t.groups(),
+        ] {
             self.client.subscribe(topic, QoS::AtLeastOnce).await?;
         }
         self.publish_qos1(t.card(me), true, serde_json::to_vec(&self.card)?, false)
@@ -531,6 +539,18 @@ impl MqttBus {
                     Err(e) => tracing::warn!(%topic, "ignoring malformed card: {e}"),
                 }
             }
+            Some(Topic::Groups) => {
+                // Only koined may publish here (broker ACL); empty clears.
+                let groups = if payload.is_empty() {
+                    Ok(koine_protocol::Groups::default())
+                } else {
+                    serde_json::from_slice(payload)
+                };
+                match groups {
+                    Ok(g) => *self.groups.lock().await = g,
+                    Err(e) => tracing::warn!(%topic, "ignoring malformed groups: {e}"),
+                }
+            }
             Some(Topic::Inbox(_) | Topic::Broadcast) => {
                 match serde_json::from_slice::<Envelope>(payload) {
                     Ok(env) => {
@@ -559,6 +579,10 @@ impl BusPort for MqttBus {
 
     async fn agents(&self) -> Vec<AgentCard> {
         self.cards.lock().await.values().cloned().collect()
+    }
+
+    async fn groups(&self) -> koine_protocol::Groups {
+        self.groups.lock().await.clone()
     }
 
     async fn publish(&self, env: &Envelope) -> anyhow::Result<()> {

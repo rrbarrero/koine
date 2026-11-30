@@ -4,7 +4,9 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
-use koine_protocol::{AgentId, AgentIdentity, AttachmentKey, Namespace, PublicKey, Sha256};
+use koine_protocol::{
+    AgentId, AgentIdentity, AttachmentKey, Group, GroupName, Namespace, PublicKey, Sha256,
+};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::domain::agent::Agent;
@@ -132,6 +134,22 @@ CREATE TABLE admin_recovery_codes (
     username      TEXT NOT NULL REFERENCES admins(username) ON DELETE CASCADE,
     code_hash     TEXT NOT NULL,
     PRIMARY KEY (username, code_hash)
+);
+",
+    r"
+CREATE TABLE work_groups (
+    namespace     TEXT NOT NULL REFERENCES namespaces(name) ON DELETE CASCADE,
+    name          TEXT NOT NULL,
+    description   TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    PRIMARY KEY (namespace, name)
+);
+CREATE TABLE work_group_members (
+    namespace     TEXT NOT NULL,
+    group_name    TEXT NOT NULL,
+    agent         TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    PRIMARY KEY (namespace, group_name, agent),
+    FOREIGN KEY (namespace, group_name) REFERENCES work_groups(namespace, name) ON DELETE CASCADE
 );
 ",
 ];
@@ -793,6 +811,174 @@ impl Store for SqliteStore {
         })
     }
 
+    fn create_group(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        description: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        self.with(|c| {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let ns_exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM namespaces WHERE name = ?1)",
+                    [ns.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(backend)?;
+            if !ns_exists {
+                return Err(StoreError::NotFound(format!("namespace {ns}")));
+            }
+            tx.execute(
+                "INSERT INTO work_groups (namespace, name, description, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![ns.as_str(), name.as_str(), description, ts(now)],
+            )
+            .map_err(|e| conflict_or_backend(e, &format!("group {ns}:{name}")))?;
+            tx.commit().map_err(backend)
+        })
+    }
+
+    fn update_group(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        description: &str,
+    ) -> Result<(), StoreError> {
+        self.with(|c| {
+            let n = c
+                .execute(
+                    "UPDATE work_groups SET description = ?3 WHERE namespace = ?1 AND name = ?2",
+                    params![ns.as_str(), name.as_str(), description],
+                )
+                .map_err(backend)?;
+            if n == 0 {
+                return Err(StoreError::NotFound(format!("group {ns}:{name}")));
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_group(&self, ns: &Namespace, name: &GroupName) -> Result<(), StoreError> {
+        self.with(|c| {
+            let n = c
+                .execute(
+                    "DELETE FROM work_groups WHERE namespace = ?1 AND name = ?2",
+                    params![ns.as_str(), name.as_str()],
+                )
+                .map_err(backend)?;
+            if n == 0 {
+                return Err(StoreError::NotFound(format!("group {ns}:{name}")));
+            }
+            Ok(())
+        })
+    }
+
+    fn add_group_member(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        agent: &AgentId,
+    ) -> Result<bool, StoreError> {
+        let identity = AgentIdentity::new(ns.clone(), agent.clone()).to_string();
+        self.with(|c| {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let exists = |sql: &str, p: &[&str]| -> Result<bool, StoreError> {
+                tx.query_row(sql, rusqlite::params_from_iter(p), |r| r.get(0))
+                    .map_err(backend)
+            };
+            if !exists(
+                "SELECT EXISTS(SELECT 1 FROM work_groups WHERE namespace = ?1 AND name = ?2)",
+                &[ns.as_str(), name.as_str()],
+            )? {
+                return Err(StoreError::NotFound(format!("group {ns}:{name}")));
+            }
+            if !exists(
+                "SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?1)",
+                &[identity.as_str()],
+            )? {
+                return Err(StoreError::NotFound(format!("agent {identity}")));
+            }
+            let added = tx
+                .execute(
+                    "INSERT OR IGNORE INTO work_group_members (namespace, group_name, agent) VALUES (?1, ?2, ?3)",
+                    params![ns.as_str(), name.as_str(), identity],
+                )
+                .map_err(backend)?;
+            tx.commit().map_err(backend)?;
+            Ok(added == 1)
+        })
+    }
+
+    fn remove_group_member(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        agent: &AgentId,
+    ) -> Result<bool, StoreError> {
+        let identity = AgentIdentity::new(ns.clone(), agent.clone()).to_string();
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM work_group_members WHERE namespace = ?1 AND group_name = ?2 AND agent = ?3",
+                params![ns.as_str(), name.as_str(), identity],
+            )
+            .map(|n| n == 1)
+            .map_err(backend)
+        })
+    }
+
+    fn groups(&self) -> Result<Vec<(Namespace, Group)>, StoreError> {
+        self.with(|c| {
+            let mut stmt = c
+                .prepare(
+                    "SELECT g.namespace, g.name, g.description, m.agent
+                     FROM work_groups g
+                     LEFT JOIN work_group_members m ON m.namespace = g.namespace AND m.group_name = g.name
+                     ORDER BY g.namespace, g.name, m.agent",
+                )
+                .map_err(backend)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .map_err(backend)?;
+            let mut out: Vec<(Namespace, Group)> = Vec::new();
+            for row in rows {
+                let (ns, name, description, agent) = row.map_err(backend)?;
+                let ns = Namespace::parse(ns).map_err(backend)?;
+                let name = GroupName::parse(name).map_err(backend)?;
+                if !out.last().is_some_and(|(n, g)| *n == ns && g.name == name) {
+                    out.push((
+                        ns.clone(),
+                        Group {
+                            name,
+                            description,
+                            members: Vec::new(),
+                        },
+                    ));
+                }
+                if let Some(agent) = agent {
+                    let identity = AgentIdentity::parse(&agent).map_err(backend)?;
+                    let group = &mut out.last_mut().expect("just pushed").1;
+                    group.members.push(identity.agent_id().clone());
+                }
+            }
+            for (_, g) in &mut out {
+                g.members.sort();
+            }
+            Ok(out)
+        })
+    }
+
     fn insert_attachment(&self, a: &StoredAttachment) -> Result<(), StoreError> {
         self.with(|c| {
             c.execute(
@@ -1337,6 +1523,7 @@ mod tests {
                 id: koine_protocol::MessageId::parse(id).unwrap(),
                 from: AgentId::operator(),
                 to: Some(AgentId::parse("bob").unwrap()),
+                group: None,
                 text: format!("text {id}"),
                 in_reply_to: None,
                 hops: 0,

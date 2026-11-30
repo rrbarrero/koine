@@ -23,7 +23,7 @@ fn error(status: StatusCode, msg: impl std::fmt::Display) -> Response {
     (status, Json(json!({ "error": msg.to_string() }))).into_response()
 }
 
-fn operator_error(e: &OperatorError) -> Response {
+pub(super) fn operator_error(e: &OperatorError) -> Response {
     match e {
         OperatorError::Invalid(_) | OperatorError::Upload(UploadError::Invalid(_)) => {
             error(StatusCode::BAD_REQUEST, e)
@@ -51,6 +51,7 @@ pub(super) fn message_json(m: &OperatorMessage) -> Value {
         "id": env.id, "peer": m.peer.to_string(), "direction": m.direction.as_str(),
         "from": env.from, "to": env.to, "text": env.text, "attachments": env.attachments,
         "in_reply_to": env.in_reply_to, "at": m.at, "by": m.by, "verified": m.verified,
+        "group": env.group,
     })
 }
 
@@ -76,7 +77,7 @@ pub async fn conversation(
 
 /// Reads the `text` field and every `file` field, keeping each file within
 /// `max_bytes` (`None`: attachments are disabled).
-async fn read_form(
+pub(super) async fn read_form(
     mut form: Multipart,
     max_bytes: Option<u64>,
 ) -> Result<(String, Vec<OutgoingFile>), (StatusCode, String)> {

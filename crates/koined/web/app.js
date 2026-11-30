@@ -14,6 +14,8 @@ const state = {
   namespaces: [],
   chat: null,          // open conversation: { id, attachments, files }
   unread: new Map(),   // "<ns>:<id>" -> replies not seen yet
+  groups: [],          // working groups: { id, namespace, name, description, members }
+  groupMsg: null,      // group being written to: { id, files }
 };
 
 const $ = (id) => document.getElementById(id);
@@ -214,8 +216,9 @@ function showView(name) {
   for (const tab of document.querySelectorAll("[role=tab]")) {
     tab.setAttribute("aria-selected", String(tab.dataset.view === name));
   }
-  for (const v of ["agents", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
+  for (const v of ["agents", "groups", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
   if (name === "connect") loadInvites();
+  if (name === "groups") loadGroups();
   if (name === "namespaces") { loadNamespaces(); loadAudit(); }
 }
 
@@ -283,7 +286,7 @@ function stopFeed() {
 
 // ---------- agents ----------
 
-const agentFilterIds = ["agents-ns", "agents-status", "agents-client", "agents-host", "agents-access"];
+const agentFilterIds = ["agents-ns", "agents-status", "agents-group", "agents-client", "agents-host", "agents-access"];
 const clientNames = new Map(Object.entries({
   antigravity: "Antigravity", claude: "Claude Code", codex: "Codex",
   generic: "Generic MCP", opencode: "OpenCode", zeroclaw: "ZeroClaw",
@@ -379,13 +382,16 @@ function renderAgents() {
   const rows = agentRows();
   updateAgentOptions("agents-client", new Map(rows.filter((r) => r.kind).map((r) => [r.kind, r.client])));
   updateAgentOptions("agents-host", new Map(rows.filter((r) => r.host).map((r) => [r.host, r.host])));
-  const [namespace, presence, kind, host, accessFilter] = agentFilterIds.map((id) => $(id).value);
+  updateGroupOptions();
+  const [namespace, presence, groupId, kind, host, accessFilter] = agentFilterIds.map((id) => $(id).value);
   const query = $("agents-search").value.trim().toLowerCase();
   const terms = query ? query.split(/\s+/) : [];
-  const filtered = Boolean(namespace || presence || kind || host || accessFilter || query);
+  const filtered = Boolean(namespace || presence || groupId || kind || host || accessFilter || query);
+  const group = state.groups.find((g) => g.id === groupId);
   const shown = rows.filter((r) => {
     if (namespace && r.namespace !== namespace) return false;
     if (presence && r.status !== presence) return false;
+    if (groupId && !(group && group.namespace === r.namespace && group.members.includes(r.agentId))) return false;
     if (kind && r.kind !== kind) return false;
     if (host && r.host !== host) return false;
     if (accessFilter && r.access !== accessFilter) return false;
@@ -431,7 +437,8 @@ function renderAgents() {
               title: "Write to this agent", onclick: () => openChat(id), text: card.alias || agentId })
             : el("span", { class: "font-medium", text: agentId }),
           unread ? badge(`${unread} new`, "default") : null),
-        el("span", { class: "text-muted-foreground block text-xs", text: agentId })),
+        el("span", { class: "text-muted-foreground block text-xs", text: agentId }),
+        groupChips(namespace, agentId)),
       el("td", { text: namespace }),
       el("td", { text: client || "—" }),
       status,
@@ -531,7 +538,8 @@ function fmtSize(n) {
 
 function messageNode(m) {
   const sent = m.direction === "sent";
-  const meta = [fmtTime(m.at), sent ? `you (${m.by})` : null].filter(Boolean).join(" · ");
+  const meta = [fmtTime(m.at), sent ? `you (${m.by})` : null, m.group ? `to group ${m.group}` : null]
+    .filter(Boolean).join(" · ");
   const files = m.attachments.map((a) => el("li", {},
     el("a", { href: fileUrl(a.key), download: a.name, class: "underline underline-offset-3", text: a.name }),
     ` (${fmtSize(a.size)})`));
@@ -649,6 +657,191 @@ $("chat-form").addEventListener("submit", async (ev) => {
 
 $("chat-dialog").addEventListener("close", () => { state.chat = null; });
 
+// ---------- groups ----------
+
+const groupsOf = (namespace, agentId) =>
+  state.groups.filter((g) => g.namespace === namespace && g.members.includes(agentId));
+
+function groupLabel(g) {
+  const namespaces = new Set(state.groups.map((x) => x.namespace));
+  return namespaces.size > 1 ? `${g.name} · ${g.namespace}` : g.name;
+}
+
+function groupChips(namespace, agentId) {
+  const groups = groupsOf(namespace, agentId);
+  if (!groups.length) return null;
+  return el("span", { class: "mt-1 flex flex-wrap gap-1" },
+    groups.map((g) => el("button", {
+      type: "button", class: "badge", "data-variant": "outline", title: `Show only ${g.name}`, text: g.name,
+      onclick: (ev) => { ev.stopPropagation(); $("agents-group").value = g.id; renderAgents(); },
+    })));
+}
+
+function updateGroupOptions() {
+  updateAgentOptions("agents-group", new Map(state.groups.map((g) => [g.id, groupLabel(g)])));
+}
+
+async function loadGroups() {
+  try {
+    state.groups = await api("GET", "/api/v1/admin/groups");
+  } catch (e) {
+    if (e.status !== 401) flash(`Could not load groups: ${e.message}`, true);
+    return;
+  }
+  renderGroups();
+  renderAgents();
+}
+
+const agentName = (namespace, agentId) => state.cards.get(`${namespace}:${agentId}`)?.alias || agentId;
+
+function renderGroups() {
+  const list = $("groups-list");
+  list.replaceChildren(...state.groups.map(groupCard));
+  $("groups-empty").hidden = state.groups.length > 0;
+}
+
+function groupCard(g) {
+  const online = (agentId) => Boolean(state.cards.get(`${g.namespace}:${agentId}`)?.online);
+  const connected = g.members.filter(online).length;
+  const candidates = state.agents
+    .filter((a) => a.namespace === g.namespace && a.enabled && !g.members.includes(a.agent_id))
+    .map((a) => [a.agent_id, agentName(g.namespace, a.agent_id)])
+    .sort((x, y) => x[1].localeCompare(y[1]));
+  const add = el("select", { class: "select w-auto min-w-40", "aria-label": `Agent to add to ${g.name}` },
+    el("option", { value: "", text: candidates.length ? "Add an agent…" : "No agents to add" }),
+    candidates.map(([value, text]) => el("option", { value, text })));
+  add.disabled = !candidates.length;
+  add.addEventListener("change", () => { if (add.value) setMember(g, add.value, true); });
+
+  const description = el("p", {
+    class: `whitespace-pre-wrap text-sm ${g.description ? "" : "text-muted-foreground italic"}`,
+    text: g.description || "No description: its members only see the name.",
+  });
+  const editor = el("div", { class: "grid gap-2", hidden: true },
+    el("textarea", { class: "textarea min-h-20", maxlength: "4096", "aria-label": `Description of ${g.name}` }),
+    el("div", { class: "flex justify-end gap-2" },
+      button("Cancel", () => { editor.hidden = true; description.hidden = false; }),
+      button("Save", () => saveDescription(g, editor.querySelector("textarea").value), "primary")));
+  editor.querySelector("textarea").value = g.description;
+
+  return el("article", { class: "card", "data-group": g.id },
+    el("header", { class: "flex flex-col gap-3 sm:flex-row sm:items-start" },
+      el("div", { class: "grid min-w-0 flex-1 gap-1" },
+        el("h2", { class: "flex flex-wrap items-center gap-2" }, g.name, badge(g.namespace, "outline")),
+        el("p", { text: `${g.members.length} ${g.members.length === 1 ? "member" : "members"}, ${connected} connected` })),
+      el("div", { class: "flex flex-wrap gap-2" },
+        button("Write to group", () => openGroupMessage(g), "primary"),
+        button("Show agents", () => { $("agents-group").value = g.id; showView("agents"); renderAgents(); }))),
+    el("section", { class: "grid gap-4" },
+      description, editor,
+      el("div", { class: "flex flex-wrap items-center gap-2" },
+        g.members.map((m) => el("span", { class: "badge gap-1.5 pe-1", "data-variant": "secondary" },
+          el("span", { class: `dot${online(m) ? " on" : ""}` }),
+          agentName(g.namespace, m),
+          el("button", { type: "button", class: "hover:text-destructive px-1", title: `Remove ${m} from ${g.name}`,
+            "aria-label": `Remove ${m}`, text: "×", onclick: () => setMember(g, m, false) }))),
+        add)),
+    el("footer", { class: "flex flex-wrap justify-end gap-2" },
+      button("Edit description", () => { editor.hidden = false; description.hidden = true; editor.querySelector("textarea").focus(); }),
+      button("Delete", () => deleteGroup(g), "destructive")));
+}
+
+const groupUrl = (g) => `/api/v1/admin/groups/${encodeURIComponent(g.id)}`;
+
+async function setMember(g, agentId, member) {
+  try {
+    await api(member ? "PUT" : "DELETE", `${groupUrl(g)}/members/${encodeURIComponent(agentId)}`);
+  } catch (e) { if (e.status !== 401) flash(`Could not change ${g.name}: ${e.message}`, true); }
+  loadGroups();
+}
+
+async function saveDescription(g, description) {
+  try {
+    await api("PUT", groupUrl(g), { description });
+    flash(`${g.name} updated; its members see the new description.`);
+  } catch (e) { if (e.status !== 401) flash(`Could not save: ${e.message}`, true); }
+  loadGroups();
+}
+
+async function deleteGroup(g) {
+  if (!await ask(`Delete group ${g.name}?`, "Its agents stay; they just stop being a group.", "Delete group")) return;
+  try {
+    await api("DELETE", groupUrl(g));
+    flash(`Group ${g.name} deleted.`);
+  } catch (e) { if (e.status !== 401) flash(`Delete failed: ${e.message}`, true); }
+  loadGroups();
+}
+
+$("group-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  try {
+    await api("POST", "/api/v1/admin/groups", {
+      namespace: form.namespace.value,
+      name: form.name.value.trim(),
+      description: form.description.value,
+    });
+    flash(`Group ${form.name.value.trim()} created. Add its agents below.`);
+    form.name.value = "";
+    form.description.value = "";
+  } catch (e) { if (e.status !== 401) flash(`Create failed: ${e.message}`, true); }
+  loadGroups();
+});
+
+function renderGroupFiles() {
+  $("group-msg-files").replaceChildren(...state.groupMsg.files.map((f, i) => el("li", { class: "flex items-center gap-2" },
+    `${f.name} (${fmtSize(f.size)})`,
+    el("button", { type: "button", class: "btn", "data-variant": "ghost", "data-size": "sm", text: "Remove",
+      onclick: () => { state.groupMsg.files.splice(i, 1); renderGroupFiles(); } }))));
+}
+
+function openGroupMessage(g) {
+  state.groupMsg = { id: g.id, files: [] };
+  const connected = g.members.filter((m) => state.cards.get(`${g.namespace}:${m}`)?.online);
+  $("group-msg-name").textContent = g.name;
+  $("group-msg-who").textContent = connected.length
+    ? `Reaches ${connected.map((m) => agentName(g.namespace, m)).join(", ")}` +
+      (connected.length < g.members.length ? `; ${g.members.length - connected.length} offline get nothing.` : ".")
+    : "No member is connected: nobody would get it.";
+  $("group-msg-send").disabled = !connected.length;
+  $("group-msg-text").value = "";
+  renderGroupFiles();
+  $("group-dialog").showModal();
+  $("group-msg-text").focus();
+}
+
+$("group-msg-file-input").addEventListener("change", (ev) => {
+  state.groupMsg.files.push(...ev.target.files);
+  ev.target.value = "";
+  renderGroupFiles();
+});
+
+$("group-msg-text").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) $("group-msg-form").requestSubmit();
+});
+
+$("group-msg-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const msg = state.groupMsg;
+  const text = $("group-msg-text").value;
+  if (!text.trim() && !msg.files.length) return;
+  const form = new FormData();
+  form.append("text", text);
+  for (const f of msg.files) form.append("file", f, f.name);
+  $("group-msg-send").disabled = true;
+  try {
+    const r = await api("POST", `/api/v1/admin/groups/${encodeURIComponent(msg.id)}/messages`, form);
+    $("group-dialog").close();
+    const off = r.offline.length ? ` Offline, not sent: ${r.offline.join(", ")}.` : "";
+    flash(`Sent to ${r.sent.length} ${r.sent.length === 1 ? "agent" : "agents"}.${off}`);
+  } catch (e) {
+    if (e.status !== 401) flash(`Not sent: ${e.message}`, true);
+    $("group-msg-send").disabled = false;
+  }
+});
+
+$("group-dialog").addEventListener("close", () => { state.groupMsg = null; });
+
 // ---------- namespaces ----------
 
 async function loadNamespaces() {
@@ -658,7 +851,7 @@ async function loadNamespaces() {
     if (e.status !== 401) flash(`Could not load namespaces: ${e.message}`, true);
     return;
   }
-  for (const [selectId, withAll] of [["agents-ns", true], ["invite-ns", false]]) {
+  for (const [selectId, withAll] of [["agents-ns", true], ["invite-ns", false], ["group-ns", false]]) {
     const select = $(selectId);
     const keep = select.value;
     select.replaceChildren(...(withAll ? [el("option", { value: "", text: "All namespaces" })] : []),
@@ -773,7 +966,7 @@ function clientConfig(target) {
       }, null, 2);
     case "antigravity": {
       const tools = {};
-      for (const t of ["list_agents", "send", "reply", "broadcast", "inbox", "wait_reply", "fetch_attachment", "session_status"]) {
+      for (const t of ["list_agents", "list_groups", "send", "reply", "broadcast", "inbox", "wait_reply", "fetch_attachment", "session_status"]) {
         tools[t] = { eager: true };
       }
       tools.wait_message = { eager: true, background: "always" };
@@ -818,6 +1011,7 @@ $("invite-form").addEventListener("submit", async (ev) => {
 function refreshAll() {
   loadNamespaces();
   loadAgents();
+  loadGroups();
 }
 
 setInterval(() => { if (state.csrf && !$("view-agents").hidden) loadAgents(); }, 30000);

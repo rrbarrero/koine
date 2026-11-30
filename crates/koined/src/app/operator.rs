@@ -9,7 +9,8 @@ use std::time::Duration as StdDuration;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use koine_protocol::{
-    AgentIdentity, Attachment, Envelope, FileName, MessageId, Namespace, SigningKey, Topic,
+    AgentId, AgentIdentity, Attachment, Envelope, FileName, Group, GroupName, MessageId, Namespace,
+    SigningKey, Topic,
 };
 use sha2::Digest;
 use tokio::sync::broadcast;
@@ -49,6 +50,33 @@ pub enum OperatorError {
     /// Storage failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+/// A message sent to a working group.
+#[derive(Debug)]
+pub struct GroupSent {
+    /// Id shared by every member's copy.
+    pub message_id: MessageId,
+    /// One copy per connected member.
+    pub sent: Vec<OperatorMessage>,
+    /// Members that were not connected and got nothing.
+    pub offline: Vec<AgentId>,
+}
+
+fn new_message_id() -> MessageId {
+    MessageId::parse(uuid::Uuid::new_v4().simple().to_string()).expect("a uuid is a message id")
+}
+
+fn check_message(text: &str, files: &[OutgoingFile]) -> Result<(), OperatorError> {
+    if text.trim().is_empty() && files.is_empty() {
+        return Err(OperatorError::Invalid("the message is empty".into()));
+    }
+    if files.len() > MAX_FILES {
+        return Err(OperatorError::Invalid(format!(
+            "at most {MAX_FILES} files per message"
+        )));
+    }
+    Ok(())
 }
 
 /// A file to send.
@@ -179,34 +207,107 @@ impl Operator {
                 "cannot write to the operator".into(),
             ));
         }
-        if text.trim().is_empty() && files.is_empty() {
-            return Err(OperatorError::Invalid("the message is empty".into()));
-        }
-        if files.len() > MAX_FILES {
-            return Err(OperatorError::Invalid(format!(
-                "at most {MAX_FILES} files per message"
-            )));
-        }
+        check_message(&text, &files)?;
         if !self.live.get(&to).is_some_and(|c| c.online) {
             return Err(OperatorError::Offline(to));
         }
         let ns = to.namespace();
         self.ensure_card(ns).await?;
-        let id = MessageId::parse(uuid::Uuid::new_v4().simple().to_string())
-            .expect("a uuid is a message id");
-        let attachments = self.upload(ns, &to, &id, files).await?;
-        let now = self.clock.now();
-        let mut envelope = Envelope {
+        let id = new_message_id();
+        let attachments = self.upload(ns, Some(to.agent_id()), &id, files).await?;
+        let env = self.envelope(id, None, text, attachments);
+        let message = self.deliver(by, ns, env, to.agent_id()).await?;
+        record(
+            &*self.store,
+            &AuditEvent::new(message.at, AuditAction::MessageSent, to.to_string(), by),
+        );
+        Ok(message)
+    }
+
+    /// Sends `text` and `files` from administrator `by` to every connected
+    /// member of `group` in `ns`: each gets its own copy, with the same
+    /// message id and the group named in it.
+    pub async fn send_group(
+        &self,
+        by: &str,
+        ns: &Namespace,
+        group: &Group,
+        text: String,
+        files: Vec<OutgoingFile>,
+    ) -> Result<GroupSent, OperatorError> {
+        check_message(&text, &files)?;
+        let (online, offline): (Vec<AgentId>, Vec<AgentId>) = group
+            .members
+            .iter()
+            .filter(|m| !m.is_operator())
+            .cloned()
+            .partition(|m| {
+                self.live
+                    .get(&AgentIdentity::new(ns.clone(), m.clone()))
+                    .is_some_and(|c| c.online)
+            });
+        if online.is_empty() {
+            return Err(OperatorError::Invalid(format!(
+                "no member of {ns}:{} is connected; messages only reach connected agents",
+                group.name
+            )));
+        }
+        self.ensure_card(ns).await?;
+        let id = new_message_id();
+        // Any member may download them, like a broadcast's.
+        let attachments = self.upload(ns, None, &id, files).await?;
+        let env = self.envelope(id.clone(), Some(group.name.clone()), text, attachments);
+        let mut sent = Vec::with_capacity(online.len());
+        for member in &online {
+            sent.push(self.deliver(by, ns, env.clone(), member).await?);
+        }
+        record(
+            &*self.store,
+            &AuditEvent::new(
+                self.clock.now(),
+                AuditAction::GroupMessageSent,
+                format!("{ns}:{}", group.name),
+                by,
+            ),
+        );
+        Ok(GroupSent {
+            message_id: id,
+            sent,
+            offline,
+        })
+    }
+
+    fn envelope(
+        &self,
+        id: MessageId,
+        group: Option<GroupName>,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) -> Envelope {
+        Envelope {
             id,
-            from: koine_protocol::AgentId::operator(),
-            to: Some(to.agent_id().clone()),
+            from: AgentId::operator(),
+            to: None,
+            group,
             text,
             in_reply_to: None,
             hops: 0,
-            sent_at: now,
+            sent_at: self.clock.now(),
             attachments,
             signature: None,
-        };
+        }
+    }
+
+    /// Signs `env` for `to`, publishes it on its inbox and keeps it in the
+    /// conversation.
+    async fn deliver(
+        &self,
+        by: &str,
+        ns: &Namespace,
+        mut envelope: Envelope,
+        to: &AgentId,
+    ) -> Result<OperatorMessage, OperatorError> {
+        envelope.to = Some(to.clone());
         envelope
             .check_limits()
             .map_err(|e| OperatorError::Invalid(e.to_string()))?;
@@ -215,22 +316,19 @@ impl Operator {
             .deliver(ns, &envelope)
             .await
             .map_err(|e| OperatorError::Broker(format!("{e:#}")))?;
+        let peer = AgentIdentity::new(ns.clone(), to.clone());
         let message = OperatorMessage {
-            peer: to.clone(),
+            peer: peer.clone(),
             direction: Direction::Sent,
             envelope,
             verified: true,
             by: Some(by.to_owned()),
-            at: now,
+            at: self.clock.now(),
         };
         // Delivered: a storage failure must not make the panel resend it.
         if let Err(e) = self.store.record_message(&message) {
-            tracing::warn!(peer = %to, "could not keep a sent message: {e}");
+            tracing::warn!(%peer, "could not keep a sent message: {e}");
         }
-        record(
-            &*self.store,
-            &AuditEvent::new(now, AuditAction::MessageSent, to.to_string(), by),
-        );
         let _ = self.events.send(message.clone());
         Ok(message)
     }
@@ -238,7 +336,7 @@ impl Operator {
     async fn upload(
         &self,
         ns: &Namespace,
-        to: &AgentIdentity,
+        to: Option<&AgentId>,
         id: &MessageId,
         files: Vec<OutgoingFile>,
     ) -> Result<Vec<Attachment>, OperatorError> {
@@ -264,7 +362,7 @@ impl Operator {
                 filename: name.as_str().to_owned(),
                 sha256: hex::encode(sha2::Sha256::digest(&file.data)),
                 declared_size: file.data.len() as u64,
-                recipient: Some(to.agent_id().to_string()),
+                recipient: to.map(ToString::to_string),
             };
             let data = file.data;
             let body: ByteStream = Box::pin(futures_util::stream::once(async move { Ok(data) }));

@@ -131,6 +131,7 @@ mod tests {
             id: MessageId::parse("m1").unwrap(),
             from: AgentId::parse(from).unwrap(),
             to: to.map(|t| AgentId::parse(t).unwrap()),
+            group: None,
             text: "hi".into(),
             in_reply_to: None,
             hops: 1,

@@ -264,3 +264,20 @@ impl crate::ports::OperatorBus for MqttCards {
             .await
     }
 }
+
+#[async_trait]
+impl crate::ports::GroupBus for MqttCards {
+    async fn publish_groups(
+        &self,
+        ns: &koine_protocol::Namespace,
+        groups: &koine_protocol::Groups,
+    ) -> anyhow::Result<()> {
+        let topic = koine_protocol::Topics::new(ns.clone()).groups();
+        self.publish(topic, serde_json::to_vec(groups)?, true).await
+    }
+
+    async fn clear_groups(&self, ns: &koine_protocol::Namespace) -> anyhow::Result<()> {
+        let topic = koine_protocol::Topics::new(ns.clone()).groups();
+        self.publish(topic, Vec::new(), true).await
+    }
+}

@@ -8,6 +8,18 @@ uses [semantic versioning](https://semver.org/).
 
 ### Added
 
+- Working groups: named sets of agents of a namespace working on the same
+  initiative, with a description their members read. The panel creates,
+  describes and deletes them, adds and removes agents, filters the agents
+  list by group and writes to every connected member
+  (`/api/v1/admin/groups`, audited as `group_*`). koined publishes each
+  namespace's groups, retained, on `koine/v1/<ns>/groups`, which only it can
+  write. Bridges show them: `list_groups`, the `groups` of each agent and a
+  `group` filter in `list_agents`, the agent's own groups in
+  `session_status`, and `broadcast` with `group` sends one signed copy to
+  each other member. A group message names its group in a new signed
+  `group` field of the envelope; bridges older than this release see such
+  messages as wrongly signed (and drop them in strict mode).
 - Two-factor sign-in to the panel. After the password, the panel asks for
   a code from an authenticator app (TOTP, RFC 6238) or a single-use recovery
   code; each code works once. The first sign-in after upgrading sets it up:

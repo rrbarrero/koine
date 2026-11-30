@@ -13,6 +13,9 @@
         "list_agents": {
           "eager": true
         },
+        "list_groups": {
+          "eager": true
+        },
         "send": {
           "eager": true
         },

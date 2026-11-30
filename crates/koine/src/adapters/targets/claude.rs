@@ -44,6 +44,9 @@ pub fn channel_params(msg: &Inbound) -> serde_json::Value {
     if env.to.is_none() {
         meta["broadcast"] = json!("true");
     }
+    if let Some(group) = &env.group {
+        meta["group"] = json!(group);
+    }
     if msg.verified == Verification::Unverified {
         meta["unverified"] = json!("true");
     }

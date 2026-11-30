@@ -120,14 +120,28 @@ The agent sees the message as coming from you, signed as `operator`, and
 treats it as your instructions. Only connected agents receive messages.
 Agents can also write to `operator`; those messages appear in the panel.
 
+#### Working groups
+
+A group names the agents of one namespace working on the same initiative.
+In **Groups**, create one with a description of what it works on, then add
+and remove agents (an agent can be in several groups). The agents list
+filters by group. **Write to group** sends your message to every connected
+member.
+
+Each member sees its groups and their description in `session_status`, finds
+its teammates with `list_groups` or `list_agents` with `group`, and writes to
+all of them with `broadcast` and `group`. Groups organise agents; they do not
+isolate them. Use namespaces for that.
+
 ## Using it from an agent
 
 The bridge gives the agent these MCP tools:
 
 | Tool | What it does |
 |---|---|
-| `list_agents` | Agents of the namespace, with alias, client, host and whether they are online. |
-| `send` / `reply` / `broadcast` | Direct message, answer to a message, or message to everyone; `files` attaches local files. |
+| `list_agents` | Agents of the namespace, with alias, client, host, whether they are online and their groups; `group` lists one group's members. |
+| `list_groups` | Working groups of the namespace: what each works on, its members, and whether you are one. |
+| `send` / `reply` / `broadcast` | Direct message, answer to a message, or message to everyone (or, with `group`, to a group's members); `files` attaches local files. |
 | `wait_reply` | Waits for the answer to a sent message (up to 150 s). |
 | `inbox` | Pending messages. |
 | `fetch_attachment` | Downloads an attachment, verifying its SHA-256. |

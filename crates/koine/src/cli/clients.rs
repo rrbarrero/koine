@@ -18,8 +18,9 @@ pub const SERVER: &str = "koine";
 pub const ZEROCLAW_PORT: u16 = 18765;
 
 /// Tools Antigravity loads eagerly (`wait_message` runs in background).
-const ANTIGRAVITY_TOOLS: [&str; 8] = [
+const ANTIGRAVITY_TOOLS: [&str; 9] = [
     "list_agents",
+    "list_groups",
     "send",
     "reply",
     "broadcast",

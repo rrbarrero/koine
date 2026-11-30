@@ -65,9 +65,10 @@
   <header class="bg-background sticky top-0 z-10 border-b">
     <div class="mx-auto flex max-w-screen-2xl flex-wrap items-center gap-x-6 gap-y-2 px-4 sm:px-6">
       <strong class="py-3 text-base font-semibold tracking-tight">koine</strong>
-      <nav class="tabs flex-1">
+      <nav class="tabs min-w-0 flex-1 basis-full overflow-x-auto sm:basis-auto">
         <div role="tablist" data-variant="line" aria-label="Sections">
           <button type="button" role="tab" data-view="agents" aria-selected="true">Agents</button>
+          <button type="button" role="tab" data-view="groups" aria-selected="false">Groups</button>
           <button type="button" role="tab" data-view="connect" aria-selected="false">Connect machine</button>
           <button type="button" role="tab" data-view="namespaces" aria-selected="false">Namespaces &amp; audit</button>
         </div>
@@ -92,7 +93,7 @@
       </div>
 
       <div class="card" data-size="sm">
-        <section class="grid grid-cols-2 items-end gap-3 md:grid-cols-3 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr_auto]" role="group" aria-label="Agent filters">
+        <section class="grid grid-cols-2 items-end gap-3 md:grid-cols-3 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr_auto]" role="group" aria-label="Agent filters">
           <div class="col-span-2 grid gap-1.5 md:col-span-3 xl:col-span-1">
             <label class="label text-muted-foreground text-xs" for="agents-search">Search</label>
             <input id="agents-search" class="input" type="search" placeholder="Alias, ID, host, or directory" autocomplete="off">
@@ -105,6 +106,10 @@
               <option value="offline">Offline</option>
               <option value="no-card">No card</option>
             </select>
+          </div>
+          <div class="grid gap-1.5">
+            <label class="label text-muted-foreground text-xs" for="agents-group">Group</label>
+            <select id="agents-group" class="select w-full"><option value="">All groups</option></select>
           </div>
           <div class="grid gap-1.5">
             <label class="label text-muted-foreground text-xs" for="agents-client">Client</label>
@@ -153,6 +158,34 @@
         </div>
         <p id="machines-empty" class="text-muted-foreground text-sm" hidden>No machines yet.</p>
       </div>
+    </section>
+
+    <section id="view-groups" class="grid max-w-5xl gap-6" hidden>
+      <div class="grid gap-1">
+        <h1 class="text-2xl font-semibold tracking-tight">Groups</h1>
+        <p class="text-muted-foreground text-sm">Agents working on the same initiative. Each member sees its groups and what they are for, and can write to the whole group. Groups organise agents; namespaces are what isolates them.</p>
+      </div>
+      <form id="group-form" class="card">
+        <section class="grid gap-4 sm:grid-cols-2">
+          <div class="grid gap-2">
+            <label class="label" for="group-ns">Namespace</label>
+            <select name="namespace" id="group-ns" class="select w-full" required></select>
+          </div>
+          <div class="grid gap-2">
+            <label class="label" for="group-name">Name</label>
+            <input class="input" id="group-name" name="name" placeholder="payments" required pattern="[a-z0-9][a-z0-9_\-]{0,31}" title="Lowercase letters, digits, _ and -">
+          </div>
+          <div class="grid gap-2 sm:col-span-2">
+            <label class="label" for="group-description">What it works on <span class="text-muted-foreground font-normal">(its members read it)</span></label>
+            <textarea class="textarea min-h-20" id="group-description" name="description" maxlength="4096" placeholder="Move payments to Stripe by Friday. Do not change the public API."></textarea>
+          </div>
+        </section>
+        <footer class="flex justify-end">
+          <button class="btn" type="submit">Create group</button>
+        </footer>
+      </form>
+      <div id="groups-list" class="grid gap-4"></div>
+      <p id="groups-empty" class="text-muted-foreground bg-background rounded-xl border border-dashed p-8 text-center text-sm" hidden>No groups yet.</p>
     </section>
 
     <section id="view-connect" class="grid max-w-4xl gap-6" hidden>
@@ -283,6 +316,27 @@
           <label id="chat-attach" class="btn" data-variant="outline" data-size="sm">Attach files<input id="chat-file-input" type="file" multiple class="sr-only"></label>
           <p id="chat-note" class="text-muted-foreground flex-1 text-xs">The agent treats it as your instructions. Ctrl+Enter sends.</p>
           <button id="chat-send" class="btn" type="submit">Send</button>
+        </div>
+      </form>
+    </footer>
+    <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
+  </div>
+</dialog>
+
+<dialog id="group-dialog" class="dialog" aria-labelledby="group-msg-title">
+  <div class="w-[min(36rem,calc(100vw-2rem))] max-w-none!">
+    <header>
+      <h2 id="group-msg-title">Write to <span id="group-msg-name"></span></h2>
+      <p id="group-msg-who"></p>
+    </header>
+    <footer class="block!">
+      <form id="group-msg-form" class="grid gap-2">
+        <textarea id="group-msg-text" name="text" class="textarea min-h-24" placeholder="Write to every connected member…" aria-label="Message"></textarea>
+        <ul id="group-msg-files" class="text-muted-foreground grid gap-1 text-xs empty:hidden"></ul>
+        <div class="flex flex-wrap items-center gap-2">
+          <label id="group-msg-attach" class="btn" data-variant="outline" data-size="sm">Attach files<input id="group-msg-file-input" type="file" multiple class="sr-only"></label>
+          <p class="text-muted-foreground flex-1 text-xs">Each member treats it as your instructions. Ctrl+Enter sends.</p>
+          <button id="group-msg-send" class="btn" type="submit">Send</button>
         </div>
       </form>
     </footer>

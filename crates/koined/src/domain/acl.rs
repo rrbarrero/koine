@@ -55,13 +55,14 @@ pub fn allowed(identity: &AgentIdentity, role: Role, topic: &str, access: Access
         },
         (Role::Probe, false) => matches!(topic, Topic::Probe(id) if &id == me),
         (Role::Main, true) => match topic {
-            Topic::Card(_) | Topic::AllCards | Topic::Broadcast => true,
+            Topic::Card(_) | Topic::AllCards | Topic::Broadcast | Topic::Groups => true,
             Topic::Inbox(id) | Topic::Probe(id) | Topic::ProbeAck(id) => &id == me,
         },
         (Role::Main, false) => match topic {
             Topic::Inbox(_) | Topic::Broadcast => true,
             Topic::Card(id) | Topic::Probe(id) | Topic::ProbeAck(id) => &id == me,
-            Topic::AllCards => false,
+            // Only the control plane (a superuser) writes the groups.
+            Topic::AllCards | Topic::Groups => false,
         },
     }
 }
@@ -89,6 +90,7 @@ mod tests {
             "agents/b/card",
             "agents/+/card",
             "broadcast",
+            "groups",
         ] {
             assert!(allowed(&a(), Main, &t(topic), Subscribe), "{topic}");
             assert!(
@@ -125,9 +127,15 @@ mod tests {
         ] {
             assert!(allowed(&a(), Main, &t(ok), Write), "{ok}");
         }
-        for denied in ["agents/b/card", "agents/+/card", "agents/b/probe/ack"] {
+        for denied in [
+            "agents/b/card",
+            "agents/+/card",
+            "agents/b/probe/ack",
+            "groups",
+        ] {
             assert!(!allowed(&a(), Main, &t(denied), Write), "{denied}");
         }
+        assert!(!allowed(&a(), Probe, &t("groups"), Subscribe));
     }
 
     #[test]

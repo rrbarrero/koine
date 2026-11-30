@@ -18,6 +18,7 @@ use koined::adapters::outbound::{OsRandom, SystemClock};
 use koined::app::admin::{Admin, DEFAULT_LOGIN_FAILURES, reset_totp};
 use koined::app::attachments::Attachments;
 use koined::app::enroll::Enrollment;
+use koined::app::groups::WorkingGroups;
 use koined::app::janitor::Janitor;
 use koined::app::live::LiveCards;
 use koined::app::mqtt_access::{AccessControl, InternalAccount};
@@ -160,6 +161,11 @@ async fn main() -> anyhow::Result<()> {
         }
         .run(operator.clone()),
     );
+    let groups = Arc::new(WorkingGroups::new(
+        store.clone(),
+        clock.clone(),
+        cards.clone(),
+    ));
     let public = Arc::new(PublicState {
         enrollment: Enrollment::new(
             access.clone(),
@@ -182,6 +188,7 @@ async fn main() -> anyhow::Result<()> {
         attachments,
         live: live.clone(),
         operator: operator.clone(),
+        groups: groups.clone(),
         public_host: public_host(&cfg.public_api_url),
     });
 
@@ -195,6 +202,10 @@ async fn main() -> anyhow::Result<()> {
             // New namespaces get the operator's card; deleted ones lose it.
             if let Err(e) = operator.ensure_cards().await {
                 tracing::warn!("could not publish the operator's cards: {e:#}");
+            }
+            // Groups changed elsewhere (a deleted agent) or a failed publish.
+            if let Err(e) = groups.sync().await {
+                tracing::warn!("could not publish the working groups: {e:#}");
             }
             if let Some(att) = &expirer.attachments {
                 match att.sweep_expired().await {

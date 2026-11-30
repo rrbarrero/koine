@@ -8,15 +8,17 @@
 pub mod alias;
 pub mod card;
 pub mod envelope;
+pub mod group;
 pub mod ids;
 pub mod signing;
 pub mod topics;
 
 pub use card::{AgentCard, AgentKind};
 pub use envelope::{Attachment, AttachmentKey, Envelope, EnvelopeError, FileName};
+pub use group::{Group, Groups};
 pub use ids::{
-    AgentId, AgentIdentity, Alias, InvalidId, MessageId, Namespace, OPERATOR_ID, ProbeClientId,
-    Sha256,
+    AgentId, AgentIdentity, Alias, GroupName, InvalidId, MessageId, Namespace, OPERATOR_ID,
+    ProbeClientId, Sha256,
 };
 pub use signing::{PublicKey, SigningKey, VerifyError};
 pub use topics::{Topic, Topics};

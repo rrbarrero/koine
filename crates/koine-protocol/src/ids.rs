@@ -68,6 +68,10 @@ fn check_alias(value: &str) -> Result<(), InvalidId> {
     check_slug("alias", value, 32)
 }
 
+fn check_group(value: &str) -> Result<(), InvalidId> {
+    check_slug("group", value, 32)
+}
+
 /// `^[A-Za-z0-9_-]{1,64}$` (UUIDs fit).
 fn check_message_id(value: &str) -> Result<(), InvalidId> {
     const KIND: &str = "message id";
@@ -176,6 +180,13 @@ string_id!(
     /// Short name to address an agent by: `^[a-z0-9][a-z0-9_-]{0,31}$`.
     Alias,
     check_alias
+);
+
+string_id!(
+    /// Name of a working group inside a namespace:
+    /// `^[a-z0-9][a-z0-9_-]{0,31}$`.
+    GroupName,
+    check_group
 );
 
 string_id!(

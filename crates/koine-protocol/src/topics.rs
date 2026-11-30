@@ -23,6 +23,9 @@ pub enum Topic {
     ProbeAck(AgentId),
     /// `broadcast`: messages to every agent of the namespace.
     Broadcast,
+    /// `groups`: the namespace's working groups, retained by the control
+    /// plane.
+    Groups,
 }
 
 impl Topic {
@@ -35,6 +38,7 @@ impl Topic {
             Self::Probe(id) => format!("{ROOT}/{namespace}/agents/{id}/probe"),
             Self::ProbeAck(id) => format!("{ROOT}/{namespace}/agents/{id}/probe/ack"),
             Self::Broadcast => format!("{ROOT}/{namespace}/broadcast"),
+            Self::Groups => format!("{ROOT}/{namespace}/groups"),
         }
     }
 
@@ -49,6 +53,7 @@ impl Topic {
         let id = |s: &str| AgentId::parse(s).ok();
         let parsed = match tail {
             ["broadcast"] => Self::Broadcast,
+            ["groups"] => Self::Groups,
             ["agents", "+", "card"] => Self::AllCards,
             ["agents", agent, "card"] => Self::Card(id(agent)?),
             ["agents", agent, "inbox"] => Self::Inbox(id(agent)?),
@@ -107,6 +112,11 @@ impl Topics {
         Topic::Broadcast.render(&self.namespace)
     }
 
+    /// Retained working groups of the namespace.
+    pub fn groups(&self) -> String {
+        Topic::Groups.render(&self.namespace)
+    }
+
     /// Parses `topic` if it belongs to this namespace.
     pub fn parse(&self, topic: &str) -> Option<Topic> {
         Topic::parse(topic)
@@ -140,6 +150,7 @@ mod tests {
             "koine/v1/team-a/agents/dev-claude/probe/ack"
         );
         assert_eq!(t.broadcast(), "koine/v1/team-a/broadcast");
+        assert_eq!(t.groups(), "koine/v1/team-a/groups");
     }
 
     #[test]
@@ -153,6 +164,7 @@ mod tests {
             Topic::Probe(a.clone()),
             Topic::ProbeAck(a),
             Topic::Broadcast,
+            Topic::Groups,
         ] {
             assert_eq!(t.parse(&topic.render(t.namespace())), Some(topic));
         }

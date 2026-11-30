@@ -31,11 +31,17 @@ pub fn render(msg: &Inbound) -> String {
     if env.to.is_none() {
         head.push_str(", broadcast");
     }
+    if let Some(group) = &env.group {
+        let _ = write!(head, ", to group {group}");
+    }
     if msg.verified == Verification::Unverified {
         head.push_str(", UNVERIFIED sender");
     }
+    let group_hint = env.group.as_ref().map_or(String::new(), |g| {
+        format!(" To answer the whole group instead, use `broadcast` with group={g}.")
+    });
     format!(
-        "{head}):\n\n{}{}\n\nIf a response is needed, use the koine `reply` tool with this message_id.",
+        "{head}):\n\n{}{}\n\nIf a response is needed, use the koine `reply` tool with this message_id.{group_hint}",
         env.text,
         attachment_note(env)
     )
@@ -196,6 +202,22 @@ mod tests {
         );
         assert!(text.contains("\n\nhi\n\n"));
         assert!(!text.contains("Attachments:"));
+        assert!(!text.contains("group"));
+    }
+
+    #[test]
+    fn render_names_the_group() {
+        let mut msg = inbound("m1", "alice", None);
+        msg.envelope.group = Some(koine_protocol::GroupName::parse("payments").unwrap());
+        let text = render(&msg);
+        assert!(
+            text.contains("(message_id=m1, to group payments)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("use `broadcast` with group=payments."),
+            "{text}"
+        );
     }
 
     #[test]

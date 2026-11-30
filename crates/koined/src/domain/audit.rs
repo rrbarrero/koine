@@ -55,9 +55,21 @@ pub enum AuditAction {
     TotpReset,
     /// An administrator signed out.
     LoggedOut,
+    /// A working group was created.
+    GroupCreated,
+    /// A working group's description changed.
+    GroupUpdated,
+    /// A working group was deleted.
+    GroupDeleted,
+    /// An agent joined a working group (subject: `<ns>:<group> <agent_id>`).
+    GroupMemberAdded,
+    /// An agent left a working group (subject: `<ns>:<group> <agent_id>`).
+    GroupMemberRemoved,
+    /// An administrator wrote to a working group from the panel.
+    GroupMessageSent,
 }
 
-const ACTIONS: [(AuditAction, &str); 20] = [
+const ACTIONS: [(AuditAction, &str); 26] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -78,6 +90,12 @@ const ACTIONS: [(AuditAction, &str); 20] = [
     (AuditAction::TotpEnrolled, "totp_enrolled"),
     (AuditAction::TotpReset, "totp_reset"),
     (AuditAction::LoggedOut, "logout"),
+    (AuditAction::GroupCreated, "group_created"),
+    (AuditAction::GroupUpdated, "group_updated"),
+    (AuditAction::GroupDeleted, "group_deleted"),
+    (AuditAction::GroupMemberAdded, "group_member_added"),
+    (AuditAction::GroupMemberRemoved, "group_member_removed"),
+    (AuditAction::GroupMessageSent, "group_message_sent"),
 ];
 
 impl AuditAction {

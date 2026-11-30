@@ -6,7 +6,9 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures_util::Stream;
-use koine_protocol::{AgentCard, AgentId, AgentIdentity, AttachmentKey, Envelope, Namespace};
+use koine_protocol::{
+    AgentCard, AgentId, AgentIdentity, AttachmentKey, Envelope, Group, GroupName, Groups, Namespace,
+};
 
 use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
@@ -55,6 +57,15 @@ pub trait OperatorBus: Send + Sync {
     /// Publishes `envelope` on the inbox of its recipient in `namespace` and
     /// waits for the broker.
     async fn deliver(&self, namespace: &Namespace, envelope: &Envelope) -> anyhow::Result<()>;
+}
+
+/// Publishes each namespace's working groups, retained, for its bridges.
+#[async_trait]
+pub trait GroupBus: Send + Sync {
+    /// Replaces the retained groups of `ns`.
+    async fn publish_groups(&self, ns: &Namespace, groups: &Groups) -> anyhow::Result<()>;
+    /// Clears the retained groups of `ns` (deleted namespace).
+    async fn clear_groups(&self, ns: &Namespace) -> anyhow::Result<()>;
 }
 
 /// Current time.
@@ -199,6 +210,42 @@ pub trait Store: Send + Sync {
     /// Removes the second factor and its recovery codes; `false` if there
     /// was none.
     fn reset_totp(&self, username: &str) -> Result<bool, StoreError>;
+    /// Creates a working group. `Conflict` if the name is taken,
+    /// `NotFound` if the namespace does not exist.
+    fn create_group(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        description: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), StoreError>;
+    /// Replaces a group's description.
+    fn update_group(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        description: &str,
+    ) -> Result<(), StoreError>;
+    /// Deletes a group and its memberships.
+    fn delete_group(&self, ns: &Namespace, name: &GroupName) -> Result<(), StoreError>;
+    /// Adds an agent of the namespace to a group; `false` if it was already
+    /// in it. `NotFound` for an unknown group or agent.
+    fn add_group_member(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        agent: &AgentId,
+    ) -> Result<bool, StoreError>;
+    /// Removes an agent from a group; `false` if it was not in it.
+    fn remove_group_member(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        agent: &AgentId,
+    ) -> Result<bool, StoreError>;
+    /// Every group, by namespace and name, with sorted members. Deleting an
+    /// agent or a namespace removes its memberships and groups.
+    fn groups(&self) -> Result<Vec<(Namespace, Group)>, StoreError>;
     /// Records a verified attachment.
     fn insert_attachment(&self, attachment: &StoredAttachment) -> Result<(), StoreError>;
     /// An attachment by key.

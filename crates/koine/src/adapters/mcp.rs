@@ -34,6 +34,9 @@ pub struct ListAgentsArgs {
     /// Only list agents that are online right now. Default false (all agents).
     #[serde(default)]
     pub online_only: Option<bool>,
+    /// Only list the members of this working group (see list_groups).
+    #[serde(default)]
+    pub group: Option<String>,
     #[serde(flatten)]
     #[schemars(skip)]
     hint: SessionHint,
@@ -78,11 +81,16 @@ pub struct ReplyArgs {
 /// Arguments of `broadcast`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct BroadcastArgs {
-    /// Message text, delivered to every agent of the namespace.
+    /// Message text, delivered to every agent of the namespace (or of
+    /// `group`).
     pub text: String,
     /// Local file paths to attach (see send).
     #[serde(default)]
     pub files: Vec<String>,
+    /// Send only to the members of this working group (see list_groups):
+    /// each gets its own copy, which names the group.
+    #[serde(default)]
+    pub group: Option<String>,
     #[serde(flatten)]
     #[schemars(skip)]
     hint: SessionHint,
@@ -195,6 +203,10 @@ fn paths(files: Vec<String>) -> Vec<PathBuf> {
 
 fn sent(s: &Sent) -> Result<CallToolResult, McpError> {
     let mut text = format!("sent (message_id={})", s.message_id);
+    if let Some(group) = &s.group {
+        let to: Vec<&str> = s.recipients.iter().map(AsRef::as_ref).collect();
+        text.push_str(&format!(" to group {group}: {}", to.join(", ")));
+    }
     for a in &s.attachments {
         text.push_str(&format!(
             "\nattached {} ({} bytes, sha256 {}, key {})",
@@ -258,7 +270,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "List agents of this namespace: alias, id, namespace, kind, host, working directory, description, whether they are online, the bridge version and whether they publish a signing key. alias_conflict names the other agents sharing an alias; address those by id. Pass online_only=true to list only connected agents."
+        description = "List agents of this namespace: alias, id, namespace, kind, host, working directory, description, whether they are online, the bridge version, whether they publish a signing key and the working groups they are in. alias_conflict names the other agents sharing an alias; address those by id. Pass online_only=true to list only connected agents, and group to list only that group's members."
     )]
     async fn list_agents(
         &self,
@@ -270,9 +282,23 @@ impl McpServer {
         json_ok(
             &self
                 .service
-                .list_agents(args.online_only.unwrap_or(false))
-                .await,
+                .list_agents(args.online_only.unwrap_or(false), args.group.as_deref())
+                .await
+                .map_err(mcp_error)?,
         )
+    }
+
+    #[tool(
+        description = "List the working groups of this namespace: what each works on (description), its members (alias, id, online) and whether you are one of them. A group is a set of agents working on the same initiative; write to all its members with broadcast and `group`."
+    )]
+    async fn list_groups(
+        &self,
+        Parameters(args): Parameters<SessionHint>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        self.observe_caller(&ctx, args.session.as_deref(), false)
+            .await;
+        json_ok(&self.service.list_groups().await)
     }
 
     #[tool(
@@ -312,7 +338,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Send a message to every agent of this namespace. Pass `files` (local paths) to attach files, like send."
+        description = "Send a message to every agent of this namespace, or with `group` only to the members of that working group. Pass `files` (local paths) to attach files, like send."
     )]
     async fn broadcast(
         &self,
@@ -323,7 +349,7 @@ impl McpServer {
             .await;
         let s = self
             .service
-            .broadcast(args.text, paths(args.files))
+            .broadcast(args.text, paths(args.files), args.group.as_deref())
             .await
             .map_err(mcp_error)?;
         sent(&s)

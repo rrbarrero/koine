@@ -53,6 +53,8 @@ struct Api {
     operator: Arc<crate::app::operator::Operator>,
     operator_bus: Arc<crate::testing::FakeOperatorBus>,
     objects: Arc<crate::testing::MemoryObjects>,
+    group_bus: Arc<crate::testing::FakeGroupBus>,
+    groups: Arc<crate::app::groups::WorkingGroups>,
 }
 
 fn cheap_pool() -> PoolConfig {
@@ -105,6 +107,12 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         )
         .unwrap(),
     );
+    let group_bus = Arc::new(crate::testing::FakeGroupBus::default());
+    let groups = Arc::new(crate::app::groups::WorkingGroups::new(
+        world.store.clone(),
+        world.clock.clone(),
+        group_bus.clone(),
+    ));
     let state = Arc::new(PublicState {
         enrollment: Enrollment::new(
             world.access.clone(),
@@ -124,6 +132,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         attachments: Some(attachments),
         live: live.clone(),
         operator: operator.clone(),
+        groups: groups.clone(),
         public_host: "bus.example.com".into(),
     });
     Api {
@@ -136,6 +145,8 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         operator,
         operator_bus,
         objects,
+        group_bus,
+        groups,
     }
 }
 
@@ -1928,6 +1939,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
             id: MessageId::parse(id).unwrap(),
             from: AgentId::parse("m-bob").unwrap(),
             to: Some(AgentId::operator()),
+            group: None,
             text: format!("reply {id}"),
             in_reply_to: Some(env.id.clone()),
             hops: 1,
@@ -2042,4 +2054,309 @@ async fn the_operators_card_follows_the_namespaces() {
         api.live.get(&default).is_none(),
         "cleared with its namespace"
     );
+}
+
+async fn put(api: &Api, s: &Session, uri: &str, body: Value) -> Resp {
+    call(&api.public, "PUT", uri, PANEL_PEER, &s.write(), body).await
+}
+
+/// Members of `group` as the bridges of `ns` see them.
+fn retained_members(api: &Api, ns: &str, group: &str) -> Option<Vec<String>> {
+    let groups = api.group_bus.get(ns)??;
+    let name = koine_protocol::GroupName::parse(group).unwrap();
+    Some(
+        groups
+            .get(&name)?
+            .members
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn working_groups_are_managed_in_the_panel_and_published_to_the_bridges() {
+    let api = api();
+    let s = login(&api).await;
+    for ns in ["team", "side"] {
+        let r = post(&api, &s, "/api/v1/admin/namespaces", json!({"name": ns})).await;
+        assert_eq!(r.status, StatusCode::CREATED);
+    }
+    let (_, _, machine) = enroll_machine(&api, &s, "team", "m").await;
+    for (id, n) in [("m-api", 1), ("m-web", 2), ("m-ops", 3)] {
+        assert_eq!(
+            provision(&api, &machine, id, n).await.status,
+            StatusCode::CREATED
+        );
+    }
+    let (_, _, other) = enroll_machine(&api, &s, "side", "x").await;
+    provision(&api, &other, "x-api", 4).await;
+
+    // Created, then described, in one namespace.
+    let created = post(
+        &api,
+        &s,
+        "/api/v1/admin/groups",
+        json!({"namespace": "team", "name": "payments", "description": "  Stripe  "}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let dup = post(
+        &api,
+        &s,
+        "/api/v1/admin/groups",
+        json!({"namespace": "team", "name": "payments"}),
+    )
+    .await;
+    assert_eq!(dup.status, StatusCode::CONFLICT);
+    for (ns, name) in [("nope", "g"), ("team", "Bad Name")] {
+        let r = post(
+            &api,
+            &s,
+            "/api/v1/admin/groups",
+            json!({"namespace": ns, "name": name}),
+        )
+        .await;
+        assert!(
+            [StatusCode::NOT_FOUND, StatusCode::BAD_REQUEST].contains(&r.status),
+            "{ns}:{name} {}",
+            r.status
+        );
+    }
+    let no_csrf = call(
+        &api.public,
+        "PUT",
+        "/api/v1/admin/groups/team:payments/members/m-api",
+        PANEL_PEER,
+        &s.read(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(no_csrf.status, StatusCode::FORBIDDEN);
+
+    // Members: only agents of the group's namespace.
+    for agent in ["m-api", "m-web", "m-api"] {
+        let r = put(
+            &api,
+            &s,
+            &format!("/api/v1/admin/groups/team:payments/members/{agent}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT, "{agent}");
+    }
+    for agent in ["x-api", "ghost"] {
+        let r = put(
+            &api,
+            &s,
+            &format!("/api/v1/admin/groups/team:payments/members/{agent}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{agent}");
+    }
+    assert_eq!(
+        retained_members(&api, "team", "payments").unwrap(),
+        ["m-api", "m-web"]
+    );
+    let r = put(
+        &api,
+        &s,
+        "/api/v1/admin/groups/team:payments",
+        json!({"description": "Move payments to Stripe"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let listed = get(&api, &s, "/api/v1/admin/groups").await;
+    assert_eq!(
+        listed.body,
+        json!([{
+            "id": "team:payments", "namespace": "team", "name": "payments",
+            "description": "Move payments to Stripe", "members": ["m-api", "m-web"],
+        }])
+    );
+    // Every namespace's bridges get their own groups, even none.
+    assert_eq!(api.group_bus.get("side"), Some(Some(Default::default())));
+
+    // A deleted agent leaves its groups.
+    let r = post(
+        &api,
+        &s,
+        "/api/v1/admin/agents/team:m-web/disable",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = delete(&api, &s.write(), "/api/v1/admin/agents/team:m-web").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        retained_members(&api, "team", "payments").unwrap(),
+        ["m-api"]
+    );
+
+    let r = delete(
+        &api,
+        &s.write(),
+        "/api/v1/admin/groups/team:payments/members/m-api",
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = delete(&api, &s.write(), "/api/v1/admin/groups/team:payments").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(retained_members(&api, "team", "payments").is_none());
+    let r = delete(&api, &s.write(), "/api/v1/admin/groups/team:payments").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    let audit = get(&api, &s, "/api/v1/admin/audit").await;
+    let actions: Vec<(&str, &str)> = audit.body.as_array().unwrap()[..6]
+        .iter()
+        .map(|e| {
+            (
+                e["action"].as_str().unwrap(),
+                e["subject"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            ("group_deleted", "team:payments"),
+            ("group_member_removed", "team:payments m-api"),
+            ("agent_deleted", "team:m-web"),
+            ("agent_disabled", "team:m-web"),
+            ("group_updated", "team:payments"),
+            ("group_member_added", "team:payments m-web"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_publish_is_retried_by_the_next_sync() {
+    use std::sync::atomic::Ordering;
+    let api = api();
+    let s = login(&api).await;
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/namespaces",
+        json!({"name": "team"}),
+    )
+    .await;
+    api.group_bus.broken.store(true, Ordering::SeqCst);
+    let r = post(
+        &api,
+        &s,
+        "/api/v1/admin/groups",
+        json!({"namespace": "team", "name": "payments"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "the change is kept");
+    assert!(retained_members(&api, "team", "payments").is_none());
+    api.group_bus.broken.store(false, Ordering::SeqCst);
+    api.groups.sync().await.unwrap();
+    assert_eq!(
+        retained_members(&api, "team", "payments").unwrap(),
+        Vec::<String>::new()
+    );
+    // Nothing changed: nothing is published again.
+    let before = api.group_bus.publishes.load(Ordering::SeqCst);
+    api.groups.sync().await.unwrap();
+    assert_eq!(api.group_bus.publishes.load(Ordering::SeqCst), before);
+}
+
+#[tokio::test]
+async fn the_panel_writes_to_the_connected_members_of_a_group() {
+    use crate::app::live::CardChange;
+    use koine_protocol::{AgentCard, AgentId, AgentKind};
+
+    let api = api();
+    let s = login(&api).await;
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/namespaces",
+        json!({"name": "team"}),
+    )
+    .await;
+    let (_, _, machine) = enroll_machine(&api, &s, "team", "m").await;
+    for (id, n) in [("m-api", 1), ("m-web", 2), ("m-ops", 3)] {
+        provision(&api, &machine, id, n).await;
+    }
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/groups",
+        json!({"namespace": "team", "name": "payments"}),
+    )
+    .await;
+    for agent in ["m-api", "m-web"] {
+        put(
+            &api,
+            &s,
+            &format!("/api/v1/admin/groups/team:payments/members/{agent}"),
+            Value::Null,
+        )
+        .await;
+    }
+    let uri = "/api/v1/admin/groups/team:payments/messages";
+    let ct = format!("multipart/form-data; boundary={BOUNDARY}");
+    let write = [
+        ("cookie", s.cookie.as_str()),
+        ("x-koine-csrf", s.csrf.as_str()),
+    ];
+
+    // Nobody connected: nothing is sent.
+    let (status, _, _) = call_raw(&api.public, "POST", uri, &write, &ct, form("hi", &[])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    for id in ["m-api", "m-ops"] {
+        api.live.apply(CardChange::Updated(Box::new(AgentCard {
+            id: AgentId::parse(id).unwrap(),
+            alias: None,
+            namespace: koine_protocol::Namespace::parse("team").unwrap(),
+            kind: AgentKind::Codex,
+            host: "m".into(),
+            cwd: "/w".into(),
+            description: String::new(),
+            online: true,
+            since: chrono::DateTime::UNIX_EPOCH,
+            version: String::new(),
+            public_key: None,
+        })));
+    }
+    let (status, _, body) = call_raw(
+        &api.public,
+        "POST",
+        uri,
+        &write,
+        &ct,
+        form("rebase on main", &[("plan.txt", b"steps")]),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["offline"], json!(["m-web"]));
+    assert_eq!(body["sent"].as_array().unwrap().len(), 1);
+    assert_eq!(body["sent"][0]["peer"], "team:m-api");
+    assert_eq!(body["sent"][0]["group"], "payments");
+
+    let delivered = api.operator_bus.delivered.lock().unwrap().clone();
+    assert_eq!(delivered.len(), 1, "only the connected member, not m-ops");
+    let env = &delivered[0].1;
+    assert_eq!(env.to.as_ref().unwrap().as_str(), "m-api");
+    assert_eq!(env.group.as_ref().unwrap().as_str(), "payments");
+    let op = koine_protocol::AgentIdentity::parse("team:operator").unwrap();
+    let key = api.live.get(&op).unwrap().public_key.unwrap();
+    assert_eq!(key.verify(env), Ok(()));
+    // The message shows in the member's conversation.
+    let conv = get(&api, &s, "/api/v1/admin/conversations/team:m-api").await;
+    assert_eq!(conv.body["messages"][0]["group"], "payments");
+    let audit = get(&api, &s, "/api/v1/admin/audit").await;
+    assert_eq!(audit.body[0]["action"], "group_message_sent");
+    assert_eq!(audit.body[0]["subject"], "team:payments");
 }

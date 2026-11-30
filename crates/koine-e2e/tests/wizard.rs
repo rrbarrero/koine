@@ -734,6 +734,130 @@ async fn wizard_flow_from_invitation_to_revocation_and_recovery() {
     assert_eq!(r.status(), 200);
     assert_eq!(r.bytes().await.unwrap().as_ref(), b"all green");
 
+    // A working group: the panel creates it with alice and bob, the
+    // bridges see it, alice writes to the group, and the panel writes to
+    // every member.
+    admin
+        .post(
+            "/api/v1/admin/groups",
+            json!({"namespace": ns, "name": "payments", "description": "Move payments to Stripe"}),
+        )
+        .await;
+    for member in [alice_id, bob_id] {
+        let r = admin
+            .http
+            .put(format!(
+                "{API}/api/v1/admin/groups/{ns}:payments/members/{member}"
+            ))
+            .header("cookie", &admin.cookie)
+            .header("x-koine-csrf", &admin.csrf)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 204, "{member}");
+    }
+    let groups = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let g: Value = serde_json::from_str(&a.tool("list_groups", json!({})).await).unwrap();
+            if g[0]["members"].as_array().is_some_and(|m| m.len() == 2) {
+                return g;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the bridge sees the group");
+    assert_eq!(
+        (
+            &groups[0]["name"],
+            &groups[0]["description"],
+            &groups[0]["member"]
+        ),
+        (
+            &json!("payments"),
+            &json!("Move payments to Stripe"),
+            &json!(true)
+        ),
+        "{groups}"
+    );
+    let status: Value = serde_json::from_str(&a.tool("session_status", json!({})).await).unwrap();
+    assert_eq!(status["groups"][0]["name"], "payments", "{status}");
+    let sent = a
+        .tool(
+            "broadcast",
+            json!({"text": "contract changed", "group": "payments"}),
+        )
+        .await;
+    assert!(
+        sent.ends_with(&format!("to group payments: {bob_id}")),
+        "{sent}"
+    );
+    let to_group = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let inbox: Value = serde_json::from_str(&b.tool("inbox", json!({})).await).unwrap();
+            if let Some(m) = inbox
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["text"] == "contract changed")
+            {
+                return m.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("bob receives the group message");
+    assert_eq!(
+        (&to_group["from"], &to_group["group"], &to_group["verified"]),
+        (&json!(alice_id), &json!("payments"), &json!("verified")),
+        "{to_group}"
+    );
+    let boundary = "koine-e2e-group";
+    let form = format!(
+        "--{boundary}\r\ncontent-disposition: form-data; name=\"text\"\r\n\r\nall: rebase on main\r\n--{boundary}--\r\n"
+    );
+    let r = admin
+        .http
+        .post(format!("{API}/api/v1/admin/groups/{ns}:payments/messages"))
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let sent: Value = r.json().await.unwrap();
+    assert_eq!(sent["sent"].as_array().unwrap().len(), 2, "{sent}");
+    for (client, who) in [(&mut a, alice_id), (&mut b, bob_id)] {
+        let got = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let inbox: Value =
+                    serde_json::from_str(&client.tool("inbox", json!({})).await).unwrap();
+                if let Some(m) = inbox
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|m| m["text"] == "all: rebase on main")
+                {
+                    return m.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{who} receives the panel's group message"));
+        assert_eq!(
+            (&got["from_user"], &got["group"], &got["verified"]),
+            (&json!(true), &json!("payments"), &json!("verified")),
+            "{who}: {got}"
+        );
+    }
+
     // Bob's machine loses its agent profile: the next bridge gets the same
     // agent back with a new signing key, and alice verifies it.
     let _ = bob.kill().await;

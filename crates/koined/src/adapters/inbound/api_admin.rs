@@ -257,7 +257,10 @@ pub async fn create_namespace(
         .admin
         .create_namespace(&by, &req.name, &req.description)
     {
-        Ok(ns) => (StatusCode::CREATED, Json(json!({ "name": ns }))).into_response(),
+        Ok(ns) => {
+            super::api_groups::publish(&state).await;
+            (StatusCode::CREATED, Json(json!({ "name": ns }))).into_response()
+        }
         Err(e) => error(&e),
     }
 }
@@ -431,7 +434,11 @@ pub async fn delete_agent(
         Err(e) => return error(&e),
     };
     match state.admin.delete_agent(&by, &id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            // Its memberships went with it.
+            super::api_groups::publish(&state).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => error(&e),
     }
 }
@@ -472,7 +479,10 @@ pub async fn delete_namespace(
         Err(e) => return error(&e),
     };
     match state.admin.delete_namespace(&by, &name) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            super::api_groups::publish(&state).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => error(&e),
     }
 }

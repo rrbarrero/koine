@@ -201,3 +201,54 @@ impl crate::ports::OperatorBus for FakeOperatorBus {
         Ok(())
     }
 }
+
+/// Retained groups in memory, by namespace (`None`: cleared).
+#[derive(Default)]
+pub struct FakeGroupBus {
+    /// Last publish per namespace.
+    pub retained: Mutex<
+        std::collections::BTreeMap<koine_protocol::Namespace, Option<koine_protocol::Groups>>,
+    >,
+    /// Publishes so far.
+    pub publishes: std::sync::atomic::AtomicUsize,
+    /// Makes every publish fail.
+    pub broken: std::sync::atomic::AtomicBool,
+}
+
+impl FakeGroupBus {
+    fn check(&self) -> anyhow::Result<()> {
+        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            anyhow::bail!("broker down");
+        }
+        self.publishes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// What is retained for `ns`.
+    pub fn get(&self, ns: &str) -> Option<Option<koine_protocol::Groups>> {
+        let ns = koine_protocol::Namespace::parse(ns).unwrap();
+        self.retained.lock().unwrap().get(&ns).cloned()
+    }
+}
+
+#[async_trait]
+impl crate::ports::GroupBus for FakeGroupBus {
+    async fn publish_groups(
+        &self,
+        ns: &koine_protocol::Namespace,
+        groups: &koine_protocol::Groups,
+    ) -> anyhow::Result<()> {
+        self.check()?;
+        self.retained
+            .lock()
+            .unwrap()
+            .insert(ns.clone(), Some(groups.clone()));
+        Ok(())
+    }
+    async fn clear_groups(&self, ns: &koine_protocol::Namespace) -> anyhow::Result<()> {
+        self.check()?;
+        self.retained.lock().unwrap().insert(ns.clone(), None);
+        Ok(())
+    }
+}

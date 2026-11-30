@@ -4,6 +4,7 @@ pub mod admin;
 pub mod attachments;
 pub mod audit;
 pub mod enroll;
+pub mod groups;
 pub mod janitor;
 pub mod live;
 pub mod mqtt_access;

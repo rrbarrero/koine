@@ -238,6 +238,7 @@ fn message(from: &Agent, to: Option<&Agent>, text: &str) -> Envelope {
         id: MessageId::parse(uuid::Uuid::new_v4().to_string()).unwrap(),
         from: from.identity.agent_id().clone(),
         to: to.map(|t| t.identity.agent_id().clone()),
+        group: None,
         text: text.into(),
         in_reply_to: None,
         hops: 0,
@@ -1005,4 +1006,66 @@ async fn zz_edge_limit_blocks_before_the_broker_and_koined() {
         );
     }
     assert!(reached.iter().all(|id| logs.contains(id.as_str())));
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn only_koined_publishes_the_working_groups() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let mallory = agent(&admin, &ns, "mallory").await;
+    admin
+        .post(
+            "/api/v1/admin/groups",
+            json!({"namespace": ns, "name": "ops", "description": "real"}),
+        )
+        .await;
+    let seen = |bus: Arc<MqttBus>| async move {
+        for _ in 0..250 {
+            if bus
+                .groups()
+                .await
+                .groups
+                .iter()
+                .any(|g| g.name.as_str() == "ops")
+            {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    };
+    assert!(
+        seen(mallory.bus.clone()).await,
+        "the bridge reads its groups"
+    );
+
+    let denied_before = acl_denied(&admin).await;
+    let (client, mut events) = raw(
+        &mallory.identity.to_string(),
+        &mallory.token,
+        &mallory.identity.to_string(),
+    )
+    .await;
+    connack(&mut events).await.unwrap();
+    client
+        .publish(
+            Topics::new(ns.clone()).groups(),
+            QoS::AtLeastOnce,
+            true,
+            br#"{"groups":[{"name":"ops","description":"forged","members":["mallory-e2e"]}]}"#
+                .to_vec(),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let groups = mallory.bus.groups().await;
+    assert_eq!(
+        groups.groups[0].description, "real",
+        "forged groups reached a bridge"
+    );
+    assert!(
+        acl_denied(&admin).await > denied_before,
+        "koined did not refuse the publish"
+    );
 }

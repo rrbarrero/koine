@@ -187,11 +187,12 @@ fn generic() -> Setup {
     Setup::new(Arc::new(generic::GenericTarget))
 }
 
-const COMMON: [&str; 8] = [
+const COMMON: [&str; 9] = [
     "broadcast",
     "fetch_attachment",
     "inbox",
     "list_agents",
+    "list_groups",
     "reply",
     "send",
     "session_status",

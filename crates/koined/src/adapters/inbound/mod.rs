@@ -3,6 +3,7 @@
 pub mod api_admin;
 pub mod api_attachments;
 pub mod api_enroll;
+pub mod api_groups;
 pub mod api_operator;
 pub mod card_watch;
 pub mod mqtt_hook;
@@ -20,6 +21,7 @@ use chrono::Duration;
 use crate::app::admin::Admin;
 use crate::app::attachments::Attachments;
 use crate::app::enroll::Enrollment;
+use crate::app::groups::WorkingGroups;
 use crate::app::live::LiveCards;
 use crate::app::mqtt_access::AccessControl;
 use crate::app::operator::Operator;
@@ -43,6 +45,8 @@ pub struct PublicState {
     pub live: Arc<LiveCards>,
     /// Messages between the panel and the agents.
     pub operator: Arc<Operator>,
+    /// Working groups.
+    pub groups: Arc<WorkingGroups>,
     /// Public host name, shown in authenticator apps.
     pub public_host: String,
 }
@@ -87,6 +91,22 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             get(api_operator::conversation)
                 .post(api_operator::send)
                 .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/v1/admin/groups",
+            get(api_groups::list).post(api_groups::create),
+        )
+        .route(
+            "/api/v1/admin/groups/{id}",
+            put(api_groups::update).delete(api_groups::delete),
+        )
+        .route(
+            "/api/v1/admin/groups/{id}/members/{agent_id}",
+            put(api_groups::add_member).delete(api_groups::remove_member),
+        )
+        .route(
+            "/api/v1/admin/groups/{id}/messages",
+            post(api_groups::send).layer(DefaultBodyLimit::disable()),
         )
         .route(
             "/api/v1/admin/operator/files/{*key}",

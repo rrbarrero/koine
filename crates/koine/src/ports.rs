@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use koine_protocol::{AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Attachment, Envelope};
+use koine_protocol::{
+    AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Attachment, Envelope, Groups,
+};
 use serde_json::{Map, Value};
 
 /// Connection to the message bus.
@@ -17,6 +19,9 @@ pub trait BusPort: Send + Sync {
     fn alias(&self) -> &Alias;
     /// Cards currently retained in this bridge's namespace.
     async fn agents(&self) -> Vec<AgentCard>;
+    /// Working groups of the namespace, as the control plane last
+    /// published them (none without koined).
+    async fn groups(&self) -> Groups;
     /// Publishes `env` and waits for the broker to acknowledge it.
     async fn publish(&self, env: &Envelope) -> anyhow::Result<()>;
     /// Last connection error that stopped the bus, if any (e.g. id taken over).

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use chrono::Duration;
-use koine_protocol::{AgentId, AgentIdentity, AttachmentKey, Namespace, ProbeClientId};
+use koine_protocol::{AgentId, AgentIdentity, AttachmentKey, GroupName, Namespace, ProbeClientId};
 
 use super::enroll::{Enrolled, Enrollment};
 use super::mqtt_access::{AccessControl, DEFAULT_AUTH_FAILURES, InternalAccount};
@@ -166,6 +166,40 @@ impl Store for CountingStore {
     }
     fn reset_totp(&self, u: &str) -> Result<bool, StoreError> {
         self.inner.reset_totp(u)
+    }
+    fn create_group(
+        &self,
+        ns: &Namespace,
+        n: &GroupName,
+        d: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), StoreError> {
+        self.inner.create_group(ns, n, d, now)
+    }
+    fn update_group(&self, ns: &Namespace, n: &GroupName, d: &str) -> Result<(), StoreError> {
+        self.inner.update_group(ns, n, d)
+    }
+    fn delete_group(&self, ns: &Namespace, n: &GroupName) -> Result<(), StoreError> {
+        self.inner.delete_group(ns, n)
+    }
+    fn add_group_member(
+        &self,
+        ns: &Namespace,
+        n: &GroupName,
+        a: &AgentId,
+    ) -> Result<bool, StoreError> {
+        self.inner.add_group_member(ns, n, a)
+    }
+    fn remove_group_member(
+        &self,
+        ns: &Namespace,
+        n: &GroupName,
+        a: &AgentId,
+    ) -> Result<bool, StoreError> {
+        self.inner.remove_group_member(ns, n, a)
+    }
+    fn groups(&self) -> Result<Vec<(Namespace, koine_protocol::Group)>, StoreError> {
+        self.inner.groups()
     }
     fn insert_attachment(&self, a: &StoredAttachment) -> Result<(), StoreError> {
         self.inner.insert_attachment(a)

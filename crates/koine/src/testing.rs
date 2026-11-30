@@ -37,6 +37,7 @@ pub fn envelope(id: &str, from: &str, to: Option<&str>) -> Envelope {
         id: MessageId::parse(id).unwrap(),
         from: AgentId::parse(from).unwrap(),
         to: to.map(|t| AgentId::parse(t).unwrap()),
+        group: None,
         text: "hi".into(),
         in_reply_to: None,
         hops: 0,
@@ -63,6 +64,8 @@ pub struct FakeBus {
     alias: Alias,
     /// Cards returned by `agents`.
     pub cards: Mutex<Vec<AgentCard>>,
+    /// Groups returned by `groups`.
+    pub groups: Mutex<koine_protocol::Groups>,
     published: Mutex<Vec<Envelope>>,
 }
 
@@ -73,6 +76,7 @@ impl FakeBus {
             identity: AgentIdentity::new(Namespace::default(), AgentId::parse(me).unwrap()),
             alias: Alias::parse("self").unwrap(),
             cards: Mutex::new(cards),
+            groups: Mutex::default(),
             published: Mutex::new(Vec::new()),
         }
     }
@@ -93,6 +97,9 @@ impl BusPort for FakeBus {
     }
     async fn agents(&self) -> Vec<AgentCard> {
         self.cards.lock().unwrap().clone()
+    }
+    async fn groups(&self) -> koine_protocol::Groups {
+        self.groups.lock().unwrap().clone()
     }
     async fn publish(&self, env: &Envelope) -> anyhow::Result<()> {
         self.published.lock().unwrap().push(env.clone());

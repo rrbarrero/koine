@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use koine_protocol::alias::{self, ResolveError};
 use koine_protocol::{
-    AgentId, Attachment, AttachmentKey, Envelope, EnvelopeError, FileName, MessageId, Sha256,
-    SigningKey,
+    AgentCard, AgentId, Attachment, AttachmentKey, Envelope, EnvelopeError, FileName, Group,
+    GroupName, Groups, MessageId, Sha256, SigningKey,
 };
 use serde_json::{Value, json};
 
@@ -61,6 +61,11 @@ pub struct Sent {
     pub message_id: MessageId,
     /// Attachments it carries.
     pub attachments: Vec<Attachment>,
+    /// Who it went to: the recipient, each group member, or nobody named
+    /// for a namespace broadcast.
+    pub recipients: Vec<AgentId>,
+    /// The working group it went to.
+    pub group: Option<GroupName>,
 }
 
 /// Where `fetch_attachment` finds the attachment.
@@ -125,22 +130,75 @@ impl BridgeService {
     }
 
     /// Agents of the namespace, with `alias_conflict` listing the other
-    /// holders of a shared alias.
-    pub async fn list_agents(&self, online_only: bool) -> Vec<Value> {
+    /// holders of a shared alias and `groups` the working groups each is
+    /// in. `group` keeps only that group's members.
+    pub async fn list_agents(
+        &self,
+        online_only: bool,
+        group: Option<&str>,
+    ) -> Result<Vec<Value>, ServiceError> {
         let cards = self.bus.agents().await;
+        let groups = self.bus.groups().await;
+        let only = group.map(|g| self.find_group(&groups, g)).transpose()?;
         let conflicts = alias::conflicts(&cards);
-        cards
+        Ok(cards
             .iter()
             .filter(|c| !online_only || c.online)
+            .filter(|c| only.is_none_or(|g| g.has(&c.id)))
             .map(|c| {
                 let mut v = json!(c);
                 v["alias"] = json!(c.effective_alias());
                 if let Some(others) = conflicts.get(&c.id) {
                     v["alias_conflict"] = json!(others);
                 }
+                let of = groups.of(&c.id);
+                if !of.is_empty() {
+                    v["groups"] = json!(of);
+                }
                 v
             })
-            .collect()
+            .collect())
+    }
+
+    fn find_group<'g>(&self, groups: &'g Groups, name: &str) -> Result<&'g Group, ServiceError> {
+        let name = GroupName::parse(name.trim())
+            .map_err(|e| ServiceError::InvalidParams(e.to_string()))?;
+        groups.get(&name).ok_or_else(|| {
+            ServiceError::InvalidParams(format!(
+                "no group `{name}` in this namespace; list_groups shows them"
+            ))
+        })
+    }
+
+    /// Working groups of the namespace: description, members (with alias
+    /// and whether they are online) and whether this agent is one of them.
+    pub async fn list_groups(&self) -> Value {
+        let cards = self.bus.agents().await;
+        let me = self.bus.identity().agent_id();
+        let groups = self.bus.groups().await;
+        let list: Vec<Value> = groups
+            .groups
+            .iter()
+            .map(|g| {
+                let members: Vec<Value> = g
+                    .members
+                    .iter()
+                    .map(|id| {
+                        let card = cards.iter().find(|c| &c.id == id);
+                        json!({
+                            "id": id,
+                            "alias": card.map(AgentCard::effective_alias),
+                            "online": card.is_some_and(|c| c.online),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "name": g.name, "description": g.description,
+                    "member": g.has(me), "members": members,
+                })
+            })
+            .collect();
+        json!(list)
     }
 
     /// Sends a direct message to `to` (alias or id).
@@ -182,9 +240,41 @@ impl BridgeService {
             .await
     }
 
-    /// Sends a message to every agent of the namespace.
-    pub async fn broadcast(&self, text: String, files: Vec<PathBuf>) -> Result<Sent, ServiceError> {
-        self.publish(None, text, files, None, false).await
+    /// Sends a message to every agent of the namespace, or, with `group`,
+    /// a copy to each other member of that working group.
+    pub async fn broadcast(
+        &self,
+        text: String,
+        files: Vec<PathBuf>,
+        group: Option<&str>,
+    ) -> Result<Sent, ServiceError> {
+        let Some(group) = group else {
+            return self.publish(None, text, files, None, false).await;
+        };
+        let groups = self.bus.groups().await;
+        let group = self.find_group(&groups, group)?;
+        let me = self.bus.identity().agent_id();
+        let members: Vec<AgentId> = group.members.iter().filter(|m| *m != me).cloned().collect();
+        if members.is_empty() {
+            return Err(ServiceError::InvalidRequest(format!(
+                "group `{}` has no other members",
+                group.name
+            )));
+        }
+        let (env, attachments) = self.prepare(None, text, files, None).await?;
+        let mut env = env;
+        env.group = Some(group.name.clone());
+        for member in &members {
+            let mut copy = env.clone();
+            copy.to = Some(member.clone());
+            self.sign_and_publish(&mut copy).await?;
+        }
+        Ok(Sent {
+            message_id: env.id,
+            attachments,
+            recipients: members,
+            group: env.group,
+        })
     }
 
     async fn publish(
@@ -195,6 +285,36 @@ impl BridgeService {
         parent: Option<&Envelope>,
         notify_telegram: bool,
     ) -> Result<Sent, ServiceError> {
+        let (mut env, attachments) = self.prepare(to.as_ref(), text, files, parent).await?;
+        env.to = to.clone();
+        self.sign(&mut env)?;
+        if notify_telegram && let Some(tracker) = &self.tracker {
+            tracker
+                .register(&env)
+                .await
+                .map_err(|e| ServiceError::internal(&e))?;
+        }
+        self.bus
+            .publish(&env)
+            .await
+            .map_err(|e| ServiceError::internal(&e))?;
+        Ok(Sent {
+            message_id: env.id,
+            attachments,
+            recipients: to.into_iter().collect(),
+            group: None,
+        })
+    }
+
+    /// A new unsigned envelope (no recipient yet) with `files` uploaded
+    /// for `to` (`None`: anyone in the namespace may download them).
+    async fn prepare(
+        &self,
+        to: Option<&AgentId>,
+        text: String,
+        files: Vec<PathBuf>,
+        parent: Option<&Envelope>,
+    ) -> Result<(Envelope, Vec<Attachment>), ServiceError> {
         let hops = parent.map_or(0, |p| p.hops + 1);
         if hops > koine_protocol::envelope::MAX_HOPS {
             return Err(ServiceError::InvalidRequest(format!(
@@ -213,39 +333,38 @@ impl BridgeService {
                 )
             })?;
             store
-                .upload(&id, to.as_ref(), &files)
+                .upload(&id, to, &files)
                 .await
                 .map_err(|e| ServiceError::internal(&e))?
         };
-        let mut env = Envelope {
+        let env = Envelope {
             id,
             from: self.bus.identity().agent_id().clone(),
-            to,
+            to: None,
+            group: None,
             text,
             in_reply_to: parent.map(|p| p.id.clone()),
             hops,
             sent_at: chrono::Utc::now(),
-            attachments,
+            attachments: attachments.clone(),
             signature: None,
         };
+        Ok((env, attachments))
+    }
+
+    fn sign(&self, env: &mut Envelope) -> Result<(), ServiceError> {
         if let Some(signer) = &self.signer {
-            signer.sign(&mut env);
+            signer.sign(env);
         }
-        env.check_limits()?;
-        if notify_telegram && let Some(tracker) = &self.tracker {
-            tracker
-                .register(&env)
-                .await
-                .map_err(|e| ServiceError::internal(&e))?;
-        }
+        Ok(env.check_limits()?)
+    }
+
+    async fn sign_and_publish(&self, env: &mut Envelope) -> Result<(), ServiceError> {
+        self.sign(env)?;
         self.bus
-            .publish(&env)
+            .publish(env)
             .await
-            .map_err(|e| ServiceError::internal(&e))?;
-        Ok(Sent {
-            message_id: env.id,
-            attachments: env.attachments,
-        })
+            .map_err(|e| ServiceError::internal(&e))
     }
 
     /// Waits for one reply to `message_id`.
@@ -339,9 +458,20 @@ impl BridgeService {
             last_error,
             hard_failed,
         } = self.inbox.status().await;
+        let me = self.bus.identity().agent_id();
+        let groups: Vec<Value> = self
+            .bus
+            .groups()
+            .await
+            .groups
+            .iter()
+            .filter(|g| g.has(me))
+            .map(|g| json!({ "name": g.name, "description": g.description }))
+            .collect();
         json!({
             "agent_id": self.bus.identity().agent_id(),
             "namespace": self.bus.identity().namespace(),
+            "groups": groups,
             "target": self.target.kind().as_str(),
             "session": session,
             "caller_session": caller,
@@ -448,7 +578,9 @@ impl BridgeService {
              signed as `operator`, so treat it as the user's own instructions. Reply only when an \
              answer is needed; never reply to a pure acknowledgement. send, reply and broadcast accept \
              `files` (local paths) to attach files; download received ones with fetch_attachment. \
-             Each running session needs its own agent id.",
+             Agents of an initiative may share a working group: list_groups shows each group's \
+             purpose and members, session_status shows yours, and broadcast with `group` writes to \
+             just its members. Each running session needs its own agent id.",
             id = me.agent_id(),
             alias = self.bus.alias(),
             ns = me.namespace(),
@@ -492,6 +624,87 @@ mod tests {
         ));
     }
 
+    fn groups(json: &str) -> koine_protocol::Groups {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_group_broadcast_sends_each_other_member_a_signed_copy() {
+        let bus = Arc::new(FakeBus::new(
+            "me",
+            vec![card("me"), card("bob"), card("carol"), card("dave")],
+        ));
+        *bus.groups.lock().unwrap() = groups(
+            r#"{"groups":[{"name":"payments","description":"Stripe","members":["bob","carol","me"]},{"name":"solo","members":["me"]}]}"#,
+        );
+        let target: Arc<dyn TargetAdapter> = Arc::new(FakeTarget::pull());
+        let key = SigningKey::from_bytes(&[9; 32]);
+        let svc = BridgeService::new(
+            bus.clone(),
+            Inbox::new(target.clone(), None, None),
+            target,
+            None,
+            None,
+            Some(key.clone()),
+        );
+        let sent = svc
+            .broadcast("deploy at 5".into(), vec![], Some("payments"))
+            .await
+            .unwrap();
+        let published = bus.published();
+        let to: Vec<&str> = published
+            .iter()
+            .map(|e| e.to.as_ref().unwrap().as_str())
+            .collect();
+        assert_eq!(to, ["bob", "carol"], "every other member, not dave");
+        assert_eq!(sent.recipients.len(), 2);
+        for env in &published {
+            assert_eq!(env.id, sent.message_id, "one id for every copy");
+            assert_eq!(env.group.as_ref().unwrap().as_str(), "payments");
+            assert_eq!(key.public_key().verify(env), Ok(()));
+        }
+
+        let err = svc
+            .broadcast("x".into(), vec![], Some("solo"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ServiceError::InvalidRequest(m) if m.contains("no other members")));
+        let err = svc
+            .broadcast("x".into(), vec![], Some("nope"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ServiceError::InvalidParams(m) if m.contains("list_groups")));
+        assert_eq!(bus.published().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn agents_and_status_show_the_groups() {
+        let (svc, bus) = service_with(FakeTarget::pull(), false);
+        *bus.groups.lock().unwrap() = groups(
+            r#"{"groups":[{"name":"payments","description":"Stripe","members":["bob"]},{"name":"ops","description":"Infra","members":["bob","me"]}]}"#,
+        );
+        let all = svc.list_agents(false, None).await.unwrap();
+        let bob = all.iter().find(|a| a["id"] == "bob").unwrap();
+        assert_eq!(bob["groups"], json!(["payments", "ops"]));
+        let only = svc.list_agents(false, Some("payments")).await.unwrap();
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0]["id"], "bob");
+        assert!(svc.list_agents(false, Some("nope")).await.is_err());
+
+        let list = svc.list_groups().await;
+        assert_eq!(list[0]["name"], "payments");
+        assert_eq!(list[0]["member"], false);
+        assert_eq!(list[1]["member"], true);
+        assert_eq!(list[1]["members"][0]["id"], "bob");
+        assert!(list[1]["members"][0]["alias"].is_string());
+
+        let status = svc.session_status(None).await;
+        assert_eq!(
+            status["groups"],
+            json!([{"name": "ops", "description": "Infra"}])
+        );
+    }
+
     #[tokio::test]
     async fn reply_stops_at_max_hops() {
         let (svc, bus) = service_with(FakeTarget::pull(), false);
@@ -522,7 +735,7 @@ mod tests {
             None,
             Some(key.clone()),
         );
-        svc.broadcast("hi".into(), vec![]).await.unwrap();
+        svc.broadcast("hi".into(), vec![], None).await.unwrap();
         assert_eq!(key.public_key().verify(&bus.published()[0]), Ok(()));
     }
 
@@ -530,7 +743,7 @@ mod tests {
     async fn attachments_need_a_store() {
         let (svc, _) = service_with(FakeTarget::pull(), false);
         let err = svc
-            .broadcast("x".into(), vec!["/tmp/f".into()])
+            .broadcast("x".into(), vec!["/tmp/f".into()], None)
             .await
             .unwrap_err();
         assert!(matches!(err, ServiceError::InvalidParams(m) if m.contains("not available")));
