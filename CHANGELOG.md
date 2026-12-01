@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-01
+
 ### Added
 
 - OpenCode detects its v2 service automatically on each operation, using
