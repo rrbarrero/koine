@@ -86,8 +86,12 @@ codex mcp add koine -- koine bridge --target codex --project
 ```
 
 `koine init --target <client>` prints the configuration for another client,
-and `--write-config` adds it for Codex, OpenCode or Antigravity. Ready-made
-snippets for every client are in [`examples/`](examples/).
+and `--write-config` adds it for Codex, OpenCode or Antigravity. For
+Antigravity it also adds the `SessionStart` hook to
+`~/.gemini/config/hooks.json`; without it the agent never starts
+`wait_message` and only reads messages when asked to check `inbox`
+(`--install-hook` adds just the hook). Ready-made snippets for every client
+are in [`examples/`](examples/).
 
 That is all. The first time a client starts in a project (the Git worktree,
 or the working directory outside Git), its bridge asks the bus for an agent

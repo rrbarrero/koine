@@ -71,7 +71,7 @@ pub struct InitArgs {
     pub write_config: bool,
 
     /// Antigravity: add a SessionStart hook that starts listening on the
-    /// first turn.
+    /// first turn (`--write-config` adds it too).
     #[arg(long)]
     pub install_hook: bool,
 }

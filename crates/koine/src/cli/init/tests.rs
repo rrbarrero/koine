@@ -292,6 +292,32 @@ async fn write_config_and_url_rules() {
     let toml = std::fs::read_to_string(w.tmp.path().join("home/.codex/config.toml")).unwrap();
     assert!(toml.contains("\"--project\""), "{toml}");
 
+    // Antigravity also gets the hook that makes it start listening.
+    let mut w = World::new();
+    w.env_token = Some(INVITE.into());
+    w.run(&args(&url, &["--target", "antigravity", "--write-config"]))
+        .await
+        .unwrap();
+    let config = w.tmp.path().join("home/.gemini/config");
+    let mcp = std::fs::read_to_string(config.join("mcp_config.json")).unwrap();
+    assert!(mcp.contains("\"background\": \"always\""), "{mcp}");
+    let hooks = std::fs::read_to_string(config.join("hooks.json")).unwrap();
+    assert!(hooks.contains("koine-autolisten"), "{hooks}");
+    assert!(
+        w.output().contains("Added the SessionStart hook"),
+        "{}",
+        w.output()
+    );
+    // An installed hook is kept as it is.
+    assert_eq!(
+        crate::cli::clients::install_antigravity_hook(&w.tmp.path().join("home")).unwrap(),
+        None
+    );
+    assert_eq!(
+        std::fs::read_to_string(config.join("hooks.json")).unwrap(),
+        hooks
+    );
+
     let mut w = World::new();
     w.env_token = Some(INVITE.into());
     let err = w

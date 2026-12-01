@@ -6,6 +6,12 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `koine init --target antigravity --write-config` also adds the
+  `SessionStart` hook that makes the agent start `wait_message`. Without
+  it, Antigravity only read messages when asked to check `inbox`.
+
 ## [0.3.1] - 2026-11-30
 
 Same code as 0.3.0, whose release run never finished: it has no GitHub

@@ -210,9 +210,13 @@ pub fn write_config(target: Target, home: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// Adds the Antigravity `SessionStart` hook that asks the agent to start
-/// `wait_message` on its first turn. Returns the edited file.
-pub fn install_antigravity_hook(home: &Path) -> anyhow::Result<PathBuf> {
+/// `wait_message` on its first turn. Returns the edited file, or `None` when
+/// the hook is already there.
+pub fn install_antigravity_hook(home: &Path) -> anyhow::Result<Option<PathBuf>> {
     let file = home.join(".gemini/config/hooks.json");
+    if read_json(&file)?.get(ANTIGRAVITY_HOOK).is_some() {
+        return Ok(None);
+    }
     let message = format!(
         "koine is active. In interactive sessions, call mcp_{SERVER}_wait_message once (with no \
          arguments) in the background on your first turn so messages from other agents wake you. \
@@ -225,7 +229,7 @@ pub fn install_antigravity_hook(home: &Path) -> anyhow::Result<PathBuf> {
         &[ANTIGRAVITY_HOOK],
         json!({ "SessionStart": [ { "type": "command", "command": command } ] }),
     )?;
-    Ok(file)
+    Ok(Some(file))
 }
 
 #[cfg(test)]
@@ -305,7 +309,7 @@ mod tests {
     #[test]
     fn antigravity_hook_is_valid_json_in_a_shell_command() {
         let home = tempfile::tempdir().unwrap();
-        let file = install_antigravity_hook(home.path()).unwrap();
+        let file = install_antigravity_hook(home.path()).unwrap().unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         let cmd = v["koine-autolisten"]["SessionStart"][0]["command"]
             .as_str()
@@ -373,7 +377,8 @@ mod examples {
         }
         let home = tempfile::tempdir().unwrap();
         let hooks =
-            std::fs::read_to_string(install_antigravity_hook(home.path()).unwrap()).unwrap();
+            std::fs::read_to_string(install_antigravity_hook(home.path()).unwrap().unwrap())
+                .unwrap();
         let path = dir().join("antigravity.hooks.json");
         if bless {
             std::fs::write(&path, &hooks).unwrap();

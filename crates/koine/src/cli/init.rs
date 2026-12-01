@@ -234,9 +234,14 @@ pub async fn run(args: &InitArgs, mut m: Host<'_>) -> anyhow::Result<ProfileRef>
             )?;
         }
     }
-    if args.install_hook {
-        let file = clients::install_antigravity_hook(&m.home)?;
-        writeln!(out, "Added the SessionStart hook to {}", file.display())?;
+    // Without the hook Antigravity never starts listening, so writing its
+    // configuration adds the hook too.
+    let antigravity = args.target == Some(Target::Antigravity);
+    if args.install_hook || (antigravity && args.write_config) {
+        match clients::install_antigravity_hook(&m.home)? {
+            Some(file) => writeln!(out, "Added the SessionStart hook to {}", file.display())?,
+            None => writeln!(out, "The SessionStart hook is already installed")?,
+        }
     }
     Ok(r)
 }
