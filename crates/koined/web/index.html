@@ -138,6 +138,11 @@
       <div class="grid gap-2">
         <div class="flex min-h-8 flex-wrap items-center gap-3">
           <p id="agents-count" class="text-muted-foreground text-sm empty:hidden" role="status"></p>
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-2" role="group" aria-label="Agent view options">
+            <label class="label gap-2 text-sm font-normal"><input id="agents-online-only" type="checkbox" class="input">Online only</label>
+            <label class="label gap-2 text-sm font-normal"><input id="agents-group-by-host" type="checkbox" class="input">Group by host</label>
+            <button id="agents-columns-toggle" type="button" class="btn" data-variant="outline" data-size="sm" aria-expanded="false" aria-controls="agents-columns">Columns</button>
+          </div>
           <label id="agents-all-phone" class="label text-muted-foreground ms-auto gap-2 text-sm font-normal md:hidden"><input id="agents-all-m" type="checkbox" class="input">Select all</label>
           <div id="agents-selection" class="ms-auto flex flex-wrap items-center gap-2 max-md:bg-background max-md:fixed max-md:inset-x-3 max-md:bottom-[calc(4.25rem+env(safe-area-inset-bottom))] max-md:z-20 max-md:rounded-xl max-md:border max-md:p-2 max-md:shadow-lg" hidden>
             <span id="agents-selected" class="text-sm font-medium max-md:me-auto max-md:ps-1"></span>
@@ -145,14 +150,27 @@
             <button id="agents-unselect" type="button" class="btn" data-variant="ghost" data-size="sm"><span class="max-md:hidden">Clear selection</span><span class="md:hidden">Clear</span></button>
           </div>
         </div>
+        <fieldset id="agents-columns" class="bg-background flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border p-3" hidden>
+          <legend class="sr-only">Visible columns</legend>
+          <div id="agents-column-options" class="flex flex-wrap items-center gap-x-4 gap-y-3"></div>
+          <button id="agents-columns-reset" type="button" class="btn" data-variant="ghost" data-size="sm">Show all columns</button>
+        </fieldset>
         <div id="agents-table" class="bg-background table-container rounded-xl border">
           <table class="table">
             <thead><tr>
-              <th class="w-8"><input id="agents-all" type="checkbox" class="input" aria-label="Select every agent shown"></th>
-              <th>Agent</th><th>Namespace</th><th>Client</th><th>Status</th><th>Host</th>
-              <th>Directory</th><th>Version</th><th>Signature</th><th>Access</th><th></th>
+              <th class="w-8" scope="col"><input id="agents-all" type="checkbox" class="input" aria-label="Select every agent shown"></th>
+              <th scope="col">Agent</th>
+              <th scope="col" data-agent-column="ns">Namespace</th>
+              <th scope="col" data-agent-column="client">Client</th>
+              <th scope="col" data-agent-column="status">Status</th>
+              <th scope="col" data-agent-column="host">Host</th>
+              <th scope="col" data-agent-column="dir">Directory</th>
+              <th scope="col" data-agent-column="ver">Version</th>
+              <th scope="col" data-agent-column="sig">Signature</th>
+              <th scope="col" data-agent-column="access">Access</th>
+              <th scope="col" data-agent-column="actions"><span class="sr-only">Actions</span></th>
             </tr></thead>
-            <tbody id="agents-body"></tbody>
+            <tbody></tbody>
           </table>
         </div>
         <p id="agents-empty" class="text-muted-foreground bg-background rounded-xl border border-dashed p-8 text-center text-sm" hidden>No agents yet. Use <em>Connect machine</em> to add a computer; its agents appear here on their own.</p>

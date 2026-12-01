@@ -300,6 +300,51 @@ function stopFeed() {
 // ---------- agents ----------
 
 const agentFilterIds = ["agents-ns", "agents-status", "agents-group", "agents-client", "agents-host", "agents-access"];
+const agentsTable = $("agents-table").querySelector("table");
+const agentHeadings = new Map([...agentsTable.querySelectorAll("th[data-agent-column]")]
+  .map((heading) => [heading.dataset.agentColumn, heading]));
+const agentViewKey = "koine.agents.view.v1";
+
+function loadAgentView() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(agentViewKey)); } catch { /* use defaults */ }
+  return {
+    hiddenColumns: new Set(Array.isArray(saved?.hiddenColumns)
+      ? saved.hiddenColumns.filter((key) => agentHeadings.has(key)) : []),
+    onlineOnly: saved?.onlineOnly === true,
+    groupByHost: saved?.groupByHost === true,
+  };
+}
+
+const agentView = loadAgentView();
+const showAgentColumn = (key) => !agentView.hiddenColumns.has(key);
+
+function saveAgentView() {
+  try {
+    localStorage.setItem(agentViewKey, JSON.stringify({ ...agentView, hiddenColumns: [...agentView.hiddenColumns] }));
+  } catch { /* preferences still work for this page */ }
+}
+
+function refreshAgentColumns() {
+  for (const [key, heading] of agentHeadings) heading.hidden = !showAgentColumn(key);
+  for (const input of $("agents-column-options").querySelectorAll("input")) {
+    input.checked = showAgentColumn(input.value);
+  }
+  $("agents-columns-reset").disabled = agentView.hiddenColumns.size === 0;
+}
+
+function changeAgentColumns() {
+  refreshAgentColumns();
+  saveAgentView();
+  renderAgents();
+}
+
+function syncOnlineOnly() {
+  agentView.onlineOnly = $("agents-status").value === "online";
+  $("agents-online-only").checked = agentView.onlineOnly;
+  saveAgentView();
+}
+
 const clientNames = new Map(Object.entries({
   antigravity: "Antigravity", claude: "Claude Code", codex: "Codex",
   generic: "Generic MCP", opencode: "OpenCode", zeroclaw: "ZeroClaw",
@@ -390,6 +435,87 @@ function updateAgentOptions(id, choices) {
   select.value = selected;
 }
 
+function renderAgentRow({ id, namespace, agentId, agent, card, client, host, status: presence }) {
+  const online = presence === "online";
+  const status = card
+    ? el("td", { class: "c-status" }, el("span", { class: "inline-flex items-center gap-2" },
+      el("span", { class: `dot${online ? " on" : ""}` }), online ? "online" : "offline"))
+    : el("td", { class: "c-status text-muted-foreground", text: "no card" });
+  const access = agent
+    ? el("td", { class: "c-access" }, agent.enabled ? badge("enabled") : badge("disabled", "destructive"),
+      el("span", { class: "text-muted-foreground block text-xs",
+        text: [agent.enabled ? `gen ${agent.generation}` : "", agent.machine ? `machine ${agent.machine}` : ""]
+          .filter(Boolean).join(" · ") }))
+    : el("td", { class: "c-access" }, badge("not enrolled", "outline"));
+  const buttons = [];
+  const unread = state.unread.get(id) || 0;
+  if (agent && agent.enabled) {
+    buttons.push(button("Rotate token", () => rotate(id)), button("Disable", () => disable(id), "destructive"));
+  } else if (agent) {
+    buttons.push(
+      button("Reactivate", () => rotate(id, true)),
+      button("Delete", () => deleteAgent(agent), "destructive"),
+    );
+  }
+  if (card && !online) buttons.push(button("Forget card", () => forget(id), "ghost"));
+  const pick = card
+    ? el("input", { type: "checkbox", class: "input", "aria-label": `Select ${card.alias || agentId}`,
+      onchange: (ev) => { if (ev.target.checked) state.selected.add(id); else state.selected.delete(id); renderSelection(); } })
+    : null;
+  if (pick) pick.checked = state.selected.has(id);
+  // The phone layout combines these columns into a single line.
+  const meta = [["client", client], ["host", host], ["ns", namespace], ["ver", card?.version]]
+    .filter(([key, text]) => text && showAgentColumn(key)).map(([, text]) => text).join(" · ");
+  return el("tr", card ? {
+    class: "cursor-pointer",
+    title: "Open the conversation",
+    onclick: (ev) => { if (!ev.target.closest("button, input")) openChat(id); },
+  } : {},
+    el("td", { class: "c-pick" }, pick),
+    el("td", { class: "c-agent" },
+      el("span", { class: "flex items-center gap-1.5" },
+        card
+          ? el("button", { type: "button", class: "font-medium underline-offset-3 hover:underline",
+            title: "Write to this agent", onclick: () => openChat(id), text: card.alias || agentId })
+          : el("span", { class: "font-medium", text: agentId }),
+        unread ? badge(`${unread} new`, "default") : null),
+      el("span", { class: "text-muted-foreground block text-xs", text: agentId }),
+      groupChips(namespace, agentId)),
+    meta ? el("td", { class: "c-meta text-muted-foreground text-xs md:hidden", text: meta }) : null,
+    showAgentColumn("ns") && el("td", { class: "c-ns", text: namespace }),
+    showAgentColumn("client") && el("td", { class: "c-client", text: client || "—" }),
+    showAgentColumn("status") && status,
+    showAgentColumn("host") && el("td", { class: "c-host", text: host || "—" }),
+    showAgentColumn("dir") && el("td", { class: `c-dir${card ? "" : " c-quiet"} path text-muted-foreground font-mono text-xs`, text: card ? card.cwd : "—" }),
+    showAgentColumn("ver") && el("td", { class: "c-ver text-muted-foreground", text: card ? card.version : "—" }),
+    showAgentColumn("sig") && signatureCell(agent, card),
+    showAgentColumn("access") && access,
+    showAgentColumn("actions") && actionsCell(...buttons),
+  );
+}
+
+function renderAgentTable(rows) {
+  let bodies;
+  if (agentView.groupByHost && rows.length) {
+    const groups = new Map();
+    for (const row of rows) {
+      if (!groups.has(row.host)) groups.set(row.host, []);
+      groups.get(row.host).push(row);
+    }
+    const hosts = [...groups.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b));
+    if (groups.has("")) hosts.push("");
+    const colspan = agentsTable.tHead.rows[0].cells.length - agentView.hiddenColumns.size;
+    bodies = hosts.map((host) => el("tbody", {},
+      el("tr", { class: "agent-host-heading" }, el("th", { scope: "rowgroup", colspan, text: host || "Unknown host" })),
+      groups.get(host).map(renderAgentRow),
+    ));
+  } else {
+    bodies = [el("tbody", {}, rows.map(renderAgentRow))];
+  }
+  for (const body of [...agentsTable.tBodies]) body.remove();
+  agentsTable.append(...bodies);
+}
+
 function renderAgents() {
   renderChatHeader();
   const rows = agentRows();
@@ -413,66 +539,7 @@ function renderAgents() {
     return terms.every((term) => text.includes(term));
   }).sort((x, y) => x.id.localeCompare(y.id));
 
-  const body = $("agents-body");
-  body.replaceChildren();
-  for (const { id, namespace, agentId, agent, card, client, host, status: presence } of shown) {
-    const online = presence === "online";
-    const status = card
-      ? el("td", { class: "c-status" }, el("span", { class: "inline-flex items-center gap-2" },
-        el("span", { class: `dot${online ? " on" : ""}` }), online ? "online" : "offline"))
-      : el("td", { class: "c-status text-muted-foreground", text: "no card" });
-    const access = agent
-      ? el("td", { class: "c-access" }, agent.enabled ? badge("enabled") : badge("disabled", "destructive"),
-        el("span", { class: "text-muted-foreground block text-xs",
-          text: [agent.enabled ? `gen ${agent.generation}` : "", agent.machine ? `machine ${agent.machine}` : ""]
-            .filter(Boolean).join(" · ") }))
-      : el("td", { class: "c-access" }, badge("not enrolled", "outline"));
-    const buttons = [];
-    const unread = state.unread.get(id) || 0;
-    if (agent && agent.enabled) {
-      buttons.push(button("Rotate token", () => rotate(id)), button("Disable", () => disable(id), "destructive"));
-    } else if (agent) {
-      buttons.push(
-        button("Reactivate", () => rotate(id, true)),
-        button("Delete", () => deleteAgent(agent), "destructive"),
-      );
-    }
-    if (card && !online) buttons.push(button("Forget card", () => forget(id), "ghost"));
-    const pick = card
-      ? el("input", { type: "checkbox", class: "input", "aria-label": `Select ${card.alias || agentId}`,
-        onchange: (ev) => { if (ev.target.checked) state.selected.add(id); else state.selected.delete(id); renderSelection(); } })
-      : null;
-    if (pick) pick.checked = state.selected.has(id);
-    const row = el("tr", card ? {
-      class: "cursor-pointer",
-      title: "Open the conversation",
-      onclick: (ev) => { if (!ev.target.closest("button, input")) openChat(id); },
-    } : {},
-      el("td", { class: "c-pick" }, pick),
-      el("td", { class: "c-agent" },
-        el("span", { class: "flex items-center gap-1.5" },
-          card
-            ? el("button", { type: "button", class: "font-medium underline-offset-3 hover:underline",
-              title: "Write to this agent", onclick: () => openChat(id), text: card.alias || agentId })
-            : el("span", { class: "font-medium", text: agentId }),
-          unread ? badge(`${unread} new`, "default") : null),
-        el("span", { class: "text-muted-foreground block text-xs", text: agentId }),
-        groupChips(namespace, agentId)),
-      // Phones show one card per agent: this line stands for the columns they hide.
-      el("td", { class: "c-meta text-muted-foreground text-xs md:hidden",
-        text: [client, host, namespace, card?.version].filter(Boolean).join(" · ") }),
-      el("td", { class: "c-ns", text: namespace }),
-      el("td", { class: "c-client", text: client || "—" }),
-      status,
-      el("td", { class: "c-host", text: host || "—" }),
-      el("td", { class: `c-dir${card ? "" : " c-quiet"} path text-muted-foreground font-mono text-xs`, text: card ? card.cwd : "—" }),
-      el("td", { class: "c-ver text-muted-foreground", text: card ? card.version : "—" }),
-      signatureCell(agent, card),
-      access,
-      actionsCell(...buttons),
-    );
-    body.append(row);
-  }
+  renderAgentTable(shown);
   const hasRows = rows.length > 0;
   const ready = state.agentsLoaded || hasRows;
   const total = `${rows.length} ${rows.length === 1 ? "agent" : "agents"}`;
@@ -518,8 +585,42 @@ for (const id of ["agents-all", "agents-all-m"]) {
 $("agents-unselect").addEventListener("click", () => { state.selected.clear(); renderAgents(); });
 $("agents-write").addEventListener("click", () => openCircular([...state.selected]));
 
+for (const [key, heading] of agentHeadings) {
+  $("agents-column-options").append(el("label", { class: "label gap-2 text-sm font-normal" },
+    el("input", { type: "checkbox", class: "input", value: key, onchange: (ev) => {
+      if (ev.target.checked) agentView.hiddenColumns.delete(key); else agentView.hiddenColumns.add(key);
+      changeAgentColumns();
+    } }), heading.textContent.trim()));
+}
+refreshAgentColumns();
+$("agents-columns-toggle").addEventListener("click", (ev) => {
+  const panel = $("agents-columns");
+  panel.hidden = !panel.hidden;
+  ev.currentTarget.setAttribute("aria-expanded", String(!panel.hidden));
+});
+$("agents-columns-reset").addEventListener("click", () => {
+  agentView.hiddenColumns.clear();
+  changeAgentColumns();
+  $("agents-columns-toggle").focus();
+});
+
+$("agents-status").value = agentView.onlineOnly ? "online" : "";
+$("agents-online-only").checked = agentView.onlineOnly;
+$("agents-online-only").addEventListener("change", (ev) => {
+  $("agents-status").value = ev.target.checked ? "online" : "";
+  syncOnlineOnly();
+  renderAgents();
+});
+$("agents-group-by-host").checked = agentView.groupByHost;
+$("agents-group-by-host").addEventListener("change", (ev) => {
+  agentView.groupByHost = ev.target.checked;
+  saveAgentView();
+  renderAgents();
+});
+
 for (const id of agentFilterIds) {
   $(id).addEventListener("change", () => {
+    if (id === "agents-status") syncOnlineOnly();
     renderAgents();
     if (id === "agents-ns") renderMachines();
   });
@@ -532,6 +633,7 @@ $("agents-filters-toggle").addEventListener("click", (ev) => {
 });
 $("agents-clear").addEventListener("click", () => {
   for (const id of agentFilterIds) $(id).value = "";
+  syncOnlineOnly();
   $("agents-search").value = "";
   renderAgents();
   renderMachines();

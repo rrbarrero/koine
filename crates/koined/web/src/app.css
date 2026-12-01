@@ -44,6 +44,9 @@
   .table td.actions > div {
     @apply flex justify-end gap-1.5;
   }
+  #agents-table .agent-host-heading > th {
+    @apply bg-muted/50 text-start font-semibold;
+  }
 }
 
 /* Phones (below md). Nothing here applies from 48rem up, so the desktop
@@ -92,6 +95,12 @@
     }
     #agents-table tbody tr {
       @apply bg-background mb-2 grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-xl border p-3.5 last:border;
+    }
+    #agents-table tbody tr.agent-host-heading {
+      @apply mt-3 mb-1 block rounded-none border-0 bg-transparent px-1 py-1;
+    }
+    #agents-table .agent-host-heading > th {
+      @apply block bg-transparent p-0 wrap-anywhere whitespace-normal;
     }
     #agents-table td {
       @apply block p-0 whitespace-normal;
