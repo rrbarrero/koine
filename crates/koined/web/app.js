@@ -42,6 +42,18 @@ const applyScheme = () => document.documentElement.classList.toggle("dark", dark
 applyScheme();
 darkScheme.addEventListener("change", applyScheme);
 
+// On phones each row of a .stack table is a card that names its values:
+// give every cell the title of its column.
+function labelCells(table) {
+  const titles = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+  for (const row of table.tBodies[0].rows) {
+    [...row.cells].forEach((td, i) => { if (titles[i]) td.dataset.label = titles[i]; });
+  }
+}
+for (const table of document.querySelectorAll(".stack table")) {
+  new MutationObserver(() => labelCells(table)).observe(table.tBodies[0], { childList: true });
+}
+
 // Small Basecoat pieces built from code.
 const button = (text, onclick, variant = "outline") =>
   el("button", { type: "button", class: "btn", "data-variant": variant, "data-size": "sm", onclick, text });
@@ -338,11 +350,11 @@ async function disableMachine(id) {
 }
 
 function signatureCell(agent, card) {
-  if (!card || !card.public_key) return el("td", { class: "text-muted-foreground", text: "none" });
-  if (!agent || !agent.public_key) return el("td", {}, badge("unregistered key", "outline"));
+  if (!card || !card.public_key) return el("td", { class: "c-sig c-quiet text-muted-foreground", text: "none" });
+  if (!agent || !agent.public_key) return el("td", { class: "c-sig" }, badge("unregistered key", "outline"));
   return card.public_key === agent.public_key
-    ? el("td", {}, badge("✓ enrolled key"))
-    : el("td", {}, badge("✗ key differs", "destructive"));
+    ? el("td", { class: "c-sig c-quiet" }, badge("✓ enrolled key"))
+    : el("td", { class: "c-sig" }, badge("✗ key differs", "destructive"));
 }
 
 function agentRows() {
@@ -406,15 +418,15 @@ function renderAgents() {
   for (const { id, namespace, agentId, agent, card, client, host, status: presence } of shown) {
     const online = presence === "online";
     const status = card
-      ? el("td", {}, el("span", { class: "inline-flex items-center gap-2" },
+      ? el("td", { class: "c-status" }, el("span", { class: "inline-flex items-center gap-2" },
         el("span", { class: `dot${online ? " on" : ""}` }), online ? "online" : "offline"))
-      : el("td", { class: "text-muted-foreground", text: "no card" });
+      : el("td", { class: "c-status text-muted-foreground", text: "no card" });
     const access = agent
-      ? el("td", {}, agent.enabled ? badge("enabled") : badge("disabled", "destructive"),
+      ? el("td", { class: "c-access" }, agent.enabled ? badge("enabled") : badge("disabled", "destructive"),
         el("span", { class: "text-muted-foreground block text-xs",
           text: [agent.enabled ? `gen ${agent.generation}` : "", agent.machine ? `machine ${agent.machine}` : ""]
             .filter(Boolean).join(" · ") }))
-      : el("td", {}, badge("not enrolled", "outline"));
+      : el("td", { class: "c-access" }, badge("not enrolled", "outline"));
     const buttons = [];
     const unread = state.unread.get(id) || 0;
     if (agent && agent.enabled) {
@@ -436,8 +448,8 @@ function renderAgents() {
       title: "Open the conversation",
       onclick: (ev) => { if (!ev.target.closest("button, input")) openChat(id); },
     } : {},
-      el("td", {}, pick),
-      el("td", {},
+      el("td", { class: "c-pick" }, pick),
+      el("td", { class: "c-agent" },
         el("span", { class: "flex items-center gap-1.5" },
           card
             ? el("button", { type: "button", class: "font-medium underline-offset-3 hover:underline",
@@ -446,12 +458,15 @@ function renderAgents() {
           unread ? badge(`${unread} new`, "default") : null),
         el("span", { class: "text-muted-foreground block text-xs", text: agentId }),
         groupChips(namespace, agentId)),
-      el("td", { text: namespace }),
-      el("td", { text: client || "—" }),
+      // Phones show one card per agent: this line stands for the columns they hide.
+      el("td", { class: "c-meta text-muted-foreground text-xs md:hidden",
+        text: [client, host, namespace, card?.version].filter(Boolean).join(" · ") }),
+      el("td", { class: "c-ns", text: namespace }),
+      el("td", { class: "c-client", text: client || "—" }),
       status,
-      el("td", { text: host || "—" }),
-      el("td", { class: "path text-muted-foreground font-mono text-xs", text: card ? card.cwd : "—" }),
-      el("td", { class: "text-muted-foreground", text: card ? card.version : "—" }),
+      el("td", { class: "c-host", text: host || "—" }),
+      el("td", { class: `c-dir${card ? "" : " c-quiet"} path text-muted-foreground font-mono text-xs`, text: card ? card.cwd : "—" }),
+      el("td", { class: "c-ver text-muted-foreground", text: card ? card.version : "—" }),
       signatureCell(agent, card),
       access,
       actionsCell(...buttons),
@@ -467,6 +482,9 @@ function renderAgents() {
   $("agents-empty").hidden = !ready || hasRows;
   $("agents-no-matches").hidden = !hasRows || shown.length > 0;
   $("agents-clear").disabled = !filtered && !$("agents-search").value;
+  // On phones the filters other than search fold behind a button that counts them.
+  const active = agentFilterIds.slice(1).filter((id) => $(id).value).length;
+  $("agents-filters-toggle").textContent = active ? `Filters (${active})` : "Filters";
   state.shownSelectable = shown.filter((r) => r.card).map((r) => r.id);
   renderSelection();
 }
@@ -479,18 +497,23 @@ function renderSelection() {
   $("agents-selected").textContent = `${n} selected`;
   const shown = state.shownSelectable || [];
   const picked = shown.filter((id) => state.selected.has(id)).length;
-  const all = $("agents-all");
-  all.disabled = shown.length === 0;
-  all.checked = shown.length > 0 && picked === shown.length;
-  all.indeterminate = picked > 0 && picked < shown.length;
+  // The header box, and its twin above the cards on phones.
+  for (const all of [$("agents-all"), $("agents-all-m")]) {
+    all.disabled = shown.length === 0;
+    all.checked = shown.length > 0 && picked === shown.length;
+    all.indeterminate = picked > 0 && picked < shown.length;
+  }
+  $("agents-all-phone").hidden = shown.length === 0;
 }
 
-$("agents-all").addEventListener("change", (ev) => {
-  for (const id of state.shownSelectable || []) {
-    if (ev.target.checked) state.selected.add(id); else state.selected.delete(id);
-  }
-  renderAgents();
-});
+for (const id of ["agents-all", "agents-all-m"]) {
+  $(id).addEventListener("change", (ev) => {
+    for (const agent of state.shownSelectable || []) {
+      if (ev.target.checked) state.selected.add(agent); else state.selected.delete(agent);
+    }
+    renderAgents();
+  });
+}
 
 $("agents-unselect").addEventListener("click", () => { state.selected.clear(); renderAgents(); });
 $("agents-write").addEventListener("click", () => openCircular([...state.selected]));
@@ -502,6 +525,11 @@ for (const id of agentFilterIds) {
   });
 }
 $("agents-search").addEventListener("input", renderAgents);
+$("agents-filters-toggle").addEventListener("click", (ev) => {
+  const open = !$("agents-filters").hasAttribute("data-open");
+  $("agents-filters").toggleAttribute("data-open", open);
+  ev.currentTarget.setAttribute("aria-expanded", String(open));
+});
 $("agents-clear").addEventListener("click", () => {
   for (const id of agentFilterIds) $(id).value = "";
   $("agents-search").value = "";
@@ -606,9 +634,10 @@ function renderChatHeader() {
     : "no card";
   $("chat-send").disabled = !online;
   $("chat-attach").hidden = !state.chat.attachments;
-  $("chat-note").textContent = online
-    ? "The agent treats it as your instructions. Ctrl+Enter sends."
-    : "Offline: messages only reach connected agents.";
+  $("chat-note").replaceChildren(...(online
+    ? [el("span", { class: "max-md:hidden", text: "The agent treats it as your instructions. Ctrl+Enter sends." }),
+      el("span", { class: "md:hidden", text: "The agent treats it as your instructions." })]
+    : ["Offline: messages only reach connected agents."]));
 }
 
 function renderChatFiles() {

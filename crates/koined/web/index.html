@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>koine admin</title>
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
@@ -65,24 +65,24 @@
   <header class="bg-background sticky top-0 z-10 border-b">
     <div class="mx-auto flex max-w-screen-2xl flex-wrap items-center gap-x-6 gap-y-2 px-4 sm:px-6">
       <strong class="py-3 text-base font-semibold tracking-tight">koine</strong>
-      <nav class="tabs min-w-0 flex-1 basis-full overflow-x-auto sm:basis-auto">
+      <nav id="sections" class="tabs min-w-0 flex-1 basis-full overflow-x-auto sm:basis-auto">
         <div role="tablist" data-variant="line" aria-label="Sections">
           <button type="button" role="tab" data-view="agents" aria-selected="true">Agents</button>
           <button type="button" role="tab" data-view="groups" aria-selected="false">Groups</button>
-          <button type="button" role="tab" data-view="connect" aria-selected="false">Connect machine</button>
-          <button type="button" role="tab" data-view="namespaces" aria-selected="false">Namespaces &amp; audit</button>
+          <button type="button" role="tab" data-view="connect" aria-selected="false"><span class="max-md:hidden">Connect machine</span><span class="md:hidden">Connect</span></button>
+          <button type="button" role="tab" data-view="namespaces" aria-selected="false"><span class="max-md:hidden">Namespaces &amp; audit</span><span class="md:hidden">Namespaces</span></button>
         </div>
       </nav>
-      <div class="text-muted-foreground flex items-center gap-2 text-sm">
+      <div class="text-muted-foreground flex items-center gap-2 text-sm max-md:ms-auto">
         <span id="who"></span>
         <button id="logout" type="button" class="btn" data-variant="ghost" data-size="sm">Sign out</button>
       </div>
     </div>
   </header>
 
-  <div id="flash" class="alert fixed right-4 bottom-4 z-50 w-auto max-w-md shadow-lg" role="status" hidden></div>
+  <div id="flash" class="alert fixed right-4 bottom-4 z-50 w-auto max-w-md shadow-lg max-md:bottom-[calc(4.5rem+env(safe-area-inset-bottom))] max-md:left-4" role="status" hidden></div>
 
-  <main class="mx-auto max-w-screen-2xl px-4 py-6 sm:px-6">
+  <main class="mx-auto max-w-screen-2xl px-4 py-6 sm:px-6 max-md:pb-[calc(6rem+env(safe-area-inset-bottom))]">
     <section id="view-agents" class="grid gap-6">
       <div class="flex flex-wrap items-center gap-3">
         <h1 class="text-2xl font-semibold tracking-tight">Agents</h1>
@@ -93,12 +93,15 @@
       </div>
 
       <div class="card" data-size="sm">
-        <section class="grid grid-cols-2 items-end gap-3 md:grid-cols-3 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr_auto]" role="group" aria-label="Agent filters">
+        <section id="agents-filters" class="grid grid-cols-2 items-end gap-3 md:grid-cols-3 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr_auto]" role="group" aria-label="Agent filters">
           <div class="col-span-2 grid gap-1.5 md:col-span-3 xl:col-span-1">
             <label class="label text-muted-foreground text-xs" for="agents-search">Search</label>
-            <input id="agents-search" class="input" type="search" placeholder="Alias, ID, host, or directory" autocomplete="off">
+            <div class="flex gap-2">
+              <input id="agents-search" class="input" type="search" placeholder="Alias, ID, host, or directory" autocomplete="off">
+              <button id="agents-filters-toggle" type="button" class="btn md:hidden" data-variant="outline" aria-expanded="false" aria-controls="agents-filters">Filters</button>
+            </div>
           </div>
-          <div class="grid gap-1.5">
+          <div class="filter-extra grid gap-1.5">
             <label class="label text-muted-foreground text-xs" for="agents-status">Status</label>
             <select id="agents-status" class="select w-full">
               <option value="">All statuses</option>
@@ -107,19 +110,19 @@
               <option value="no-card">No card</option>
             </select>
           </div>
-          <div class="grid gap-1.5">
+          <div class="filter-extra grid gap-1.5">
             <label class="label text-muted-foreground text-xs" for="agents-group">Group</label>
             <select id="agents-group" class="select w-full"><option value="">All groups</option></select>
           </div>
-          <div class="grid gap-1.5">
+          <div class="filter-extra grid gap-1.5">
             <label class="label text-muted-foreground text-xs" for="agents-client">Client</label>
             <select id="agents-client" class="select w-full"><option value="">All clients</option></select>
           </div>
-          <div class="grid gap-1.5">
+          <div class="filter-extra grid gap-1.5">
             <label class="label text-muted-foreground text-xs" for="agents-host">Host</label>
             <select id="agents-host" class="select w-full"><option value="">All hosts</option></select>
           </div>
-          <div class="grid gap-1.5">
+          <div class="filter-extra grid gap-1.5">
             <label class="label text-muted-foreground text-xs" for="agents-access">Access</label>
             <select id="agents-access" class="select w-full">
               <option value="">Any access</option>
@@ -128,17 +131,18 @@
               <option value="not-enrolled">Not enrolled</option>
             </select>
           </div>
-          <button id="agents-clear" type="button" class="btn" data-variant="outline" disabled>Clear filters</button>
+          <button id="agents-clear" type="button" class="filter-extra btn" data-variant="outline" disabled>Clear filters</button>
         </section>
       </div>
 
       <div class="grid gap-2">
         <div class="flex min-h-8 flex-wrap items-center gap-3">
           <p id="agents-count" class="text-muted-foreground text-sm empty:hidden" role="status"></p>
-          <div id="agents-selection" class="ms-auto flex flex-wrap items-center gap-2" hidden>
-            <span id="agents-selected" class="text-sm font-medium"></span>
+          <label id="agents-all-phone" class="label text-muted-foreground ms-auto gap-2 text-sm font-normal md:hidden"><input id="agents-all-m" type="checkbox" class="input">Select all</label>
+          <div id="agents-selection" class="ms-auto flex flex-wrap items-center gap-2 max-md:bg-background max-md:fixed max-md:inset-x-3 max-md:bottom-[calc(4.25rem+env(safe-area-inset-bottom))] max-md:z-20 max-md:rounded-xl max-md:border max-md:p-2 max-md:shadow-lg" hidden>
+            <span id="agents-selected" class="text-sm font-medium max-md:me-auto max-md:ps-1"></span>
             <button id="agents-write" type="button" class="btn" data-size="sm">Write to selected</button>
-            <button id="agents-unselect" type="button" class="btn" data-variant="ghost" data-size="sm">Clear selection</button>
+            <button id="agents-unselect" type="button" class="btn" data-variant="ghost" data-size="sm"><span class="max-md:hidden">Clear selection</span><span class="md:hidden">Clear</span></button>
           </div>
         </div>
         <div id="agents-table" class="bg-background table-container rounded-xl border">
@@ -158,7 +162,7 @@
       <div class="grid gap-2">
         <h2 class="text-lg font-semibold tracking-tight">Machines</h2>
         <p class="text-muted-foreground text-sm">An enrolled machine creates one agent per project and client on its own, the first time a client starts there.</p>
-        <div class="bg-background table-container rounded-xl border">
+        <div class="stack bg-background table-container rounded-xl border">
           <table class="table">
             <thead><tr><th>Machine</th><th>Namespace</th><th>Agents</th><th>Access</th><th>Enrolled</th><th></th></tr></thead>
             <tbody id="machines-body"></tbody>
@@ -256,7 +260,7 @@
 
       <div class="grid gap-2">
         <h2 class="text-lg font-semibold tracking-tight">Invitations</h2>
-        <div class="bg-background table-container rounded-xl border">
+        <div class="stack bg-background table-container rounded-xl border">
           <table class="table">
             <thead><tr><th>Id</th><th>Namespace</th><th>Machine</th><th>Expires</th><th>State</th><th></th></tr></thead>
             <tbody id="invites-body"></tbody>
@@ -269,11 +273,11 @@
       <div class="grid gap-2">
         <h1 class="text-2xl font-semibold tracking-tight">Namespaces</h1>
         <form id="ns-form" class="flex flex-wrap gap-2">
-          <input class="input w-48" name="name" placeholder="name" aria-label="Name" required pattern="[a-z0-9][a-z0-9_\-]{0,31}">
+          <input class="input w-48 max-md:w-full" name="name" placeholder="name" aria-label="Name" required pattern="[a-z0-9][a-z0-9_\-]{0,31}">
           <input class="input min-w-48 flex-1" name="description" placeholder="description" aria-label="Description">
           <button class="btn" type="submit">Create</button>
         </form>
-        <div class="bg-background table-container rounded-xl border">
+        <div class="stack bg-background table-container rounded-xl border">
           <table class="table">
             <thead><tr><th>Name</th><th>Description</th><th>Enabled agents</th><th>Created</th><th></th></tr></thead>
             <tbody id="ns-body"></tbody>
@@ -282,7 +286,7 @@
       </div>
       <div class="grid gap-2">
         <h2 class="text-lg font-semibold tracking-tight">Audit</h2>
-        <div class="bg-background table-container rounded-xl border">
+        <div class="stack bg-background table-container rounded-xl border">
           <table class="table">
             <thead><tr><th>When</th><th>Event</th><th>Subject</th><th>By</th></tr></thead>
             <tbody id="audit-body"></tbody>
@@ -310,19 +314,19 @@
 </dialog>
 
 <dialog id="chat-dialog" class="dialog" aria-labelledby="chat-title">
-  <div class="w-[min(42rem,calc(100vw-2rem))] max-w-none!">
+  <div class="w-[min(42rem,calc(100vw-2rem))] max-w-none! max-md:inset-0 max-md:h-dvh max-md:max-h-none max-md:w-full max-md:translate-none max-md:rounded-none max-md:pt-[calc(1.5rem+env(safe-area-inset-top))] max-md:pb-[calc(1rem+env(safe-area-inset-bottom))]">
     <header>
       <h2 id="chat-title" class="flex items-center gap-2"><span id="chat-dot" class="dot"></span><span id="chat-name"></span></h2>
       <p><span id="chat-id" class="font-mono text-xs"></span> · <span id="chat-where"></span></p>
     </header>
-    <section id="chat-log" class="grid max-h-[55vh] min-h-32 content-start gap-3 overflow-y-auto pe-1" aria-live="polite"></section>
+    <section id="chat-log" class="grid max-h-[55vh] min-h-32 content-start gap-3 overflow-y-auto pe-1 max-md:max-h-none max-md:min-h-0" aria-live="polite"></section>
     <footer class="block!">
       <form id="chat-form" class="grid gap-2">
         <textarea id="chat-text" name="text" class="textarea min-h-20" placeholder="Write to the agent…" aria-label="Message"></textarea>
         <ul id="chat-files" class="text-muted-foreground grid gap-1 text-xs empty:hidden"></ul>
         <div class="flex flex-wrap items-center gap-2">
           <label id="chat-attach" class="btn" data-variant="outline" data-size="sm">Attach files<input id="chat-file-input" type="file" multiple class="sr-only"></label>
-          <p id="chat-note" class="text-muted-foreground flex-1 text-xs">The agent treats it as your instructions. Ctrl+Enter sends.</p>
+          <p id="chat-note" class="text-muted-foreground flex-1 text-xs"><span class="max-md:hidden">The agent treats it as your instructions. Ctrl+Enter sends.</span><span class="md:hidden">The agent treats it as your instructions.</span></p>
           <button id="chat-send" class="btn" type="submit">Send</button>
         </div>
       </form>
@@ -343,7 +347,7 @@
         <ul id="group-msg-files" class="text-muted-foreground grid gap-1 text-xs empty:hidden"></ul>
         <div class="flex flex-wrap items-center gap-2">
           <label id="group-msg-attach" class="btn" data-variant="outline" data-size="sm">Attach files<input id="group-msg-file-input" type="file" multiple class="sr-only"></label>
-          <p class="text-muted-foreground flex-1 text-xs">Each agent treats it as your instructions. Ctrl+Enter sends.</p>
+          <p class="text-muted-foreground flex-1 text-xs"><span class="max-md:hidden">Each agent treats it as your instructions. Ctrl+Enter sends.</span><span class="md:hidden">Each agent treats it as your instructions.</span></p>
           <button id="group-msg-send" class="btn" type="submit">Send</button>
         </div>
       </form>

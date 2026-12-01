@@ -45,3 +45,128 @@
     @apply flex justify-end gap-1.5;
   }
 }
+
+/* Phones (below md). Nothing here applies from 48rem up, so the desktop
+   layout stays exactly as it is. */
+@layer components {
+  @media (width < 48rem) {
+    /* The sections become a tab bar at the bottom of the screen. */
+    #sections {
+      @apply bg-background fixed inset-x-0 bottom-0 z-30 basis-auto overflow-visible border-t;
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    #sections > [role="tablist"] {
+      @apply h-14 w-full gap-0 p-0;
+    }
+    #sections > [role="tablist"] > [role="tab"] {
+      @apply h-full rounded-none px-1 text-[0.8125rem];
+    }
+    #sections > [role="tablist"][data-variant="line"] > [role="tab"]::after {
+      @apply inset-x-4 top-0 bottom-auto;
+    }
+
+    /* Only the search box shows until the filters are opened. */
+    #agents-filters:not([data-open]) .filter-extra {
+      display: none !important;
+    }
+
+    /* Bigger targets for fingers. */
+    #app-view .btn[data-size="sm"] {
+      @apply h-9 px-3;
+    }
+    #app-view input[type="checkbox"].input {
+      @apply size-5;
+    }
+
+    /* One card per agent. */
+    /* The container's own utilities (border, background) would win over
+       this layer: !important drops them. */
+    #agents-table {
+      @apply overflow-visible! rounded-none! border-0! bg-transparent!;
+    }
+    #agents-table :is(table, tbody) {
+      @apply block;
+    }
+    #agents-table thead {
+      @apply hidden;
+    }
+    #agents-table tbody tr {
+      @apply bg-background mb-2 grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-xl border p-3.5 last:border;
+    }
+    #agents-table td {
+      @apply block p-0 whitespace-normal;
+    }
+    #agents-table td.c-pick {
+      @apply row-span-2 self-start pt-0.5;
+    }
+    #agents-table td.c-agent {
+      @apply col-start-2 min-w-0 self-start;
+    }
+    #agents-table td.c-status {
+      @apply col-start-3 row-start-1 self-start justify-self-end text-xs;
+    }
+    #agents-table td:is(.c-meta, .c-dir, .actions) {
+      @apply col-span-2 col-start-2;
+    }
+    #agents-table td.c-access {
+      @apply col-start-2 flex flex-wrap items-center gap-x-2 gap-y-1;
+    }
+    #agents-table td.c-access > span:last-child {
+      @apply inline;
+    }
+    #agents-table td.c-sig {
+      @apply col-start-3 justify-self-end;
+    }
+    #agents-table td:is(.c-ns, .c-client, .c-host, .c-ver, .c-quiet) {
+      @apply hidden;
+    }
+    #agents-table td.actions > div {
+      @apply flex-wrap justify-start pt-1;
+    }
+    #agents-table td.actions:not(:has(button)) {
+      @apply hidden;
+    }
+
+    /* Other tables: one card per row, each value under its column title. */
+    .stack {
+      @apply overflow-visible! rounded-none! border-0! bg-transparent!;
+    }
+    .stack :is(table, tbody) {
+      @apply block;
+    }
+    .stack thead {
+      @apply hidden;
+    }
+    .stack tbody tr {
+      @apply bg-background mb-2 grid gap-1.5 rounded-xl border p-3.5 last:border;
+    }
+    .stack td {
+      @apply grid grid-cols-[7rem_minmax(0,1fr)] items-baseline gap-2 p-0 whitespace-normal;
+    }
+    .stack td::before {
+      @apply text-muted-foreground text-xs;
+      content: attr(data-label);
+    }
+    .stack td:first-child {
+      @apply block font-medium;
+    }
+    .stack td:first-child::before,
+    .stack td.actions::before {
+      @apply hidden;
+    }
+    .stack td.actions {
+      @apply block;
+    }
+    .stack td.actions > div {
+      @apply justify-start pt-1;
+    }
+    .stack td.actions:not(:has(button)) {
+      @apply hidden;
+    }
+
+    /* The conversation fills the screen; its log takes the free height. */
+    #chat-dialog > div > section {
+      @apply min-h-0 flex-1;
+    }
+  }
+}

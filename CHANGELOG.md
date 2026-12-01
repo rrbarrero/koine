@@ -8,6 +8,11 @@ uses [semantic versioning](https://semver.org/).
 
 ### Changed
 
+- The panel fits phones: below 768 px the sections move to a tab bar at the
+  bottom, agents and the other tables show one card per row, the agent
+  filters fold behind a **Filters** button next to the search, the circular
+  bar floats above the tab bar and a conversation fills the screen. From
+  768 px up the panel looks exactly as before.
 - `koine init --target antigravity --write-config` also adds the
   `SessionStart` hook that makes the agent start `wait_message`. Without
   it, Antigravity only read messages when asked to check `inbox`.
