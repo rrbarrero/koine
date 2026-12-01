@@ -45,11 +45,11 @@ async fn change(
     state: &PublicState,
     headers: &HeaderMap,
     f: impl FnOnce(&AdminSession) -> Result<(), GroupError>,
-) -> Result<AdminSession, Response> {
+) -> Result<AdminSession, Box<Response>> {
     let by = session(state, headers, true)
         .await
-        .map_err(|e| admin_error(&e))?;
-    f(&by).map_err(|e| group_error(&e))?;
+        .map_err(|e| Box::new(admin_error(&e)))?;
+    f(&by).map_err(|e| Box::new(group_error(&e)))?;
     publish(state).await;
     Ok(by)
 }
@@ -121,7 +121,7 @@ pub async fn create(
     .await
     {
         Ok(_) => StatusCode::CREATED.into_response(),
-        Err(r) => r,
+        Err(r) => *r,
     }
 }
 
@@ -145,7 +145,7 @@ pub async fn update(
     .await
     {
         Ok(by) => by,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     if let Ok((ns, group)) = state.groups.get(&id)
         && before.is_none_or(|(_, b)| b.description != group.description)
@@ -168,7 +168,7 @@ pub async fn delete(
     .await
     {
         Ok(by) => by,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     if let Some((ns, group)) = before {
         tell(&state, &by, &ns, &group, GroupChange::Deleted).await;
@@ -189,7 +189,7 @@ pub async fn add_member(
     .await
     {
         Ok(by) => by,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     if let (Ok(agent), Ok((ns, group))) = (AgentId::parse(&agent), state.groups.get(&id))
         && !was.is_some_and(|(_, g)| g.members.contains(&agent))
@@ -212,7 +212,7 @@ pub async fn remove_member(
     .await
     {
         Ok(by) => by,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     if let (Ok(agent), Some((ns, group))) = (AgentId::parse(&agent), was)
         && group.members.contains(&agent)
