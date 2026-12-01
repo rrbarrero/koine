@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-01
+
 ### Fixed
 
 - A message that reached a bridge while it stopped or restarted (OpenCode
