@@ -2,6 +2,8 @@
 //! them; `main.rs` wires concrete adapters in.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -151,6 +153,66 @@ pub enum Verification {
     Unchecked,
 }
 
+/// Tells the broker a received message is settled: it reached the agent,
+/// or never will (dropped on purpose). Until then the broker keeps it and
+/// gives it to the next bridge of this agent, so a bridge that stops loses
+/// nothing. Clones share one settlement: only the first call acknowledges.
+#[derive(Clone, Default)]
+pub struct Ack(Option<Arc<AckInner>>);
+
+struct AckInner {
+    done: AtomicBool,
+    send: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Ack {
+    /// Settlement that runs `send` once.
+    pub fn new(send: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(AckInner {
+            done: AtomicBool::new(false),
+            send: Box::new(send),
+        })))
+    }
+
+    /// Whether the message was acknowledged (a message without a broker
+    /// counts as settled).
+    pub fn is_settled(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|i| i.done.load(AtomicOrdering::Acquire))
+    }
+
+    /// Acknowledges the message, the first time only.
+    pub fn settle(&self) {
+        if let Some(inner) = &self.0
+            && !inner.done.swap(true, AtomicOrdering::AcqRel)
+        {
+            (inner.send)();
+        }
+    }
+}
+
+impl std::fmt::Debug for Ack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = match &self.0 {
+            None => "none",
+            Some(i) if i.done.load(AtomicOrdering::Acquire) => "settled",
+            Some(_) => "open",
+        };
+        write!(f, "Ack({state})")
+    }
+}
+
+/// Every settlement is alike: messages compare by content.
+impl PartialEq for Ack {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// A message from the bus with its pending settlement.
+pub type Received = (Envelope, Ack);
+
 /// A received message as the agent sees it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Inbound {
@@ -163,4 +225,7 @@ pub struct Inbound {
     /// `operator` id with a verified signature.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub from_user: bool,
+    /// Settles the message with the broker once delivered.
+    #[serde(skip)]
+    pub ack: Ack,
 }

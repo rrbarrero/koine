@@ -180,7 +180,7 @@ struct Agent {
     token: String,
     key: SigningKey,
     bus: Arc<MqttBus>,
-    rx: mpsc::Receiver<Envelope>,
+    rx: mpsc::Receiver<koine::ports::Received>,
 }
 
 /// Id of the agent the machine `name` creates in the tests.
@@ -250,8 +250,16 @@ fn message(from: &Agent, to: Option<&Agent>, text: &str) -> Envelope {
     env
 }
 
-async fn receives(rx: &mut mpsc::Receiver<Envelope>, within: Duration) -> Option<Envelope> {
-    tokio::time::timeout(within, rx.recv()).await.ok().flatten()
+async fn receives(
+    rx: &mut mpsc::Receiver<koine::ports::Received>,
+    within: Duration,
+) -> Option<Envelope> {
+    let (env, ack) = tokio::time::timeout(within, rx.recv())
+        .await
+        .ok()
+        .flatten()?;
+    ack.settle();
+    Some(env)
 }
 
 /// Raw MQTT connection; returns the client and a channel reporting the
@@ -692,6 +700,47 @@ fn inspect(service: &str) -> Value {
         String::from_utf8_lossy(&out.stderr)
     );
     serde_json::from_slice::<Value>(&out.stdout).unwrap()[0].clone()
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn a_message_the_bridge_did_not_deliver_reaches_its_next_bridge() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let alice = agent(&admin, &ns, "alice").await;
+    let mut bob = agent(&admin, &ns, "bob").await;
+    wait_for_card(&alice.bus, bob.identity.agent_id()).await;
+    let msg = message(&alice, Some(&bob), "survives a bridge restart");
+    alice.bus.publish(&msg).await.unwrap();
+    // The bridge gets it but stops before delivering it: no acknowledgement.
+    let (got, unsettled) = tokio::time::timeout(Duration::from_secs(5), bob.rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.id, msg.id);
+    bob.bus.shutdown().await;
+    drop(unsettled);
+    let Agent {
+        identity,
+        token,
+        key,
+        ..
+    } = bob;
+    // The agent's next bridge gets it again from the broker.
+    let mut next = connect_agent(identity.clone(), token.clone(), key.clone());
+    let again = receives(&mut next.rx, Duration::from_secs(10))
+        .await
+        .expect("the broker redelivers what was not acknowledged");
+    assert_eq!(again.id, msg.id);
+    // Acknowledged now: a third bridge gets nothing.
+    next.bus.shutdown().await;
+    let mut last = connect_agent(identity, token, key);
+    assert!(
+        receives(&mut last.rx, Duration::from_secs(3))
+            .await
+            .is_none()
+    );
+    last.bus.shutdown().await;
 }
 
 #[tokio::test]

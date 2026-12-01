@@ -243,8 +243,8 @@ async fn two_bridges_exchange_direct_and_broadcast_messages() {
     alice.publish(&envelope("d1", &a, Some(&b))).await.unwrap();
     alice.publish(&envelope("b1", &a, None)).await.unwrap();
     let got: Vec<String> = vec![
-        bob_rx.recv().await.unwrap().id.to_string(),
-        bob_rx.recv().await.unwrap().id.to_string(),
+        settle(bob_rx.recv().await.unwrap()).id.to_string(),
+        settle(bob_rx.recv().await.unwrap()).id.to_string(),
     ];
     assert_eq!(got, ["d1", "b1"]);
 
@@ -307,7 +307,7 @@ async fn full_inbound_queue_applies_backpressure_without_losing_order() {
             .await
             .expect("messages keep flowing after the consumer resumes")
             .unwrap();
-        ids.push(env.id.to_string());
+        ids.push(settle(env).id.to_string());
     }
     let expected: Vec<String> = (0..total).map(|i| format!("m{i}")).collect();
     assert_eq!(ids, expected);
@@ -399,7 +399,7 @@ async fn recovers_after_broker_drops_without_false_takeover() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(got.id.as_str(), "after-outage");
+    assert_eq!(settle(got).id.as_str(), "after-outage");
 }
 
 #[tokio::test]
@@ -435,4 +435,10 @@ async fn mqtts_verifies_ca_and_hostname() {
     // The certificate names `localhost`, not 127.0.0.1.
     let wrong_host = conn(&format!("mqtts://127.0.0.1:{port}"), Some(&pki.ca_file));
     assert!(read_cards(&wrong_host, &topics, &identity).await.is_err());
+}
+
+/// Acknowledges a received message, as the inbox does once delivered.
+fn settle((env, ack): crate::ports::Received) -> Envelope {
+    ack.settle();
+    env
 }

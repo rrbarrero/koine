@@ -55,7 +55,21 @@ pub fn inbound(id: &str, from: &str, in_reply_to: Option<&str>) -> Inbound {
         envelope: env,
         verified: Verification::Unchecked,
         from_user: false,
+        ack: crate::ports::Ack::default(),
     }
+}
+
+/// `inbound` whose broker settlement is counted.
+pub fn tracked(id: &str, from: &str) -> (Inbound, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    let msg = Inbound {
+        ack: crate::ports::Ack::new(move || {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }),
+        ..inbound(id, from, None)
+    };
+    (msg, count)
 }
 
 /// Bus that records what is published.

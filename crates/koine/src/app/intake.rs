@@ -7,7 +7,7 @@ use std::sync::Arc;
 use koine_protocol::{AgentCard, AgentId, Envelope};
 use tokio::sync::mpsc;
 
-use crate::ports::{BusPort, Inbound, Verification};
+use crate::ports::{Ack, BusPort, Inbound, Received, Verification};
 
 /// How inbound signatures are checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +89,7 @@ impl Intake {
             envelope: env,
             verified,
             from_user,
+            ack: Ack::default(),
         })
     }
 
@@ -103,18 +104,23 @@ impl Intake {
     }
 
     /// Filters every envelope from `rx` into `tx` until either side closes.
+    /// A dropped message is settled with the broker at once; an accepted one
+    /// carries its settlement to the inbox.
     pub async fn run(
         self,
         bus: Arc<dyn BusPort>,
-        mut rx: mpsc::Receiver<Envelope>,
+        mut rx: mpsc::Receiver<Received>,
         tx: mpsc::Sender<Inbound>,
     ) {
-        while let Some(env) = rx.recv().await {
+        while let Some((env, ack)) = rx.recv().await {
             let cards = bus.agents().await;
-            if let Some(msg) = self.accept(env, &cards)
-                && tx.send(msg).await.is_err()
-            {
-                return;
+            match self.accept(env, &cards) {
+                Some(msg) => {
+                    if tx.send(Inbound { ack, ..msg }).await.is_err() {
+                        return;
+                    }
+                }
+                None => ack.settle(),
             }
         }
     }
@@ -145,6 +151,34 @@ mod tests {
             allow.iter().map(|s| (*s).to_owned()).collect(),
             mode,
         )
+    }
+
+    #[tokio::test]
+    async fn a_dropped_message_is_acknowledged_and_an_accepted_one_is_not() {
+        let bus = Arc::new(crate::testing::FakeBus::new("me", vec![card("bob")]));
+        let (in_tx, in_rx) = mpsc::channel(4);
+        let (out_tx, mut out_rx) = mpsc::channel(4);
+        let intake = Intake::new(
+            AgentId::parse("me").unwrap(),
+            vec!["bob".into()],
+            VerifyMode::Off,
+        );
+        tokio::spawn(intake.run(bus, in_rx, out_tx));
+        let (dropped, dropped_acks) = crate::testing::tracked("m1", "mallory");
+        let (kept, kept_acks) = crate::testing::tracked("m2", "bob");
+        in_tx.send((dropped.envelope, dropped.ack)).await.unwrap();
+        in_tx.send((kept.envelope, kept.ack)).await.unwrap();
+        let got = out_rx.recv().await.unwrap();
+        assert_eq!(got.envelope.id.as_str(), "m2");
+        let n = |c: &std::sync::atomic::AtomicUsize| c.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            n(&dropped_acks),
+            1,
+            "never delivered: the broker can forget it"
+        );
+        assert_eq!(n(&kept_acks), 0, "the inbox acknowledges it once delivered");
+        got.ack.settle();
+        assert_eq!(n(&kept_acks), 1);
     }
 
     #[test]

@@ -6,6 +6,22 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A message that reached a bridge while it stopped or restarted (OpenCode
+  2.x restarts its MCP servers often) was lost: the bridge acknowledged it
+  to the broker on arrival and kept it only in memory. It now acknowledges
+  a message once the agent has it (pushed into its session, or read with
+  `inbox` or `wait_message`), so the broker gives anything else to the
+  agent's next bridge. A message delivered right before a bridge stops may
+  arrive twice, with the same `message_id`.
+- OpenCode 2.x: with no session bound yet, a message went to the busiest or
+  most recent session of the directory without binding it, so
+  `session_status` kept showing none. It now goes only to the directory's
+  single session, or its single running one, and binds it; with several it
+  waits, with a visible error, until the agent's next koine tool call binds
+  its own session.
+
 ## [0.3.2] - 2026-12-01
 
 ### Added

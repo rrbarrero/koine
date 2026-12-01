@@ -13,13 +13,13 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use koine_protocol::{AgentCard, AgentIdentity, Alias, Envelope, ProbeClientId, Topic, Topics};
 use rumqttc::{
-    AsyncClient, Event, EventLoop, LastWill, MqttOptions, Outgoing, Packet, QoS, TlsConfiguration,
-    Transport,
+    AsyncClient, Event, EventLoop, LastWill, MqttOptions, Outgoing, Packet, Publish, QoS,
+    TlsConfiguration, Transport,
 };
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::secrets::Secret;
-use crate::ports::BusPort;
+use crate::ports::{Ack, BusPort, Received};
 
 /// Largest MQTT packet, both directions.
 pub const MAX_PACKET_BYTES: usize = koine_protocol::envelope::MAX_PACKET_BYTES;
@@ -368,10 +368,14 @@ impl MqttBus {
         conn: &Connection,
         card: AgentCard,
         opts: BusOptions,
-    ) -> anyhow::Result<(Arc<Self>, mpsc::Receiver<Envelope>)> {
+    ) -> anyhow::Result<(Arc<Self>, mpsc::Receiver<Received>)> {
         let identity = card.identity();
         let topics = Topics::new(identity.namespace().clone());
         let mut mqtt = conn.options(identity.to_string(), false);
+        // Messages are acknowledged once delivered to the agent: until then
+        // the broker keeps them in this persistent session and redelivers
+        // them to the next connection, so a bridge that stops loses none.
+        mqtt.set_manual_acks(true);
         let offline = AgentCard {
             online: false,
             ..card.clone()
@@ -431,7 +435,7 @@ impl MqttBus {
     async fn run(
         self: Arc<Self>,
         mut eventloop: EventLoop,
-        tx: mpsc::Sender<Envelope>,
+        tx: mpsc::Sender<Received>,
         opts: BusOptions,
     ) {
         let mut guard = TakeoverGuard::new(&opts);
@@ -448,7 +452,14 @@ impl MqttBus {
                     }
                 }
                 Ok(Event::Incoming(Packet::Publish(p))) => {
-                    self.on_publish(&p.topic, &p.payload, &tx).await;
+                    if let Some(env) = self.on_publish(&p.topic, &p.payload).await {
+                        // A full channel makes this wait: natural backpressure.
+                        if tx.send((env, self.ack_for(&p))).await.is_err() {
+                            tracing::warn!("delivery task gone; message left to the broker");
+                        }
+                    } else if let Err(e) = self.client.ack(&p).await {
+                        tracing::warn!("could not acknowledge a publish: {e}");
+                    }
                 }
                 Ok(Event::Outgoing(Outgoing::Publish(pkid))) => {
                     let mut acks = self.acks.lock().expect("acks lock");
@@ -511,7 +522,27 @@ impl MqttBus {
         Ok(())
     }
 
-    async fn on_publish(&self, topic: &str, payload: &[u8], tx: &mpsc::Sender<Envelope>) {
+    /// Settlement of the message in `publish`, for later.
+    fn ack_for(&self, publish: &Publish) -> Ack {
+        let client = self.client.clone();
+        // Only the QoS and packet id matter for the acknowledgement.
+        let mut key = Publish::new("", publish.qos, Vec::new());
+        key.pkid = publish.pkid;
+        Ack::new(move || {
+            if client.try_ack(&key).is_err() {
+                let (client, key) = (client.clone(), key.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = client.ack(&key).await {
+                        tracing::warn!("could not acknowledge a message: {e}");
+                    }
+                });
+            }
+        })
+    }
+
+    /// Handles a publish. Returns the envelope of a message for the agent,
+    /// which is acknowledged once delivered; anything else is done with.
+    async fn on_publish(&self, topic: &str, payload: &[u8]) -> Option<Envelope> {
         match self.topics.parse(topic) {
             Some(Topic::Probe(id)) if id == self.card.id => {
                 let _ = self
@@ -528,7 +559,7 @@ impl MqttBus {
                 let mut cards = self.cards.lock().await;
                 if payload.is_empty() {
                     cards.remove(&owner);
-                    return;
+                    return None;
                 }
                 match serde_json::from_slice::<AgentCard>(payload) {
                     Ok(card)
@@ -559,17 +590,13 @@ impl MqttBus {
             }
             Some(Topic::Inbox(_) | Topic::Broadcast) => {
                 match serde_json::from_slice::<Envelope>(payload) {
-                    Ok(env) => {
-                        // A full channel makes this wait: natural backpressure.
-                        if tx.send(env).await.is_err() {
-                            tracing::warn!("delivery task gone; dropping message");
-                        }
-                    }
+                    Ok(env) => return Some(env),
                     Err(e) => tracing::warn!(%topic, "ignoring malformed message: {e}"),
                 }
             }
             _ => {}
         }
+        None
     }
 }
 

@@ -8,7 +8,9 @@ other, send direct messages and broadcasts, wait for replies and share files.
 - **One bus, many clients.** Each agent publishes a card (id, alias, client,
   host, directory) and gets a private inbox. Messages reach Claude Code, Codex
   and OpenCode sessions on their own; Antigravity listens in the background;
-  other clients read their inbox.
+  other clients read their inbox. A message is acknowledged to the broker
+  only once it reached the agent, so one that arrives while a bridge stops
+  or restarts goes to the agent's next bridge instead of being lost.
 - **Safe on the Internet.** `koined`, the control plane, enrolls machines
   with one-time invitations; each machine creates one agent per project,
   each with its own token and topic permissions,

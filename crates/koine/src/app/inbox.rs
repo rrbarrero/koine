@@ -58,6 +58,14 @@ pub enum WaitMessageOutcome {
 #[error("timeout_secs is out of range")]
 pub struct TimeoutOutOfRange;
 
+/// Messages handed to the agent: settled with the broker.
+fn settled(messages: Vec<Inbound>) -> Vec<Inbound> {
+    for m in &messages {
+        m.ack.settle();
+    }
+    messages
+}
+
 /// Releases the single-listener slot when `wait_message` ends or is dropped.
 struct WaiterGuard(Arc<AtomicBool>);
 
@@ -195,6 +203,16 @@ impl Inbox {
         }
         {
             let mut st = self.state.lock().await;
+            // The broker redelivers what was not acknowledged when the
+            // connection dropped: deliver it once. Still waiting, the first
+            // copy's settlement covers it (same packet id); already
+            // delivered, it is acknowledged again.
+            if let Some(known) = st.received.get(msg.envelope.id.as_str()) {
+                if known.ack.is_settled() {
+                    msg.ack.settle();
+                }
+                return;
+            }
             st.remember(msg.clone());
             if !self.pushes() {
                 st.pending.push_back(msg.clone());
@@ -214,7 +232,10 @@ impl Inbox {
             .await
             .unwrap_or_else(|_| Err(timed_out(PUSH_TIMEOUT)));
         match result {
-            Ok(delivered) => self.record_success(delivered, true).await,
+            Ok(delivered) => {
+                msg.ack.settle();
+                self.record_success(delivered, true).await;
+            }
             Err(e) => {
                 tracing::warn!(id = %msg.envelope.id, "not pushed, kept pending: {e}");
                 self.record_failure(&e).await;
@@ -224,13 +245,19 @@ impl Inbox {
     }
 
     async fn push_keeping_copy(&self, msg: Inbound) {
-        if let Err(e) = self.target.push(&msg, None).await {
-            tracing::warn!(id = %msg.envelope.id, "channel push failed, kept for inbox: {e}");
+        match self.target.push(&msg, None).await {
+            Ok(_) => msg.ack.settle(),
+            Err(e) => {
+                tracing::warn!(id = %msg.envelope.id, "channel push failed, kept for inbox: {e}");
+            }
         }
         let mut st = self.state.lock().await;
         st.pending.push_back(msg);
         while st.pending.len() > CLAUDE_COPY_CAP {
-            st.pending.pop_front();
+            // Over the cap on purpose: the broker need not keep it either.
+            if let Some(old) = st.pending.pop_front() {
+                old.ack.settle();
+            }
         }
     }
 
@@ -326,6 +353,7 @@ impl Inbox {
                     .await
                     .pending
                     .retain(|p| p.envelope.id != msg.envelope.id);
+                msg.ack.settle();
                 return Ok(Some(msg));
             }
             if tokio::time::timeout_at(deadline, changes.changed())
@@ -345,7 +373,7 @@ impl Inbox {
         if let Some(session) = caller.map(str::trim).filter(|s| !s.is_empty()) {
             st.set_session(session);
         }
-        st.pending.drain(..).collect()
+        settled(st.pending.drain(..).collect())
     }
 
     /// Waits for at least one inbound message and drains `pending`.
@@ -408,7 +436,9 @@ impl Inbox {
                     return Ok(WaitMessageOutcome::Cancelled);
                 }
                 if !st.pending.is_empty() {
-                    return Ok(WaitMessageOutcome::Messages(st.pending.drain(..).collect()));
+                    return Ok(WaitMessageOutcome::Messages(settled(
+                        st.pending.drain(..).collect(),
+                    )));
                 }
             }
             let changed = match deadline {
@@ -502,8 +532,9 @@ impl Inbox {
         if self.keeps_copy() {
             let pending: Vec<Inbound> = self.state.lock().await.pending.iter().cloned().collect();
             for msg in &pending {
-                if let Err(e) = self.target.push(msg, None).await {
-                    tracing::warn!(id = %msg.envelope.id, "channel push failed: {e}");
+                match self.target.push(msg, None).await {
+                    Ok(_) => msg.ack.settle(),
+                    Err(e) => tracing::warn!(id = %msg.envelope.id, "channel push failed: {e}"),
                 }
             }
             return pending.len();
@@ -528,6 +559,7 @@ impl Inbox {
                 .unwrap_or_else(|_| Err(timed_out(budget)));
             match result {
                 Ok(ok) => {
+                    msg.ack.settle();
                     self.record_success(ok, false).await;
                     delivered += 1;
                     attempted += 1;
@@ -567,7 +599,7 @@ fn timed_out(after: Duration) -> PushError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{FakeTarget, Script, inbound};
+    use crate::testing::{FakeTarget, Script, inbound, tracked};
 
     fn inbox(target: FakeTarget, session: Option<&str>) -> (Inbox, Arc<FakeTarget>) {
         let target = Arc::new(target);
@@ -598,6 +630,73 @@ mod tests {
         let kept = inbox.take_pending(None).await;
         assert_eq!(kept.len(), CLAUDE_COPY_CAP);
         assert_eq!(kept[0].envelope.id.as_str(), "5");
+    }
+
+    fn acks(count: &std::sync::atomic::AtomicUsize) -> usize {
+        count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn a_message_is_acknowledged_once_it_is_pushed() {
+        let transient = || Script::Fail(PushError::Transient("down".into()));
+        let (inbox, _) = inbox(FakeTarget::push(vec![transient()]), Some("s1"));
+        let (msg, count) = tracked("m1", "a");
+        inbox.receive(msg).await;
+        // Not delivered: the broker keeps it for the next bridge.
+        assert_eq!(acks(&count), 0);
+        assert_eq!(inbox.retry_pending().await, 1);
+        assert_eq!(acks(&count), 1);
+        let (msg, count) = tracked("m2", "a");
+        inbox.receive(msg).await;
+        assert_eq!(acks(&count), 1);
+    }
+
+    #[tokio::test]
+    async fn a_pulled_message_is_acknowledged_when_the_agent_reads_it() {
+        let (inbox, _) = inbox(FakeTarget::pull(), None);
+        let (msg, count) = tracked("m1", "a");
+        inbox.receive(msg).await;
+        assert_eq!(acks(&count), 0);
+        assert_eq!(inbox.take_pending(None).await.len(), 1);
+        assert_eq!(acks(&count), 1);
+    }
+
+    #[tokio::test]
+    async fn a_redelivered_message_is_delivered_once() {
+        let (inbox, target) = inbox(FakeTarget::pull(), None);
+        let (first, first_acks) = tracked("m1", "a");
+        let (again, again_acks) = tracked("m1", "a");
+        inbox.receive(first).await;
+        // Still unread: the copy is not queued twice, and the first copy's
+        // acknowledgement (same packet) covers it.
+        inbox.receive(again).await;
+        assert_eq!(inbox.status().await.pending, 1);
+        assert_eq!(acks(&again_acks), 0);
+        inbox.take_pending(None).await;
+        assert_eq!(acks(&first_acks), 1);
+        // Redelivered after it was read: acknowledged, not shown again.
+        let (late, late_acks) = tracked("m1", "a");
+        inbox.receive(late).await;
+        assert_eq!(acks(&late_acks), 1);
+        assert_eq!(inbox.status().await.pending, 0);
+        assert!(target.pushed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_channel_copy_is_acknowledged_when_pushed_or_dropped() {
+        let (inbox, _) = inbox(FakeTarget::claude_like(), None);
+        let (msg, count) = tracked("m1", "a");
+        inbox.receive(msg).await;
+        assert_eq!(acks(&count), 1, "pushed into the session");
+        let mut counts = Vec::new();
+        for i in 0..CLAUDE_COPY_CAP {
+            let (msg, count) = tracked(&format!("x{i}"), "a");
+            inbox.receive(msg).await;
+            counts.push(count);
+        }
+        // Reading the copies later does not acknowledge twice.
+        inbox.take_pending(None).await;
+        assert_eq!(acks(&count), 1);
     }
 
     #[tokio::test]

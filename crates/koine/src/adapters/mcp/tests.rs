@@ -25,7 +25,7 @@ struct Client {
     bus: Arc<FakeBus>,
     blobs: Arc<FakeBlobStore>,
     /// Envelopes "arriving from the broker".
-    incoming: mpsc::Sender<Envelope>,
+    incoming: mpsc::Sender<crate::ports::Received>,
     _server: tokio::task::JoinHandle<()>,
 }
 
@@ -174,7 +174,10 @@ impl Client {
     /// Delivers `env` as if it came from the broker and gives the inbox
     /// time to process it.
     async fn arrive(&mut self, env: Envelope) {
-        self.incoming.send(env).await.unwrap();
+        self.incoming
+            .send((env, crate::ports::Ack::default()))
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
 }

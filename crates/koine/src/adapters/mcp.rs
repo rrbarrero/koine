@@ -448,7 +448,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Bind the session incoming messages are pushed into. Omit session_id to use your own session or infer it (OpenCode: the busy session in this directory; Codex: the loaded thread by cwd). Codex and OpenCode v2 also bind automatically from their tool calls."
+        description = "Bind the session incoming messages are pushed into. Omit session_id to use your own session or infer it (OpenCode: the only session, or the only running one, in this directory; Codex: the loaded thread by cwd). Codex and OpenCode v2 also bind automatically from their tool calls."
     )]
     async fn bind_session(
         &self,
