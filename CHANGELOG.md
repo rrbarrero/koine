@@ -6,6 +6,16 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Agents learn about their working groups without asking: adding a
+  connected agent to a group sends it a message from the operator with the
+  group's description and members, changing the description tells every
+  connected member, and removing an agent or deleting the group tells
+  those it concerned. The bridge also names the agent's groups, with their
+  description, in its instructions when a session starts (it waits up to
+  2 seconds for them).
+
 ### Changed
 
 - The panel fits phones: below 768 px the sections move to a tab bar at the

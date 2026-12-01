@@ -353,6 +353,8 @@ pub struct MqttBus {
     alias: Alias,
     cards: Mutex<BTreeMap<koine_protocol::AgentId, AgentCard>>,
     groups: Mutex<koine_protocol::Groups>,
+    /// Whether the groups were received at least once.
+    groups_seen: tokio::sync::watch::Sender<bool>,
     acks: std::sync::Mutex<Acks>,
     publish_lock: Mutex<()>,
     error: Mutex<Option<String>>,
@@ -390,6 +392,7 @@ impl MqttBus {
             alias,
             cards: Mutex::default(),
             groups: Mutex::default(),
+            groups_seen: tokio::sync::watch::Sender::new(false),
             acks: std::sync::Mutex::default(),
             publish_lock: Mutex::default(),
             error: Mutex::default(),
@@ -547,7 +550,10 @@ impl MqttBus {
                     serde_json::from_slice(payload)
                 };
                 match groups {
-                    Ok(g) => *self.groups.lock().await = g,
+                    Ok(g) => {
+                        *self.groups.lock().await = g;
+                        self.groups_seen.send_replace(true);
+                    }
                     Err(e) => tracing::warn!(%topic, "ignoring malformed groups: {e}"),
                 }
             }
@@ -583,6 +589,12 @@ impl BusPort for MqttBus {
 
     async fn groups(&self) -> koine_protocol::Groups {
         self.groups.lock().await.clone()
+    }
+
+    async fn groups_loaded(&self, limit: Duration) {
+        let mut seen = self.groups_seen.subscribe();
+        // Without koined nothing is ever published: give up after `limit`.
+        let _ = tokio::time::timeout(limit, seen.wait_for(|s| *s)).await;
     }
 
     async fn publish(&self, env: &Envelope) -> anyhow::Result<()> {

@@ -2361,6 +2361,128 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
     assert_eq!(audit.body[0]["subject"], "team:payments");
 }
 
+#[tokio::test]
+async fn agents_are_told_when_their_groups_change() {
+    use crate::app::live::CardChange;
+    use koine_protocol::{AgentCard, AgentId, AgentKind, Alias};
+
+    let api = api();
+    let s = login(&api).await;
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/namespaces",
+        json!({"name": "team"}),
+    )
+    .await;
+    let (_, _, machine) = enroll_machine(&api, &s, "team", "m").await;
+    for (id, n) in [("m-api", 1), ("m-web", 2), ("m-ops", 3)] {
+        provision(&api, &machine, id, n).await;
+    }
+    for (id, alias) in [("m-api", Some("squid")), ("m-web", None)] {
+        api.live.apply(CardChange::Updated(Box::new(AgentCard {
+            id: AgentId::parse(id).unwrap(),
+            alias: alias.map(|a| Alias::parse(a).unwrap()),
+            namespace: koine_protocol::Namespace::parse("team").unwrap(),
+            kind: AgentKind::Codex,
+            host: "m".into(),
+            cwd: "/w".into(),
+            description: String::new(),
+            online: true,
+            since: chrono::DateTime::UNIX_EPOCH,
+            version: String::new(),
+            public_key: None,
+        })));
+    }
+    let sent = || {
+        let mut d = api.operator_bus.delivered.lock().unwrap();
+        let out: Vec<_> = d
+            .drain(..)
+            .map(|(_, e)| {
+                (
+                    e.to.unwrap().to_string(),
+                    e.group.map(|g| g.to_string()),
+                    e.text,
+                )
+            })
+            .collect();
+        out
+    };
+    let member = |agent: &str| format!("/api/v1/admin/groups/team:payments/members/{agent}");
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/groups",
+        json!({"namespace": "team", "name": "payments", "description": "Move payments to Stripe."}),
+    )
+    .await;
+    assert!(sent().is_empty(), "a new group has nobody to tell");
+
+    // The agent added learns the purpose and who else is in.
+    put(&api, &s, &member("m-web"), Value::Null).await;
+    sent();
+    put(&api, &s, &member("m-api"), Value::Null).await;
+    let got = sent();
+    assert_eq!(got.len(), 1, "{got:?}");
+    let (to, group, text) = &got[0];
+    assert_eq!((to.as_str(), group.as_deref()), ("m-api", Some("payments")));
+    assert!(
+        text.contains("added to the working group `payments`"),
+        "{text}"
+    );
+    assert!(text.contains("Move payments to Stripe."), "{text}");
+    assert!(
+        text.contains("m-web, squid (m-api)") || text.contains("squid (m-api), m-web"),
+        "{text}"
+    );
+    // Adding it again, or an agent that is not connected, tells nobody.
+    put(&api, &s, &member("m-api"), Value::Null).await;
+    put(&api, &s, &member("m-ops"), Value::Null).await;
+    assert!(sent().is_empty());
+
+    // A new description reaches every connected member; the same one, nobody.
+    let uri = "/api/v1/admin/groups/team:payments";
+    put(
+        &api,
+        &s,
+        uri,
+        json!({"description": "Move payments to Stripe."}),
+    )
+    .await;
+    assert!(sent().is_empty());
+    put(&api, &s, uri, json!({"description": "Ship by Friday."})).await;
+    let got = sent();
+    let to: Vec<&str> = got.iter().map(|(to, _, _)| to.as_str()).collect();
+    assert_eq!(to, ["m-api", "m-web"]);
+    assert!(
+        got.iter()
+            .all(|(_, g, t)| g.as_deref() == Some("payments") && t.contains("Ship by Friday."))
+    );
+
+    // An agent removed is told the group no longer concerns it.
+    let r = delete(&api, &s.write(), &member("m-web")).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let got = sent();
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].0.as_str(), got[0].1.as_deref()), ("m-web", None));
+    assert!(
+        got[0]
+            .2
+            .contains("removed from the working group `payments`")
+    );
+
+    // Deleting the group tells its connected members.
+    let r = delete(&api, &s.write(), uri).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let got = sent();
+    assert_eq!(got.len(), 1, "m-ops is not connected: {got:?}");
+    assert_eq!(got[0].0, "m-api");
+    assert!(got[0].2.contains("was deleted"));
+    // Each notice shows in the agent's conversation.
+    let conv = get(&api, &s, "/api/v1/admin/conversations/team:m-api").await;
+    assert_eq!(conv.body["messages"].as_array().unwrap().len(), 3);
+}
+
 /// A multipart form with `text` and one `to` field per agent.
 fn circular(text: &str, to: &[&str]) -> Vec<u8> {
     let mut body =

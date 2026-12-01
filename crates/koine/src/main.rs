@@ -279,6 +279,8 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         built.tracker.clone(),
         signer,
     );
+    // The instructions name the agent's groups: wait briefly for them.
+    service.load_my_groups(GROUPS_WAIT).await;
     let server = McpServer::new(service);
     if let Some(notifier) = &built.notifier {
         notifier.recover().await;
@@ -301,6 +303,10 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     bus.shutdown().await;
     Ok(())
 }
+
+/// How long the bridge waits for the working groups before the MCP
+/// handshake (they never come without koined).
+const GROUPS_WAIT: Duration = Duration::from_secs(2);
 
 /// One bus connection serves any number of MCP HTTP sessions.
 async fn serve_http(server: McpServer, listen: std::net::SocketAddr) -> anyhow::Result<()> {

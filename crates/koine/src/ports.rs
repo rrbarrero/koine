@@ -22,6 +22,9 @@ pub trait BusPort: Send + Sync {
     /// Working groups of the namespace, as the control plane last
     /// published them (none without koined).
     async fn groups(&self) -> Groups;
+    /// Waits up to `limit` for the first publish of the groups, so the
+    /// agent's own groups can be told when it starts.
+    async fn groups_loaded(&self, _limit: std::time::Duration) {}
     /// Publishes `env` and waits for the broker to acknowledge it.
     async fn publish(&self, env: &Envelope) -> anyhow::Result<()>;
     /// Last connection error that stopped the bus, if any (e.g. id taken over).

@@ -1,6 +1,8 @@
 //! Use cases behind the MCP tools. They depend only on ports and the inbox,
 //! never on MCP or a concrete transport.
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -92,6 +94,8 @@ pub struct BridgeService {
     blobs: Option<Arc<dyn BlobStore>>,
     tracker: Option<Arc<dyn ReplyTracker>>,
     signer: Option<SigningKey>,
+    /// The agent's groups when it started, for the instructions.
+    my_groups: Arc<std::sync::OnceLock<String>>,
 }
 
 impl BridgeService {
@@ -111,7 +115,55 @@ impl BridgeService {
             blobs,
             tracker,
             signer,
+            my_groups: Arc::default(),
         }
+    }
+
+    /// Reads the agent's working groups (waiting up to `limit` for them to
+    /// arrive) so the instructions tell the agent what each is for. Done
+    /// once, before the MCP handshake.
+    pub async fn load_my_groups(&self, limit: std::time::Duration) {
+        self.bus.groups_loaded(limit).await;
+        let me = self.bus.identity().agent_id();
+        let groups = self.bus.groups().await;
+        let mine: Vec<&Group> = groups.groups.iter().filter(|g| g.has(me)).collect();
+        if mine.is_empty() {
+            return;
+        }
+        let names: BTreeMap<AgentId, String> = self
+            .bus
+            .agents()
+            .await
+            .into_iter()
+            .filter_map(|c| c.alias.map(|a| (c.id, a.to_string())))
+            .collect();
+        let mut text = String::from(
+            "\n\nYou are in these working groups. Take your part in each as its description says; \
+             session_status shows them again, and a message from the user tells you when they change:",
+        );
+        for g in mine {
+            let members: Vec<String> = g
+                .members
+                .iter()
+                .map(|m| match names.get(m) {
+                    Some(alias) => format!("{alias} ({m})"),
+                    None if m == me => format!("{} ({m}, you)", self.bus.alias()),
+                    None => m.to_string(),
+                })
+                .collect();
+            let purpose = match g.description.trim_end() {
+                "" => "No description.".to_owned(),
+                d if d.ends_with(['.', '!', '?']) => d.to_owned(),
+                d => format!("{d}."),
+            };
+            let _ = write!(
+                text,
+                "\n- `{}`: {purpose} Members: {}.",
+                g.name,
+                members.join(", ")
+            );
+        }
+        let _ = self.my_groups.set(text);
     }
 
     /// The target adapter.
@@ -580,10 +632,11 @@ impl BridgeService {
              `files` (local paths) to attach files; download received ones with fetch_attachment. \
              Agents of an initiative may share a working group: list_groups shows each group's \
              purpose and members, session_status shows yours, and broadcast with `group` writes to \
-             just its members. Each running session needs its own agent id.",
+             just its members. Each running session needs its own agent id.{groups}",
             id = me.agent_id(),
             alias = self.bus.alias(),
             ns = me.namespace(),
+            groups = self.my_groups.get().map_or("", String::as_str),
         )
     }
 }
@@ -703,6 +756,28 @@ mod tests {
             status["groups"],
             json!([{"name": "ops", "description": "Infra"}])
         );
+    }
+
+    #[tokio::test]
+    async fn the_instructions_name_the_agents_own_groups() {
+        let (svc, bus) = service_with(FakeTarget::pull(), false);
+        assert!(!svc.common_instructions().contains("working groups. Take"));
+        *bus.groups.lock().unwrap() = groups(
+            r#"{"groups":[{"name":"payments","description":"Stripe","members":["bob"]},{"name":"ops","description":"Deploy on Fridays.","members":["bob","me"]},{"name":"quiet","members":["me"]}]}"#,
+        );
+        svc.load_my_groups(Duration::ZERO).await;
+        let text = svc.common_instructions();
+        assert!(text.contains("You are in these working groups"), "{text}");
+        assert!(
+            text.contains("- `ops`: Deploy on Fridays. Members: "),
+            "{text}"
+        );
+        assert!(text.contains("Members: bob, self (me, you)."), "{text}");
+        assert!(
+            text.contains("- `quiet`: No description. Members:"),
+            "{text}"
+        );
+        assert!(!text.contains("payments"), "not a member: {text}");
     }
 
     #[tokio::test]

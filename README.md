@@ -138,6 +138,13 @@ and remove agents (an agent can be in several groups). The agents list
 filters by group. **Write to group** sends your message to every connected
 member.
 
+Agents learn about their groups without asking. A connected agent you add
+gets a message from you with the group's description and members; the
+members get the new description when you change it, and an agent removed
+(or the members of a deleted group) is told it no longer applies. An agent
+that was not connected reads its groups in the bridge's instructions when
+its next session starts.
+
 Each member sees its groups and their description in `session_status`, finds
 its teammates with `list_groups` or `list_agents` with `group`, and writes to
 all of them with `broadcast` and `group`. Groups organise agents; they do not

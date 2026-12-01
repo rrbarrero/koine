@@ -63,6 +63,19 @@ pub struct GroupSent {
     pub offline: Vec<AgentId>,
 }
 
+/// A change to a working group that its agents are told about.
+#[derive(Debug, Clone, Copy)]
+pub enum GroupChange<'a> {
+    /// This agent joined.
+    Added(&'a AgentId),
+    /// The description changed.
+    Described,
+    /// This agent left.
+    Removed(&'a AgentId),
+    /// The group was deleted.
+    Deleted,
+}
+
 fn new_message_id() -> MessageId {
     MessageId::parse(uuid::Uuid::new_v4().simple().to_string()).expect("a uuid is a message id")
 }
@@ -343,6 +356,124 @@ impl Operator {
             sent,
             offline,
         })
+    }
+
+    /// Tells the connected agents a group change concerns: an agent added
+    /// gets the group's purpose and members, every member gets a new
+    /// description, and an agent removed (or every member of a deleted
+    /// group) learns it no longer applies. Agents that are not connected
+    /// get nothing: their bridge shows their groups when it starts. Returns
+    /// the notices sent.
+    pub async fn notify_group(
+        &self,
+        by: &str,
+        ns: &Namespace,
+        group: &Group,
+        change: GroupChange<'_>,
+    ) -> Vec<OperatorMessage> {
+        let (to, text, named): (Vec<AgentId>, String, bool) = match change {
+            GroupChange::Added(agent) => (
+                vec![agent.clone()],
+                format!(
+                    "You were added to the working group `{name}` (namespace {ns}). {purpose}\n\n\
+                     Members: {members}.\n\nTake your part as described. `broadcast` with \
+                     group=\"{name}\" writes to the whole group; `list_groups` shows it again.",
+                    name = group.name,
+                    purpose = self.purpose(group),
+                    members = self.members(ns, group),
+                ),
+                true,
+            ),
+            GroupChange::Described => (
+                group.members.clone(),
+                format!(
+                    "The description of your working group `{name}` changed. {purpose}\n\n\
+                     Members: {members}.",
+                    name = group.name,
+                    purpose = self.purpose(group),
+                    members = self.members(ns, group),
+                ),
+                true,
+            ),
+            GroupChange::Removed(agent) => (
+                vec![agent.clone()],
+                format!(
+                    "You were removed from the working group `{}` (namespace {ns}): what it \
+                     describes no longer applies to you.",
+                    group.name
+                ),
+                false,
+            ),
+            GroupChange::Deleted => (
+                group.members.clone(),
+                format!(
+                    "The working group `{}` (namespace {ns}) was deleted: what it described no \
+                     longer applies.",
+                    group.name
+                ),
+                false,
+            ),
+        };
+        let online: Vec<AgentId> = to
+            .into_iter()
+            .filter(|m| !m.is_operator())
+            .filter(|m| {
+                self.live
+                    .get(&AgentIdentity::new(ns.clone(), m.clone()))
+                    .is_some_and(|c| c.online)
+            })
+            .collect();
+        if online.is_empty() {
+            return Vec::new();
+        }
+        if let Err(e) = self.ensure_card(ns).await {
+            tracing::warn!(%ns, group = %group.name, "could not tell the members: {e}");
+            return Vec::new();
+        }
+        let mut sent = Vec::with_capacity(online.len());
+        for member in online {
+            let env = self.envelope(
+                new_message_id(),
+                named.then(|| group.name.clone()),
+                text.clone(),
+                Vec::new(),
+            );
+            match self.deliver(by, ns, env, &member).await {
+                Ok(m) => sent.push(m),
+                Err(e) => tracing::warn!(%ns, %member, group = %group.name, "could not tell: {e}"),
+            }
+        }
+        sent
+    }
+
+    fn purpose(&self, group: &Group) -> String {
+        if group.description.is_empty() {
+            "It has no description yet.".to_owned()
+        } else {
+            format!("What it works on:\n\n{}", group.description)
+        }
+    }
+
+    /// `alias (id)` of each member, or just the id when it has no card.
+    fn members(&self, ns: &Namespace, group: &Group) -> String {
+        if group.members.is_empty() {
+            return "none".to_owned();
+        }
+        group
+            .members
+            .iter()
+            .map(|m| {
+                match self
+                    .live
+                    .get(&AgentIdentity::new(ns.clone(), m.clone()))
+                    .and_then(|c| c.alias)
+                {
+                    Some(alias) => format!("{alias} ({m})"),
+                    None => m.to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn envelope(

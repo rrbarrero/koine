@@ -16,7 +16,9 @@ use super::api_admin::{admin_error, session};
 use super::api_operator::{message_json, operator_error, read_form};
 use crate::app::admin::AdminSession;
 use crate::app::groups::GroupError;
+use crate::app::operator::GroupChange;
 use crate::ports::StoreError;
+use koine_protocol::{AgentId, Group, Namespace};
 
 fn error(status: StatusCode, msg: impl std::fmt::Display) -> Response {
     (status, Json(json!({ "error": msg.to_string() }))).into_response()
@@ -38,21 +40,33 @@ fn group_error(e: &GroupError) -> Response {
 
 /// Runs a change as the session's administrator, then publishes the
 /// groups to the bridges (a failed publish is retried by the sweeper).
+/// Returns who made it.
 async fn change(
     state: &PublicState,
     headers: &HeaderMap,
-    ok: StatusCode,
     f: impl FnOnce(&AdminSession) -> Result<(), GroupError>,
-) -> Response {
-    let by = match session(state, headers, true).await {
-        Ok(s) => s,
-        Err(e) => return admin_error(&e),
-    };
-    if let Err(e) = f(&by) {
-        return group_error(&e);
-    }
+) -> Result<AdminSession, Response> {
+    let by = session(state, headers, true)
+        .await
+        .map_err(|e| admin_error(&e))?;
+    f(&by).map_err(|e| group_error(&e))?;
     publish(state).await;
-    ok.into_response()
+    Ok(by)
+}
+
+/// Tells the agents a change concerns, once it is published. `group` is
+/// the group as it is now (or was, when deleted).
+async fn tell(
+    state: &PublicState,
+    by: &AdminSession,
+    ns: &Namespace,
+    group: &Group,
+    what: GroupChange<'_>,
+) {
+    state
+        .operator
+        .notify_group(&by.username, ns, group, what)
+        .await;
 }
 
 /// Publishes the groups now; the periodic sync retries a failure.
@@ -98,13 +112,17 @@ pub async fn create(
     headers: HeaderMap,
     Json(req): Json<CreateRequest>,
 ) -> Response {
-    change(&state, &headers, StatusCode::CREATED, |by| {
+    match change(&state, &headers, |by| {
         state
             .groups
             .create(&by.username, &req.namespace, &req.name, &req.description)
             .map(|_| ())
     })
     .await
+    {
+        Ok(_) => StatusCode::CREATED.into_response(),
+        Err(r) => r,
+    }
 }
 
 /// `PUT /api/v1/admin/groups/{id}` body.
@@ -120,10 +138,21 @@ pub async fn update(
     headers: HeaderMap,
     Json(req): Json<UpdateRequest>,
 ) -> Response {
-    change(&state, &headers, StatusCode::NO_CONTENT, |by| {
+    let before = state.groups.get(&id).ok();
+    let by = match change(&state, &headers, |by| {
         state.groups.update(&by.username, &id, &req.description)
     })
     .await
+    {
+        Ok(by) => by,
+        Err(r) => return r,
+    };
+    if let Ok((ns, group)) = state.groups.get(&id)
+        && before.is_none_or(|(_, b)| b.description != group.description)
+    {
+        tell(&state, &by, &ns, &group, GroupChange::Described).await;
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// `DELETE /api/v1/admin/groups/{id}`.
@@ -132,10 +161,19 @@ pub async fn delete(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    change(&state, &headers, StatusCode::NO_CONTENT, |by| {
+    let before = state.groups.get(&id).ok();
+    let by = match change(&state, &headers, |by| {
         state.groups.delete(&by.username, &id)
     })
     .await
+    {
+        Ok(by) => by,
+        Err(r) => return r,
+    };
+    if let Some((ns, group)) = before {
+        tell(&state, &by, &ns, &group, GroupChange::Deleted).await;
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// `PUT /api/v1/admin/groups/{id}/members/{agent_id}`.
@@ -144,10 +182,21 @@ pub async fn add_member(
     Path((id, agent)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    change(&state, &headers, StatusCode::NO_CONTENT, |by| {
+    let was = state.groups.get(&id).ok();
+    let by = match change(&state, &headers, |by| {
         state.groups.add_member(&by.username, &id, &agent)
     })
     .await
+    {
+        Ok(by) => by,
+        Err(r) => return r,
+    };
+    if let (Ok(agent), Ok((ns, group))) = (AgentId::parse(&agent), state.groups.get(&id))
+        && !was.is_some_and(|(_, g)| g.members.contains(&agent))
+    {
+        tell(&state, &by, &ns, &group, GroupChange::Added(&agent)).await;
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// `DELETE /api/v1/admin/groups/{id}/members/{agent_id}`.
@@ -156,10 +205,21 @@ pub async fn remove_member(
     Path((id, agent)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    change(&state, &headers, StatusCode::NO_CONTENT, |by| {
+    let was = state.groups.get(&id).ok();
+    let by = match change(&state, &headers, |by| {
         state.groups.remove_member(&by.username, &id, &agent)
     })
     .await
+    {
+        Ok(by) => by,
+        Err(r) => return r,
+    };
+    if let (Ok(agent), Some((ns, group))) = (AgentId::parse(&agent), was)
+        && group.members.contains(&agent)
+    {
+        tell(&state, &by, &ns, &group, GroupChange::Removed(&agent)).await;
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// `POST /api/v1/admin/groups/{id}/messages`: writes to every connected
