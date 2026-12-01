@@ -4,6 +4,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod generic;
+pub mod opencode;
 pub mod opencode_v1;
 pub mod opencode_v2;
 pub mod zeroclaw;
@@ -136,15 +137,28 @@ pub fn build(args: &crate::config::BridgeArgs, cwd: &str) -> anyhow::Result<Buil
             codex::codex_home(),
             cwd.to_owned(),
         ))),
-        Target::Opencode => match &args.opencode_service_file {
-            Some(file) => plain(Arc::new(opencode_v2::OpencodeV2Target::new(
+        Target::Opencode => match (&args.opencode_service_file, &args.opencode_url) {
+            (Some(file), _) => plain(Arc::new(opencode_v2::OpencodeV2Target::new(
                 http()?,
                 file.clone(),
                 cwd.to_owned(),
             ))),
-            None => plain(Arc::new(opencode_v1::OpencodeV1Target::new(
+            (None, Some(url)) => plain(Arc::new(opencode_v1::OpencodeV1Target::new(
                 http()?,
-                &args.opencode_url,
+                url,
+                cwd.to_owned(),
+            ))),
+            (None, None) => plain(Arc::new(opencode::OpencodeAutoTarget::new(
+                http()?,
+                opencode::service_path(
+                    std::env::var_os("XDG_STATE_HOME")
+                        .as_deref()
+                        .map(std::path::Path::new),
+                    std::env::var_os("HOME")
+                        .as_deref()
+                        .map(std::path::Path::new),
+                ),
+                opencode::DEFAULT_OPENCODE_URL,
                 cwd.to_owned(),
             ))),
         },
@@ -183,10 +197,46 @@ pub fn build(args: &crate::config::BridgeArgs, cwd: &str) -> anyhow::Result<Buil
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
     use koine_protocol::{AgentId, AttachmentKey, FileName, MessageId, Namespace, Sha256};
 
     use super::*;
     use crate::testing::inbound;
+
+    #[tokio::test]
+    async fn explicit_opencode_overrides_build_the_requested_adapter() {
+        use crate::config::{Cli, Command};
+        use crate::testing::mock_http;
+
+        let (url, requests) = mock_http(vec![204, 200]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("service.json");
+        std::fs::write(
+            &file,
+            serde_json::json!({"url":url,"password":"secret"}).to_string(),
+        )
+        .unwrap();
+        for (flag, value) in [
+            ("--opencode-url", url.as_str()),
+            ("--opencode-service-file", file.to_str().unwrap()),
+        ] {
+            let Command::Bridge(args) =
+                Cli::try_parse_from(["koine", "bridge", "--target", "opencode", flag, value])
+                    .unwrap()
+                    .command
+            else {
+                unreachable!()
+            };
+            let target = build(&args, "/w").unwrap().target;
+            target
+                .push(&inbound("m", "alice", None), Some("s"))
+                .await
+                .unwrap();
+        }
+        let r = requests.lock().unwrap();
+        assert!(r[0].starts_with("POST /session/s/prompt_async "));
+        assert!(r[1].starts_with("POST /api/session/s/prompt "));
+    }
 
     #[test]
     fn render_includes_routing_context() {

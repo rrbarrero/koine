@@ -256,15 +256,15 @@ pub struct BridgeArgs {
     #[arg(long, env = "KOINE_CODEX_BIN", default_value = "codex")]
     pub codex_bin: PathBuf,
 
-    /// OpenCode v1 server URL.
+    /// Force the OpenCode v1 HTTP server instead of detecting its service.
     #[arg(
         long,
         env = "KOINE_OPENCODE_URL",
-        default_value = "http://127.0.0.1:4096"
+        conflicts_with = "opencode_service_file"
     )]
-    pub opencode_url: String,
+    pub opencode_url: Option<String>,
 
-    /// OpenCode v2 service state file; selects the v2 API.
+    /// Force OpenCode v2 using this service state file (otherwise autodetected).
     #[arg(long, env = "KOINE_OPENCODE_SERVICE_FILE")]
     pub opencode_service_file: Option<PathBuf>,
 
@@ -364,6 +364,7 @@ pub fn default_id(host: &str, target: Target, cwd: &str) -> AgentId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn bridge(args: &[&str]) -> anyhow::Result<BridgeArgs> {
         let mut argv = vec!["koine", "bridge"];
@@ -373,6 +374,69 @@ mod tests {
         };
         b.validate()?;
         Ok(*b)
+    }
+
+    fn opencode(args: &[&str]) -> anyhow::Result<BridgeArgs> {
+        let mut all = vec!["--target", "opencode"];
+        all.extend_from_slice(args);
+        bridge(&all)
+    }
+
+    #[test]
+    fn opencode_overrides_are_optional_and_mutually_exclusive() {
+        let auto = opencode(&[]).unwrap();
+        assert!(auto.opencode_url.is_none() && auto.opencode_service_file.is_none());
+        let v1 = opencode(&["--opencode-url", "http://127.0.0.1:5000"]).unwrap();
+        assert_eq!(v1.opencode_url.as_deref(), Some("http://127.0.0.1:5000"));
+        let v2 = opencode(&["--opencode-service-file", "/state/service.json"]).unwrap();
+        assert_eq!(
+            v2.opencode_service_file.as_deref(),
+            Some(Path::new("/state/service.json"))
+        );
+        assert!(
+            opencode(&[
+                "--opencode-url",
+                "http://127.0.0.1:5000",
+                "--opencode-service-file",
+                "/state/service.json"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn opencode_environment_overrides_conflict_without_mutating_the_test_process() {
+        const CHILD: &str = "KOINE_TEST_OPENCODE_ENV";
+        if let Ok(case) = std::env::var(CHILD) {
+            match case.as_str() {
+                "url" => assert!(opencode(&[]).unwrap().opencode_url.is_some()),
+                "file" => assert!(opencode(&[]).unwrap().opencode_service_file.is_some()),
+                "both" => assert!(opencode(&[]).is_err()),
+                "mixed" => assert!(opencode(&["--opencode-url", "http://127.0.0.1:5000"]).is_err()),
+                _ => panic!("unknown case"),
+            }
+            return;
+        }
+        for case in ["url", "file", "both", "mixed"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "config::tests::opencode_environment_overrides_conflict_without_mutating_the_test_process"])
+                .env(CHILD, case)
+                .env_remove("KOINE_OPENCODE_URL")
+                .env_remove("KOINE_OPENCODE_SERVICE_FILE");
+            if matches!(case, "url" | "both") {
+                child.env("KOINE_OPENCODE_URL", "http://127.0.0.1:5000");
+            }
+            if matches!(case, "file" | "both" | "mixed") {
+                child.env("KOINE_OPENCODE_SERVICE_FILE", "/state/service.json");
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{case}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]

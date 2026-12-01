@@ -95,6 +95,21 @@ Antigravity it also adds the `SessionStart` hook to
 (`--install-hook` adds just the hook). Ready-made snippets for every client
 are in [`examples/`](examples/).
 
+OpenCode detects its v2 service on each operation, reading
+`$XDG_STATE_HOME/opencode/service.json` when the state directory is absolute,
+otherwise `$HOME/.local/state/opencode/service.json`. Empty or relative
+`XDG_STATE_HOME` values are ignored. If no state directory can be resolved,
+or the file does not exist, it uses the v1 server at `http://127.0.0.1:4096`.
+It reloads the file as the service starts or rotates its port and password.
+Invalid or inaccessible state and an unreachable v2 service report errors;
+they do not silently select v1.
+
+Use `--opencode-url` / `KOINE_OPENCODE_URL` to force v1, or
+`--opencode-service-file` / `KOINE_OPENCODE_SERVICE_FILE` to force v2 with
+a particular file. These overrides are mutually exclusive. Existing client
+configurations with an explicit service file keep using it; `--write-config`
+continues to refuse replacing an existing entry.
+
 That is all. The first time a client starts in a project (the Git worktree,
 or the working directory outside Git), its bridge asks the bus for an agent
 of its own, `<machine>-<client>-<directory>` (with a path suffix if another

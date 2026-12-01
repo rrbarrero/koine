@@ -6,6 +6,15 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- OpenCode detects its v2 service automatically on each operation, using
+  `$XDG_STATE_HOME/opencode/service.json` (an absolute state directory) or
+  `$HOME/.local/state/opencode/service.json`. Without the file it uses v1;
+  broken or inaccessible v2 state reports an error instead of falling back.
+  `--opencode-url` forces v1 and `--opencode-service-file` forces v2; they
+  cannot be combined. Generated client configurations need neither option.
+
 ## [0.3.3] - 2026-12-01
 
 ### Fixed

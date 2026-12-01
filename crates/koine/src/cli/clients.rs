@@ -65,9 +65,6 @@ fn opencode_entry() -> Value {
         "type": "local",
         "command": command,
         "codemode": false,
-        "environment": {
-            "KOINE_OPENCODE_SERVICE_FILE": "{env:HOME}/.local/state/opencode/service.json"
-        },
     })
 }
 
@@ -284,6 +281,19 @@ mod tests {
         let oc = write_config(Target::Opencode, home.path()).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(oc).unwrap()).unwrap();
         assert_eq!(v["mcp"]["servers"]["koine"]["command"][0], "koine");
+        assert!(v["mcp"]["servers"]["koine"].get("environment").is_none());
+    }
+
+    #[test]
+    fn an_existing_opencode_override_is_preserved() {
+        let home = tempfile::tempdir().unwrap();
+        let file = config_file(Target::Opencode, home.path()).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let original = r#"{"mcp":{"servers":{"other":{"command":["other"]},"koine":{"environment":{"KOINE_OPENCODE_SERVICE_FILE":"/custom/service.json"}}}},"theme":"dark"}"#;
+        std::fs::write(&file, original).unwrap();
+        let error = write_config(Target::Opencode, home.path()).unwrap_err();
+        assert!(error.to_string().contains("already has"));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), original);
     }
 
     #[test]

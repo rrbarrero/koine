@@ -1045,7 +1045,6 @@ function clientConfig(target) {
           type: "local",
           command: ["koine", ...bridge],
           codemode: false,
-          environment: { KOINE_OPENCODE_SERVICE_FILE: "{env:HOME}/.local/state/opencode/service.json" },
         } } },
       }, null, 2);
     case "antigravity": {
