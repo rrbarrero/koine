@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-02
+
 ### Fixed
 
 - Messages queued while a bridge was down, or left unacknowledged when it
