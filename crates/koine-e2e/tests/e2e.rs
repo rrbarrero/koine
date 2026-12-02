@@ -732,7 +732,13 @@ async fn a_message_the_bridge_did_not_deliver_reaches_its_next_bridge() {
         .await
         .expect("the broker redelivers what was not acknowledged");
     assert_eq!(again.id, msg.id);
-    // Acknowledged now: a third bridge gets nothing.
+    // Settlement queues a PUBACK. A broker-confirmed publish on the same
+    // connection ensures it was sent before a third bridge takes over.
+    next.bus
+        .publish(&message(&next, Some(&alice), "redelivery settled"))
+        .await
+        .unwrap();
+    // A third bridge must not receive the settled message.
     next.bus.shutdown().await;
     let mut last = connect_agent(identity, token, key);
     assert!(
