@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-02
+
 ### Changed
 
 - The Groups panel separates creation from management. Search groups by name,
