@@ -101,8 +101,8 @@ pub fn snippet(target: Target) -> String {
         Target::Zeroclaw => format!(
             "# Run the bridge as a service (one per host):\n\
              koine {bridge} --http-listen 127.0.0.1:{ZEROCLAW_PORT} \\\n  \
-             --zeroclaw-config-dir ~/.zeroclaw --zeroclaw-recipient-file <private file> \
-             --zeroclaw-state-dir <private dir>\n\n\
+             --on-wake '[\"/absolute/path/to/zeroclaw-wake.sh\",\"{{message_id}}\"]' \
+             --wake-state-dir ~/.local/state/koine/wake/zeroclaw\n\n\
              # ~/.zeroclaw/config.toml\n\
              [[mcp.servers]]\nname = \"{SERVER}\"\ntransport = \"http\"\n\
              url = \"http://127.0.0.1:{ZEROCLAW_PORT}/\"\ntool_timeout_secs = 170\n\n\

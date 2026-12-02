@@ -1,5 +1,6 @@
 # systemd user unit: one shared bridge per host for every ZeroClaw context.
-# Install: cp koine-zeroclaw.service ~/.config/systemd/user/ &&
+# Install: install -m 755 zeroclaw-wake.sh ~/.local/bin/koine-zeroclaw-wake &&
+#          cp koine-zeroclaw.service ~/.config/systemd/user/ &&
 #          systemctl --user daemon-reload && systemctl --user enable --now koine-zeroclaw
 [Unit]
 Description=koine bridge for ZeroClaw
@@ -8,10 +9,10 @@ After=network-online.target
 [Service]
 # The machine's agent for ZeroClaw is the one of this directory.
 WorkingDirectory=%h/.zeroclaw
+EnvironmentFile=%h/.config/koine/zeroclaw-wake.env
 ExecStart=%h/.local/bin/koine bridge --target zeroclaw --project --http-listen 127.0.0.1:18765 \
-  --zeroclaw-config-dir %h/.zeroclaw \
-  --zeroclaw-recipient-file %h/.config/koine/zeroclaw-recipient \
-  --zeroclaw-state-dir %h/.local/state/koine/zeroclaw
+  --on-wake '["%h/.local/bin/koine-zeroclaw-wake","{message_id}"]' \
+  --wake-state-dir %h/.local/state/koine/wake/zeroclaw
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

@@ -30,6 +30,7 @@ pub fn card(id: &str) -> AgentCard {
         since: chrono::DateTime::UNIX_EPOCH,
         version: String::new(),
         public_key: None,
+        wake: false,
     }
 }
 
@@ -40,6 +41,7 @@ pub fn envelope(id: &str, from: &str, to: Option<&str>) -> Envelope {
         from: AgentId::parse(from).unwrap(),
         to: to.map(|t| AgentId::parse(t).unwrap()),
         group: None,
+        wake: false,
         text: "hi".into(),
         in_reply_to: None,
         hops: 0,

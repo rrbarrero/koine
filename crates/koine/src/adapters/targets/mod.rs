@@ -97,27 +97,19 @@ pub fn meta_str(meta: &serde_json::Map<String, serde_json::Value>, key: &str) ->
 pub struct Built {
     /// The adapter.
     pub target: std::sync::Arc<dyn crate::ports::TargetAdapter>,
-    /// Tracker for late replies (ZeroClaw).
-    pub tracker: Option<std::sync::Arc<dyn crate::ports::ReplyTracker>>,
     /// Slot for the MCP peer (Claude).
     pub claude_peer: Option<claude::PeerSlot>,
-    /// ZeroClaw notifier, to recover timers on start.
-    pub notifier: Option<zeroclaw::Notifier>,
 }
 
 /// Builds the adapter selected by `args` for an agent working in `cwd`.
 pub fn build(args: &crate::config::BridgeArgs, cwd: &str) -> anyhow::Result<Built> {
     use std::sync::Arc;
 
-    use anyhow::Context;
-
     use crate::config::Target;
 
     let plain = |target: Arc<dyn crate::ports::TargetAdapter>| Built {
         target,
-        tracker: None,
         claude_peer: None,
-        notifier: None,
     };
     let http = || {
         let tls = crate::adapters::tls::client_config(None)?;
@@ -164,34 +156,7 @@ pub fn build(args: &crate::config::BridgeArgs, cwd: &str) -> anyhow::Result<Buil
         },
         Target::Antigravity => plain(Arc::new(antigravity::AntigravityTarget)),
         Target::Generic => plain(Arc::new(generic::GenericTarget)),
-        Target::Zeroclaw => {
-            let notifier = zeroclaw::Notifier::new(zeroclaw::Config {
-                bin: args.zeroclaw_bin.clone(),
-                config_dir: args
-                    .zeroclaw_config_dir
-                    .clone()
-                    .context("--zeroclaw-config-dir is required")?,
-                recipient_file: args
-                    .zeroclaw_recipient_file
-                    .clone()
-                    .context("--zeroclaw-recipient-file is required")?,
-                state_dir: args
-                    .zeroclaw_state_dir
-                    .clone()
-                    .context("--zeroclaw-state-dir is required")?,
-                agent: args.zeroclaw_agent.clone(),
-                channel: args.zeroclaw_channel.clone(),
-                prompt_template: args
-                    .zeroclaw_prompt_template
-                    .clone()
-                    .unwrap_or_else(|| zeroclaw::DEFAULT_PROMPT.to_owned()),
-            })?;
-            Built {
-                tracker: Some(Arc::new(notifier.clone())),
-                notifier: Some(notifier),
-                ..plain(Arc::new(zeroclaw::ZeroclawTarget))
-            }
-        }
+        Target::Zeroclaw => plain(Arc::new(zeroclaw::ZeroclawTarget)),
     })
 }
 

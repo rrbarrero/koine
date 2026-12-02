@@ -3,7 +3,7 @@
 //! The signed bytes are the domain tag [`DOMAIN`] followed by a JSON object
 //! with a fixed field order: `id`, `from`, `to`, `text`, `in_reply_to`,
 //! `hops`, `sent_at` (RFC 3339, nanoseconds, `Z`), `attachments` (`key`,
-//! `name`, `size`, `sha256`) and, only when set, `group`. The `signature`
+//! `name`, `size`, `sha256`) and, only when set, `group` and `wake`. The `signature`
 //! field itself is not signed.
 
 use std::fmt;
@@ -31,6 +31,8 @@ struct CanonicalEnvelope<'a> {
     // Absent when unset, so messages without a group sign as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     group: Option<&'a GroupName>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    wake: bool,
 }
 
 /// Bytes an envelope's signature covers.
@@ -45,6 +47,7 @@ pub fn canonical_payload(env: &Envelope) -> Vec<u8> {
         sent_at: env.sent_at.to_rfc3339_opts(SecondsFormat::Nanos, true),
         attachments: &env.attachments,
         group: env.group.as_ref(),
+        wake: env.wake,
     };
     let mut payload = DOMAIN.to_vec();
     serde_json::to_writer(&mut payload, &canonical).expect("canonical envelope serializes");
@@ -192,6 +195,7 @@ mod tests {
             ),
             ("to", Box::new(|e| e.to = None)),
             ("text", Box::new(|e| e.text.push('!'))),
+            ("wake", Box::new(|e| e.wake = true)),
             ("hops", Box::new(|e| e.hops += 1)),
             (
                 "in_reply_to",

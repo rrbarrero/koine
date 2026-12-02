@@ -96,6 +96,7 @@ mod tests {
             since: DateTime::UNIX_EPOCH + Duration::seconds(since_secs),
             version: String::new(),
             public_key: None,
+            wake: false,
         }
     }
 

@@ -259,6 +259,7 @@ mod tests {
             since: chrono::DateTime::UNIX_EPOCH,
             version: "1".into(),
             public_key: key.map(SigningKey::public_key),
+            wake: false,
         }
     }
 

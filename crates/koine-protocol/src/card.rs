@@ -76,6 +76,9 @@ pub struct AgentCard {
     /// Ed25519 key that verifies this agent's envelope signatures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_key: Option<PublicKey>,
+    /// Whether this bridge can wake a new turn from a signed message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wake: bool,
 }
 
 impl AgentCard {
@@ -134,7 +137,8 @@ mod tests {
         assert!(card.description.is_empty());
         assert!(card.public_key.is_none());
         let out = serde_json::to_value(&card).unwrap();
-        for absent in ["alias", "version", "public_key"] {
+        assert!(!card.wake);
+        for absent in ["alias", "version", "public_key", "wake"] {
             assert!(out.get(absent).is_none(), "{absent} in {out}");
         }
         assert_eq!(card.identity().to_string(), "default:a");

@@ -1524,6 +1524,7 @@ mod tests {
                 from: AgentId::operator(),
                 to: Some(AgentId::parse("bob").unwrap()),
                 group: None,
+                wake: false,
                 text: format!("text {id}"),
                 in_reply_to: None,
                 hops: 0,

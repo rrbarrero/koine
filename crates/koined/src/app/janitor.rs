@@ -144,6 +144,7 @@ mod tests {
             since: chrono::DateTime::UNIX_EPOCH,
             version: String::new(),
             public_key: None,
+            wake: false,
         }
     }
 

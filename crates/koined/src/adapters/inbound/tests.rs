@@ -1097,6 +1097,7 @@ fn panel_card(ns: &str, id: &str, online: bool) -> koine_protocol::AgentCard {
         since: chrono::DateTime::UNIX_EPOCH,
         version: "0.1.0".into(),
         public_key: None,
+        wake: false,
     }
 }
 
@@ -1869,6 +1870,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
         since: chrono::DateTime::UNIX_EPOCH,
         version: String::new(),
         public_key: Some(bob_key.public_key()),
+        wake: false,
     };
     api.live.apply(CardChange::Updated(Box::new(card.clone())));
     let uri = "/api/v1/admin/conversations/team:m-bob";
@@ -1903,6 +1905,10 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
     let (env_ns, env) = api.operator_bus.delivered.lock().unwrap()[0].clone();
     assert_eq!(env_ns.as_str(), "team");
     assert!(env.from.is_operator());
+    assert!(
+        !env.wake,
+        "a card without wake keeps the original signature"
+    );
     assert_eq!(env.to.as_ref().unwrap().as_str(), "m-bob");
     let op = koine_protocol::AgentIdentity::parse("team:operator").unwrap();
     let op_card = api.live.get(&op).expect("the card went out first");
@@ -1940,6 +1946,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
             from: AgentId::parse("m-bob").unwrap(),
             to: Some(AgentId::operator()),
             group: None,
+            wake: false,
             text: format!("reply {id}"),
             in_reply_to: Some(env.id.clone()),
             hops: 1,
@@ -2027,6 +2034,22 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
     assert_eq!(audit[0].action.as_str(), "message_sent");
     assert_eq!(audit[0].subject, "team:m-bob");
     assert!(api.objects.objects.lock().unwrap().contains_key(&key));
+
+    card.online = true;
+    card.wake = true;
+    api.live.apply(CardChange::Updated(Box::new(card)));
+    let (status, _, _) = send(write, form("responde recibido", &[])).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, wake) = api
+        .operator_bus
+        .delivered
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert!(wake.wake, "direct chat wakes an agent that advertises it");
+    assert_eq!(op_card.public_key.unwrap().verify(&wake), Ok(()));
 }
 
 #[tokio::test]
@@ -2322,6 +2345,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             since: chrono::DateTime::UNIX_EPOCH,
             version: String::new(),
             public_key: None,
+            wake: true,
         })));
     }
     let (status, _, body) = call_raw(
@@ -2350,6 +2374,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
     let env = &delivered[0].1;
     assert_eq!(env.to.as_ref().unwrap().as_str(), "m-api");
     assert_eq!(env.group.as_ref().unwrap().as_str(), "payments");
+    assert!(!env.wake, "group messages never wake members");
     let op = koine_protocol::AgentIdentity::parse("team:operator").unwrap();
     let key = api.live.get(&op).unwrap().public_key.unwrap();
     assert_eq!(key.verify(env), Ok(()));
@@ -2392,6 +2417,7 @@ async fn agents_are_told_when_their_groups_change() {
             since: chrono::DateTime::UNIX_EPOCH,
             version: String::new(),
             public_key: None,
+            wake: false,
         })));
     }
     let sent = || {
@@ -2525,6 +2551,7 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
             since: chrono::DateTime::UNIX_EPOCH,
             version: String::new(),
             public_key: None,
+            wake: true,
         })));
     }
     let uri = "/api/v1/admin/messages";
@@ -2600,6 +2627,7 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
     assert_ne!(delivered[0].1.id, delivered[1].1.id, "separate messages");
     for (ns, env) in &delivered {
         assert!(env.group.is_none());
+        assert!(!env.wake, "circulars never wake recipients");
         let op = koine_protocol::AgentIdentity::new(ns.clone(), AgentId::operator());
         let key = api.live.get(&op).unwrap().public_key.unwrap();
         assert_eq!(key.verify(env), Ok(()), "signed with the operator's key");

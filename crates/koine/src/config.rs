@@ -274,37 +274,22 @@ pub struct BridgeArgs {
     #[arg(long, env = "KOINE_OPENCODE_SERVICE_FILE")]
     pub opencode_service_file: Option<PathBuf>,
 
-    /// ZeroClaw executable.
-    #[arg(long, env = "KOINE_ZEROCLAW_BIN", default_value = "zeroclaw")]
-    pub zeroclaw_bin: PathBuf,
+    /// JSON argv for the wake command, with one standalone {message_id} argument.
+    #[arg(long, env = "KOINE_ON_WAKE")]
+    pub on_wake: Option<String>,
 
-    /// ZeroClaw configuration directory (required for --target zeroclaw).
-    #[arg(long, env = "KOINE_ZEROCLAW_CONFIG_DIR")]
-    pub zeroclaw_config_dir: Option<PathBuf>,
+    /// Private directory for the durable wake state.
+    #[arg(long, env = "KOINE_WAKE_STATE_DIR", requires = "on_wake")]
+    pub wake_state_dir: Option<PathBuf>,
 
-    /// File (mode 0600) with the Telegram recipient.
-    #[arg(long, env = "KOINE_ZEROCLAW_RECIPIENT_FILE")]
-    pub zeroclaw_recipient_file: Option<PathBuf>,
-
-    /// Private directory (mode 0700) for request and reply state.
-    #[arg(long, env = "KOINE_ZEROCLAW_STATE_DIR")]
-    pub zeroclaw_state_dir: Option<PathBuf>,
-
-    /// ZeroClaw agent that handles late replies.
-    #[arg(long, env = "KOINE_ZEROCLAW_AGENT", default_value = "opus")]
-    pub zeroclaw_agent: String,
-
-    /// ZeroClaw channel for late replies.
+    /// Exact peer IDs allowed to request a wake.
     #[arg(
         long,
-        env = "KOINE_ZEROCLAW_CHANNEL",
-        default_value = "telegram.default"
+        env = "KOINE_WAKE_FROM",
+        value_delimiter = ',',
+        requires = "on_wake"
     )]
-    pub zeroclaw_channel: String,
-
-    /// Prompt of the scheduled ZeroClaw turn; must contain `{message_id}`.
-    #[arg(long, env = "KOINE_ZEROCLAW_PROMPT_TEMPLATE")]
-    pub zeroclaw_prompt_template: Option<String>,
+    pub wake_from: Vec<String>,
 }
 
 impl BridgeArgs {
@@ -319,6 +304,17 @@ impl BridgeArgs {
             }
         } else if self.target == Target::Zeroclaw {
             bail!("--target zeroclaw requires --http-listen");
+        }
+        if self.target == Target::Zeroclaw && self.on_wake.is_none() {
+            bail!("--target zeroclaw requires --on-wake");
+        }
+        if self.on_wake.is_some() {
+            if self.wake_state_dir.is_none() {
+                bail!("--on-wake requires --wake-state-dir");
+            }
+            if self.verify_mode() == VerifyMode::Off {
+                bail!("--on-wake requires signature verification");
+            }
         }
         Ok(())
     }
@@ -601,7 +597,19 @@ mod tests {
     #[test]
     fn http_listen_rules() {
         assert!(bridge(&["--target", "generic", "--http-listen", "127.0.0.1:1"]).is_ok());
-        assert!(bridge(&["--target", "zeroclaw", "--http-listen", "127.0.0.1:1"]).is_ok());
+        assert!(
+            bridge(&[
+                "--target",
+                "zeroclaw",
+                "--http-listen",
+                "127.0.0.1:1",
+                "--on-wake",
+                r#"["program","{message_id}"]"#,
+                "--wake-state-dir",
+                "/tmp/wake",
+            ])
+            .is_ok()
+        );
         assert!(bridge(&["--target", "zeroclaw"]).is_err());
         assert!(bridge(&["--target", "generic", "--http-listen", "192.168.1.1:1"]).is_err());
         assert!(bridge(&["--target", "codex", "--http-listen", "127.0.0.1:1"]).is_err());

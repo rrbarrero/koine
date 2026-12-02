@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex, mpsc, watch};
 
-use crate::ports::{Delivered, Inbound, PushError, ReplyTracker, TargetAdapter};
+use crate::app::wake::{Admission, Wake};
+use crate::ports::{Delivered, Inbound, PushError, TargetAdapter};
 
 /// How many received messages are kept for `reply` lookups.
 pub const RECEIVED_CAP: usize = 500;
@@ -138,7 +139,7 @@ pub struct Inbox {
     state: Arc<Mutex<InboxState>>,
     received_version: watch::Sender<u64>,
     target: Arc<dyn TargetAdapter>,
-    tracker: Option<Arc<dyn ReplyTracker>>,
+    wake: Option<Wake>,
     /// Serializes every push with session changes, so a push in flight cannot
     /// record its result against a binding that changed meanwhile.
     deliver: Arc<Mutex<()>>,
@@ -150,7 +151,7 @@ impl Inbox {
     /// Inbox delivering into `target`, optionally bound to `session`.
     pub fn new(
         target: Arc<dyn TargetAdapter>,
-        tracker: Option<Arc<dyn ReplyTracker>>,
+        wake: Option<Wake>,
         session: Option<String>,
     ) -> Self {
         let (received_version, _) = watch::channel(0);
@@ -161,7 +162,7 @@ impl Inbox {
             })),
             received_version,
             target,
-            tracker,
+            wake,
             deliver: Arc::new(Mutex::new(())),
             waiting_message: Arc::new(AtomicBool::new(false)),
         }
@@ -199,10 +200,24 @@ impl Inbox {
 
     /// Stores and, when the target supports it, pushes one inbound message.
     pub async fn receive(&self, msg: Inbound) {
-        if let Some(tracker) = &self.tracker
-            && let Err(e) = tracker.receive(&msg.envelope).await
-        {
-            tracing::warn!(id = %msg.envelope.id, "could not track reply: {e:#}");
+        let admission = match &self.wake {
+            Some(wake) => wake.offer(&msg).await,
+            None if msg.envelope.wake => Ok(Admission::Refused),
+            None => Ok(Admission::Ordinary),
+        };
+        match admission {
+            Ok(Admission::Stored) => {
+                msg.ack.settle();
+                return;
+            }
+            Ok(Admission::Refused) => {
+                tracing::warn!(id = %msg.envelope.id, from = %msg.envelope.from, "wake ignored, using ordinary delivery");
+            }
+            Err(e) => {
+                tracing::error!(id = %msg.envelope.id, "could not take custody of wake message: {e:#}");
+                return;
+            }
+            Ok(Admission::Ordinary) => {}
         }
         {
             let mut st = self.state.lock().await;
@@ -332,16 +347,6 @@ impl Inbox {
         message_id: &str,
         timeout: Duration,
     ) -> anyhow::Result<Option<Inbound>> {
-        let expected_sender = match &self.tracker {
-            Some(tracker) => {
-                let sender = tracker.expected_sender(message_id).await;
-                if sender.is_some() {
-                    tracker.extend_wait(message_id, timeout).await?;
-                }
-                sender
-            }
-            None => None,
-        };
         let mut changes = self.received_version.subscribe();
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
@@ -354,14 +359,10 @@ impl Inbox {
                     .find(|msg| {
                         let env = &msg.envelope;
                         env.in_reply_to.as_ref().map(|p| p.as_str()) == Some(message_id)
-                            && expected_sender.as_ref().is_none_or(|s| &env.from == s)
                     })
                     .cloned()
             };
             if let Some(msg) = found {
-                if let Some(tracker) = &self.tracker {
-                    tracker.mark_handled(msg.envelope.id.as_str()).await?;
-                }
                 self.state
                     .lock()
                     .await

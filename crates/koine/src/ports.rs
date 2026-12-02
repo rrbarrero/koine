@@ -63,10 +63,6 @@ pub struct ToolSet {
     pub wait_message: bool,
     /// `bind_session` (choose the session messages are pushed into).
     pub bind_session: bool,
-    /// `get_message` (read a late reply by id).
-    pub get_message: bool,
-    /// The `notify_telegram` argument of `send`.
-    pub notify_telegram: bool,
 }
 
 /// Successful push into the agent session.
@@ -127,22 +123,11 @@ pub trait TargetAdapter: Send + Sync {
     fn instructions(&self) -> &'static str;
 }
 
-/// Tracks requests whose late replies must reach the agent outside the MCP
-/// session (ZeroClaw schedules a new turn for them).
+/// Starts a turn for a previously stored message. The trigger receives only its ID.
 #[async_trait]
-pub trait ReplyTracker: Send + Sync {
-    /// Records an outgoing request.
-    async fn register(&self, env: &Envelope) -> anyhow::Result<()>;
-    /// Sees every inbound message; schedules delivery for tracked replies.
-    async fn receive(&self, env: &Envelope) -> anyhow::Result<()>;
-    /// Sender a reply to `message_id` must come from, if it is tracked.
-    async fn expected_sender(&self, message_id: &str) -> Option<AgentId>;
-    /// Pushes deferred delivery behind a running `wait_reply`.
-    async fn extend_wait(&self, message_id: &str, timeout: Duration) -> anyhow::Result<()>;
-    /// Marks a reply as consumed by `wait_reply`.
-    async fn mark_handled(&self, reply_id: &str) -> anyhow::Result<()>;
-    /// A stored reply with the text of the request it answers.
-    async fn get_message(&self, reply_id: &str) -> Option<Value>;
+pub trait WakeTrigger: Send + Sync {
+    /// Runs the configured trigger to completion, or returns an error.
+    async fn dispatch(&self, id: &koine_protocol::MessageId) -> anyhow::Result<()>;
 }
 
 /// Result of checking an inbound envelope's signature.

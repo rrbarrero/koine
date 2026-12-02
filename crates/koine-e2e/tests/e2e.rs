@@ -197,6 +197,15 @@ async fn agent(admin: &Admin, ns: &Namespace, id: &str) -> Agent {
 }
 
 fn connect_agent(identity: AgentIdentity, token: String, key: SigningKey) -> Agent {
+    connect_agent_with_wake(identity, token, key, false)
+}
+
+fn connect_agent_with_wake(
+    identity: AgentIdentity,
+    token: String,
+    key: SigningKey,
+    wake: bool,
+) -> Agent {
     let card = AgentCard {
         id: identity.agent_id().clone(),
         alias: None,
@@ -209,6 +218,7 @@ fn connect_agent(identity: AgentIdentity, token: String, key: SigningKey) -> Age
         since: chrono::Utc::now(),
         version: String::new(),
         public_key: Some(key.public_key()),
+        wake,
     };
     let fast = BusOptions {
         reconnect_base: Duration::from_millis(200),
@@ -241,6 +251,7 @@ fn message(from: &Agent, to: Option<&Agent>, text: &str) -> Envelope {
         from: from.identity.agent_id().clone(),
         to: to.map(|t| t.identity.agent_id().clone()),
         group: None,
+        wake: false,
         text: text.into(),
         in_reply_to: None,
         hops: 0,
@@ -749,6 +760,129 @@ async fn a_message_the_bridge_did_not_deliver_reaches_its_next_bridge() {
             .is_none()
     );
     last.bus.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn panel_chat_wakes_the_agent_and_gets_one_reply() {
+    use koine::adapters::wake::CommandTrigger;
+    use koine::app::service::BridgeService;
+    use koine::app::wake::Wake;
+    use std::os::unix::fs::PermissionsExt;
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let (token, key) = admin.enroll(&ns, "pull").await;
+    let identity = AgentIdentity::new(ns, AgentId::parse(agent_id("pull")).unwrap());
+    let agent = connect_agent_with_wake(identity.clone(), token, key, true);
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("wake-command");
+    let events = dir.path().join("wake-command.ids");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n[ \"$#\" -eq 1 ] || exit 1\nprintf '%s\\n' \"$1\" >> \"$0.ids\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let argv = json!([script, "{message_id}"]).to_string();
+    let wake = Wake::open(
+        dir.path(),
+        identity.clone(),
+        Default::default(),
+        Arc::new(CommandTrigger::parse(&argv).unwrap()),
+    )
+    .unwrap();
+    let target = Arc::new(GenericTarget);
+    let inbox = Inbox::new(target.clone(), Some(wake.clone()), None);
+    let (tx, rx) = mpsc::channel(16);
+    let intake = Intake::new(identity.agent_id().clone(), vec![], VerifyMode::Strict);
+    let intake = tokio::spawn(intake.run(agent.bus.clone(), agent.rx, tx));
+    let receiver = tokio::spawn(inbox.clone().run(rx));
+    let dispatch = wake.start();
+    let service = BridgeService::new(
+        agent.bus.clone(),
+        inbox,
+        target,
+        None,
+        Some(wake),
+        Some(agent.key),
+    );
+
+    let conversation = format!("{API}/api/v1/admin/conversations/{identity}");
+    let sent: Value = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let response = admin
+                .http
+                .post(&conversation)
+                .header("cookie", &admin.cookie)
+                .header("x-koine-csrf", &admin.csrf)
+                .header("content-type", "multipart/form-data; boundary=koine-test")
+                .body("--koine-test\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nresponde recibido\r\n--koine-test--\r\n")
+                .send()
+                .await
+                .unwrap();
+            if response.status().as_u16() != 409 {
+                return response.error_for_status().unwrap().json().await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("koined received the agent's card");
+    let id = sent["id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !std::fs::read_to_string(&events).is_ok_and(|s| s.contains('\n')) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the wake command ran");
+    let got = service.get_message(id).await.unwrap();
+    assert_eq!(got["message"]["text"], "responde recibido");
+    assert_eq!(got["message"]["from_user"], true);
+    let first = service.reply(id, "recibido".into(), vec![]).await.unwrap();
+    let retry = service
+        .reply(id, "otro intento".into(), vec![])
+        .await
+        .unwrap();
+    assert_eq!(first.message_id, retry.message_id);
+    assert_eq!(
+        service.get_message(id).await.unwrap()["status"],
+        "already_handled"
+    );
+    let messages: Value = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let got: Value = admin
+                .http
+                .get(&conversation)
+                .header("cookie", &admin.cookie)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if got["messages"].as_array().unwrap().len() >= 2 {
+                return got;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the reply appeared in the conversation");
+    assert_eq!(messages["messages"].as_array().unwrap().len(), 2);
+    let reply = &messages["messages"][1];
+    assert_eq!(reply["in_reply_to"], id);
+    assert_eq!(reply["text"], "recibido");
+    assert_eq!(reply["verified"], true);
+    assert_eq!(std::fs::read_to_string(events).unwrap(), format!("{id}\n"));
+    dispatch.abort();
+    receiver.abort();
+    intake.abort();
+    agent.bus.shutdown().await;
 }
 
 #[tokio::test]

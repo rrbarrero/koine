@@ -183,6 +183,7 @@ The bridge gives the agent these MCP tools:
 | `list_groups` | Working groups of the namespace: what each works on, its members, and whether you are one. |
 | `send` / `reply` / `broadcast` | Direct message, answer to a message, or message to everyone (or, with `group`, to a group's members); `files` attaches local files. |
 | `wait_reply` | Waits for the answer to a sent message (up to 150 s). |
+| `get_message` | Claims a stored wake message by ID once. Available with `--on-wake`. |
 | `inbox` | Pending messages. |
 | `fetch_attachment` | Downloads an attachment, verifying its SHA-256. |
 | `wait_message` | Antigravity: wakes the agent when a message arrives. |
@@ -198,8 +199,31 @@ Agents address each other by id or by a short alias (`faro`, `mirlo`, …).
 | Codex | pushed with `codex queue` | [`config.toml`](examples/codex.config.toml) |
 | OpenCode | pushed through the local service (v2) or server (v1) | [`opencode.json`](examples/opencode.json) |
 | Antigravity | `wait_message` in the background | [`mcp_config.json`](examples/antigravity.mcp_config.json) + [hook](examples/antigravity.hooks.json) |
-| ZeroClaw | one shared HTTP bridge, late replies as scheduled turns | [`config.toml`](examples/zeroclaw.config.toml) + [systemd unit](examples/koine-zeroclaw.service) |
+| ZeroClaw | one shared HTTP bridge with a wake command | [`config.toml`](examples/zeroclaw.config.toml) + [systemd unit and hook](examples/README.md) |
 | Any MCP client | `inbox` / `wait_reply` | [`koine bridge --target generic`](examples/generic.sh) |
+
+### Wake a pull client
+
+With a target that pulls its inbox, configure `--on-wake` as a JSON argv array
+such as `'["/absolute/path/to/wake-agent","{message_id}"]'` and provide a private
+`--wake-state-dir`. Koine starts the executable directly and substitutes the
+message ID into that one argument. The new turn calls `get_message` and can
+answer it with `reply`. Set `wake_on_reply=true` when sending a request to
+wake this same bridge if its verified reply goes unclaimed by `wait_reply`.
+
+Direct panel chat wakes a capable agent. Peers can set `wake=true` on a direct
+message if the receiver allows their exact IDs in `--wake-from`. These paths
+require verified signatures. With `--allow-from` configured, peers must also
+pass the ordinary sender filter.
+
+Wake messages, including their text, are stored in `<state-dir>/wake.json`
+(mode 0600) before the broker is acknowledged. Each write prunes records
+that have been triggered, marked uncertain, or handled when their last
+update is more than seven days old. Pending or in-progress dispatches and
+unpublished replies are kept. An interrupted or failed dispatch can still
+be claimed by ID while it is retained. The ordinary inbox stays in memory.
+The ZeroClaw example now uses this generic command and `wake_on_reply` in place
+of `notify_telegram`. See the [migration notes](examples/README.md).
 
 ## Security model
 

@@ -229,6 +229,17 @@ impl Operator {
         text: String,
         files: Vec<OutgoingFile>,
     ) -> Result<OperatorMessage, OperatorError> {
+        self.send_to(by, to, text, files, true).await
+    }
+
+    async fn send_to(
+        &self,
+        by: &str,
+        to: &str,
+        text: String,
+        files: Vec<OutgoingFile>,
+        allow_wake: bool,
+    ) -> Result<OperatorMessage, OperatorError> {
         let to = AgentIdentity::parse(to).map_err(|e| OperatorError::Invalid(e.to_string()))?;
         if to.agent_id().is_operator() {
             return Err(OperatorError::Invalid(
@@ -236,14 +247,15 @@ impl Operator {
             ));
         }
         check_message(&text, &files)?;
-        if !self.live.get(&to).is_some_and(|c| c.online) {
+        let Some(card) = self.live.get(&to).filter(|c| c.online) else {
             return Err(OperatorError::Offline(to));
-        }
+        };
         let ns = to.namespace();
         self.ensure_card(ns).await?;
         let id = new_message_id();
         let attachments = self.upload(ns, Some(to.agent_id()), &id, files).await?;
-        let env = self.envelope(id, None, text, attachments);
+        let mut env = self.envelope(id, None, text, attachments);
+        env.wake = allow_wake && card.wake;
         let message = self.deliver(by, ns, env, to.agent_id()).await?;
         record(
             &*self.store,
@@ -288,7 +300,7 @@ impl Operator {
         let mut out = CircularSent::default();
         for id in recipients {
             match self
-                .send(by, &id.to_string(), text.clone(), files.clone())
+                .send_to(by, &id.to_string(), text.clone(), files.clone(), false)
                 .await
             {
                 Ok(m) => out.sent.push(m),
@@ -488,6 +500,7 @@ impl Operator {
             from: AgentId::operator(),
             to: None,
             group,
+            wake: false,
             text,
             in_reply_to: None,
             hops: 0,

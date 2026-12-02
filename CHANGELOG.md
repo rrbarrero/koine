@@ -6,6 +6,13 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `notify_telegram` is replaced by `wake_on_reply` on `send`. Configure the
+  generic `--on-wake` command and a private state directory for a pull client.
+  Migrate an existing ZeroClaw bridge using the updated
+  [example and service](examples/README.md).
+
 ## [0.3.6] - 2026-12-02
 
 ### Fixed

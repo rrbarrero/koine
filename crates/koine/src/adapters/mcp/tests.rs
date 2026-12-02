@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use koine_protocol::{Envelope, SigningKey};
+use koine_protocol::{AgentIdentity, Envelope, SigningKey};
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
@@ -12,10 +12,12 @@ use tokio::sync::mpsc;
 
 use super::McpServer;
 use crate::adapters::targets::{antigravity, claude, codex, generic, opencode_v1, zeroclaw};
+use crate::adapters::wake::CommandTrigger;
 use crate::app::inbox::Inbox;
 use crate::app::intake::{Intake, VerifyMode};
 use crate::app::service::BridgeService;
-use crate::ports::{BlobStore, BusPort, ReplyTracker, TargetAdapter};
+use crate::app::wake::Wake;
+use crate::ports::{BlobStore, BusPort, TargetAdapter};
 use crate::testing::{FakeBlobStore, FakeBus, card, envelope};
 
 struct Client {
@@ -31,7 +33,7 @@ struct Client {
 
 struct Setup {
     target: Arc<dyn TargetAdapter>,
-    tracker: Option<Arc<dyn ReplyTracker>>,
+    wake: Option<Wake>,
     allow_from: Vec<String>,
     verify: VerifyMode,
     cards: Vec<koine_protocol::AgentCard>,
@@ -41,7 +43,7 @@ impl Setup {
     fn new(target: Arc<dyn TargetAdapter>) -> Self {
         Self {
             target,
-            tracker: None,
+            wake: None,
             allow_from: Vec::new(),
             verify: VerifyMode::Off,
             cards: vec![card("me"), card("bob"), card("carol")],
@@ -51,7 +53,7 @@ impl Setup {
     async fn start(self) -> Client {
         let bus = Arc::new(FakeBus::new("me", self.cards));
         let blobs = Arc::new(FakeBlobStore::default());
-        let inbox = Inbox::new(self.target.clone(), self.tracker.clone(), None);
+        let inbox = Inbox::new(self.target.clone(), self.wake.clone(), None);
         let (bus_tx, bus_rx) = mpsc::channel(256);
         let (inbox_tx, inbox_rx) = mpsc::channel(256);
         let intake = Intake::new(
@@ -66,7 +68,7 @@ impl Setup {
             inbox,
             self.target,
             Some(blobs.clone() as Arc<dyn BlobStore>),
-            self.tracker,
+            self.wake,
             None,
         );
         let server = McpServer::new(service);
@@ -212,30 +214,20 @@ fn with(extra: &[&str]) -> Vec<String> {
     v
 }
 
-fn notifier(dir: &std::path::Path) -> zeroclaw::Notifier {
-    let recipient = dir.join("recipient");
-    std::fs::write(&recipient, "r").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&recipient, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    zeroclaw::Notifier::new(zeroclaw::Config {
-        bin: "/usr/bin/true".into(),
-        config_dir: dir.into(),
-        recipient_file: recipient,
-        state_dir: dir.join("state"),
-        agent: "a".into(),
-        channel: "c".into(),
-        prompt_template: zeroclaw::DEFAULT_PROMPT.into(),
-    })
+fn wake(dir: &std::path::Path) -> Wake {
+    Wake::open(
+        dir,
+        AgentIdentity::parse("default:me").unwrap(),
+        Default::default(),
+        Arc::new(CommandTrigger::parse(r#"["true","{message_id}"]"#).unwrap()),
+    )
     .unwrap()
 }
 
 #[tokio::test]
 async fn tools_are_filtered_per_target() {
     let dir = tempfile::tempdir().unwrap();
-    let notifier = notifier(dir.path());
+    let wake = wake(dir.path());
     let http = crate::testing::http();
     let cases: Vec<(Arc<dyn TargetAdapter>, Vec<String>)> = vec![
         (Arc::new(claude::ClaudeTarget::new()), with(&[])),
@@ -256,14 +248,17 @@ async fn tools_are_filtered_per_target() {
             with(&["wait_message"]),
         ),
         (Arc::new(generic::GenericTarget), with(&["wait_message"])),
-        (Arc::new(zeroclaw::ZeroclawTarget), with(&["get_message"])),
+        (
+            Arc::new(zeroclaw::ZeroclawTarget),
+            with(&["get_message", "wait_message"]),
+        ),
     ];
     for (target, expected) in cases {
         let kind = target.kind();
         let is_zeroclaw = kind == koine_protocol::AgentKind::Zeroclaw;
         let mut setup = Setup::new(target);
         if is_zeroclaw {
-            setup.tracker = Some(Arc::new(notifier.clone()));
+            setup.wake = Some(wake.clone());
         }
         let mut c = setup.start().await;
         let tools = c.tools().await;
@@ -274,10 +269,10 @@ async fn tools_are_filtered_per_target() {
         names.sort();
         assert_eq!(names, expected, "{kind:?}");
         let send = tools.iter().find(|t| t["name"] == "send").unwrap();
-        let has_notify = send["inputSchema"]["properties"]
-            .get("notify_telegram")
+        let has_wake_on_reply = send["inputSchema"]["properties"]
+            .get("wake_on_reply")
             .is_some();
-        assert_eq!(has_notify, is_zeroclaw, "{kind:?}");
+        assert_eq!(has_wake_on_reply, is_zeroclaw, "{kind:?}");
         // Calling a hidden tool fails.
         if !is_zeroclaw {
             assert!(c.call("get_message", json!({"message_id": "x"})).await["error"].is_object());
@@ -543,21 +538,81 @@ async fn session_status_reports_identity_and_queue() {
 }
 
 #[tokio::test]
-async fn zeroclaw_get_message_reads_tracked_replies() {
+async fn get_message_and_wait_reply_share_the_durable_claim() {
     let dir = tempfile::tempdir().unwrap();
     let mut setup = Setup::new(Arc::new(zeroclaw::ZeroclawTarget));
-    setup.tracker = Some(Arc::new(notifier(dir.path())));
+    setup.wake = Some(wake(dir.path()));
+    setup.verify = VerifyMode::Strict;
+    let key = SigningKey::from_bytes(&[3; 32]);
+    setup
+        .cards
+        .iter_mut()
+        .find(|c| c.id.as_str() == "bob")
+        .unwrap()
+        .public_key = Some(key.public_key());
     let mut c = setup.start().await;
     c.ok(
         "send",
-        json!({"to": "bob", "text": "task", "notify_telegram": true}),
+        json!({"to": "bob", "text": "task", "wake_on_reply": true}),
     )
     .await;
     let request_id = c.bus.published()[0].id.clone();
     let mut reply = envelope("late", "bob", Some("me"));
-    reply.in_reply_to = Some(request_id);
+    reply.in_reply_to = Some(request_id.clone());
+    key.sign(&mut reply);
     c.arrive(reply).await;
     let got = c.ok("get_message", json!({"message_id": "late"})).await;
     assert_eq!(got["request_text"], "task");
-    assert_eq!(got["reply"]["id"], "late");
+    assert_eq!(got["message"]["id"], "late");
+    let again = c
+        .ok(
+            "wait_reply",
+            json!({"message_id": request_id, "timeout_secs": 1}),
+        )
+        .await;
+    assert_eq!(again["status"], "already_handled");
+}
+
+#[tokio::test]
+async fn a_signed_panel_request_gets_one_reply_even_when_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut setup = Setup::new(Arc::new(zeroclaw::ZeroclawTarget));
+    setup.wake = Some(wake(dir.path()));
+    setup.verify = VerifyMode::Strict;
+    let key = SigningKey::from_bytes(&[4; 32]);
+    let mut operator = card("operator");
+    operator.public_key = Some(key.public_key());
+    setup.cards.push(operator);
+    let mut c = setup.start().await;
+
+    let mut request = envelope("wake-panel", "operator", Some("me"));
+    request.wake = true;
+    request.text = "responde recibido".to_owned();
+    key.sign(&mut request);
+    c.arrive(request.clone()).await;
+    let got = c.ok("get_message", json!({"message_id": request.id})).await;
+    assert_eq!(got["status"], "received");
+    assert_eq!(got["message"]["text"], "responde recibido");
+    assert_eq!(got["message"]["from_user"], true);
+    c.arrive(request.clone()).await;
+
+    let first = c
+        .ok(
+            "reply",
+            json!({"message_id": request.id, "text": "recibido"}),
+        )
+        .await;
+    let retry = c
+        .ok(
+            "reply",
+            json!({"message_id": request.id, "text": "otro intento"}),
+        )
+        .await;
+    assert_eq!(first, retry);
+    let published = c.bus.published();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].text, "recibido");
+    assert_eq!(published[0].in_reply_to.as_ref(), Some(&request.id));
+    let again = c.ok("get_message", json!({"message_id": request.id})).await;
+    assert_eq!(again["status"], "already_handled");
 }

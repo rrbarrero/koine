@@ -10,3 +10,4 @@ pub mod profiles;
 pub mod secrets;
 pub mod targets;
 pub mod tls;
+pub mod wake;

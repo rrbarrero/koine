@@ -187,6 +187,7 @@ fn card(id: &str) -> AgentCard {
         since: chrono::Utc::now(),
         version: String::new(),
         public_key: None,
+        wake: false,
     }
 }
 
@@ -200,6 +201,7 @@ fn envelope(id: &str, from: &AgentId, to: Option<&AgentId>) -> Envelope {
         from: from.clone(),
         to: to.cloned(),
         group: None,
+        wake: false,
         text: format!("body of {id}"),
         in_reply_to: None,
         hops: 0,

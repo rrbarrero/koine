@@ -182,6 +182,7 @@ mod tests {
             since: DateTime::<Utc>::UNIX_EPOCH,
             version: String::new(),
             public_key: None,
+            wake: false,
         }
     }
 

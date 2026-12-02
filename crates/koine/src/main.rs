@@ -17,10 +17,11 @@ use koine::adapters::mcp::McpServer;
 use koine::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
 use koine::adapters::profiles::{ProfileDir, project_root, read_signing_key};
 use koine::adapters::secrets::{Secret, read_secret_file};
-use koine::adapters::{targets, targets::codex, tls};
+use koine::adapters::{targets, targets::codex, tls, wake::CommandTrigger};
 use koine::app::inbox::Inbox;
 use koine::app::intake::Intake;
 use koine::app::service::BridgeService;
+use koine::app::wake::Wake;
 use koine::cli::{clients, init, status};
 use koine::config::{BridgeArgs, Cli, Command, InitArgs, VERSION, default_id};
 use koine::ports::{BlobStore, BusPort};
@@ -212,6 +213,24 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     };
 
     let built = targets::build(args, &cwd)?;
+    let wake = if let Some(command) = &args.on_wake {
+        if built.target.supports_direct_push() {
+            bail!("--on-wake requires a target without direct push");
+        }
+        let dir = args
+            .wake_state_dir
+            .as_deref()
+            .context("--on-wake requires --wake-state-dir")?;
+        let allowed = args
+            .wake_from
+            .iter()
+            .map(AgentId::parse)
+            .collect::<Result<_, _>>()?;
+        let trigger = Arc::new(CommandTrigger::parse(command)?);
+        Some(Wake::open(dir, identity.clone(), allowed, trigger)?)
+    } else {
+        None
+    };
     let card = AgentCard {
         id: agent_id.clone(),
         alias: Some(alias),
@@ -224,15 +243,12 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         since: chrono::Utc::now(),
         version: VERSION.to_owned(),
         public_key: signer.as_ref().map(SigningKey::public_key),
+        wake: wake.is_some(),
     };
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
     let bus: Arc<dyn BusPort> = bus;
 
-    let inbox = Inbox::new(
-        built.target.clone(),
-        built.tracker.clone(),
-        args.session.clone(),
-    );
+    let inbox = Inbox::new(built.target.clone(), wake.clone(), args.session.clone());
     let (inbox_tx, inbox_rx) = tokio::sync::mpsc::channel(mqtt::INBOUND_CAPACITY);
     let intake = Intake::new(agent_id, args.allow_from.clone(), args.verify_mode());
     tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
@@ -280,17 +296,14 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         inbox.clone(),
         built.target.clone(),
         blobs,
-        built.tracker.clone(),
+        wake.clone(),
         signer,
     );
     // The instructions name the agent's groups: wait briefly for them.
     service.load_my_groups(GROUPS_WAIT).await;
     let server = McpServer::new(service);
-    if let Some(notifier) = &built.notifier {
-        notifier.recover().await;
-    }
     match args.http_listen {
-        Some(listen) => serve_http(server, listen).await?,
+        Some(listen) => serve_http(server, listen, wake.as_ref()).await?,
         None => {
             let running = server
                 .serve(stdio())
@@ -301,7 +314,12 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
             }
             // Messages that arrived during the handshake.
             inbox.flush().await;
-            running.waiting().await?;
+            let worker = wake.as_ref().map(Wake::start);
+            let result = running.waiting().await;
+            if let Some(worker) = worker {
+                worker.abort();
+            }
+            result?;
         }
     }
     bus.shutdown().await;
@@ -313,7 +331,11 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
 const GROUPS_WAIT: Duration = Duration::from_secs(2);
 
 /// One bus connection serves any number of MCP HTTP sessions.
-async fn serve_http(server: McpServer, listen: std::net::SocketAddr) -> anyhow::Result<()> {
+async fn serve_http(
+    server: McpServer,
+    listen: std::net::SocketAddr,
+    wake: Option<&Wake>,
+) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("failed to bind MCP HTTP endpoint at {listen}"))?;
@@ -323,8 +345,17 @@ async fn serve_http(server: McpServer, listen: std::net::SocketAddr) -> anyhow::
         StreamableHttpServerConfig::default(),
     );
     tracing::info!(address = %listen, "MCP HTTP endpoint listening");
+    let worker = wake.map(Wake::start);
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = match listener.accept().await {
+            Ok(connection) => connection,
+            Err(e) => {
+                if let Some(worker) = worker {
+                    worker.abort();
+                }
+                return Err(e.into());
+            }
+        };
         let service = service.clone();
         tokio::spawn(async move {
             let handler = service_fn(move |request| {

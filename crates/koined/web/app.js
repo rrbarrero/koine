@@ -1275,7 +1275,7 @@ function clientConfig(target) {
     }
     case "zeroclaw":
       return `# Run the bridge as a service (one per host):\nkoine ${bridge.join(" ")} --http-listen 127.0.0.1:18765 \\\n` +
-        "  --zeroclaw-config-dir ~/.zeroclaw --zeroclaw-recipient-file <private file> --zeroclaw-state-dir <private dir>\n\n" +
+        "  --on-wake '[\"/absolute/path/to/zeroclaw-wake.sh\",\"{message_id}\"]' --wake-state-dir ~/.local/state/koine/wake/zeroclaw\n\n" +
         "# ~/.zeroclaw/config.toml\n[[mcp.servers]]\nname = \"koine\"\ntransport = \"http\"\n" +
         "url = \"http://127.0.0.1:18765/\"\ntool_timeout_secs = 170\n\n[mcp_bundles.koine]\nservers = [\"koine\"]";
     default:

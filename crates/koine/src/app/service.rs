@@ -15,7 +15,8 @@ use koine_protocol::{
 use serde_json::{Value, json};
 
 use crate::app::inbox::{Inbox, InboxStatus, TimeoutOutOfRange, WaitMessageOutcome};
-use crate::ports::{BlobStore, BusPort, Inbound, ReplyTracker, TargetAdapter};
+use crate::app::wake::{Claim, Wake};
+use crate::ports::{BlobStore, BusPort, Inbound, TargetAdapter};
 
 /// Default and maximum `wait_reply` timeout, so it fits the MCP call timeout.
 pub const WAIT_REPLY_DEFAULT_SECS: u64 = 90;
@@ -23,6 +24,16 @@ pub const WAIT_REPLY_DEFAULT_SECS: u64 = 90;
 pub const WAIT_REPLY_MAX_SECS: u64 = 150;
 /// Maximum explicit `wait_message` timeout (24 h).
 pub const WAIT_MESSAGE_MAX_SECS: u64 = 86_400;
+
+/// Result of waiting for a reply, including a durable reply already claimed by a turn.
+pub enum WaitReplyOutcome {
+    /// Received the reply.
+    Received(Box<Inbound>),
+    /// This tracked reply was already claimed.
+    AlreadyHandled,
+    /// No reply arrived within the requested wait.
+    TimedOut,
+}
 
 /// Why a use case failed. The MCP adapter maps each variant to an error code.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -92,7 +103,7 @@ pub struct BridgeService {
     inbox: Inbox,
     target: Arc<dyn TargetAdapter>,
     blobs: Option<Arc<dyn BlobStore>>,
-    tracker: Option<Arc<dyn ReplyTracker>>,
+    wake: Option<Wake>,
     signer: Option<SigningKey>,
     /// The agent's groups when it started, for the instructions.
     my_groups: Arc<std::sync::OnceLock<String>>,
@@ -105,7 +116,7 @@ impl BridgeService {
         inbox: Inbox,
         target: Arc<dyn TargetAdapter>,
         blobs: Option<Arc<dyn BlobStore>>,
-        tracker: Option<Arc<dyn ReplyTracker>>,
+        wake: Option<Wake>,
         signer: Option<SigningKey>,
     ) -> Self {
         Self {
@@ -113,7 +124,7 @@ impl BridgeService {
             inbox,
             target,
             blobs,
-            tracker,
+            wake,
             signer,
             my_groups: Arc::default(),
         }
@@ -179,6 +190,11 @@ impl BridgeService {
     /// The inbox.
     pub fn inbox(&self) -> &Inbox {
         &self.inbox
+    }
+
+    /// Whether this bridge can start and claim durable wake turns.
+    pub fn has_wake(&self) -> bool {
+        self.wake.is_some()
     }
 
     /// Agents of the namespace, with `alias_conflict` listing the other
@@ -259,11 +275,12 @@ impl BridgeService {
         to: &str,
         text: String,
         files: Vec<PathBuf>,
-        notify_telegram: bool,
+        wake: bool,
+        wake_on_reply: bool,
     ) -> Result<Sent, ServiceError> {
-        if notify_telegram && !self.target.exposes_tools().notify_telegram {
+        if wake_on_reply && !self.has_wake() {
             return Err(ServiceError::InvalidParams(
-                "notify_telegram requires --target zeroclaw".into(),
+                "wake_on_reply requires --on-wake".into(),
             ));
         }
         let cards = self.bus.agents().await;
@@ -273,7 +290,19 @@ impl BridgeService {
                 "cannot send to yourself".into(),
             ));
         }
-        self.publish(Some(to), text, files, None, notify_telegram)
+        if wake {
+            if self.signer.is_none() {
+                return Err(ServiceError::InvalidParams(
+                    "wake requires a signing key".into(),
+                ));
+            }
+            if !cards.iter().any(|card| card.id == to && card.wake) {
+                return Err(ServiceError::InvalidParams(
+                    "recipient does not advertise wake".into(),
+                ));
+            }
+        }
+        self.publish(Some(to), text, files, None, wake, wake_on_reply)
             .await
     }
 
@@ -284,12 +313,61 @@ impl BridgeService {
         text: String,
         files: Vec<PathBuf>,
     ) -> Result<Sent, ServiceError> {
+        if let Some(wake) = &self.wake
+            && let Ok(id) = MessageId::parse(message_id)
+            && let Some(parent) = wake.message(&id).await
+        {
+            return self.reply_to_wake(wake, &id, &parent, text, files).await;
+        }
         let parent = self.inbox.get(message_id).await.ok_or_else(|| {
             ServiceError::InvalidParams(format!("unknown message_id {message_id}"))
         })?;
         let to = parent.envelope.from.clone();
-        self.publish(Some(to), text, files, Some(&parent.envelope), false)
+        self.publish(Some(to), text, files, Some(&parent.envelope), false, false)
             .await
+    }
+
+    async fn reply_to_wake(
+        &self,
+        wake: &Wake,
+        id: &MessageId,
+        parent: &Envelope,
+        text: String,
+        files: Vec<PathBuf>,
+    ) -> Result<Sent, ServiceError> {
+        let _reply = wake.reply_guard().await;
+        let to = parent.from.clone();
+        let (envelope, published) = match wake
+            .response(id)
+            .await
+            .map_err(|e| ServiceError::internal(&e))?
+        {
+            Some(response) => (response.envelope, response.published),
+            None => {
+                let (mut env, _) = self.prepare(Some(&to), text, files, Some(parent)).await?;
+                env.to = Some(to.clone());
+                self.sign(&mut env)?;
+                wake.save_response(id, env.clone())
+                    .await
+                    .map_err(|e| ServiceError::internal(&e))?;
+                (env, false)
+            }
+        };
+        if !published {
+            self.bus
+                .publish(&envelope)
+                .await
+                .map_err(|e| ServiceError::internal(&e))?;
+            wake.mark_published(id)
+                .await
+                .map_err(|e| ServiceError::internal(&e))?;
+        }
+        Ok(Sent {
+            message_id: envelope.id,
+            attachments: envelope.attachments,
+            recipients: vec![to],
+            group: None,
+        })
     }
 
     /// Sends a message to every agent of the namespace, or, with `group`,
@@ -301,7 +379,7 @@ impl BridgeService {
         group: Option<&str>,
     ) -> Result<Sent, ServiceError> {
         let Some(group) = group else {
-            return self.publish(None, text, files, None, false).await;
+            return self.publish(None, text, files, None, false, false).await;
         };
         let groups = self.bus.groups().await;
         let group = self.find_group(&groups, group)?;
@@ -335,14 +413,15 @@ impl BridgeService {
         text: String,
         files: Vec<PathBuf>,
         parent: Option<&Envelope>,
-        notify_telegram: bool,
+        wake: bool,
+        wake_on_reply: bool,
     ) -> Result<Sent, ServiceError> {
         let (mut env, attachments) = self.prepare(to.as_ref(), text, files, parent).await?;
         env.to = to.clone();
+        env.wake = wake;
         self.sign(&mut env)?;
-        if notify_telegram && let Some(tracker) = &self.tracker {
-            tracker
-                .register(&env)
+        if wake_on_reply && let (Some(wake), Some(to)) = (&self.wake, &to) {
+            wake.register(&env, to.clone())
                 .await
                 .map_err(|e| ServiceError::internal(&e))?;
         }
@@ -394,6 +473,7 @@ impl BridgeService {
             from: self.bus.identity().agent_id().clone(),
             to: None,
             group: None,
+            wake: false,
             text,
             in_reply_to: parent.map(|p| p.id.clone()),
             hops,
@@ -424,16 +504,40 @@ impl BridgeService {
         &self,
         message_id: &str,
         timeout_secs: Option<u64>,
-    ) -> Result<Option<Inbound>, ServiceError> {
+    ) -> Result<WaitReplyOutcome, ServiceError> {
         let timeout = timeout_secs.unwrap_or(WAIT_REPLY_DEFAULT_SECS);
         if message_id.trim().is_empty() || !(1..=WAIT_REPLY_MAX_SECS).contains(&timeout) {
             return Err(ServiceError::InvalidParams(format!(
                 "provide a message_id and timeout_secs between 1 and {WAIT_REPLY_MAX_SECS}"
             )));
         }
+        let timeout = Duration::from_secs(timeout);
+        if let Some(wake) = &self.wake
+            && let Ok(id) = MessageId::parse(message_id)
+            && wake.tracks(&id).await
+        {
+            return Ok(
+                match wake
+                    .wait_reply(&id, timeout)
+                    .await
+                    .map_err(|e| ServiceError::internal(&e))?
+                {
+                    Some(Claim::Ready(claim)) => {
+                        WaitReplyOutcome::Received(Box::new(claim.message))
+                    }
+                    Some(Claim::AlreadyHandled) => WaitReplyOutcome::AlreadyHandled,
+                    None => WaitReplyOutcome::TimedOut,
+                },
+            );
+        }
         self.inbox
-            .wait_reply(message_id, Duration::from_secs(timeout))
+            .wait_reply(message_id, timeout)
             .await
+            .map(|inbound| {
+                inbound.map_or(WaitReplyOutcome::TimedOut, |msg| {
+                    WaitReplyOutcome::Received(Box::new(msg))
+                })
+            })
             .map_err(|e| ServiceError::internal(&e))
     }
 
@@ -535,17 +639,29 @@ impl BridgeService {
         })
     }
 
-    /// Reads a stored late reply (ZeroClaw).
+    /// Claims a stored message by ID without draining the ordinary inbox.
     pub async fn get_message(&self, message_id: &str) -> Result<Value, ServiceError> {
-        let tracker = self.tracker.as_ref().ok_or_else(|| {
-            ServiceError::InvalidRequest(
-                "get_message is available only with --target zeroclaw".into(),
-            )
-        })?;
-        tracker
-            .get_message(message_id)
+        let wake = self
+            .wake
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidRequest("get_message requires --on-wake".into()))?;
+        let id =
+            MessageId::parse(message_id).map_err(|e| ServiceError::InvalidParams(e.to_string()))?;
+        match wake
+            .claim(&id)
             .await
-            .ok_or_else(|| ServiceError::InvalidParams("unknown response message_id".into()))
+            .map_err(|e| ServiceError::internal(&e))?
+        {
+            Some(Claim::Ready(claim)) => Ok(
+                json!({"status": "received", "message": claim.message, "request_text": claim.request_text}),
+            ),
+            Some(Claim::AlreadyHandled) => {
+                Ok(json!({"status": "already_handled", "message_id": id}))
+            }
+            None => Err(ServiceError::InvalidParams(
+                "unknown wake message_id".into(),
+            )),
+        }
     }
 
     /// Downloads an attachment and returns the written path and size.
@@ -601,12 +717,22 @@ impl BridgeService {
         })?;
         let name = trimmed(&req.name)
             .ok_or_else(|| ServiceError::InvalidParams("provide the attachment name".into()))?;
-        let msg = self.inbox.get(&message_id).await.ok_or_else(|| {
+        let stored = if let Some(wake) = &self.wake
+            && let Ok(id) = MessageId::parse(&message_id)
+        {
+            wake.message(&id).await
+        } else {
+            None
+        };
+        let envelope = match stored {
+            Some(envelope) => envelope,
+            None => self.inbox.get(&message_id).await.ok_or_else(|| {
             ServiceError::InvalidParams(format!(
                 "unknown message_id {message_id} (it may have left the inbox; use the attachment key instead)"
             ))
-        })?;
-        msg.envelope
+            })?.envelope,
+        };
+        envelope
             .attachments
             .iter()
             .find(|a| a.name.as_str() == name)
@@ -660,19 +786,22 @@ mod tests {
     #[tokio::test]
     async fn send_resolves_and_refuses_self_and_unknown() {
         let (svc, bus) = service_with(FakeTarget::pull(), false);
-        let sent = svc.send("bob", "hi".into(), vec![], false).await.unwrap();
+        let sent = svc
+            .send("bob", "hi".into(), vec![], false, false)
+            .await
+            .unwrap();
         assert_eq!(bus.published()[0].id, sent.message_id);
         assert_eq!(bus.published()[0].to.as_ref().unwrap().as_str(), "bob");
         assert!(matches!(
-            svc.send("me", "x".into(), vec![], false).await,
+            svc.send("me", "x".into(), vec![], false, false).await,
             Err(ServiceError::InvalidParams(_))
         ));
         assert!(matches!(
-            svc.send("nobody", "x".into(), vec![], false).await,
+            svc.send("nobody", "x".into(), vec![], false, false).await,
             Err(ServiceError::InvalidParams(_))
         ));
         assert!(matches!(
-            svc.send("bob", "x".into(), vec![], true).await,
+            svc.send("bob", "x".into(), vec![], false, true).await,
             Err(ServiceError::InvalidParams(_))
         ));
     }
@@ -827,7 +956,7 @@ mod tests {
     #[tokio::test]
     async fn attachments_are_uploaded_for_the_recipient() {
         let (svc, bus) = service_with(FakeTarget::pull(), true);
-        svc.send("bob", "x".into(), vec!["/tmp/a.txt".into()], false)
+        svc.send("bob", "x".into(), vec!["/tmp/a.txt".into()], false, false)
             .await
             .unwrap();
         let env = &bus.published()[0];

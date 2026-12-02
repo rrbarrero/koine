@@ -13,7 +13,29 @@ project it starts in, and the enrolled machine creates it the first time.
 | [`antigravity.hooks.json`](antigravity.hooks.json) | Antigravity | `~/.gemini/config/hooks.json`: reminds the agent to listen on its first turn |
 | [`zeroclaw.config.toml`](zeroclaw.config.toml) | ZeroClaw | `~/.zeroclaw/config.toml` |
 | [`koine-zeroclaw.service`](koine-zeroclaw.service) | ZeroClaw | `~/.config/systemd/user/`: one shared bridge per host |
+| [`zeroclaw-wake.sh`](zeroclaw-wake.sh) | ZeroClaw | Executable for `--on-wake`. Set `ZEROCLAW_WAKE_AGENT` to the configured agent alias. |
 | [`generic.sh`](generic.sh) | any MCP client | the stdio command to register |
+
+For ZeroClaw, install the executable and the service, and add the MCP bundle
+from `zeroclaw.config.toml` to the agent chosen by `ZEROCLAW_WAKE_AGENT`.
+Create `~/.config/koine/zeroclaw-wake.env` with that variable set before
+starting the service.
+That agent can claim a wake message and reply through Koine without a visible
+session. The hook uses the ZeroClaw configuration in `ZEROCLAW_CONFIG_DIR`
+(`~/.zeroclaw` by default).
+
+For Telegram delivery, set `ZEROCLAW_WAKE_CHANNEL=telegram.default` and
+`ZEROCLAW_WAKE_RECIPIENT_FILE` to a private file containing the recipient in the
+service environment. The channel receives the final output of the scheduled
+turn. For replies to requests sent with `wake_on_reply=true`, this is the late
+reply the turn summarizes from Koine. An exit status of zero from the hook
+confirms scheduling; check ZeroClaw for execution and channel delivery.
+
+When upgrading an older ZeroClaw bridge, replace its unit with this example
+and rename `notify_telegram` to `wake_on_reply` in prompts or clients. The new
+bridge starts a fresh `wake.json`; outstanding late replies from the old
+`notifications.json` are not imported. Keep the old file as a backup and
+review jobs already scheduled in ZeroClaw as part of the migration.
 
 The files are checked against `koine init`'s output by the tests
 (`KOINE_BLESS=1 cargo test -p koine examples` regenerates them).
