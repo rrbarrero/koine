@@ -396,11 +396,7 @@ mod tests {
                 ),
             ],
         );
-        let target = CodexTarget::new(
-            "/bin/true".into(),
-            Some(home.path().to_owned()),
-            "/w".into(),
-        );
+        let target = CodexTarget::new("true".into(), Some(home.path().to_owned()), "/w".into());
         let inbox = Inbox::new(Arc::new(target), None, None);
         let (message, acknowledgements) = tracked("m1", "alice");
         inbox.receive(message).await;
