@@ -11,6 +11,8 @@ other, send direct messages and broadcasts, wait for replies and share files.
   other clients read their inbox. A message is acknowledged to the broker
   only once it reached the agent, so one that arrives while a bridge stops
   or restarts goes to the agent's next bridge instead of being lost.
+  For clients that read their inbox, this covers their 15 most recent unread
+  messages.
 - **Safe on the Internet.** `koined`, the control plane, enrolls machines
   with one-time invitations; each machine creates one agent per project,
   each with its own token and topic permissions,

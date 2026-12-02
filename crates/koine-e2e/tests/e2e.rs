@@ -12,9 +12,11 @@ use std::time::Duration;
 
 use koine::adapters::mqtt::{BrokerUrl, BusOptions, Connection, MqttBus, read_cards};
 use koine::adapters::secrets::Secret;
+use koine::adapters::targets::generic::GenericTarget;
 use koine::adapters::tls::{client_config, http_client, install_crypto_provider};
+use koine::app::inbox::Inbox;
 use koine::app::intake::{Intake, VerifyMode};
-use koine::ports::{BusPort, Verification};
+use koine::ports::{BusPort, Inbound, Verification};
 use koine_protocol::{
     AgentCard, AgentId, AgentIdentity, AgentKind, Envelope, MessageId, Namespace, ProbeClientId,
     SigningKey, Topics,
@@ -747,6 +749,60 @@ async fn a_message_the_bridge_did_not_deliver_reaches_its_next_bridge() {
             .is_none()
     );
     last.bus.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn unread_pull_inbox_keeps_receiving_and_redelivers_the_latest_fifteen() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let alice = agent(&admin, &ns, "alice").await;
+    let mut bob = agent(&admin, &ns, "bob").await;
+    wait_for_card(&alice.bus, bob.identity.agent_id()).await;
+    wait_for_card(&bob.bus, alice.identity.agent_id()).await;
+    let cards = bob.bus.agents().await;
+    let intake = Intake::new(bob.identity.agent_id().clone(), vec![], VerifyMode::Strict);
+    let inbox = Inbox::new(Arc::new(GenericTarget), None, None);
+
+    let mut sent = Vec::new();
+    for i in 0..25 {
+        let env = message(&alice, Some(&bob), &format!("unread {i}"));
+        alice.bus.publish(&env).await.unwrap();
+        sent.push(env.id);
+    }
+    for id in &sent {
+        let (env, ack) = tokio::time::timeout(Duration::from_secs(5), bob.rx.recv())
+            .await
+            .expect("the broker keeps delivering beyond its inflight limit")
+            .unwrap();
+        assert_eq!(&env.id, id);
+        let msg = intake.accept(env, &cards).unwrap();
+        inbox.receive(Inbound { ack, ..msg }).await;
+    }
+    assert_eq!(inbox.status().await.pending, 25);
+
+    // A broker-confirmed publish flushes the queued acknowledgements before
+    // the next bridge takes over. The agent has never read its inbox.
+    bob.bus
+        .publish(&message(&bob, Some(&alice), "overflow settled"))
+        .await
+        .unwrap();
+    bob.bus.shutdown().await;
+    let mut next = connect_agent(bob.identity, bob.token, bob.key);
+    let mut redelivered = Vec::new();
+    for _ in 0..15 {
+        let env = receives(&mut next.rx, Duration::from_secs(5))
+            .await
+            .expect("the broker retains the most recent unread messages");
+        redelivered.push(env.id);
+    }
+    assert_eq!(redelivered, sent[10..]);
+    assert!(
+        receives(&mut next.rx, Duration::from_secs(3))
+            .await
+            .is_none()
+    );
+    next.bus.shutdown().await;
 }
 
 #[tokio::test]

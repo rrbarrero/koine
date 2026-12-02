@@ -19,6 +19,9 @@ pub const RECEIVED_CAP: usize = 500;
 /// working nobody drains it, so only the most recent ones are kept.
 pub const CLAUDE_COPY_CAP: usize = 50;
 
+/// Leave room in the broker's inflight window for messages to pull targets.
+const PULL_UNSETTLED_CAP: usize = 15;
+
 /// How often pending messages are retried.
 pub const RETRY_EVERY: Duration = Duration::from_secs(30);
 
@@ -216,6 +219,17 @@ impl Inbox {
             st.remember(msg.clone());
             if !self.pushes() {
                 st.pending.push_back(msg.clone());
+                if !msg.ack.is_settled()
+                    && let Some(oldest) = st
+                        .pending
+                        .iter()
+                        .rev()
+                        .filter(|m| !m.ack.is_settled())
+                        .nth(PULL_UNSETTLED_CAP)
+                {
+                    // The oldest overflow stays readable in this bridge.
+                    oldest.ack.settle();
+                }
             }
         }
         self.received_version.send_modify(|v| *v += 1);
@@ -659,6 +673,24 @@ mod tests {
         assert_eq!(acks(&count), 0);
         assert_eq!(inbox.take_pending(None).await.len(), 1);
         assert_eq!(acks(&count), 1);
+    }
+
+    #[tokio::test]
+    async fn pull_target_keeps_only_the_latest_fifteen_unread_messages_unsettled() {
+        let (inbox, _) = inbox(FakeTarget::pull(), None);
+        let mut counts = Vec::new();
+        for i in 0..25 {
+            let (msg, count) = tracked(&format!("m{i}"), "a");
+            inbox.receive(msg).await;
+            counts.push(count);
+        }
+        assert!(counts[..10].iter().all(|count| acks(count) == 1));
+        assert!(counts[10..].iter().all(|count| acks(count) == 0));
+
+        let pending = inbox.take_pending(None).await;
+        let ids: Vec<_> = pending.iter().map(|m| m.envelope.id.as_str()).collect();
+        assert_eq!(ids, (0..25).map(|i| format!("m{i}")).collect::<Vec<_>>());
+        assert!(counts.iter().all(|count| acks(count) == 1));
     }
 
     #[tokio::test]

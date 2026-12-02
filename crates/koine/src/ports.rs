@@ -153,10 +153,9 @@ pub enum Verification {
     Unchecked,
 }
 
-/// Tells the broker a received message is settled: it reached the agent,
-/// or never will (dropped on purpose). Until then the broker keeps it and
-/// gives it to the next bridge of this agent, so a bridge that stops loses
-/// nothing. Clones share one settlement: only the first call acknowledges.
+/// Tells the broker it no longer needs to keep a received message. The broker
+/// redelivers unsettled messages to the next bridge. Clones share one
+/// settlement: only the first call acknowledges.
 #[derive(Clone, Default)]
 pub struct Ack(Option<Arc<AckInner>>);
 
@@ -225,7 +224,7 @@ pub struct Inbound {
     /// `operator` id with a verified signature.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub from_user: bool,
-    /// Settles the message with the broker once delivered.
+    /// Settles the message when the bridge no longer needs the broker to keep it.
     #[serde(skip)]
     pub ack: Ack,
 }

@@ -372,9 +372,8 @@ impl MqttBus {
         let identity = card.identity();
         let topics = Topics::new(identity.namespace().clone());
         let mut mqtt = conn.options(identity.to_string(), false);
-        // Messages are acknowledged once delivered to the agent: until then
-        // the broker keeps them in this persistent session and redelivers
-        // them to the next connection, so a bridge that stops loses none.
+        // The inbox controls acknowledgement. The broker retains unsettled
+        // messages in the persistent session for redelivery.
         mqtt.set_manual_acks(true);
         let offline = AgentCard {
             online: false,

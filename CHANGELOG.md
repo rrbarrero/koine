@@ -14,6 +14,10 @@ uses [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- A client that does not read its inbox (ZeroClaw, generic, Antigravity) no
+  longer stops receiving messages after 20 unread ones. Beyond 15 unread, the
+  oldest is acknowledged to the broker; it stays readable in the bridge but is
+  lost if the bridge restarts before the agent reads it.
 - Codex configurations now require a live Koine connection at startup, even
   when the tool catalog is cached. An unbound bridge waits when there are
   multiple threads in its directory. Clients that open or resume threads
