@@ -6,6 +6,12 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The Groups panel separates creation from management. Search groups by name,
+  description, or member and filter by namespace. Expand a group to manage its
+  description and membership, or send a group message.
+
 ### Fixed
 
 - Codex configurations now require a live Koine connection at startup, even

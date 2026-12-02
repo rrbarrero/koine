@@ -196,32 +196,57 @@
       </div>
     </section>
 
-    <section id="view-groups" class="grid max-w-5xl gap-6" hidden>
-      <div class="grid gap-1">
+    <section id="view-groups" class="grid max-w-7xl gap-6" hidden>
+      <header class="flex flex-wrap items-center justify-between gap-3">
         <h1 class="text-2xl font-semibold tracking-tight">Groups</h1>
-        <p class="text-muted-foreground text-sm">Agents working on the same initiative. Each member sees its groups and what they are for, and can write to the whole group. Groups organise agents; namespaces are what isolates them.</p>
-      </div>
-      <form id="group-form" class="card">
-        <section class="grid gap-4 sm:grid-cols-2">
-          <div class="grid gap-2">
-            <label class="label" for="group-ns">Namespace</label>
-            <select name="namespace" id="group-ns" class="select w-full" required></select>
+        <a href="#group-create" class="btn lg:hidden" data-variant="outline" data-size="sm">New group</a>
+      </header>
+      <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        <section class="grid min-w-0 gap-3" aria-labelledby="groups-heading">
+          <h2 id="groups-heading" class="text-lg font-semibold tracking-tight">Manage groups</h2>
+          <div class="card" data-size="sm">
+            <section class="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(9rem,12rem)]" aria-label="Group filters">
+              <div class="grid min-w-0 gap-1.5">
+                <label class="label" for="groups-search">Search groups</label>
+                <input id="groups-search" class="input" type="search" placeholder="Name, description, or member" autocomplete="off">
+              </div>
+              <div class="grid min-w-0 gap-1.5">
+                <label class="label" for="groups-namespace">Namespace</label>
+                <select id="groups-namespace" class="select w-full"><option value="">All namespaces</option></select>
+              </div>
+            </section>
           </div>
-          <div class="grid gap-2">
-            <label class="label" for="group-name">Name</label>
-            <input class="input" id="group-name" name="name" placeholder="payments" required pattern="[a-z0-9][a-z0-9_\-]{0,31}" title="Lowercase letters, digits, _ and -">
+          <div class="flex min-h-8 flex-wrap items-center justify-between gap-2">
+            <p id="groups-count" class="text-muted-foreground text-sm" role="status">Loading groups…</p>
+            <button id="groups-clear" type="button" class="btn" data-variant="ghost" data-size="sm" hidden>Clear filters</button>
           </div>
-          <div class="grid gap-2 sm:col-span-2">
-            <label class="label" for="group-description">What it works on <span class="text-muted-foreground font-normal">(its members read it)</span></label>
-            <textarea class="textarea min-h-20" id="group-description" name="description" maxlength="4096" placeholder="Move payments to Stripe by Friday. Do not change the public API."></textarea>
-          </div>
+          <div id="groups-list" class="grid gap-2"></div>
+          <p id="groups-empty" class="text-muted-foreground bg-background rounded-xl border border-dashed p-6 text-center text-sm" hidden>No groups yet.</p>
+          <p id="groups-no-matches" class="text-muted-foreground bg-background rounded-xl border border-dashed p-6 text-center text-sm" hidden>No groups match these filters.</p>
         </section>
-        <footer class="flex justify-end">
-          <button class="btn" type="submit">Create group</button>
-        </footer>
-      </form>
-      <div id="groups-list" class="grid gap-4"></div>
-      <p id="groups-empty" class="text-muted-foreground bg-background rounded-xl border border-dashed p-8 text-center text-sm" hidden>No groups yet.</p>
+
+        <section id="group-create" class="scroll-mt-24 lg:sticky lg:top-18" aria-labelledby="group-create-heading">
+          <form id="group-form" class="card">
+            <header><h2 id="group-create-heading">Create a group</h2></header>
+            <section class="grid gap-4">
+              <div class="grid gap-1.5">
+                <label class="label" for="group-ns">Namespace</label>
+                <select name="namespace" id="group-ns" class="select w-full" required></select>
+              </div>
+              <div class="grid gap-1.5">
+                <label class="label" for="group-name">Name</label>
+                <input class="input" id="group-name" name="name" placeholder="payments" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}" title="Lowercase letters, digits, _ and -" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="grid gap-1.5">
+                <label class="label" for="group-description">Description <span class="text-muted-foreground font-normal">(optional)</span></label>
+                <textarea class="textarea min-h-24" id="group-description" name="description" maxlength="4096" aria-describedby="group-description-hint"></textarea>
+                <p id="group-description-hint" class="text-muted-foreground text-xs">Tell members what the group works on.</p>
+              </div>
+            </section>
+            <footer><button class="btn w-full" type="submit">Create group</button></footer>
+          </form>
+        </section>
+      </div>
     </section>
 
     <section id="view-connect" class="grid max-w-4xl gap-6" hidden>

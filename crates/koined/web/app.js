@@ -15,6 +15,7 @@ const state = {
   chat: null,          // open conversation: { id, attachments, files }
   unread: new Map(),   // "<ns>:<id>" -> replies not seen yet
   groups: [],          // working groups: { id, namespace, name, description, members }
+  groupsLoaded: false,
   groupMsg: null,      // message being written: { group } or { to: [ids] }, plus files
   selected: new Set(), // "<ns>:<id>" of the agents chosen for a circular
 };
@@ -269,6 +270,7 @@ function startFeed() {
     for (const card of JSON.parse(ev.data)) state.cards.set(`${card.namespace}:${card.id}`, card);
     setFeedState("live", true);
     renderAgents();
+    updateGroupPresence();
   });
   feed.addEventListener("card", (ev) => {
     const card = JSON.parse(ev.data);
@@ -277,10 +279,12 @@ function startFeed() {
     state.cards.set(key, card);
     // A card from an agent enrolled after the last listing.
     if (!known) loadAgents(); else renderAgents();
+    updateGroupPresence(groupsOf(card.namespace, card.id));
   });
   feed.addEventListener("removed", (ev) => {
     state.cards.delete(JSON.parse(ev.data).id);
     renderAgents();
+    updateGroupPresence();
   });
   feed.addEventListener("message", (ev) => onMessage(JSON.parse(ev.data)));
   feed.addEventListener("error", async () => {
@@ -851,69 +855,169 @@ function updateGroupOptions() {
   updateAgentOptions("agents-group", new Map(state.groups.map((g) => [g.id, groupLabel(g)])));
 }
 
-async function loadGroups() {
+let groupsLoad = 0;
+async function loadGroups(preferredGroup) {
+  const request = ++groupsLoad;
   try {
-    state.groups = await api("GET", "/api/v1/admin/groups");
+    const groups = await api("GET", "/api/v1/admin/groups");
+    if (request !== groupsLoad) return;
+    state.groups = groups.sort((a, b) => a.name.localeCompare(b.name) || a.namespace.localeCompare(b.namespace));
+    state.groupsLoaded = true;
   } catch (e) {
+    if (request !== groupsLoad) return;
+    if (!state.groupsLoaded) $("groups-count").textContent = "Groups unavailable";
     if (e.status !== 401) flash(`Could not load groups: ${e.message}`, true);
     return;
   }
-  renderGroups();
+  renderGroups(preferredGroup);
   renderAgents();
 }
 
 const agentName = (namespace, agentId) => state.cards.get(`${namespace}:${agentId}`)?.alias || agentId;
+const agentOnline = (namespace, agentId) => Boolean(state.cards.get(`${namespace}:${agentId}`)?.online);
+const groupEntry = (id) => $(`group-entry-${id}`);
 
-function renderGroups() {
+function renderGroups(preferredGroup) {
   const list = $("groups-list");
-  list.replaceChildren(...state.groups.map(groupCard));
-  $("groups-empty").hidden = state.groups.length > 0;
+  const open = preferredGroup ?? list.querySelector("details[open]")?.dataset.group;
+  const focused = document.activeElement?.closest("#groups-list [data-group]")?.dataset.group;
+  list.replaceChildren(...state.groups.map((g) => groupCard(g, g.id === open)));
+  updateAgentOptions("groups-namespace", new Map(state.groups.map((g) => [g.namespace, g.namespace])));
+  filterGroups();
+  const target = preferredGroup ?? focused;
+  if (target && !$("view-groups").hidden) {
+    const row = groupEntry(target);
+    (row && !row.hidden ? row.firstElementChild : $("groups-search")).focus({ preventScroll: !preferredGroup });
+  }
 }
 
-function groupCard(g) {
-  const online = (agentId) => Boolean(state.cards.get(`${g.namespace}:${agentId}`)?.online);
-  const connected = g.members.filter(online).length;
+function filterGroups() {
+  const query = $("groups-search").value.trim().toLowerCase();
+  const namespace = $("groups-namespace").value;
+  $("groups-clear").hidden = !query && !namespace;
+  if (!state.groupsLoaded) return;
+  const terms = query ? query.split(/\s+/) : [];
+  let shown = 0;
+  for (const g of state.groups) {
+    let matches = !namespace || g.namespace === namespace;
+    if (matches && terms.length) {
+      const searchable = [g.name, g.namespace, g.description,
+        ...g.members.map((id) => `${id} ${agentName(g.namespace, id)}`)].join(" ").toLowerCase();
+      matches = terms.every((term) => searchable.includes(term));
+    }
+    groupEntry(g.id).hidden = !matches;
+    if (matches) shown++;
+  }
+  const total = state.groups.length;
+  $("groups-count").textContent = `${shown === total ? total : `${shown} of ${total}`} ${total === 1 ? "group" : "groups"}`;
+  $("groups-empty").hidden = total !== 0;
+  $("groups-no-matches").hidden = !total || shown !== 0;
+}
+
+function clearGroupFilters() {
+  $("groups-search").value = "";
+  $("groups-namespace").value = "";
+  filterGroups();
+}
+
+$("groups-search").addEventListener("input", filterGroups);
+$("groups-namespace").addEventListener("change", filterGroups);
+$("groups-clear").addEventListener("click", () => {
+  clearGroupFilters();
+  $("groups-search").focus();
+});
+
+function groupStats(g) {
+  const connected = g.members.filter((id) => agentOnline(g.namespace, id)).length;
+  return `${g.members.length} ${g.members.length === 1 ? "member" : "members"} · ${connected} online`;
+}
+
+function updateGroupPresence(groups = state.groups) {
+  if ($("view-groups").hidden) return;
+  for (const g of groups) {
+    const row = groupEntry(g.id);
+    row.querySelector(".group-stats").textContent = groupStats(g);
+    for (const chip of row.querySelectorAll("[data-group-member]")) {
+      const id = chip.dataset.groupMember;
+      const online = agentOnline(g.namespace, id);
+      chip.querySelector(".dot").classList.toggle("on", online);
+      chip.querySelector(".group-member-name").textContent = agentName(g.namespace, id);
+      chip.title = `${id} · ${online ? "Online" : "Offline"}`;
+    }
+  }
+  if ($("groups-search").value.trim()) filterGroups();
+}
+
+function groupCard(g, open) {
+  const row = el("details", { id: `group-entry-${g.id}`, name: "working-group", class: "group-entry bg-background rounded-xl border", "data-group": g.id, open },
+    el("summary", { class: "group-summary" },
+      el("span", { class: "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" },
+        el("span", { class: "font-semibold wrap-anywhere", text: g.name }), badge(g.namespace, "outline")),
+      el("span", { class: "group-stats text-muted-foreground text-xs tabular-nums", text: groupStats(g) })));
+  const init = () => { if (!row.lastElementChild.matches(".group-details")) row.append(groupDetails(g)); };
+  if (open) init();
+  row.addEventListener("toggle", () => { if (row.open) init(); });
+  return row;
+}
+
+function groupDetails(g) {
   const candidates = state.agents
     .filter((a) => a.namespace === g.namespace && a.enabled && !g.members.includes(a.agent_id))
     .map((a) => [a.agent_id, agentName(g.namespace, a.agent_id)])
     .sort((x, y) => x[1].localeCompare(y[1]));
-  const add = el("select", { class: "select w-auto min-w-40", "aria-label": `Agent to add to ${g.name}` },
-    el("option", { value: "", text: candidates.length ? "Add an agent…" : "No agents to add" }),
+  const pick = el("select", { class: "select min-w-0 flex-1 sm:max-w-80", "aria-label": `Agent to add to ${g.name}`, disabled: !candidates.length },
+    el("option", { value: "", text: candidates.length ? "Choose an agent…" : "No agents to add" }),
     candidates.map(([value, text]) => el("option", { value, text })));
-  add.disabled = !candidates.length;
-  add.addEventListener("change", () => { if (add.value) setMember(g, add.value, true); });
+  const add = button("Add member", async () => {
+    add.disabled = pick.disabled = true;
+    await setMember(g, pick.value, true);
+    add.disabled = pick.disabled = false;
+  });
+  add.disabled = true;
+  pick.addEventListener("change", () => { add.disabled = !pick.value; });
 
   const description = el("p", {
-    class: `whitespace-pre-wrap text-sm ${g.description ? "" : "text-muted-foreground italic"}`,
-    text: g.description || "No description: its members only see the name.",
+    class: `text-sm wrap-anywhere whitespace-pre-wrap ${g.description ? "" : "text-muted-foreground"}`,
+    text: g.description || "No description yet.",
   });
+  const input = el("textarea", { class: "textarea min-h-20", maxlength: "4096", "aria-label": `Description of ${g.name}` });
+  input.value = g.description;
+  const edit = button("Edit description", () => {
+    description.hidden = edit.hidden = true;
+    editor.hidden = false;
+    input.focus();
+  }, "ghost");
+  const save = button("Save", async () => {
+    save.disabled = true;
+    await saveDescription(g, input.value);
+    save.disabled = false;
+  }, "primary");
   const editor = el("div", { class: "grid gap-2", hidden: true },
-    el("textarea", { class: "textarea min-h-20", maxlength: "4096", "aria-label": `Description of ${g.name}` }),
+    input,
     el("div", { class: "flex justify-end gap-2" },
-      button("Cancel", () => { editor.hidden = true; description.hidden = false; }),
-      button("Save", () => saveDescription(g, editor.querySelector("textarea").value), "primary")));
-  editor.querySelector("textarea").value = g.description;
+      button("Cancel", () => { input.value = g.description; editor.hidden = true; description.hidden = edit.hidden = false; edit.focus(); }), save));
 
-  return el("article", { class: "card", "data-group": g.id },
-    el("header", { class: "flex flex-col gap-3 sm:flex-row sm:items-start" },
-      el("div", { class: "grid min-w-0 flex-1 gap-1" },
-        el("h2", { class: "flex flex-wrap items-center gap-2" }, g.name, badge(g.namespace, "outline")),
-        el("p", { text: `${g.members.length} ${g.members.length === 1 ? "member" : "members"}, ${connected} connected` })),
-      el("div", { class: "flex flex-wrap gap-2" },
-        button("Write to group", () => openGroupMessage(g), "primary"),
-        button("Show agents", () => { $("agents-group").value = g.id; showView("agents"); renderAgents(); }))),
-    el("section", { class: "grid gap-4" },
-      description, editor,
-      el("div", { class: "flex flex-wrap items-center gap-2" },
-        g.members.map((m) => el("span", { class: "badge gap-1.5 pe-1", "data-variant": "secondary" },
-          el("span", { class: `dot${online(m) ? " on" : ""}` }),
-          agentName(g.namespace, m),
-          el("button", { type: "button", class: "hover:text-destructive px-1", title: `Remove ${m} from ${g.name}`,
-            "aria-label": `Remove ${m}`, text: "×", onclick: () => setMember(g, m, false) }))),
-        add)),
-    el("footer", { class: "flex flex-wrap justify-end gap-2" },
-      button("Edit description", () => { editor.hidden = false; description.hidden = true; editor.querySelector("textarea").focus(); }),
-      button("Delete", () => deleteGroup(g), "destructive")));
+  const members = g.members.map((id) => {
+    const online = agentOnline(g.namespace, id);
+    const name = agentName(g.namespace, id);
+    return el("span", { class: "badge gap-1.5 pe-1", "data-variant": "secondary", "data-group-member": id, title: `${id} · ${online ? "Online" : "Offline"}` },
+      el("span", { class: `dot shrink-0${online ? " on" : ""}`, "aria-hidden": "true" }),
+      el("span", { class: "group-member-name min-w-0 wrap-anywhere whitespace-normal", text: name }),
+      el("button", { type: "button", class: "hover:text-destructive px-1", title: `Remove ${id} from ${g.name}`,
+        "aria-label": `Remove ${id}`, text: "×", onclick: () => setMember(g, id, false) }));
+  });
+  return el("div", { class: "group-details grid gap-4 border-t p-4" },
+    el("section", { class: "grid gap-2" },
+      el("div", { class: "flex flex-wrap items-center justify-between gap-2" }, el("h3", { class: "text-sm font-semibold", text: "Description" }), edit),
+      description, editor),
+    el("section", { class: "grid gap-2 border-t pt-4" },
+      el("h3", { class: "text-sm font-semibold", text: "Members" }),
+      members.length ? el("div", { class: "flex flex-wrap gap-2" }, members) : el("p", { class: "text-muted-foreground text-sm", text: "No members yet." }),
+      el("div", { class: "flex items-center gap-2" }, pick, add)),
+    el("footer", { class: "flex flex-wrap items-center gap-2 border-t pt-4" },
+      button("Write to group", () => openGroupMessage(g), "primary"),
+      button("Show agents", () => { $("agents-group").value = g.id; showView("agents"); renderAgents(); }),
+      button("Delete group", () => deleteGroup(g), "destructive")));
 }
 
 const groupUrl = (g) => `/api/v1/admin/groups/${encodeURIComponent(g.id)}`;
@@ -921,16 +1025,16 @@ const groupUrl = (g) => `/api/v1/admin/groups/${encodeURIComponent(g.id)}`;
 async function setMember(g, agentId, member) {
   try {
     await api(member ? "PUT" : "DELETE", `${groupUrl(g)}/members/${encodeURIComponent(agentId)}`);
+    await loadGroups();
   } catch (e) { if (e.status !== 401) flash(`Could not change ${g.name}: ${e.message}`, true); }
-  loadGroups();
 }
 
 async function saveDescription(g, description) {
   try {
     await api("PUT", groupUrl(g), { description });
     flash(`${g.name} updated; its members see the new description.`);
+    await loadGroups();
   } catch (e) { if (e.status !== 401) flash(`Could not save: ${e.message}`, true); }
-  loadGroups();
 }
 
 async function deleteGroup(g) {
@@ -938,24 +1042,27 @@ async function deleteGroup(g) {
   try {
     await api("DELETE", groupUrl(g));
     flash(`Group ${g.name} deleted.`);
+    await loadGroups();
   } catch (e) { if (e.status !== 401) flash(`Delete failed: ${e.message}`, true); }
-  loadGroups();
 }
 
 $("group-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const form = ev.target;
+  const submit = ev.submitter ?? form.querySelector("[type=submit]");
+  if (submit.disabled) return;
+  const { namespace, name, description } = form.elements;
+  const group = { namespace: namespace.value, name: name.value.trim(), description: description.value };
+  submit.disabled = true;
   try {
-    await api("POST", "/api/v1/admin/groups", {
-      namespace: form.namespace.value,
-      name: form.name.value.trim(),
-      description: form.description.value,
-    });
-    flash(`Group ${form.name.value.trim()} created. Add its agents below.`);
-    form.name.value = "";
-    form.description.value = "";
+    await api("POST", "/api/v1/admin/groups", group);
+    flash(`Group ${group.name} created.`);
+    name.value = "";
+    description.value = "";
+    clearGroupFilters();
+    await loadGroups(`${group.namespace}:${group.name}`);
   } catch (e) { if (e.status !== 401) flash(`Create failed: ${e.message}`, true); }
-  loadGroups();
+  finally { submit.disabled = false; }
 });
 
 function renderGroupFiles() {

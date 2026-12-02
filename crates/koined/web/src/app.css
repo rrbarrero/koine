@@ -41,6 +41,26 @@
     @apply inline-flex h-6 min-w-9 shrink-0 items-center justify-center gap-1 rounded-full bg-amber-300 px-2 text-xs leading-none font-bold text-amber-950 tabular-nums ring-1 ring-amber-950/15;
   }
 
+  .group-summary {
+    @apply grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-xl px-4 py-3 hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:grid-cols-[minmax(0,1fr)_auto_auto];
+  }
+  .group-summary::-webkit-details-marker {
+    display: none;
+  }
+  .group-summary .group-stats {
+    @apply col-start-1 row-start-2 sm:col-start-2 sm:row-start-1;
+  }
+  .group-summary::after {
+    content: "";
+    @apply col-start-2 row-span-2 row-start-1 size-2 rotate-45 border-r-2 border-b-2 border-muted-foreground sm:col-start-3 sm:row-span-1;
+  }
+  .group-entry[open] > .group-summary {
+    @apply rounded-b-none bg-muted/50;
+  }
+  .group-entry[open] > .group-summary::after {
+    @apply rotate-225;
+  }
+
   .table td.path {
     @apply max-w-72 wrap-anywhere whitespace-normal;
   }
