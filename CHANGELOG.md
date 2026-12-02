@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Messages queued while a bridge was down, or left unacknowledged when it
+  stopped, could be dropped on reconnect. The broker could replay them
+  before the senders' cards arrived, leaving the bridge unable to verify
+  their signatures. The bridge now starts with the cards it already read
+  and waits up to five seconds for a missing sender key.
+
 ## [0.3.5] - 2026-12-02
 
 ### Changed

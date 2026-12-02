@@ -11,12 +11,14 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
-use koine_protocol::{AgentCard, AgentIdentity, Alias, Envelope, ProbeClientId, Topic, Topics};
+use koine_protocol::{
+    AgentCard, AgentId, AgentIdentity, Alias, Envelope, ProbeClientId, Topic, Topics,
+};
 use rumqttc::{
     AsyncClient, Event, EventLoop, LastWill, MqttOptions, Outgoing, Packet, Publish, QoS,
     TlsConfiguration, Transport,
 };
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use super::secrets::Secret;
 use crate::ports::{Ack, BusPort, Received};
@@ -351,7 +353,7 @@ pub struct MqttBus {
     topics: Topics,
     card: AgentCard,
     alias: Alias,
-    cards: Mutex<BTreeMap<koine_protocol::AgentId, AgentCard>>,
+    cards: watch::Sender<BTreeMap<AgentId, AgentCard>>,
     groups: Mutex<koine_protocol::Groups>,
     /// Whether the groups were received at least once.
     groups_seen: tokio::sync::watch::Sender<bool>,
@@ -369,7 +371,24 @@ impl MqttBus {
         card: AgentCard,
         opts: BusOptions,
     ) -> anyhow::Result<(Arc<Self>, mpsc::Receiver<Received>)> {
+        Self::connect_with_cards(conn, card, opts, Vec::new())
+    }
+
+    /// Connects with the retained cards read before opening the persistent
+    /// session. Their keys are available even if a full inflight window
+    /// delays card updates on the main connection.
+    pub fn connect_with_cards(
+        conn: &Connection,
+        card: AgentCard,
+        opts: BusOptions,
+        known: Vec<AgentCard>,
+    ) -> anyhow::Result<(Arc<Self>, mpsc::Receiver<Received>)> {
         let identity = card.identity();
+        let cards = known
+            .into_iter()
+            .filter(|card| &card.namespace == identity.namespace())
+            .map(|card| (card.id.clone(), card))
+            .collect();
         let topics = Topics::new(identity.namespace().clone());
         let mut mqtt = conn.options(identity.to_string(), false);
         // The inbox controls acknowledgement. The broker retains unsettled
@@ -393,7 +412,7 @@ impl MqttBus {
             topics,
             card,
             alias,
-            cards: Mutex::default(),
+            cards: watch::Sender::new(cards),
             groups: Mutex::default(),
             groups_seen: tokio::sync::watch::Sender::new(false),
             acks: std::sync::Mutex::default(),
@@ -555,16 +574,18 @@ impl MqttBus {
                     .await;
             }
             Some(Topic::Card(owner)) => {
-                let mut cards = self.cards.lock().await;
                 if payload.is_empty() {
-                    cards.remove(&owner);
+                    self.cards
+                        .send_if_modified(|cards| cards.remove(&owner).is_some());
                     return None;
                 }
                 match serde_json::from_slice::<AgentCard>(payload) {
                     Ok(card)
                         if card.id == owner && card.namespace == *self.identity.namespace() =>
                     {
-                        cards.insert(owner, card);
+                        self.cards.send_modify(|cards| {
+                            cards.insert(owner, card);
+                        });
                     }
                     Ok(_) => {
                         tracing::warn!(%topic, "ignoring card whose id does not match its topic")
@@ -610,7 +631,17 @@ impl BusPort for MqttBus {
     }
 
     async fn agents(&self) -> Vec<AgentCard> {
-        self.cards.lock().await.values().cloned().collect()
+        self.cards.borrow().values().cloned().collect()
+    }
+
+    async fn sender_card(&self, id: &AgentId, key_wait: Duration) -> Option<AgentCard> {
+        if !key_wait.is_zero() {
+            let mut cards = self.cards.subscribe();
+            let keyed =
+                cards.wait_for(|cards| cards.get(id).is_some_and(|c| c.public_key.is_some()));
+            let _ = tokio::time::timeout(key_wait, keyed).await;
+        }
+        self.cards.borrow().get(id).cloned()
     }
 
     async fn groups(&self) -> koine_protocol::Groups {

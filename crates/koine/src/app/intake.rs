@@ -3,11 +3,15 @@
 //! whose signature does not verify against the sender's published key.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use koine_protocol::{AgentCard, AgentId, Envelope};
 use tokio::sync::mpsc;
 
 use crate::ports::{Ack, BusPort, Inbound, Received, Verification};
+
+/// A persistent session can replay messages before the retained cards arrive.
+const SENDER_KEY_WAIT: Duration = Duration::from_secs(5);
 
 /// How inbound signatures are checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,10 +51,14 @@ impl Intake {
     /// The message to deliver, or `None` if it must be dropped. `cards` are
     /// the agents currently known in the namespace.
     pub fn accept(&self, env: Envelope, cards: &[AgentCard]) -> Option<Inbound> {
+        let sender = cards.iter().find(|c| c.id == env.from);
+        self.accept_from(env, sender)
+    }
+
+    fn accept_from(&self, env: Envelope, sender: Option<&AgentCard>) -> Option<Inbound> {
         if env.from == self.me {
             return None;
         }
-        let sender = cards.iter().find(|c| c.id == env.from);
         // The user writing from the admin panel always gets through, but
         // only once the signature proves it (checked below).
         if !env.from.is_operator() && !self.allowed(&env.from, sender) {
@@ -113,8 +121,16 @@ impl Intake {
         tx: mpsc::Sender<Inbound>,
     ) {
         while let Some((env, ack)) = rx.recv().await {
-            let cards = bus.agents().await;
-            match self.accept(env, &cards) {
+            let key_wait = if self.mode == VerifyMode::Strict
+                && env.signature.is_some()
+                && env.from != self.me
+            {
+                SENDER_KEY_WAIT
+            } else {
+                Duration::ZERO
+            };
+            let sender = bus.sender_card(&env.from, key_wait).await;
+            match self.accept_from(env, sender.as_ref()) {
                 Some(msg) => {
                     if tx.send(Inbound { ack, ..msg }).await.is_err() {
                         return;
@@ -179,6 +195,34 @@ mod tests {
         assert_eq!(n(&kept_acks), 0, "the inbox acknowledges it once delivered");
         got.ack.settle();
         assert_eq!(n(&kept_acks), 1);
+    }
+
+    #[tokio::test]
+    async fn a_signed_message_waits_for_its_sender_key_without_acknowledging() {
+        let key = SigningKey::from_bytes(&[1; 32]);
+        let bus = Arc::new(crate::testing::FakeBus::new("me", vec![card("alice")]));
+        let (in_tx, in_rx) = mpsc::channel(1);
+        let (out_tx, mut out_rx) = mpsc::channel(1);
+        tokio::spawn(intake(&[], VerifyMode::Strict).run(bus.clone(), in_rx, out_tx));
+        let ack = Ack::new(|| {});
+        in_tx
+            .send((signed_from("alice", &key), ack.clone()))
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+                .await
+                .is_err()
+        );
+        assert!(!ack.is_settled());
+
+        bus.cards.send_replace(vec![keyed_card("alice", &key)]);
+        let msg = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg.verified, Verification::Verified);
+        assert!(!msg.ack.is_settled());
     }
 
     #[test]

@@ -3,12 +3,14 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use koine_protocol::{
     AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Attachment, AttachmentKey, Envelope,
     FileName, MessageId, Namespace, Sha256,
 };
+use tokio::sync::watch;
 
 use crate::ports::{
     BlobStore, BusPort, Delivered, Inbound, PushError, TargetAdapter, ToolSet, Verification,
@@ -77,7 +79,7 @@ pub struct FakeBus {
     identity: AgentIdentity,
     alias: Alias,
     /// Cards returned by `agents`.
-    pub cards: Mutex<Vec<AgentCard>>,
+    pub cards: watch::Sender<Vec<AgentCard>>,
     /// Groups returned by `groups`.
     pub groups: Mutex<koine_protocol::Groups>,
     published: Mutex<Vec<Envelope>>,
@@ -89,7 +91,7 @@ impl FakeBus {
         Self {
             identity: AgentIdentity::new(Namespace::default(), AgentId::parse(me).unwrap()),
             alias: Alias::parse("self").unwrap(),
-            cards: Mutex::new(cards),
+            cards: watch::Sender::new(cards),
             groups: Mutex::default(),
             published: Mutex::new(Vec::new()),
         }
@@ -110,7 +112,16 @@ impl BusPort for FakeBus {
         &self.alias
     }
     async fn agents(&self) -> Vec<AgentCard> {
-        self.cards.lock().unwrap().clone()
+        self.cards.borrow().clone()
+    }
+    async fn sender_card(&self, id: &AgentId, key_wait: Duration) -> Option<AgentCard> {
+        if !key_wait.is_zero() {
+            let mut cards = self.cards.subscribe();
+            let keyed =
+                cards.wait_for(|cards| cards.iter().any(|c| c.id == *id && c.public_key.is_some()));
+            let _ = tokio::time::timeout(key_wait, keyed).await;
+        }
+        self.cards.borrow().iter().find(|c| c.id == *id).cloned()
     }
     async fn groups(&self) -> koine_protocol::Groups {
         self.groups.lock().unwrap().clone()

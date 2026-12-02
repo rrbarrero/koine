@@ -21,6 +21,10 @@ pub trait BusPort: Send + Sync {
     fn alias(&self) -> &Alias;
     /// Cards currently retained in this bridge's namespace.
     async fn agents(&self) -> Vec<AgentCard>;
+    /// Gets the sender's card, waiting up to `key_wait` for a published key.
+    /// Returns the current card at the deadline even if it still has no key.
+    /// A zero wait returns the current card immediately.
+    async fn sender_card(&self, id: &AgentId, key_wait: Duration) -> Option<AgentCard>;
     /// Working groups of the namespace, as the control plane last
     /// published them (none without koined).
     async fn groups(&self) -> Groups;

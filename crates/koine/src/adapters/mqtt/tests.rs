@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use koine_protocol::{AgentId, AgentKind, Namespace};
+use koine_protocol::{AgentId, AgentKind, Namespace, SigningKey};
 use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -14,6 +14,8 @@ use tokio::sync::watch;
 use super::*;
 use crate::adapters::tls::tests::{Pki, tls_proxy};
 use crate::adapters::tls::{client_config, install_crypto_provider};
+use crate::app::intake::{Intake, VerifyMode};
+use crate::ports::Verification;
 
 // ---------------------------------------------------------------- unit tests
 
@@ -268,6 +270,78 @@ async fn two_bridges_exchange_direct_and_broadcast_messages() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("bob's offline card never arrived");
+}
+
+#[tokio::test]
+async fn strict_intake_accepts_offline_messages_when_the_sender_key_arrives_late() {
+    let c = plain(broker().await);
+    let mut alice_card = card(&unique("alice"));
+    let bob_card = card(&unique("bob"));
+    let key = SigningKey::from_bytes(&[1; 32]);
+    let (alice, _alice_rx) = MqttBus::connect(&c, alice_card.clone(), fast()).unwrap();
+    let (bob, mut bob_rx) = MqttBus::connect(&c, bob_card.clone(), fast()).unwrap();
+    wait_for_card(&alice, &bob_card.id).await;
+    bob.shutdown().await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), bob_rx.recv())
+            .await
+            .expect("Bob disconnects before the messages are sent")
+            .is_none()
+    );
+
+    let ids = ["offline-1", "offline-2", "offline-3"];
+    for id in ids {
+        let mut env = envelope(id, &alice_card.id, Some(&bob_card.id));
+        key.sign(&mut env);
+        alice.publish(&env).await.unwrap();
+    }
+
+    let (bob, mut replay) = MqttBus::connect(&c, bob_card.clone(), fast()).unwrap();
+    let (in_tx, in_rx) = mpsc::channel(ids.len());
+    let (out_tx, mut out_rx) = mpsc::channel(ids.len());
+    let intake = Intake::new(bob_card.id, vec![], VerifyMode::Strict);
+    tokio::spawn(intake.run(bob.clone(), in_rx, out_tx));
+    let mut acks = Vec::new();
+    for id in ids {
+        let (env, ack) = tokio::time::timeout(Duration::from_secs(5), replay.recv())
+            .await
+            .expect("the broker replays the offline messages")
+            .unwrap();
+        assert_eq!(env.id.as_str(), id);
+        acks.push(ack.clone());
+        in_tx.send((env, ack)).await.unwrap();
+    }
+
+    // Let intake see the replay before publishing the card's key.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), out_rx.recv())
+            .await
+            .is_err()
+    );
+    assert!(acks.iter().all(|ack| !ack.is_settled()));
+    alice_card.public_key = Some(key.public_key());
+    // Control the card's arrival through the MQTT publish handler. The test
+    // broker enforces PUBACK order and can cut the socket after offline replay.
+    assert!(
+        bob.on_publish(
+            &bob.topics.card(&alice_card.id),
+            &serde_json::to_vec(&alice_card).unwrap(),
+        )
+        .await
+        .is_none()
+    );
+
+    for id in ids {
+        let message = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+            .await
+            .expect("intake verifies each message once the key arrives")
+            .unwrap();
+        assert_eq!(message.envelope.id.as_str(), id);
+        assert_eq!(message.verified, Verification::Verified);
+        assert!(!message.ack.is_settled());
+    }
+    bob.shutdown().await;
+    alice.shutdown().await;
 }
 
 #[tokio::test]
