@@ -17,11 +17,11 @@ use koine::adapters::mcp::McpServer;
 use koine::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
 use koine::adapters::profiles::{ProfileDir, project_root, read_signing_key};
 use koine::adapters::secrets::{Secret, read_secret_file};
-use koine::adapters::{targets, tls};
+use koine::adapters::{targets, targets::codex, tls};
 use koine::app::inbox::Inbox;
 use koine::app::intake::Intake;
 use koine::app::service::BridgeService;
-use koine::cli::{init, status};
+use koine::cli::{clients, init, status};
 use koine::config::{BridgeArgs, Cli, Command, InitArgs, VERSION, default_id};
 use koine::ports::{BlobStore, BusPort};
 use koine_protocol::{AgentCard, AgentId, AgentIdentity, Alias, Namespace, SigningKey, Topics};
@@ -45,6 +45,10 @@ async fn main() -> anyhow::Result<()> {
         Command::Bridge(args) => {
             args.validate()?;
             bridge(&args).await
+        }
+        Command::CodexBind { thread } => {
+            let home = codex::codex_home().context("cannot locate CODEX_HOME")?;
+            codex::bind_thread(&home, clients::SERVER, &thread).await
         }
         Command::Init(args) => init(&args).await,
         Command::Status(args) => {

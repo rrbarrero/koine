@@ -8,6 +8,12 @@
 <script src="/app.js" defer></script>
 </head>
 <body class="min-h-screen bg-muted/40 antialiased">
+<template id="unread-message-icon">
+  <svg class="size-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+    <rect x="2.5" y="4.5" width="15" height="11" rx="2"/>
+    <path d="m3.3 6 6.7 4.7L16.7 6"/>
+  </svg>
+</template>
 <main id="login-view" class="grid min-h-screen place-items-center p-4" hidden>
   <form id="login-form" class="card w-full max-w-sm">
     <header>

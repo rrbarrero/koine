@@ -70,7 +70,7 @@ pub struct ToolSet {
 pub struct Delivered {
     /// Session the message went into, when the target has sessions.
     pub session: Option<String>,
-    /// True when the session was discovered during this push (no binding).
+    /// True to keep the session discovered during this push as a binding.
     pub discovered: bool,
 }
 

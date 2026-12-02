@@ -27,6 +27,12 @@ pub struct Cli {
 pub enum Command {
     /// Run the MCP bridge for one agent session.
     Bridge(Box<BridgeArgs>),
+    /// Bind Koine delivery to a loaded Codex thread without starting a turn.
+    CodexBind {
+        /// Exact thread ID returned by Codex when opening or resuming a thread.
+        #[arg(long)]
+        thread: String,
+    },
     /// Connect this machine to the bus with an invitation and print the
     /// client setup.
     Init(InitArgs),

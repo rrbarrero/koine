@@ -37,6 +37,9 @@
   .dot.on {
     @apply bg-emerald-500;
   }
+  .agent-unread {
+    @apply inline-flex h-6 min-w-9 shrink-0 items-center justify-center gap-1 rounded-full bg-amber-300 px-2 text-xs leading-none font-bold text-amber-950 tabular-nums ring-1 ring-amber-950/15;
+  }
 
   .table td.path {
     @apply max-w-72 wrap-anywhere whitespace-normal;

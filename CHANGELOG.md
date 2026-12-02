@@ -6,6 +6,13 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex configurations now require a live Koine connection at startup, even
+  when the tool catalog is cached. An unbound bridge waits when there are
+  multiple threads in its directory. Clients that open or resume threads
+  can run `koine codex-bind --thread <id>` to bind delivery before the first turn.
+
 ## [0.3.4] - 2026-12-01
 
 ### Added

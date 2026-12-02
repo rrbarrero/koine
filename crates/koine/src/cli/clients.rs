@@ -75,7 +75,8 @@ fn toml_list(items: &[String]) -> String {
 
 fn codex_block() -> String {
     format!(
-        "[mcp_servers.{SERVER}]\ncommand = \"koine\"\nargs = {}\n",
+        "[mcp_servers.{SERVER}]\ncommand = \"koine\"\nargs = {}\n\
+         required = true\nstartup_readiness = \"connection\"\nstartup_timeout_sec = 30\n",
         toml_list(&bridge_args(Target::Codex))
     )
 }

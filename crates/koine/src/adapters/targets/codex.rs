@@ -1,6 +1,6 @@
 //! Codex: pushes with `codex queue --thread <id> --message <text>`. The
 //! thread comes from the `threadId` Codex sends in every tool call's
-//! `_meta`, or is discovered from the local Codex app-server by cwd.
+//! `_meta`, an explicit binding, or the only eligible thread in the cwd.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,6 +18,9 @@ use crate::ports::{Delivered, Inbound, PushError, TargetAdapter, ToolSet};
 
 /// Bound on talking to the app-server.
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Allow time for both MCP startup and the delivery of a pending batch.
+const BIND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Bound on the `codex queue` subprocess.
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -79,14 +82,12 @@ impl TargetAdapter for CodexTarget {
     }
 
     async fn push(&self, msg: &Inbound, session: Option<&str>) -> Result<Delivered, PushError> {
-        let (thread, discovered) = match session {
-            Some(s) => (s.to_owned(), false),
-            None => (
-                self.discover()
-                    .await
-                    .map_err(|e| PushError::Transient(format!("{e:#}")))?,
-                true,
-            ),
+        let thread = match session {
+            Some(s) => s.to_owned(),
+            None => self
+                .discover()
+                .await
+                .map_err(|e| PushError::Transient(format!("{e:#}")))?,
         };
         let mut command = tokio::process::Command::new(&self.bin);
         command
@@ -113,7 +114,9 @@ impl TargetAdapter for CodexTarget {
         }
         Ok(Delivered {
             session: Some(thread),
-            discovered,
+            // Recheck the directory on each unbound delivery. A second
+            // thread can open after the first message was delivered.
+            discovered: false,
         })
     }
 
@@ -130,9 +133,7 @@ fn control_socket(codex_home: &Path) -> PathBuf {
         .join("app-server-control.sock")
 }
 
-/// Most recently updated loaded top-level thread whose cwd is `cwd`, asked
-/// to the Codex app-server over its control socket (WebSocket over a Unix
-/// socket, JSON-RPC without the `jsonrpc` field).
+/// The only eligible loaded top-level thread whose cwd is `cwd`.
 pub async fn discover_thread(codex_home: &Path, cwd: &str) -> anyhow::Result<Option<String>> {
     tokio::time::timeout(DISCOVERY_TIMEOUT, discover(codex_home, cwd))
         .await
@@ -140,53 +141,75 @@ pub async fn discover_thread(codex_home: &Path, cwd: &str) -> anyhow::Result<Opt
 }
 
 async fn discover(codex_home: &Path, cwd: &str) -> anyhow::Result<Option<String>> {
-    let path = control_socket(codex_home);
-    let stream = UnixStream::connect(&path)
-        .await
-        .with_context(|| format!("Codex app-server not reachable at {}", path.display()))?;
-    let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
-        .await
-        .context("control socket handshake failed")?;
-    let mut rpc = Rpc { ws, next_id: 0 };
-    rpc.call(
-        "initialize",
-        json!({ "clientInfo": { "name": "koine", "title": null, "version": env!("CARGO_PKG_VERSION") } }),
-    )
-    .await?;
-    rpc.notify("initialized").await?;
+    let mut rpc = Rpc::connect(codex_home).await?;
     let loaded = rpc.call("thread/loaded/list", json!({})).await?;
+    // The request is unpaginated. An incomplete list cannot establish that
+    // a thread is alone in its directory.
+    anyhow::ensure!(
+        loaded["nextCursor"].is_null(),
+        "incomplete loaded thread list"
+    );
     let mut threads = Vec::new();
-    for id in loaded["data"]
+    let ids = loaded["data"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        match rpc.call("thread/read", json!({ "threadId": id })).await {
-            Ok(read) => threads.push((id.to_owned(), read["thread"].clone())),
-            Err(e) => tracing::debug!(%id, "thread/read failed: {e:#}"),
-        }
+        .context("invalid loaded thread list")?;
+    for id in ids {
+        let id = id.as_str().context("invalid loaded thread id")?;
+        // A failed read could hide another eligible thread. Retry delivery
+        // instead of choosing from a partial list.
+        let read = rpc.call("thread/read", json!({ "threadId": id })).await?;
+        anyhow::ensure!(
+            read["thread"]["cwd"].is_string(),
+            "invalid Codex thread {id}"
+        );
+        threads.push((id.to_owned(), read["thread"].clone()));
     }
     let _ = rpc.ws.close(None).await;
-    Ok(select_thread(&threads, cwd))
+    select_thread(&threads, cwd)
 }
 
-/// Top-level threads in `cwd` that accept direct input, most recent first.
-fn select_thread(threads: &[(String, Value)], cwd: &str) -> Option<String> {
-    threads
+/// Do not select a thread by recency when the identity is ambiguous.
+fn select_thread(threads: &[(String, Value)], cwd: &str) -> anyhow::Result<Option<String>> {
+    let mut candidates = threads
         .iter()
-        .filter(|(_, t)| {
-            t["cwd"].as_str() == Some(cwd)
-                && t["parentThreadId"].is_null()
-                && t["canAcceptDirectInput"].as_bool() != Some(false)
-        })
-        .max_by_key(|(_, t)| {
-            t["recencyAt"]
-                .as_i64()
-                .or(t["updatedAt"].as_i64())
-                .unwrap_or(0)
-        })
-        .map(|(id, _)| id.clone())
+        .filter(|(_, t)| t["cwd"].as_str() == Some(cwd) && t["parentThreadId"].is_null());
+    let first = candidates.next();
+    if candidates.next().is_some() {
+        bail!("multiple loaded Codex threads with cwd {cwd}; bind the intended thread explicitly");
+    }
+    Ok(first
+        .filter(|(_, t)| t["canAcceptDirectInput"].as_bool() != Some(false))
+        .map(|(id, _)| id.clone()))
+}
+
+/// Bind exactly the thread a client has opened or resumed, without starting
+/// a turn. The thread-specific status request waits for its MCP connection.
+pub async fn bind_thread(codex_home: &Path, server: &str, thread: &str) -> anyhow::Result<()> {
+    let thread = thread.trim();
+    if thread.is_empty() {
+        bail!("Codex thread id must not be empty");
+    }
+    tokio::time::timeout(BIND_TIMEOUT, async {
+        let mut rpc = Rpc::connect(codex_home).await?;
+        rpc.call(
+            "mcpServerStatus/list",
+            json!({"threadId": thread, "serverName": server, "detail": "toolsAndAuthOnly"}),
+        )
+        .await?;
+        let result = rpc.call(
+            "mcpServer/tool/call",
+            json!({"threadId": thread, "server": server, "tool": "bind_session", "arguments": {"session_id": thread}}),
+        )
+        .await?;
+        if result["isError"].as_bool() == Some(true) {
+            bail!("Koine could not bind Codex thread {thread}: {}", result["content"]);
+        }
+        anyhow::ensure!(result["content"].is_array(), "invalid Koine bind response");
+        let _ = rpc.ws.close(None).await;
+        Ok(())
+    })
+    .await
+    .context("timed out waiting for the Codex MCP connection or bind")?
 }
 
 struct Rpc {
@@ -195,6 +218,24 @@ struct Rpc {
 }
 
 impl Rpc {
+    async fn connect(codex_home: &Path) -> anyhow::Result<Self> {
+        let path = control_socket(codex_home);
+        let stream = UnixStream::connect(&path)
+            .await
+            .with_context(|| format!("Codex app-server not reachable at {}", path.display()))?;
+        let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+            .await
+            .context("control socket handshake failed")?;
+        let mut rpc = Self { ws, next_id: 0 };
+        rpc.call(
+            "initialize",
+            json!({ "clientInfo": { "name": "koine", "title": null, "version": env!("CARGO_PKG_VERSION") } }),
+        )
+        .await?;
+        rpc.notify("initialized").await?;
+        Ok(rpc)
+    }
+
     async fn notify(&mut self, method: &str) -> anyhow::Result<()> {
         let msg = json!({ "method": method }).to_string();
         self.ws.send(Message::Text(msg.into())).await?;
@@ -227,7 +268,10 @@ impl Rpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::inbound;
+    use crate::app::inbox::Inbox;
+    use crate::testing::{inbound, tracked};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn thread_id_comes_from_meta() {
@@ -239,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn selects_the_latest_top_level_thread_in_cwd() {
+    fn selects_the_only_top_level_thread_in_cwd() {
         let threads = vec![
             (
                 "other".into(),
@@ -250,20 +294,132 @@ mod tests {
                 json!({"cwd": "/w", "parentThreadId": "p", "recencyAt": 99}),
             ),
             (
-                "busy".into(),
-                json!({"cwd": "/w", "parentThreadId": null, "recencyAt": 90, "canAcceptDirectInput": false}),
-            ),
-            (
                 "old".into(),
                 json!({"cwd": "/w", "parentThreadId": null, "updatedAt": 10}),
             ),
             (
                 "new".into(),
-                json!({"cwd": "/w", "parentThreadId": null, "recencyAt": 20}),
+                json!({"cwd": "/w", "parentThreadId": null, "recencyAt": 20, "canAcceptDirectInput": false}),
             ),
         ];
-        assert_eq!(select_thread(&threads, "/w").as_deref(), Some("new"));
-        assert!(select_thread(&threads, "/none").is_none());
+        assert_eq!(
+            select_thread(&threads[..3], "/w").unwrap().as_deref(),
+            Some("old")
+        );
+        assert!(select_thread(&threads, "/w").is_err());
+        assert!(select_thread(&threads[3..], "/w").unwrap().is_none());
+        assert!(select_thread(&threads, "/none").unwrap().is_none());
+    }
+
+    fn serve_control_requests(
+        home: &Path,
+        requests: impl IntoIterator<Item = (&'static str, Option<Value>, Value)>,
+    ) -> tokio::task::JoinHandle<()> {
+        let path = control_socket(home);
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        let requests: Vec<_> = [
+            ("initialize", None, json!({})),
+            ("initialized", None, Value::Null),
+        ]
+        .into_iter()
+        .chain(requests)
+        .collect();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for (method, params, result) in requests {
+                let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let request: Value = serde_json::from_str(&request).unwrap();
+                assert_eq!(request["method"], method);
+                if let Some(params) = params {
+                    assert_eq!(request["params"], params);
+                }
+                if let Some(id) = request.get("id") {
+                    socket
+                        .send(Message::Text(
+                            json!({"id":id,"result":result}).to_string().into(),
+                        ))
+                        .await
+                        .unwrap();
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn binds_the_exact_thread_after_waiting_for_its_mcp_connection() {
+        let home = tempfile::tempdir().unwrap();
+        let server = serve_control_requests(
+            home.path(),
+            [
+                (
+                    "mcpServerStatus/list",
+                    Some(
+                        json!({"threadId":"old","serverName":"koine","detail":"toolsAndAuthOnly"}),
+                    ),
+                    json!({"data":[{"name":"koine","runtimeStatus":"connected"}]}),
+                ),
+                (
+                    "mcpServer/tool/call",
+                    Some(
+                        json!({"threadId":"old","server":"koine","tool":"bind_session","arguments":{"session_id":"old"}}),
+                    ),
+                    json!({"content":[{"type":"text","text":"bound"}]}),
+                ),
+            ],
+        );
+        bind_thread(home.path(), "koine", "old").await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ambiguous_delivery_stays_pending_until_explicitly_bound() {
+        let home = tempfile::tempdir().unwrap();
+        let server = serve_control_requests(
+            home.path(),
+            [
+                (
+                    "thread/loaded/list",
+                    Some(json!({})),
+                    json!({"data":["new","old"]}),
+                ),
+                (
+                    "thread/read",
+                    Some(json!({"threadId":"new"})),
+                    json!({"thread":{"cwd":"/w","updatedAt":20}}),
+                ),
+                (
+                    "thread/read",
+                    Some(json!({"threadId":"old"})),
+                    json!({"thread":{"cwd":"/w","updatedAt":10}}),
+                ),
+            ],
+        );
+        let target = CodexTarget::new(
+            "/bin/true".into(),
+            Some(home.path().to_owned()),
+            "/w".into(),
+        );
+        let inbox = Inbox::new(Arc::new(target), None, None);
+        let (message, acknowledgements) = tracked("m1", "alice");
+        inbox.receive(message).await;
+        let pending = inbox.status().await;
+        assert_eq!(pending.pending, 1);
+        assert_eq!(pending.session, None);
+        assert!(
+            pending
+                .last_error
+                .unwrap()
+                .contains("multiple loaded Codex threads")
+        );
+        assert_eq!(acknowledgements.load(Ordering::SeqCst), 0);
+        assert_eq!(inbox.bind(Some("old".into())).await.unwrap(), 1);
+        let delivered = inbox.status().await;
+        assert_eq!(delivered.pending, 0);
+        assert_eq!(delivered.last_delivery.as_deref(), Some("old"));
+        assert_eq!(acknowledgements.load(Ordering::SeqCst), 1);
+        server.await.unwrap();
     }
 
     #[tokio::test]

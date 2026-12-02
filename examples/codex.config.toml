@@ -1,3 +1,6 @@
 [mcp_servers.koine]
 command = "koine"
 args = ["bridge", "--target", "codex", "--project"]
+required = true
+startup_readiness = "connection"
+startup_timeout_sec = 30

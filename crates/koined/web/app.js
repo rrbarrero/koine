@@ -311,8 +311,8 @@ function loadAgentView() {
   return {
     hiddenColumns: new Set(Array.isArray(saved?.hiddenColumns)
       ? saved.hiddenColumns.filter((key) => agentHeadings.has(key)) : []),
-    onlineOnly: saved?.onlineOnly === true,
-    groupByHost: saved?.groupByHost === true,
+    onlineOnly: saved?.onlineOnly !== false,
+    groupByHost: saved?.groupByHost !== false,
   };
 }
 
@@ -435,6 +435,12 @@ function updateAgentOptions(id, choices) {
   select.value = selected;
 }
 
+function unreadIndicator(count) {
+  const label = `${count} unread ${count === 1 ? "message" : "messages"}`;
+  return el("span", { class: "agent-unread", role: "img", "aria-label": label, title: label },
+    $("unread-message-icon").content.cloneNode(true), count > 99 ? "99+" : count);
+}
+
 function renderAgentRow({ id, namespace, agentId, agent, card, client, host, status: presence }) {
   const online = presence === "online";
   const status = card
@@ -473,12 +479,12 @@ function renderAgentRow({ id, namespace, agentId, agent, card, client, host, sta
   } : {},
     el("td", { class: "c-pick" }, pick),
     el("td", { class: "c-agent" },
-      el("span", { class: "flex items-center gap-1.5" },
+      el("span", { class: "flex flex-wrap items-center gap-1.5" },
         card
           ? el("button", { type: "button", class: "font-medium underline-offset-3 hover:underline",
             title: "Write to this agent", onclick: () => openChat(id), text: card.alias || agentId })
           : el("span", { class: "font-medium", text: agentId }),
-        unread ? badge(`${unread} new`, "default") : null),
+        unread ? unreadIndicator(unread) : null),
       el("span", { class: "text-muted-foreground block text-xs", text: agentId }),
       groupChips(namespace, agentId)),
     meta ? el("td", { class: "c-meta text-muted-foreground text-xs md:hidden", text: meta }) : null,
@@ -1140,7 +1146,8 @@ function clientConfig(target) {
       return `claude mcp add koine -s user -- koine ${bridge.join(" ")}\n` +
         "claude --dangerously-load-development-channels server:koine";
     case "codex":
-      return `# ~/.codex/config.toml\n[mcp_servers.koine]\ncommand = "koine"\nargs = [${quoted}]`;
+      return `# ~/.codex/config.toml\n[mcp_servers.koine]\ncommand = "koine"\nargs = [${quoted}]\n` +
+        'required = true\nstartup_readiness = "connection"\nstartup_timeout_sec = 30';
     case "opencode":
       return "// opencode.json\n" + JSON.stringify({
         mcp: { servers: { koine: {

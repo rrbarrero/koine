@@ -84,8 +84,13 @@ each client once, for example:
 
 ```sh
 claude mcp add koine -s user -- koine bridge --target claude --project
-codex mcp add koine -- koine bridge --target codex --project
 ```
+
+For Codex, use the [configuration example](examples/codex.config.toml).
+If Koine is already configured, add `required = true`,
+`startup_readiness = "connection"` and `startup_timeout_sec = 30` to
+`[mcp_servers.koine]` so Codex waits for the bridge even with a cached tool
+catalog. A required bridge that cannot connect can block Codex startup.
 
 `koine init --target <client>` prints the configuration for another client,
 and `--write-config` adds it for Codex, OpenCode or Antigravity. For
@@ -110,6 +115,15 @@ choose one with `--machine <namespace>/<name>` or `KOINE_MACHINE`.
 
 Run `koine status` to check the agents of this machine. For Codex, run `/mcp`
 in a new session to check that `koine` is connected.
+
+For Codex integrations that open or resume a thread via the local app-server,
+run `koine codex-bind --thread <id>` with the returned thread ID before sending
+messages to the agent. This waits for that thread's MCP connection and binds
+delivery without starting a turn. In the stock client, messages sent before a
+binding exists can go to the project's only loaded root thread. If the project
+has several loaded root threads, delivery waits for an explicit binding or for
+a tool call that identifies the intended thread. Each project agent has one
+delivery target at a time.
 
 #### Disable, reactivate, delete, recover
 
