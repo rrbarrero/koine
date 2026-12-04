@@ -317,6 +317,9 @@ function loadAgentView() {
       ? saved.hiddenColumns.filter((key) => agentHeadings.has(key)) : []),
     onlineOnly: saved?.onlineOnly !== false,
     groupByHost: saved?.groupByHost !== false,
+    // Hosts whose agents are folded away under "Group by host" ("" is the unknown host).
+    collapsedHosts: new Set(Array.isArray(saved?.collapsedHosts)
+      ? saved.collapsedHosts.filter((host) => typeof host === "string") : []),
   };
 }
 
@@ -325,7 +328,11 @@ const showAgentColumn = (key) => !agentView.hiddenColumns.has(key);
 
 function saveAgentView() {
   try {
-    localStorage.setItem(agentViewKey, JSON.stringify({ ...agentView, hiddenColumns: [...agentView.hiddenColumns] }));
+    localStorage.setItem(agentViewKey, JSON.stringify({
+      ...agentView,
+      hiddenColumns: [...agentView.hiddenColumns],
+      collapsedHosts: [...agentView.collapsedHosts],
+    }));
   } catch { /* preferences still work for this page */ }
 }
 
@@ -515,15 +522,38 @@ function renderAgentTable(rows) {
     const hosts = [...groups.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b));
     if (groups.has("")) hosts.push("");
     const colspan = agentsTable.tHead.rows[0].cells.length - agentView.hiddenColumns.size;
-    bodies = hosts.map((host) => el("tbody", {},
-      el("tr", { class: "agent-host-heading" }, el("th", { scope: "rowgroup", colspan, text: host || "Unknown host" })),
-      groups.get(host).map(renderAgentRow),
-    ));
+    bodies = hosts.map((host) => {
+      const agents = groups.get(host);
+      const open = !agentView.collapsedHosts.has(host);
+      const count = `${agents.length} ${agents.length === 1 ? "agent" : "agents"}`;
+      return el("tbody", {},
+        el("tr", { class: "agent-host-heading" }, el("th", { scope: "rowgroup", colspan },
+          el("button", {
+            type: "button", class: "agent-host-toggle", "aria-expanded": String(open),
+            title: open ? "Hide the agents of this host" : "Show the agents of this host",
+            "data-host": host, onclick: () => toggleAgentHost(host),
+          },
+          el("span", { class: "min-w-0 wrap-anywhere", text: host || "Unknown host" }),
+          " ",
+          el("span", { class: "text-muted-foreground text-xs font-normal", text: count })))),
+        open ? agents.map(renderAgentRow) : null,
+      );
+    });
   } else {
     bodies = [el("tbody", {}, rows.map(renderAgentRow))];
   }
   for (const body of [...agentsTable.tBodies]) body.remove();
   agentsTable.append(...bodies);
+}
+
+function toggleAgentHost(host) {
+  if (!agentView.collapsedHosts.delete(host)) agentView.collapsedHosts.add(host);
+  saveAgentView();
+  renderAgents();
+  // The table is rebuilt: keep the keyboard on the same heading.
+  for (const button of agentsTable.querySelectorAll(".agent-host-toggle")) {
+    if (button.dataset.host === host) { button.focus(); break; }
+  }
 }
 
 function renderAgents() {
@@ -562,7 +592,9 @@ function renderAgents() {
   // On phones the filters other than search fold behind a button that counts them.
   const active = agentFilterIds.slice(1).filter((id) => $(id).value).length;
   $("agents-filters-toggle").textContent = active ? `Filters (${active})` : "Filters";
-  state.shownSelectable = shown.filter((r) => r.card).map((r) => r.id);
+  // Agents of a folded host are out of sight, so "Select all" leaves them alone.
+  const visible = agentView.groupByHost ? shown.filter((r) => !agentView.collapsedHosts.has(r.host)) : shown;
+  state.shownSelectable = visible.filter((r) => r.card).map((r) => r.id);
   renderSelection();
 }
 
