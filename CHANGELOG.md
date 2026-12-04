@@ -6,12 +6,20 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Changed
 
-- `notify_telegram` is replaced by `wake_on_reply` on `send`. Configure the
-  generic `--on-wake` command and a private state directory for a pull client.
-  Migrate an existing ZeroClaw bridge using the updated
-  [example and service](examples/README.md).
+- **Breaking:** `send` replaces `notify_telegram` with `wake_on_reply`. Update
+  prompts and clients to use the new field. A verified reply left unclaimed
+  by `wait_reply` can wake the sending bridge.
+
+### Removed
+
+- **Breaking:** The `--zeroclaw-*` bridge options have been removed. Configure
+  `--on-wake` and a private `--wake-state-dir` for a pull client. For ZeroClaw,
+  use the updated [example and service](examples/README.md). Pending replies
+  in the old `notifications.json` are not imported into `wake.json`.
 
 ## [0.3.6] - 2026-12-02
 
