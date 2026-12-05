@@ -61,6 +61,9 @@
     @apply rotate-225;
   }
 
+  .table td.agent {
+    @apply md:max-w-52;
+  }
   .table td.path {
     @apply max-w-72 wrap-anywhere whitespace-normal;
   }
@@ -79,6 +82,12 @@
   }
   .agent-host-toggle[aria-expanded="true"]::before {
     @apply rotate-45;
+  }
+  .client-icon {
+    @apply inline-flex items-center justify-center align-middle;
+  }
+  .client-icon > svg {
+    @apply size-[18px] shrink-0;
   }
 }
 

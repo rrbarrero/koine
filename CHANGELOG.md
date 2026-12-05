@@ -21,6 +21,11 @@ uses [semantic versioning](https://semver.org/).
   agent or conversation, with signed decisions, expiration and an audit
   trail. See the [hook configuration](README.md#antigravity-tool-approvals).
 
+### Changed
+
+- The agents table shows client icons next to their names, versions without
+  the commit hash and truncates long agent names.
+
 ## [0.4.0] - 2026-12-04
 
 ### Changed

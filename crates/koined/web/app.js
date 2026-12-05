@@ -369,6 +369,68 @@ const clientNames = new Map(Object.entries({
   generic: "Generic MCP", opencode: "OpenCode", zeroclaw: "ZeroClaw",
 }));
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const clientIcons = new Map(Object.entries({
+  claude: {
+    color: "text-[#D97757]",
+    fillRule: "evenodd",
+    paths: ["M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z"],
+  },
+  codex: {
+    color: "text-foreground",
+    paths: ["M22.282 9.821a6 6 0 0 0-.516-4.91a6.05 6.05 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a6 6 0 0 0-3.998 2.9a6.05 6.05 0 0 0 .743 7.097a5.98 5.98 0 0 0 .51 4.911a6.05 6.05 0 0 0 6.515 2.9A6 6 0 0 0 13.26 24a6.06 6.06 0 0 0 5.772-4.206a6 6 0 0 0 3.997-2.9a6.06 6.06 0 0 0-.747-7.073M13.26 22.43a4.48 4.48 0 0 1-2.876-1.04l.141-.081l4.779-2.758a.8.8 0 0 0 .392-.681v-6.737l2.02 1.168a.07.07 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494M3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085l4.783 2.759a.77.77 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646M2.34 7.896a4.5 4.5 0 0 1 2.366-1.973V11.6a.77.77 0 0 0 .388.677l5.815 3.354l-2.02 1.168a.08.08 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.08.08 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667m2.01-3.023l-.141-.085l-4.774-2.782a.78.78 0 0 0-.785 0L9.409 9.23V6.897a.07.07 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.8.8 0 0 0-.393.681zm1.097-2.365l2.602-1.5l2.607 1.5v2.999l-2.597 1.5l-2.607-1.5Z"],
+  },
+  antigravity: {
+    color: "text-[#4285F4]",
+    paths: ["M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"],
+  },
+  opencode: {
+    color: "text-foreground",
+    fillRule: "evenodd",
+    paths: ["M16 6H8v12h8V6zm4 16H4V2h16v20z"],
+  },
+  zeroclaw: {
+    color: "text-foreground",
+    paths: ["M4.5 19L9.8 5h2.4L6.9 19H4.5zm5.8 0L15.6 5H18l-5.3 14h-2.4zm5.8 0L21.4 5h-2.3l-5.3 14h2.3z"],
+  },
+  generic: {
+    color: "text-muted-foreground",
+    fillRule: "evenodd",
+    paths: [
+      "M15.688 2.343a2.588 2.588 0 00-3.61 0l-9.626 9.44a.863.863 0 01-1.203 0 .823.823 0 010-1.18l9.626-9.44a4.313 4.313 0 016.016 0 4.116 4.116 0 011.204 3.54 4.3 4.3 0 013.609 1.18l.05.05a4.115 4.115 0 010 5.9l-8.706 8.537a.274.274 0 000 .393l1.788 1.754a.823.823 0 010 1.18.863.863 0 01-1.203 0l-1.788-1.753a1.92 1.92 0 010-2.754l8.706-8.538a2.47 2.47 0 000-3.54l-.05-.049a2.588 2.588 0 00-3.607-.003l-7.172 7.034-.002.002-.098.097a.863.863 0 01-1.204 0 .823.823 0 010-1.18l7.273-7.133a2.47 2.47 0 00-.003-3.537z",
+      "M14.485 4.703a.823.823 0 000-1.18.863.863 0 00-1.204 0l-7.119 6.982a4.115 4.115 0 000 5.9 4.314 4.314 0 006.016 0l7.12-6.982a.823.823 0 000-1.18.863.863 0 00-1.204 0l-7.119 6.982a2.588 2.588 0 01-3.61 0 2.47 2.47 0 010-3.54l7.12-6.982z",
+    ],
+  },
+}));
+
+function fmtVersion(version) {
+  if (!version) return "—";
+  return version.replace(/\s+\([^)]*\)$/, "");
+}
+
+function clientCell(kind, label) {
+  if (!kind) return el("td", { class: "c-client client text-muted-foreground", text: "—" });
+  const spec = clientIcons.get(kind);
+  if (!spec) return el("td", { class: "c-client client", text: label || kind });
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "currentColor");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of spec.paths) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    if (spec.fillRule) {
+      path.setAttribute("fill-rule", spec.fillRule);
+      path.setAttribute("clip-rule", spec.fillRule);
+    }
+    svg.append(path);
+  }
+  return el("td", { class: "c-client client" },
+    el("span", { class: "inline-flex items-center gap-1.5" },
+      el("span", { class: `client-icon ${spec.color}` }, svg),
+      label || kind));
+}
+
 async function loadAgents() {
   try {
     [state.agents, state.machines, state.flood] = await Promise.all([
@@ -516,13 +578,14 @@ function renderAgentRow({ id, namespace, agentId, agent, card, kind, client, hos
     );
   }
   if (card && !online) buttons.push(button("Forget card", () => forget(id), "ghost"));
+  const displayName = card?.alias || agentId;
   const pick = card
-    ? el("input", { type: "checkbox", class: "input", "aria-label": `Select ${card.alias || agentId}`,
+    ? el("input", { type: "checkbox", class: "input", "aria-label": `Select ${displayName}`,
       onchange: (ev) => { if (ev.target.checked) state.selected.add(id); else state.selected.delete(id); renderSelection(); } })
     : null;
   if (pick) pick.checked = state.selected.has(id);
   // The phone layout combines these columns into a single line.
-  const meta = [["client", client], ["host", host], ["ns", namespace], ["ver", card?.version]]
+  const meta = [["client", client], ["host", host], ["ns", namespace], ["ver", card?.version ? fmtVersion(card.version) : ""]]
     .filter(([key, text]) => text && showAgentColumn(key)).map(([, text]) => text).join(" · ");
   return el("tr", card ? {
     class: "cursor-pointer",
@@ -530,24 +593,24 @@ function renderAgentRow({ id, namespace, agentId, agent, card, kind, client, hos
     onclick: (ev) => { if (!ev.target.closest("button, input")) openChat(id); },
   } : {},
     el("td", { class: "c-pick" }, pick),
-    el("td", { class: "c-agent" },
-      el("span", { class: "flex flex-wrap items-center gap-1.5" },
+    el("td", { class: "c-agent agent" },
+      el("span", { class: "flex min-w-0 items-center gap-1.5" },
         card
-          ? el("button", { type: "button", class: "font-medium underline-offset-3 hover:underline",
-            title: "Write to this agent", onclick: () => openChat(id), text: card.alias || agentId })
-          : el("span", { class: "font-medium", text: agentId }),
+          ? el("button", { type: "button", class: "min-w-0 truncate font-medium underline-offset-3 hover:underline",
+            title: `${displayName} — Write to this agent`, onclick: () => openChat(id), text: displayName })
+          : el("span", { class: "min-w-0 truncate font-medium", title: displayName, text: displayName }),
         unread ? unreadIndicator(unread) : null,
         pending ? button(pending === 1 ? "Approval pending" : `${pending} approvals pending`,
           () => openApprovals(id), "secondary") : null),
-      el("span", { class: "text-muted-foreground block text-xs", text: agentId }),
+      el("span", { class: "text-muted-foreground block truncate text-xs", title: agentId, text: agentId }),
       groupChips(namespace, agentId)),
     meta ? el("td", { class: "c-meta text-muted-foreground text-xs md:hidden", text: meta }) : null,
     showAgentColumn("ns") && el("td", { class: "c-ns", text: namespace }),
-    showAgentColumn("client") && el("td", { class: "c-client", text: client || "—" }),
+    showAgentColumn("client") && clientCell(kind, client),
     showAgentColumn("status") && status,
     showAgentColumn("host") && el("td", { class: "c-host", text: host || "—" }),
     showAgentColumn("dir") && el("td", { class: `c-dir${card ? "" : " c-quiet"} path text-muted-foreground font-mono text-xs`, text: card ? card.cwd : "—" }),
-    showAgentColumn("ver") && el("td", { class: "c-ver text-muted-foreground", text: card ? card.version : "—" }),
+    showAgentColumn("ver") && el("td", { class: "c-ver text-muted-foreground", title: card?.version || undefined, text: fmtVersion(card?.version) }),
     showAgentColumn("sig") && signatureCell(agent, card),
     showAgentColumn("access") && access,
     showAgentColumn("actions") && actionsCell(...buttons),

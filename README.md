@@ -361,6 +361,9 @@ make test-e2e   # start the dev stack in Docker and run the end-to-end tests
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+Claude, Codex, Antigravity, OpenCode and ZeroClaw are trademarks of their
+respective owners; the panel's icons only identify each client.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
