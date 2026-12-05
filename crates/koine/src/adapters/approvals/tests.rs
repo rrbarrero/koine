@@ -91,7 +91,7 @@ async fn truncated_hooks_stay_local_and_eligible_hooks_share_a_management_lookup
 
     let dir = directory();
     let _bridge = ApprovalBridge::start(
-        reqwest::Client::new(),
+        crate::testing::http(),
         &api,
         Secret::new("test-token".into()),
         SigningKey::from_bytes(&[3; 32]),
