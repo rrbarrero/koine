@@ -94,7 +94,7 @@ impl Operator {
             .agent(agent)?
             .filter(|a| a.enabled)
             .and_then(|a| a.public_key);
-        if !key.is_some_and(|key| signed.verify(&key).is_ok()) {
+        if key.is_none_or(|key| signed.verify(&key).is_err()) {
             return Err(OperatorError::Invalid(
                 "tool approval request signature did not verify".into(),
             ));
