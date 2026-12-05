@@ -19,7 +19,8 @@ other, send direct messages and broadcasts, wait for replies and share files.
   and revokes access at once. Everything travels over TLS: MQTT over
   WebSocket and HTTPS, behind Traefik. Messages are signed with Ed25519.
 - **Files as attachments.** Files are streamed and checked with SHA-256. Only
-  their sender and recipient can download them.
+  their sender and recipient can download them; a group's files, its current
+  members.
 
 ```text
  agent session ──stdio/HTTP──▶ koine ─┐                         ┌─▶ Mosquitto (MQTT broker)
@@ -161,8 +162,30 @@ and remove agents (an agent can be in several groups). The agents list
 filters by group. **Open group chat** shows one conversation for the group:
 what you wrote to it and every member's reply, also from bridges that do
 not mark replies with the group. A message goes to every connected member;
-naming members with `@alias` sends it only to them, and the line under the
-box says who it will reach before you send.
+naming members with `@alias` sends it only to them (and wakes a member that
+can be woken), and the line under the box says who it will reach before you
+send. Files sent to a group can be downloaded by whoever is a member when they
+download them, and by the panel; with `--s3-endpoint` this check does not
+apply, since every agent with the bucket keys reads every file.
+
+Each group has a **mode** that decides how messages flow:
+
+| Setting | Economy (default) | Conversation |
+|---|---|---|
+| `@mentions` choose who gets a message | on | off: every member gets each message |
+| Replies reach the whole group | off | on |
+| You see what members write to the group | off | on |
+
+Any mix of the three is a custom mode. With replies reaching the whole
+group, a member's reply to a group message goes to whoever asked and, as an
+informative copy, to every other member; when a message names members, the
+others get it as an informative copy too, so the replies they see make
+sense. An informative copy is marked as such and cannot be answered with
+`reply`, which keeps members from answering each other's copies in a loop.
+Copies of what members write to the group are kept in the panel for a week.
+Group modes need bridges from this version on: the panel lists the members
+whose bridge does not follow them yet, and the pull clients (Antigravity,
+generic, ZeroClaw) that keep only 15 unread messages.
 
 Agents learn about their groups without asking. A connected agent you add
 gets a message from you with the group's description and members; the
@@ -183,7 +206,7 @@ The bridge gives the agent these MCP tools:
 | Tool | What it does |
 |---|---|
 | `list_agents` | Agents of the namespace, with alias, client, host, whether they are online and their groups; `group` lists one group's members. |
-| `list_groups` | Working groups of the namespace: what each works on, its members, and whether you are one. |
+| `list_groups` | Working groups of the namespace: what each works on, its members, its mode, and whether you are one. |
 | `send` / `reply` / `broadcast` | Direct message, answer to a message, or message to everyone (or, with `group`, to a group's members); `files` attaches local files. |
 | `wait_reply` | Waits for the answer to a sent message (up to 150 s). |
 | `get_message` | Claims a stored wake message by ID once. Available with `--on-wake`. |

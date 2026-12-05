@@ -79,6 +79,11 @@ pub struct AgentCard {
     /// Whether this bridge can wake a new turn from a signed message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wake: bool,
+    /// Whether this bridge follows group modes: it keeps the group in
+    /// replies, copies replies and group messages as its group's mode
+    /// asks, and takes informative (`fyi`) copies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub group_modes: bool,
 }
 
 impl AgentCard {

@@ -255,7 +255,9 @@ impl Operator {
         let ns = to.namespace();
         self.ensure_card(ns).await?;
         let id = new_message_id();
-        let attachments = self.upload(ns, Some(to.agent_id()), &id, files).await?;
+        let attachments = self
+            .upload(ns, Some(to.agent_id()), None, &id, files)
+            .await?;
         let mut env = self.envelope(id, None, text, attachments);
         env.wake = allow_wake && card.wake;
         let message = self.deliver(by, ns, env, to.agent_id()).await?;
@@ -320,9 +322,12 @@ impl Operator {
     }
 
     /// Sends `text` and `files` from administrator `by` to every connected
-    /// member of `group` in `ns`, or only to the members in `only` (the
-    /// ones mentioned) when it is not empty: each gets its own copy, with
-    /// the same message id and the group named in it.
+    /// member of `group` in `ns`, or, when the group's mode lets mentions
+    /// choose and `only` (the members named) is not empty, only to them:
+    /// each gets its own copy, with the same message id and the group named
+    /// in it. A member named that can wake is woken. When replies reach the
+    /// whole group, the other members whose bridge follows group modes get
+    /// an informative copy, so the replies they see make sense.
     pub async fn send_group(
         &self,
         by: &str,
@@ -339,16 +344,25 @@ impl Operator {
                 group.name
             )));
         }
+        let only = if group.mode.mentions_only { only } else { &[] };
+        let card = |m: &AgentId| self.live.get(&AgentIdentity::new(ns.clone(), m.clone()));
         let (online, offline): (Vec<AgentId>, Vec<AgentId>) = group
             .members
             .iter()
             .filter(|m| !m.is_operator() && (only.is_empty() || only.contains(m)))
             .cloned()
-            .partition(|m| {
-                self.live
-                    .get(&AgentIdentity::new(ns.clone(), m.clone()))
-                    .is_some_and(|c| c.online)
-            });
+            .partition(|m| card(m).is_some_and(|c| c.online));
+        let informed: Vec<AgentId> = if only.is_empty() || !group.mode.replies_to_group {
+            Vec::new()
+        } else {
+            group
+                .members
+                .iter()
+                .filter(|m| !m.is_operator() && !only.contains(m))
+                .filter(|m| card(m).is_some_and(|c| c.online && c.group_modes))
+                .cloned()
+                .collect()
+        };
         if online.is_empty() {
             let who = if only.is_empty() {
                 "member"
@@ -362,12 +376,25 @@ impl Operator {
         }
         self.ensure_card(ns).await?;
         let id = new_message_id();
-        // Any member may download them, like a broadcast's.
-        let attachments = self.upload(ns, None, &id, files).await?;
+        // Any member may download them, and only members.
+        let attachments = self.upload(ns, None, Some(&group.name), &id, files).await?;
         let env = self.envelope(id.clone(), Some(group.name.clone()), text, attachments);
         let mut sent = Vec::with_capacity(online.len());
         for member in &online {
-            sent.push(self.deliver(by, ns, env.clone(), member).await?);
+            let mut copy = env.clone();
+            // Naming a member asks it to act: wake it if it can be woken.
+            copy.wake = !only.is_empty() && card(member).is_some_and(|c| c.wake);
+            sent.push(self.deliver(by, ns, copy, member).await?);
+        }
+        for member in &informed {
+            let mut copy = env.clone();
+            copy.fyi = true;
+            copy.to = Some(member.clone());
+            self.key.sign(&mut copy);
+            // Best effort: the message itself already went out.
+            if let Err(e) = self.bus.deliver(ns, &copy).await {
+                tracing::warn!(%ns, %member, "could not send an informative copy: {e:#}");
+            }
         }
         record(
             &*self.store,
@@ -516,6 +543,7 @@ impl Operator {
             to: None,
             group,
             wake: false,
+            fyi: false,
             text,
             in_reply_to: None,
             hops: 0,
@@ -565,6 +593,7 @@ impl Operator {
         &self,
         ns: &Namespace,
         to: Option<&AgentId>,
+        group: Option<&GroupName>,
         id: &MessageId,
         files: Vec<OutgoingFile>,
     ) -> Result<Vec<Attachment>, OperatorError> {
@@ -591,6 +620,7 @@ impl Operator {
                 sha256: hex::encode(sha2::Sha256::digest(&file.data)),
                 declared_size: file.data.len() as u64,
                 recipient: to.map(ToString::to_string),
+                group: group.map(ToString::to_string),
             };
             let data = file.data;
             let body: ByteStream = Box::pin(futures_util::stream::once(async move { Ok(data) }));

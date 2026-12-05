@@ -18,7 +18,7 @@ use crate::app::admin::AdminSession;
 use crate::app::groups::GroupError;
 use crate::app::operator::GroupChange;
 use crate::ports::StoreError;
-use koine_protocol::{AgentId, Group, Namespace};
+use koine_protocol::{AgentId, Group, GroupMode, Namespace};
 
 fn error(status: StatusCode, msg: impl std::fmt::Display) -> Response {
     (status, Json(json!({ "error": msg.to_string() }))).into_response()
@@ -87,7 +87,7 @@ pub async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> 
                 .map(|(ns, g)| {
                     json!({
                         "id": format!("{ns}:{}", g.name), "namespace": ns, "name": g.name,
-                        "description": g.description, "members": g.members,
+                        "description": g.description, "members": g.members, "mode": g.mode,
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -153,6 +153,24 @@ pub async fn update(
         tell(&state, &by, &ns, &group, GroupChange::Described).await;
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// `PUT /api/v1/admin/groups/{id}/mode`: replaces how messages flow in
+/// the group (`mentions_only`, `replies_to_group`, `panel_sees_agents`).
+pub async fn set_mode(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(mode): Json<GroupMode>,
+) -> Response {
+    match change(&state, &headers, |by| {
+        state.groups.set_mode(&by.username, &id, mode).map(|_| ())
+    })
+    .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(r) => *r,
+    }
 }
 
 /// `DELETE /api/v1/admin/groups/{id}`.

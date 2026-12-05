@@ -847,13 +847,10 @@ function fmtSize(n) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-// Name of a group member: its alias, or its id.
-const memberName = (namespace, agentId) => state.cards.get(`${namespace}:${agentId}`)?.alias || agentId;
-
 // Who a message of a group's chat went to, or came from.
 function groupMeta(m, g) {
-  const names = (m.peers || []).map((id) => memberName(g.namespace, id));
-  if (m.direction !== "sent") return names[0] || m.from;
+  const names = (m.peers || []).map((id) => agentName(g.namespace, id));
+  if (m.direction !== "sent") return `${names[0] || m.from}${m.fyi ? " · to the group" : ""}`;
   return names.length > 3 ? `to ${names.length} members` : `to ${names.join(", ")}`;
 }
 
@@ -861,7 +858,7 @@ function messageNode(m, g = null) {
   const sent = m.direction === "sent";
   const meta = (g
     ? [sent ? null : groupMeta(m, g), fmtTime(m.at), sent ? `you (${m.by})` : null, sent ? groupMeta(m, g) : null]
-    : [fmtTime(m.at), sent ? `you (${m.by})` : null, m.group ? `to group ${m.group}` : null])
+    : [fmtTime(m.at), sent ? `you (${m.by})` : null, m.group ? `${m.fyi ? "copy, " : ""}to group ${m.group}` : null])
     .filter(Boolean).join(" · ");
   const files = m.attachments.map((a) => el("li", {},
     el("a", { href: fileUrl(a.key), download: a.name, class: "underline underline-offset-3", text: a.name }),
@@ -891,8 +888,11 @@ function appendMessage(m) {
 // Members of the open group chat named with @alias (or @id) in `text`.
 function mentionedMembers(g, text) {
   const named = new Set([...text.matchAll(/(?:^|[^\w@])@([\w-]+(?:\.[\w-]+)*)/g)].map((x) => x[1].toLowerCase()));
-  return g.members.filter((id) => named.has(id.toLowerCase()) || named.has(memberName(g.namespace, id).toLowerCase()));
+  return g.members.filter((id) => named.has(id.toLowerCase()) || named.has(agentName(g.namespace, id).toLowerCase()));
 }
+
+// Whether @mentions choose who gets a message in group `g`.
+const mentionsChoose = (g) => g.mode?.mentions_only !== false;
 
 // Under the box, who the message will reach.
 function renderRecipients() {
@@ -901,10 +901,10 @@ function renderRecipients() {
   out.hidden = !g;
   if (!g) return;
   const online = (id) => Boolean(state.cards.get(`${g.namespace}:${id}`)?.online);
-  const named = mentionedMembers(g, $("chat-text").value);
+  const named = mentionsChoose(g) ? mentionedMembers(g, $("chat-text").value) : [];
   const reach = (named.length ? named : g.members).filter(online);
   const left = (named.length ? named : g.members).filter((id) => !online(id));
-  const names = (ids) => ids.map((id) => memberName(g.namespace, id)).join(", ");
+  const names = (ids) => ids.map((id) => agentName(g.namespace, id)).join(", ");
   out.textContent = !reach.length
     ? (named.length ? `→ nobody: ${names(named)} ${named.length === 1 ? "is" : "are"} offline.` : "→ nobody: no member is connected.")
     : (named.length ? `→ only ${names(reach)}` : `→ everyone connected (${reach.length} of ${g.members.length})`) +
@@ -941,9 +941,11 @@ function renderGroupChatHeader() {
   $("chat-id").textContent = g.id;
   $("chat-where").textContent = `${g.members.length} ${g.members.length === 1 ? "member" : "members"} · ${online} online`;
   $("chat-attach").hidden = !state.chat.attachments;
+  const choose = mentionsChoose(g);
+  $("chat-where").textContent += ` · ${modeLabel(g.mode)} mode`;
   $("chat-note").replaceChildren(
-    el("span", { class: "max-md:hidden", text: "@name writes only to that member. Each agent treats it as your instructions. Ctrl+Enter sends." }),
-    el("span", { class: "md:hidden", text: "@name writes only to that member." }));
+    el("span", { class: "max-md:hidden", text: `${choose ? "@name writes only to that member" : "Every member gets each message"}. Each agent treats it as your instructions. Ctrl+Enter sends.` }),
+    el("span", { class: "md:hidden", text: choose ? "@name writes only to that member." : "Every member gets each message." }));
   renderRecipients();
 }
 
@@ -1055,8 +1057,8 @@ function renderMentions() {
   if (!q) return hideMentions();
   const online = (id) => Boolean(state.cards.get(`${g.namespace}:${id}`)?.online);
   const options = g.members
-    .filter((id) => id.toLowerCase().startsWith(q.text) || memberName(g.namespace, id).toLowerCase().startsWith(q.text))
-    .sort((a, b) => Number(online(b)) - Number(online(a)) || memberName(g.namespace, a).localeCompare(memberName(g.namespace, b)))
+    .filter((id) => id.toLowerCase().startsWith(q.text) || agentName(g.namespace, id).toLowerCase().startsWith(q.text))
+    .sort((a, b) => Number(online(b)) - Number(online(a)) || agentName(g.namespace, a).localeCompare(agentName(g.namespace, b)))
     .slice(0, 8);
   if (!options.length) return hideMentions();
   const list = $("chat-mentions");
@@ -1069,8 +1071,8 @@ function renderMentions() {
     onmousedown: (ev) => { ev.preventDefault(); pickMention(id); },
   },
   el("span", { class: `dot shrink-0${online(id) ? " on" : ""}`, "aria-hidden": "true" }),
-  el("span", { class: "font-medium", text: memberName(g.namespace, id) }),
-  memberName(g.namespace, id) !== id ? el("span", { class: "text-muted-foreground text-xs", text: id }) : null)));
+  el("span", { class: "font-medium", text: agentName(g.namespace, id) }),
+  agentName(g.namespace, id) !== id ? el("span", { class: "text-muted-foreground text-xs", text: id }) : null)));
   list.hidden = false;
   $("chat-text").setAttribute("aria-activedescendant", `chat-mention-${active}`);
 }
@@ -1079,7 +1081,7 @@ function pickMention(id) {
   const box = $("chat-text");
   const q = mentionQuery();
   if (!q) return;
-  const name = `@${memberName(state.chat.group.namespace, id)} `;
+  const name = `@${agentName(state.chat.group.namespace, id)} `;
   box.setRangeText(name, q.start, box.selectionStart, "end");
   hideMentions();
   renderRecipients();
@@ -1127,14 +1129,14 @@ $("chat-form").addEventListener("submit", async (ev) => {
   const form = new FormData();
   form.append("text", text);
   for (const f of chat.files) form.append("file", f, f.name);
-  if (chat.group) for (const id of mentionedMembers(chat.group, text)) form.append("to", id);
+  if (chat.group && mentionsChoose(chat.group)) for (const id of mentionedMembers(chat.group, text)) form.append("to", id);
   $("chat-send").disabled = true;
   try {
     let m;
     if (chat.group) {
       const r = await api("POST", `${groupUrl(chat.group)}/messages`, form);
       m = { ...r.sent[0], peers: r.sent.map((s) => s.peer.slice(chat.group.namespace.length + 1)) };
-      const names = r.offline.map((id) => memberName(chat.group.namespace, id));
+      const names = r.offline.map((id) => agentName(chat.group.namespace, id));
       if (names.length) flash(`Offline, not sent: ${names.join(", ")}.`);
     } else {
       m = await api("POST", `/api/v1/admin/conversations/${encodeURIComponent(chat.id)}`, form);
@@ -1336,6 +1338,7 @@ function groupDetails(g) {
     el("section", { class: "grid gap-2" },
       el("div", { class: "flex flex-wrap items-center justify-between gap-2" }, el("h3", { class: "text-sm font-semibold", text: "Description" }), edit),
       description, editor),
+    modeSection(g),
     el("section", { class: "grid gap-2 border-t pt-4" },
       el("h3", { class: "text-sm font-semibold", text: "Members" }),
       members.length ? el("div", { class: "flex flex-wrap gap-2" }, members) : el("p", { class: "text-muted-foreground text-sm", text: "No members yet." }),
@@ -1347,6 +1350,66 @@ function groupDetails(g) {
 }
 
 const groupUrl = (g) => `/api/v1/admin/groups/${encodeURIComponent(g.id)}`;
+
+// ----- group modes -----
+
+const modePresets = {
+  economy: { mentions_only: true, replies_to_group: false, panel_sees_agents: false },
+  conversation: { mentions_only: false, replies_to_group: true, panel_sees_agents: true },
+};
+const modeOptions = [
+  ["mentions_only", "@mentions choose who gets a message", "Otherwise every member gets each message."],
+  ["replies_to_group", "Replies reach the whole group", "Each reply opens a turn at every other member."],
+  ["panel_sees_agents", "See what members write to the group", "Copies are kept here for a week."],
+];
+const groupMode = (g) => ({ ...modePresets.economy, ...(g.mode || {}) });
+const presetOf = (mode) => Object.keys(modePresets)
+  .find((k) => modeOptions.every(([key]) => modePresets[k][key] === mode[key])) || "custom";
+const modeLabel = (mode) => ({ economy: "Economy", conversation: "Conversation", custom: "Custom" })[presetOf({ ...modePresets.economy, ...(mode || {}) })];
+
+// What may not work as the mode says, from the members' cards.
+function modeWarnings(g, mode) {
+  const out = [];
+  const cards = g.members.map((id) => [id, state.cards.get(`${g.namespace}:${id}`)]);
+  const names = (list) => list.map(([id]) => agentName(g.namespace, id)).join(", ");
+  if (mode.replies_to_group || mode.panel_sees_agents) {
+    const old = cards.filter(([, c]) => c && !c.group_modes);
+    if (old.length) out.push(`Their bridge does not follow group modes yet (update koine): ${names(old)}.`);
+  }
+  if (mode.replies_to_group) {
+    const pull = cards.filter(([, c]) => c && ["antigravity", "generic", "zeroclaw"].includes(c.kind));
+    if (pull.length) out.push(`Keep at most 15 unread messages, so with replies to the whole group they may lose older ones: ${names(pull)}.`);
+  }
+  return out;
+}
+
+async function saveMode(g, mode) {
+  try {
+    await api("PUT", `${groupUrl(g)}/mode`, mode);
+    flash(`${g.name} now uses the ${modeLabel(mode)} mode.`);
+    await loadGroups(g.id);
+  } catch (e) { if (e.status !== 401) flash(`Could not change the mode: ${e.message}`, true); }
+}
+
+function modeSection(g) {
+  const mode = groupMode(g);
+  const current = presetOf(mode);
+  const preset = el("select", { class: "select w-auto", "aria-label": `Mode of ${g.name}`,
+    onchange: (ev) => saveMode(g, modePresets[ev.target.value]) },
+  el("option", { value: "economy", text: "Economy: fewer turns" }),
+  el("option", { value: "conversation", text: "Conversation: everyone sees everything" }),
+  el("option", { value: "custom", text: "Custom", disabled: current !== "custom" }));
+  preset.value = current;
+  const boxes = modeOptions.map(([key, label, hint]) => el("label", { class: "label gap-2 text-sm font-normal" },
+    el("input", { type: "checkbox", class: "input", checked: mode[key], onchange: (ev) => saveMode(g, { ...mode, [key]: ev.target.checked }) }),
+    el("span", {}, label, el("span", { class: "text-muted-foreground block text-xs", text: hint }))));
+  const warnings = modeWarnings(g, mode);
+  return el("section", { class: "grid gap-2 border-t pt-4" },
+    el("div", { class: "flex flex-wrap items-center justify-between gap-2" },
+      el("h3", { class: "text-sm font-semibold", text: "Mode" }), preset),
+    el("div", { class: "grid gap-2" }, boxes),
+    warnings.length ? el("ul", { class: "text-destructive grid gap-1 text-xs" }, warnings.map((w) => el("li", { text: w }))) : null);
+}
 
 async function setMember(g, agentId, member) {
   try {

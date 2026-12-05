@@ -117,6 +117,7 @@ impl BlobStore for S3BlobStore {
         &self,
         message_id: &MessageId,
         _recipient: Option<&AgentId>,
+        _group: Option<&koine_protocol::GroupName>,
         files: &[PathBuf],
     ) -> anyhow::Result<Vec<Attachment>> {
         let mut out = Vec::with_capacity(files.len());

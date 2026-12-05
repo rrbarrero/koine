@@ -40,6 +40,7 @@ pub fn card(
         version: version.to_owned(),
         public_key: Some(key),
         wake: false,
+        group_modes: false,
     }
 }
 
@@ -149,6 +150,7 @@ mod tests {
             to: to.map(|t| AgentId::parse(t).unwrap()),
             group: None,
             wake: false,
+            fyi: false,
             text: "hi".into(),
             in_reply_to: None,
             hops: 1,

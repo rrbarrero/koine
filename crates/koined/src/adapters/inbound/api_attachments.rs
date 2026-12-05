@@ -55,6 +55,7 @@ fn upload_request(headers: &HeaderMap) -> Result<UploadRequest, String> {
             .parse()
             .map_err(|_| "invalid x-koine-declared-size".to_owned())?,
         recipient: header(headers, "x-koine-recipient").map(str::to_owned),
+        group: header(headers, "x-koine-group").map(str::to_owned),
     })
 }
 

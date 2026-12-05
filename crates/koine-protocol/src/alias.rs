@@ -183,6 +183,7 @@ mod tests {
             version: String::new(),
             public_key: None,
             wake: false,
+            group_modes: false,
         }
     }
 

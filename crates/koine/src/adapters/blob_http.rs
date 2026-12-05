@@ -64,6 +64,7 @@ impl HttpBlobStore {
         &self,
         message_id: &MessageId,
         recipient: Option<&AgentId>,
+        group: Option<&koine_protocol::GroupName>,
         path: &Path,
         name: &FileName,
     ) -> anyhow::Result<Attachment> {
@@ -86,6 +87,8 @@ impl HttpBlobStore {
             .body(body);
         if let Some(to) = recipient {
             req = req.header("X-Koine-Recipient", to.as_str());
+        } else if let Some(group) = group {
+            req = req.header("X-Koine-Group", group.as_str());
         }
         let resp = req.send().await.context("attachment API unreachable")?;
         let status = resp.status();
@@ -155,13 +158,14 @@ impl BlobStore for HttpBlobStore {
         &self,
         message_id: &MessageId,
         recipient: Option<&AgentId>,
+        group: Option<&koine_protocol::GroupName>,
         files: &[PathBuf],
     ) -> anyhow::Result<Vec<Attachment>> {
         let named = unique_names(files)?;
         let mut out = Vec::with_capacity(named.len());
         for (path, name) in named {
             out.push(
-                self.upload_one(message_id, recipient, path, &name)
+                self.upload_one(message_id, recipient, group, path, &name)
                     .await
                     .with_context(|| format!("uploading {}", path.display()))?,
             );

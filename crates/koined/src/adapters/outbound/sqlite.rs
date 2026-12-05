@@ -162,6 +162,15 @@ CREATE TABLE work_group_members (
 ALTER TABLE operator_messages ADD COLUMN group_id TEXT;
 CREATE INDEX operator_messages_group ON operator_messages(group_id, id);
 ",
+    // Group modes (defaults: economy), and informative copies the panel
+    // keeps only for a while.
+    r"
+ALTER TABLE work_groups ADD COLUMN mentions_only INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE work_groups ADD COLUMN replies_to_group INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE work_groups ADD COLUMN panel_sees_agents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE operator_messages ADD COLUMN fyi INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE attachments ADD COLUMN group_name TEXT;
+",
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -169,6 +178,9 @@ const AUDIT_KEEP: i64 = 10_000;
 
 /// Operator messages kept; older ones are pruned as new ones arrive.
 const MESSAGES_KEEP: i64 = 10_000;
+
+/// How long informative copies (members talking among themselves) are kept.
+const FYI_KEEP_DAYS: i64 = 7;
 
 fn step_sql(step: u64) -> Result<i64, StoreError> {
     i64::try_from(step).map_err(|_| backend(format!("time step {step} out of range")))
@@ -345,7 +357,8 @@ fn invite_row(row: &Row<'_>) -> rusqlite::Result<Invite> {
 /// Topic root the janitor observations belong to.
 const TOPIC_PREFIX: &str = koine_protocol::topics::ROOT;
 
-const ATTACHMENT_COLUMNS: &str = "object_key, recipient_id, size, sha256, created_at, expires_at";
+const ATTACHMENT_COLUMNS: &str =
+    "object_key, recipient_id, size, sha256, created_at, expires_at, group_name";
 
 fn attachment_row(row: &Row<'_>) -> rusqlite::Result<StoredAttachment> {
     let key: String = row.get(0)?;
@@ -357,6 +370,11 @@ fn attachment_row(row: &Row<'_>) -> rusqlite::Result<StoredAttachment> {
         sha256: Sha256::parse(row.get::<_, String>(3)?).map_err(invalid)?,
         created_at: parse_ts(&row.get::<_, String>(4)?)?,
         expires_at: parse_ts(&row.get::<_, String>(5)?)?,
+        group: row
+            .get::<_, Option<String>>(6)?
+            .map(GroupName::parse)
+            .transpose()
+            .map_err(invalid)?,
     })
 }
 
@@ -900,6 +918,33 @@ impl Store for SqliteStore {
         })
     }
 
+    fn set_group_mode(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        mode: koine_protocol::GroupMode,
+    ) -> Result<(), StoreError> {
+        self.with(|c| {
+            let n = c
+                .execute(
+                    "UPDATE work_groups SET mentions_only = ?3, replies_to_group = ?4, panel_sees_agents = ?5
+                     WHERE namespace = ?1 AND name = ?2",
+                    params![
+                        ns.as_str(),
+                        name.as_str(),
+                        mode.mentions_only,
+                        mode.replies_to_group,
+                        mode.panel_sees_agents
+                    ],
+                )
+                .map_err(backend)?;
+            if n == 0 {
+                return Err(StoreError::NotFound(format!("group {ns}:{name}")));
+            }
+            Ok(())
+        })
+    }
+
     fn delete_group(&self, ns: &Namespace, name: &GroupName) -> Result<(), StoreError> {
         self.with(|c| {
             let n = c
@@ -974,7 +1019,8 @@ impl Store for SqliteStore {
         self.with(|c| {
             let mut stmt = c
                 .prepare(
-                    "SELECT g.namespace, g.name, g.description, m.agent
+                    "SELECT g.namespace, g.name, g.description, m.agent,
+                            g.mentions_only, g.replies_to_group, g.panel_sees_agents
                      FROM work_groups g
                      LEFT JOIN work_group_members m ON m.namespace = g.namespace AND m.group_name = g.name
                      ORDER BY g.namespace, g.name, m.agent",
@@ -987,18 +1033,24 @@ impl Store for SqliteStore {
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, Option<String>>(3)?,
+                        koine_protocol::GroupMode {
+                            mentions_only: r.get(4)?,
+                            replies_to_group: r.get(5)?,
+                            panel_sees_agents: r.get(6)?,
+                        },
                     ))
                 })
                 .map_err(backend)?;
             let mut out: Vec<(Namespace, Group)> = Vec::new();
             for row in rows {
-                let (ns, name, description, agent) = row.map_err(backend)?;
+                let (ns, name, description, agent, mode) = row.map_err(backend)?;
                 let ns = Namespace::parse(ns).map_err(backend)?;
                 let name = GroupName::parse(name).map_err(backend)?;
                 if !out.last().is_some_and(|(n, g)| *n == ns && g.name == name) {
                     out.push((
                         ns.clone(),
                         Group {
+                            mode,
                             name,
                             description,
                             members: Vec::new(),
@@ -1021,8 +1073,8 @@ impl Store for SqliteStore {
     fn insert_attachment(&self, a: &StoredAttachment) -> Result<(), StoreError> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO attachments (object_key, namespace, owner_id, recipient_id, message_id, name, size, sha256, created_at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO attachments (object_key, namespace, owner_id, recipient_id, message_id, name, size, sha256, created_at, expires_at, group_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     a.key.to_string(),
                     a.key.namespace().as_str(),
@@ -1033,7 +1085,8 @@ impl Store for SqliteStore {
                     i64::try_from(a.size).map_err(backend)?,
                     a.sha256.as_str(),
                     ts(a.created_at),
-                    ts(a.expires_at)
+                    ts(a.expires_at),
+                    a.group.as_ref().map(GroupName::as_str)
                 ],
             )
             .map_err(|e| conflict_or_backend(e, &format!("attachment {}", a.key)))?;
@@ -1334,8 +1387,8 @@ impl Store for SqliteStore {
         self.with(|c| {
             let n = c
                 .execute(
-                    "INSERT OR IGNORE INTO operator_messages (peer, direction, message_id, envelope, verified, by_admin, at, group_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT OR IGNORE INTO operator_messages (peer, direction, message_id, envelope, verified, by_admin, at, group_id, fyi)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         m.peer.to_string(),
                         m.direction.as_str(),
@@ -1345,6 +1398,7 @@ impl Store for SqliteStore {
                         m.by,
                         ts(m.at),
                         m.group.as_ref().map(|g| group_id(&m.peer, g)),
+                        m.envelope.fyi,
                     ],
                 )
                 .map_err(backend)?;
@@ -1355,6 +1409,11 @@ impl Store for SqliteStore {
             c.execute(
                 "DELETE FROM operator_messages WHERE id <= ?1",
                 [last - MESSAGES_KEEP],
+            )
+            .map_err(backend)?;
+            c.execute(
+                "DELETE FROM operator_messages WHERE fyi = 1 AND at < ?1",
+                [ts(m.at - chrono::Duration::days(FYI_KEEP_DAYS))],
             )
             .map_err(backend)?;
             Ok(true)
@@ -1667,6 +1726,7 @@ mod tests {
                 to: Some(AgentId::parse("bob").unwrap()),
                 group: None,
                 wake: false,
+                fyi: false,
                 text: format!("text {id}"),
                 in_reply_to: None,
                 hops: 0,
@@ -1700,6 +1760,45 @@ mod tests {
     }
 
     #[test]
+    fn informative_copies_are_kept_for_a_week_only() {
+        let s = SqliteStore::in_memory().unwrap();
+        let bob = AgentIdentity::parse("team:bob").unwrap();
+        let message = |id: &str, fyi: bool, at: DateTime<Utc>| OperatorMessage {
+            peer: bob.clone(),
+            direction: Direction::Received,
+            envelope: koine_protocol::Envelope {
+                id: koine_protocol::MessageId::parse(id).unwrap(),
+                from: AgentId::parse("bob").unwrap(),
+                to: Some(AgentId::operator()),
+                group: None,
+                wake: false,
+                fyi,
+                text: id.into(),
+                in_reply_to: None,
+                hops: 0,
+                sent_at: at,
+                attachments: Vec::new(),
+                signature: None,
+            },
+            verified: true,
+            by: None,
+            at,
+            group: None,
+        };
+        let old = now() - chrono::Duration::days(8);
+        s.record_message(&message("old-copy", true, old)).unwrap();
+        s.record_message(&message("old-reply", false, old)).unwrap();
+        s.record_message(&message("new", false, now())).unwrap();
+        let ids: Vec<_> = s
+            .conversation(&bob, 10)
+            .unwrap()
+            .iter()
+            .map(|m| m.envelope.id.to_string())
+            .collect();
+        assert_eq!(ids, ["old-reply", "new"]);
+    }
+
+    #[test]
     fn a_group_conversation_shows_a_sent_message_once_with_its_members() {
         let s = SqliteStore::in_memory().unwrap();
         let team = Namespace::parse("team").unwrap();
@@ -1714,6 +1813,7 @@ mod tests {
                     to: Some(AgentId::parse(peer).unwrap()),
                     group: group.cloned(),
                     wake: false,
+                    fyi: false,
                     text: format!("text {id}"),
                     in_reply_to: None,
                     hops: 0,

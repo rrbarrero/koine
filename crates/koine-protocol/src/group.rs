@@ -23,6 +23,42 @@ pub struct Group {
     /// Members, sorted.
     #[serde(default)]
     pub members: Vec<AgentId>,
+    /// How messages flow in the group's conversation.
+    #[serde(default)]
+    pub mode: GroupMode,
+}
+
+/// How messages flow in a group's conversation. The default saves turns:
+/// a message written to the group reaches only the members it names (all
+/// of them when it names none), replies reach only whoever was answered,
+/// and members' messages to the group are not copied to the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMode {
+    /// A message from the panel that names members (`@alias`) reaches only
+    /// them. Otherwise it reaches every member.
+    #[serde(default = "yes")]
+    pub mentions_only: bool,
+    /// A member's reply to a group message also reaches the other members,
+    /// as an informative copy.
+    #[serde(default)]
+    pub replies_to_group: bool,
+    /// Members' messages to the group are also copied to the panel.
+    #[serde(default)]
+    pub panel_sees_agents: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for GroupMode {
+    fn default() -> Self {
+        Self {
+            mentions_only: true,
+            replies_to_group: false,
+            panel_sees_agents: false,
+        }
+    }
 }
 
 impl Group {
@@ -76,5 +112,14 @@ mod tests {
         assert_eq!(groups.of(&id("api")).len(), 2);
         assert!(groups.of(&id("nobody")).is_empty());
         assert!(serde_json::from_str::<Groups>(r#"{"groups":[{"name":"Bad Name"}]}"#).is_err());
+    }
+
+    #[test]
+    fn a_group_without_a_mode_saves_turns() {
+        let groups: Groups = serde_json::from_str(r#"{"groups":[{"name":"ops"}]}"#).unwrap();
+        assert_eq!(groups.groups[0].mode, GroupMode::default());
+        assert!(groups.groups[0].mode.mentions_only);
+        let partial: GroupMode = serde_json::from_str(r#"{"replies_to_group":true}"#).unwrap();
+        assert!(partial.mentions_only && partial.replies_to_group && !partial.panel_sees_agents);
     }
 }

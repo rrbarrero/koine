@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use koine_protocol::group::MAX_DESCRIPTION_BYTES;
-use koine_protocol::{AgentId, Group, GroupName, Groups, Namespace};
+use koine_protocol::{AgentId, Group, GroupMode, GroupName, Groups, Namespace};
 use tokio::sync::Mutex;
 
 use super::audit::record;
@@ -43,6 +43,23 @@ pub fn parse_id(id: &str) -> Result<(Namespace, GroupName), GroupError> {
         Namespace::parse(ns).map_err(invalid)?,
         GroupName::parse(name).map_err(invalid)?,
     ))
+}
+
+/// Name of a mode for the audit log: one of the two presets, or `custom`
+/// with what is on.
+pub fn mode_name(mode: GroupMode) -> String {
+    match mode {
+        m if m == GroupMode::default() => "economy".to_owned(),
+        GroupMode {
+            mentions_only: false,
+            replies_to_group: true,
+            panel_sees_agents: true,
+        } => "conversation".to_owned(),
+        m => format!(
+            "custom (mentions_only={}, replies_to_group={}, panel_sees_agents={})",
+            m.mentions_only, m.replies_to_group, m.panel_sees_agents
+        ),
+    }
 }
 
 fn description(text: &str) -> Result<&str, GroupError> {
@@ -111,6 +128,21 @@ impl WorkingGroups {
         self.store.update_group(&ns, &name, description(text)?)?;
         self.audit(by, AuditAction::GroupUpdated, format!("{ns}:{name}"));
         Ok(())
+    }
+
+    /// Replaces how messages flow in group `id`. `false` if it was already so.
+    pub fn set_mode(&self, by: &str, id: &str, mode: GroupMode) -> Result<bool, GroupError> {
+        let (ns, group) = self.get(id)?;
+        if group.mode == mode {
+            return Ok(false);
+        }
+        self.store.set_group_mode(&ns, &group.name, mode)?;
+        self.audit(
+            by,
+            AuditAction::GroupModeChanged,
+            format!("{ns}:{} {}", group.name, mode_name(mode)),
+        );
+        Ok(true)
     }
 
     /// Deletes `<ns>:<group>`.

@@ -23,6 +23,7 @@ const TOKEN: &str = "koi_0123456789abcdef.secret";
 struct Fake {
     objects: HashMap<String, Vec<u8>>,
     recipients: Vec<Option<String>>,
+    groups: Vec<Option<String>>,
     /// Serve this instead of the stored bytes.
     corrupt: bool,
 }
@@ -69,6 +70,7 @@ async fn upload(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
     let key = format!("koine/default/me/{msg}/{name}");
     let mut s = state.lock().unwrap();
     s.recipients.push(h("x-koine-recipient"));
+    s.groups.push(h("x-koine-group"));
     s.objects.insert(key.clone(), data);
     (
         StatusCode::CREATED,
@@ -129,7 +131,10 @@ async fn large_file_round_trips_with_verified_digest() {
     std::fs::write(&src, &data).unwrap();
     let s = store(&url, TOKEN, &dir.path().join("cache"));
     let bob = AgentId::parse("bob").unwrap();
-    let atts = s.upload(&msg("m1"), Some(&bob), &[src]).await.unwrap();
+    let atts = s
+        .upload(&msg("m1"), Some(&bob), None, &[src])
+        .await
+        .unwrap();
     assert_eq!(atts[0].size, data.len() as u64);
     assert_eq!(atts[0].sha256.as_str(), hex::encode(Sha256::digest(&data)));
     assert_eq!(
@@ -149,7 +154,7 @@ async fn broadcast_upload_has_no_recipient_header() {
     let src = dir.path().join("a.txt");
     std::fs::write(&src, "abc").unwrap();
     store(&url, TOKEN, dir.path())
-        .upload(&msg("m2"), None, &[src])
+        .upload(&msg("m2"), None, None, &[src])
         .await
         .unwrap();
     assert_eq!(state.lock().unwrap().recipients, vec![None]);
@@ -162,7 +167,11 @@ async fn corrupted_download_leaves_no_file() {
     let src = dir.path().join("a.txt");
     std::fs::write(&src, "hello world").unwrap();
     let s = store(&url, TOKEN, dir.path());
-    let att = s.upload(&msg("m3"), None, &[src]).await.unwrap().remove(0);
+    let att = s
+        .upload(&msg("m3"), None, None, &[src])
+        .await
+        .unwrap()
+        .remove(0);
     state.lock().unwrap().corrupt = true;
     let out = dir.path().join("out");
     std::fs::create_dir(&out).unwrap();
@@ -185,12 +194,12 @@ async fn duplicate_names_and_bad_tokens_are_rejected() {
         std::fs::write(p, "1").unwrap();
     }
     let err = store(&url, TOKEN, dir.path())
-        .upload(&msg("m4"), None, &[a.clone(), b])
+        .upload(&msg("m4"), None, None, &[a.clone(), b])
         .await
         .unwrap_err();
     assert!(err.to_string().contains("duplicate"), "{err}");
     let err = store(&url, "koi_bad.token", dir.path())
-        .upload(&msg("m5"), None, &[a])
+        .upload(&msg("m5"), None, None, &[a])
         .await
         .unwrap_err();
     assert!(format!("{err:#}").contains("401"), "{err:#}");
@@ -204,7 +213,11 @@ async fn non_ascii_file_names_round_trip() {
     for name in ["informe-año.txt", "設計 v2.md"] {
         let src = dir.path().join(name);
         std::fs::write(&src, name).unwrap();
-        let att = s.upload(&msg("m6"), None, &[src]).await.unwrap().remove(0);
+        let att = s
+            .upload(&msg("m6"), None, None, &[src])
+            .await
+            .unwrap()
+            .remove(0);
         assert_eq!(att.name.as_str(), name);
         assert!(
             state
@@ -217,4 +230,26 @@ async fn non_ascii_file_names_round_trip() {
         assert_eq!(path.file_name().unwrap().to_str().unwrap(), name);
         assert_eq!(std::fs::read_to_string(path).unwrap(), name);
     }
+}
+
+#[tokio::test]
+async fn a_group_upload_names_the_group_only_without_a_recipient() {
+    let (url, state) = serve().await;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("a.txt");
+    std::fs::write(&src, "abc").unwrap();
+    let group = koine_protocol::GroupName::parse("payments").unwrap();
+    let bob = AgentId::parse("bob").unwrap();
+    let files = store(&url, TOKEN, dir.path());
+    files
+        .upload(&msg("m3"), None, Some(&group), std::slice::from_ref(&src))
+        .await
+        .unwrap();
+    files
+        .upload(&msg("m4"), Some(&bob), Some(&group), &[src])
+        .await
+        .unwrap();
+    let s = state.lock().unwrap();
+    assert_eq!(s.groups, vec![Some("payments".to_owned()), None]);
+    assert_eq!(s.recipients, vec![None, Some("bob".to_owned())]);
 }

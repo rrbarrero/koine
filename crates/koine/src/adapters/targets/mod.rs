@@ -38,6 +38,15 @@ pub fn render(msg: &Inbound) -> String {
     if msg.verified == Verification::Unverified {
         head.push_str(", UNVERIFIED sender");
     }
+    if env.fyi {
+        head.push_str(", informative copy");
+        return format!(
+            "{head}):\n\n{}{}\n\nThis is an informative copy for you to read, not a message to you: \
+             do not reply to it.",
+            env.text,
+            attachment_note(env)
+        );
+    }
     let group_hint = env.group.as_ref().map_or(String::new(), |g| {
         format!(" To answer the whole group instead, use `broadcast` with group={g}.")
     });
@@ -233,6 +242,17 @@ mod tests {
             text.contains("use `broadcast` with group=payments."),
             "{text}"
         );
+    }
+
+    #[test]
+    fn render_tells_not_to_answer_an_informative_copy() {
+        let mut msg = inbound("m1", "alice", None);
+        msg.envelope.group = Some(koine_protocol::GroupName::parse("payments").unwrap());
+        msg.envelope.fyi = true;
+        let text = render(&msg);
+        assert!(text.contains("informative copy"), "{text}");
+        assert!(text.contains("do not reply"), "{text}");
+        assert!(!text.contains("use the koine `reply` tool"), "{text}");
     }
 
     #[test]

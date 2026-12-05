@@ -197,7 +197,7 @@ async fn agent(admin: &Admin, ns: &Namespace, id: &str) -> Agent {
 }
 
 fn connect_agent(identity: AgentIdentity, token: String, key: SigningKey) -> Agent {
-    connect_agent_with_wake(identity, token, key, false)
+    connect_agent_with_wake(identity, token, key, false, false)
 }
 
 fn connect_agent_with_wake(
@@ -205,6 +205,7 @@ fn connect_agent_with_wake(
     token: String,
     key: SigningKey,
     wake: bool,
+    group_modes: bool,
 ) -> Agent {
     let card = AgentCard {
         id: identity.agent_id().clone(),
@@ -219,6 +220,7 @@ fn connect_agent_with_wake(
         version: String::new(),
         public_key: Some(key.public_key()),
         wake,
+        group_modes,
     };
     let fast = BusOptions {
         reconnect_base: Duration::from_millis(200),
@@ -252,6 +254,7 @@ fn message(from: &Agent, to: Option<&Agent>, text: &str) -> Envelope {
         to: to.map(|t| t.identity.agent_id().clone()),
         group: None,
         wake: false,
+        fyi: false,
         text: text.into(),
         in_reply_to: None,
         hops: 0,
@@ -616,7 +619,7 @@ async fn attachments_reach_only_their_recipient_and_stop_on_revocation() {
 
     let message_id = MessageId::parse(uuid::Uuid::new_v4().to_string()).unwrap();
     let uploaded = blobs(&alice.token, dir.path())
-        .upload(&message_id, Some(bob.identity.agent_id()), &[file])
+        .upload(&message_id, Some(bob.identity.agent_id()), None, &[file])
         .await
         .unwrap();
     let mut env = message(&alice, Some(&bob), "see attached");
@@ -662,7 +665,7 @@ async fn attachments_reach_only_their_recipient_and_stop_on_revocation() {
     admin.rotate(&alice.identity.to_string()).await;
     let msg = MessageId::parse(uuid::Uuid::new_v4().to_string()).unwrap();
     let err = blobs(&alice.token, dir.path())
-        .upload(&msg, None, &[again])
+        .upload(&msg, None, None, &[again])
         .await
         .unwrap_err();
     assert!(format!("{err:#}").contains("401"), "{err:#}");
@@ -775,7 +778,7 @@ async fn panel_chat_wakes_the_agent_and_gets_one_reply() {
     let ns = admin.namespace().await;
     let (token, key) = admin.enroll(&ns, "pull").await;
     let identity = AgentIdentity::new(ns, AgentId::parse(agent_id("pull")).unwrap());
-    let agent = connect_agent_with_wake(identity.clone(), token, key, true);
+    let agent = connect_agent_with_wake(identity.clone(), token, key, true, false);
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("wake-command");
     let events = dir.path().join("wake-command.ids");
@@ -883,6 +886,189 @@ async fn panel_chat_wakes_the_agent_and_gets_one_reply() {
     receiver.abort();
     intake.abort();
     agent.bus.shutdown().await;
+}
+
+/// One round of a group in Conversation mode: the panel writes to the
+/// group, every member answers, and each answer is copied to the other
+/// members as informative. Returns, per member, what it received.
+async fn conversation_round(members: usize) -> Vec<(usize, usize)> {
+    use koine::app::service::BridgeService;
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let group = format!("{ns}:talk");
+    admin
+        .post(
+            "/api/v1/admin/groups",
+            json!({"namespace": ns, "name": "talk", "description": "e2e"}),
+        )
+        .await;
+    let put = |path: String, body: Value| {
+        let admin = &admin;
+        async move {
+            let r = admin
+                .http
+                .put(format!("{API}{path}"))
+                .header("cookie", &admin.cookie)
+                .header("x-koine-csrf", &admin.csrf)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            assert!(r.status().is_success(), "{path}: {}", r.status());
+        }
+    };
+    put(
+        format!("/api/v1/admin/groups/{group}/mode"),
+        json!({"mentions_only": false, "replies_to_group": true, "panel_sees_agents": true}),
+    )
+    .await;
+    let mut services = Vec::new();
+    let mut tasks = Vec::new();
+    for i in 0..members {
+        let name = format!("m{i}");
+        let (token, key) = admin.enroll(&ns, &name).await;
+        let id = AgentId::parse(agent_id(&name)).unwrap();
+        put(
+            format!("/api/v1/admin/groups/{group}/members/{id}"),
+            json!({}),
+        )
+        .await;
+        let identity = AgentIdentity::new(ns.clone(), id);
+        let agent = connect_agent_with_wake(identity.clone(), token, key, false, true);
+        let target = Arc::new(GenericTarget);
+        let inbox = Inbox::new(target.clone(), None, None);
+        let (tx, rx) = mpsc::channel(64);
+        let intake = Intake::new(identity.agent_id().clone(), vec![], VerifyMode::Strict);
+        tasks.push(tokio::spawn(intake.run(agent.bus.clone(), agent.rx, tx)));
+        tasks.push(tokio::spawn(inbox.clone().run(rx)));
+        services.push(BridgeService::new(
+            agent.bus.clone(),
+            inbox,
+            target,
+            None,
+            None,
+            Some(agent.key),
+        ));
+    }
+    // Every member sees the others online and the group in its mode.
+    for svc in &services {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let groups = svc.list_groups().await;
+                let ready = groups.as_array().is_some_and(|g| {
+                    g.iter().any(|g| {
+                        g["mode"]["replies_to_group"] == true
+                            && g["members"].as_array().is_some_and(|m| {
+                                m.len() == members && m.iter().all(|m| m["online"] == true)
+                            })
+                    })
+                });
+                if ready {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("members and mode reached every bridge");
+    }
+    let sent: Value = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let response = admin
+                .http
+                .post(format!("{API}/api/v1/admin/groups/{group}/messages"))
+                .header("cookie", &admin.cookie)
+                .header("x-koine-csrf", &admin.csrf)
+                .header("content-type", "multipart/form-data; boundary=koine-test")
+                .body("--koine-test\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nqué tal\r\n--koine-test--\r\n")
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let body: Value = response.json().await.unwrap_or(Value::Null);
+            if status.is_success() && body["sent"].as_array().is_some_and(|s| s.len() == members) {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("koined saw every member online");
+    let question = sent["message_id"].as_str().unwrap().to_owned();
+    for svc in &services {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while svc.inbox().status().await.pending == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the question arrived");
+        let reply = svc.reply(&question, "bien".into(), vec![]).await.unwrap();
+        assert_eq!(reply.copies.len(), members - 1, "one copy per other member");
+    }
+    let expected = members; // the question and the others' copies
+    let mut received = Vec::new();
+    for svc in &services {
+        let got = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if svc.inbox().status().await.pending >= expected {
+                    return svc.inbox().take_pending(None).await;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("every copy arrived");
+        let fyi = got.iter().filter(|m| m.envelope.fyi).count();
+        received.push((got.len() - fyi, fyi));
+    }
+    let conversation: Value = admin
+        .http
+        .get(format!("{API}/api/v1/admin/groups/{group}/conversation"))
+        .header("cookie", &admin.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let replies = conversation["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["direction"] == "received")
+        .count();
+    assert_eq!(replies, members, "the panel shows every answer once");
+    for t in tasks {
+        t.abort();
+    }
+    received
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn a_conversation_round_sends_two_messages_per_pair_of_members() {
+    let cuts_before = metric("koined_mqtt_pair_cuts_total");
+    for members in [3, 5] {
+        let received = conversation_round(members).await;
+        // Each member gets the question and one copy from every other
+        // member: between two members, one copy each way.
+        for (direct, fyi) in &received {
+            assert_eq!((*direct, *fyi), (1, members - 1), "{members} members");
+        }
+        let total: usize = received.iter().map(|(d, f)| d + f).sum();
+        eprintln!(
+            "conversation round, {members} members: {total} messages to members, \
+             {} member pairs, 2 messages per pair",
+            members * (members - 1) / 2
+        );
+    }
+    assert_eq!(
+        metric("koined_mqtt_pair_cuts_total"),
+        cuts_before,
+        "no pair was cut"
+    );
 }
 
 /// `KOINED_FLOOD_PAIR_MAX` in the dev stack.

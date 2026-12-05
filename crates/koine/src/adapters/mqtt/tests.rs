@@ -188,6 +188,7 @@ fn card(id: &str) -> AgentCard {
         version: String::new(),
         public_key: None,
         wake: false,
+        group_modes: false,
     }
 }
 
@@ -202,6 +203,7 @@ fn envelope(id: &str, from: &AgentId, to: Option<&AgentId>) -> Envelope {
         to: to.cloned(),
         group: None,
         wake: false,
+        fyi: false,
         text: format!("body of {id}"),
         in_reply_to: None,
         hops: 0,

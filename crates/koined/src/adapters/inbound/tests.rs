@@ -1098,6 +1098,7 @@ fn panel_card(ns: &str, id: &str, online: bool) -> koine_protocol::AgentCard {
         version: "0.1.0".into(),
         public_key: None,
         wake: false,
+        group_modes: false,
     }
 }
 
@@ -1871,6 +1872,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
         version: String::new(),
         public_key: Some(bob_key.public_key()),
         wake: false,
+        group_modes: false,
     };
     api.live.apply(CardChange::Updated(Box::new(card.clone())));
     let uri = "/api/v1/admin/conversations/team:m-bob";
@@ -1947,6 +1949,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
             to: Some(AgentId::operator()),
             group: None,
             wake: false,
+            fyi: false,
             text: format!("reply {id}"),
             in_reply_to: Some(env.id.clone()),
             hops: 1,
@@ -2196,6 +2199,7 @@ async fn working_groups_are_managed_in_the_panel_and_published_to_the_bridges() 
         json!([{
             "id": "team:payments", "namespace": "team", "name": "payments",
             "description": "Move payments to Stripe", "members": ["m-api", "m-web"],
+            "mode": {"mentions_only": true, "replies_to_group": false, "panel_sees_agents": false},
         }])
     );
     // Every namespace's bridges get their own groups, even none.
@@ -2346,6 +2350,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             version: String::new(),
             public_key: None,
             wake: true,
+            group_modes: false,
         })));
     }
     let (status, _, body) = call_raw(
@@ -2393,6 +2398,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
         to: Some(AgentId::operator()),
         group: None,
         wake: false,
+        fyi: false,
         text: "done".into(),
         in_reply_to: Some(env.id.clone()),
         hops: 1,
@@ -2453,6 +2459,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             version: String::new(),
             public_key: Some(key.public_key()),
             wake: true,
+            group_modes: false,
         })));
     }
     let claim = |id: &str, from: &str, signed: bool| {
@@ -2462,6 +2469,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             to: Some(AgentId::operator()),
             group: Some(koine_protocol::GroupName::parse("payments").unwrap()),
             wake: false,
+            fyi: false,
             text: format!("claim {id}"),
             in_reply_to: None,
             hops: 0,
@@ -2496,6 +2504,187 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
 }
 
 #[tokio::test]
+async fn a_groups_mode_decides_who_a_message_reaches() {
+    use crate::app::live::CardChange;
+    use koine_protocol::{AgentCard, AgentId, AgentKind};
+
+    let api = api();
+    let s = login(&api).await;
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/namespaces",
+        json!({"name": "team"}),
+    )
+    .await;
+    let (_, _, machine) = enroll_machine(&api, &s, "team", "m").await;
+    for (id, n) in [("m-api", 1), ("m-web", 2), ("m-ops", 3)] {
+        provision(&api, &machine, id, n).await;
+    }
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/groups",
+        json!({"namespace": "team", "name": "payments"}),
+    )
+    .await;
+    // m-api can be woken; m-web follows group modes; m-ops does neither.
+    for (id, wake, modes) in [
+        ("m-api", true, false),
+        ("m-web", false, true),
+        ("m-ops", false, false),
+    ] {
+        put(
+            &api,
+            &s,
+            &format!("/api/v1/admin/groups/team:payments/members/{id}"),
+            Value::Null,
+        )
+        .await;
+        api.live.apply(CardChange::Updated(Box::new(AgentCard {
+            id: AgentId::parse(id).unwrap(),
+            alias: None,
+            namespace: koine_protocol::Namespace::parse("team").unwrap(),
+            kind: AgentKind::Codex,
+            host: "m".into(),
+            cwd: "/w".into(),
+            description: String::new(),
+            online: true,
+            since: chrono::DateTime::UNIX_EPOCH,
+            version: String::new(),
+            public_key: None,
+            wake,
+            group_modes: modes,
+        })));
+    }
+    let groups = get(&api, &s, "/api/v1/admin/groups").await;
+    assert_eq!(
+        groups.body[0]["mode"],
+        json!({"mentions_only": true, "replies_to_group": false, "panel_sees_agents": false}),
+        "economy by default"
+    );
+    let uri = "/api/v1/admin/groups/team:payments/messages";
+    let ct = format!("multipart/form-data; boundary={BOUNDARY}");
+    let write = [
+        ("cookie", s.cookie.as_str()),
+        ("x-koine-csrf", s.csrf.as_str()),
+    ];
+    let delivered = |api: &Api| -> Vec<(String, bool, bool)> {
+        api.operator_bus
+            .delivered
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|(_, e)| (e.to.unwrap().to_string(), e.wake, e.fyi))
+            .collect()
+    };
+
+    // Economy: naming m-api reaches only it, and wakes it.
+    let (status, _, _) = call_raw(
+        &api.public,
+        "POST",
+        uri,
+        &write,
+        &ct,
+        circular("@m-api go", &["m-api"]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(delivered(&api), [("m-api".to_owned(), true, false)]);
+
+    // Replies to the whole group: the members not named that follow modes
+    // get the question as an informative copy.
+    let headers = s.write();
+    let mode = |m: Value| {
+        call(
+            &api.public,
+            "PUT",
+            "/api/v1/admin/groups/team:payments/mode",
+            PANEL_PEER,
+            &headers,
+            m,
+        )
+    };
+    let r =
+        mode(json!({"mentions_only": true, "replies_to_group": true, "panel_sees_agents": false}))
+            .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let published = api.group_bus.get("team").unwrap().unwrap();
+    assert!(
+        published.groups[0].mode.replies_to_group,
+        "the bridges see it"
+    );
+    call_raw(
+        &api.public,
+        "POST",
+        uri,
+        &write,
+        &ct,
+        circular("@m-api go", &["m-api"]),
+    )
+    .await;
+    assert_eq!(
+        delivered(&api),
+        [
+            ("m-api".to_owned(), true, false),
+            ("m-web".to_owned(), false, true)
+        ]
+    );
+    let conv = get(&api, &s, "/api/v1/admin/groups/team:payments/conversation").await;
+    assert_eq!(
+        conv.body["messages"].as_array().unwrap().last().unwrap()["peers"],
+        json!(["m-api"]),
+        "the informative copy is not shown as a recipient"
+    );
+
+    // Mentions do not choose: everyone gets it, nobody is woken.
+    mode(json!({"mentions_only": false, "replies_to_group": false, "panel_sees_agents": false}))
+        .await;
+    call_raw(
+        &api.public,
+        "POST",
+        uri,
+        &write,
+        &ct,
+        circular("@m-api go", &["m-api"]),
+    )
+    .await;
+    let mut got = delivered(&api);
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("m-api".to_owned(), false, false),
+            ("m-ops".to_owned(), false, false),
+            ("m-web".to_owned(), false, false)
+        ]
+    );
+
+    let audit = get(&api, &s, "/api/v1/admin/audit").await;
+    let changes: Vec<&str> = audit
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "group_mode_changed")
+        .map(|e| e["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(
+        changes[1].starts_with("team:payments custom"),
+        "{changes:?}"
+    );
+    let r = mode(json!({"mentions_only": true})).await;
+    assert_eq!(
+        r.status,
+        StatusCode::NO_CONTENT,
+        "missing fields take their default"
+    );
+    let groups = get(&api, &s, "/api/v1/admin/groups").await;
+    assert_eq!(groups.body[0]["mode"]["replies_to_group"], false);
+}
+
+#[tokio::test]
 async fn agents_are_told_when_their_groups_change() {
     use crate::app::live::CardChange;
     use koine_protocol::{AgentCard, AgentId, AgentKind, Alias};
@@ -2527,6 +2716,7 @@ async fn agents_are_told_when_their_groups_change() {
             version: String::new(),
             public_key: None,
             wake: false,
+            group_modes: false,
         })));
     }
     let sent = || {
@@ -2661,6 +2851,7 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
             version: String::new(),
             public_key: None,
             wake: true,
+            group_modes: false,
         })));
     }
     let uri = "/api/v1/admin/messages";

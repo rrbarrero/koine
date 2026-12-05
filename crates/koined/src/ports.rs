@@ -8,7 +8,8 @@ use chrono::{DateTime, Utc};
 use futures_util::Stream;
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 use koine_protocol::{
-    AgentCard, AgentId, AgentIdentity, AttachmentKey, Envelope, Group, GroupName, Groups, Namespace,
+    AgentCard, AgentId, AgentIdentity, AttachmentKey, Envelope, Group, GroupMode, GroupName,
+    Groups, Namespace,
 };
 
 use crate::domain::agent::Agent;
@@ -226,6 +227,13 @@ pub trait Store: Send + Sync {
         ns: &Namespace,
         name: &GroupName,
         description: &str,
+    ) -> Result<(), StoreError>;
+    /// Replaces how messages flow in a group.
+    fn set_group_mode(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        mode: GroupMode,
     ) -> Result<(), StoreError>;
     /// Deletes a group and its memberships.
     fn delete_group(&self, ns: &Namespace, name: &GroupName) -> Result<(), StoreError>;

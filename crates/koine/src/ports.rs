@@ -43,12 +43,14 @@ pub trait BusPort: Send + Sync {
 #[async_trait]
 pub trait BlobStore: Send + Sync {
     /// Uploads `files` for message `message_id`. `recipient` is the addressee
-    /// of a direct message and `None` for a broadcast, so the server can
-    /// enforce per-recipient access.
+    /// of a direct message and `None` for a broadcast; `group`, the working
+    /// group of a message without a single recipient. The server enforces
+    /// access with them.
     async fn upload(
         &self,
         message_id: &koine_protocol::MessageId,
         recipient: Option<&AgentId>,
+        group: Option<&koine_protocol::GroupName>,
         files: &[PathBuf],
     ) -> anyhow::Result<Vec<Attachment>>;
     /// Downloads `att`, verifying its digest, to `dest` (or a default

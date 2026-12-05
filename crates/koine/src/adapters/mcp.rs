@@ -209,6 +209,13 @@ fn sent(s: &Sent) -> Result<CallToolResult, McpError> {
         let to: Vec<&str> = s.recipients.iter().map(AsRef::as_ref).collect();
         text.push_str(&format!(" to group {group}: {}", to.join(", ")));
     }
+    if !s.copies.is_empty() {
+        let to: Vec<&str> = s.copies.iter().map(AsRef::as_ref).collect();
+        text.push_str(&format!(
+            "\ninformative copy, as the group's mode asks, to: {}",
+            to.join(", ")
+        ));
+    }
     for a in &s.attachments {
         text.push_str(&format!(
             "\nattached {} ({} bytes, sha256 {}, key {})",

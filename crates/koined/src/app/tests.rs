@@ -246,6 +246,14 @@ impl Store for CountingStore {
     fn update_group(&self, ns: &Namespace, n: &GroupName, d: &str) -> Result<(), StoreError> {
         self.inner.update_group(ns, n, d)
     }
+    fn set_group_mode(
+        &self,
+        ns: &Namespace,
+        n: &GroupName,
+        m: koine_protocol::GroupMode,
+    ) -> Result<(), StoreError> {
+        self.inner.set_group_mode(ns, n, m)
+    }
     fn delete_group(&self, ns: &Namespace, n: &GroupName) -> Result<(), StoreError> {
         self.inner.delete_group(ns, n)
     }
@@ -952,6 +960,7 @@ mod attachments {
             sha256: hex::encode(sha2::Sha256::digest(data)),
             declared_size: declared,
             recipient: to.map(str::to_owned),
+            group: None,
         }
     }
 
@@ -994,6 +1003,56 @@ mod attachments {
             s.att.download(&who("other:dave"), &key).await,
             Err(DownloadError::Forbidden)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_groups_attachment_follows_who_is_in_the_group_now() {
+        let s = setup().await;
+        let ns = Namespace::parse("ns").unwrap();
+        let g = GroupName::parse("payments").unwrap();
+        let id = |a: &str| AgentId::parse(a).unwrap();
+        let store = &s.w.store;
+        store.create_group(&ns, &g, "", chrono::Utc::now()).unwrap();
+        store.add_group_member(&ns, &g, &id("alice")).unwrap();
+        store.add_group_member(&ns, &g, &id("bob")).unwrap();
+        let data = b"plan".to_vec();
+        let mut r = req("g.txt", &data, 4, None);
+        r.group = Some("payments".into());
+        let key = s
+            .att
+            .upload(&who("ns:alice"), r, body(&data))
+            .await
+            .unwrap()
+            .key
+            .to_string();
+        assert!(s.att.download(&who("ns:bob"), &key).await.is_ok());
+        assert!(s.att.download(&who("ns:operator"), &key).await.is_ok());
+        assert!(matches!(
+            s.att.download(&who("ns:carol"), &key).await,
+            Err(DownloadError::Forbidden)
+        ));
+        store.remove_group_member(&ns, &g, &id("bob")).unwrap();
+        store.add_group_member(&ns, &g, &id("carol")).unwrap();
+        assert!(s.att.download(&who("ns:carol"), &key).await.is_ok());
+        assert!(matches!(
+            s.att.download(&who("ns:bob"), &key).await,
+            Err(DownloadError::Forbidden)
+        ));
+
+        let mut r = req("x.txt", &data, 4, None);
+        r.group = Some("payments".into());
+        let refused = s.att.upload(&who("ns:bob"), r, body(&data)).await;
+        assert!(
+            matches!(refused, Err(UploadError::Invalid(_))),
+            "not a member"
+        );
+        let mut r = req("y.txt", &data, 4, None);
+        r.group = Some("nobody".into());
+        let refused = s.att.upload(&who("ns:alice"), r, body(&data)).await;
+        assert!(
+            matches!(refused, Err(UploadError::Invalid(_))),
+            "unknown group"
+        );
     }
 
     #[tokio::test]

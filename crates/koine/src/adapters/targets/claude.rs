@@ -53,7 +53,14 @@ pub fn channel_params(msg: &Inbound) -> serde_json::Value {
     if msg.from_user {
         meta["from_user"] = json!("true");
     }
-    json!({ "content": format!("{}{}", env.text, attachment_note(env)), "meta": meta })
+    let mut content = format!("{}{}", env.text, attachment_note(env));
+    if env.fyi {
+        meta["fyi"] = json!("true");
+        content.push_str(
+            "\n\n(Informative copy for you to read, not a message to you: do not reply to it.)",
+        );
+    }
+    json!({ "content": content, "meta": meta })
 }
 
 #[async_trait]
@@ -110,6 +117,15 @@ mod tests {
         assert_eq!(params["meta"]["broadcast"], "true");
         assert!(params["meta"].get("unverified").is_none());
         assert_eq!(params["content"], "hi");
+    }
+
+    #[test]
+    fn an_informative_copy_is_marked() {
+        let mut msg = inbound("m1", "alice", None);
+        msg.envelope.fyi = true;
+        let params = channel_params(&msg);
+        assert_eq!(params["meta"]["fyi"], "true");
+        assert!(params["content"].as_str().unwrap().contains("do not reply"));
     }
 
     #[tokio::test]

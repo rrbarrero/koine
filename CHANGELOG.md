@@ -25,6 +25,17 @@ uses [semantic versioning](https://semver.org/).
   every member's reply, in one conversation. Replies from bridges that do
   not mark them with the group join it through the message they answer.
   Naming members with `@alias` sends a message only to them.
+- Group modes, set per group in the panel: whether `@mentions` choose who
+  gets a message, whether replies reach the whole group, and whether the
+  panel sees what members write to the group. Economy (the default) keeps
+  today's behaviour; Conversation turns all three to the group.
+- Replies keep the group of the message they answer. Copies made for a
+  group's mode carry a signed `fyi` flag; bridges refuse to `reply` to them.
+  Cards advertise `group_modes`. A group message from the panel that names a
+  member can wake it.
+- Files sent to a group can be downloaded only by its members at download
+  time and by the panel. Bridges send the group in `X-Koine-Group` on upload;
+  `koined` stores it with the file.
 
 ### Changed
 

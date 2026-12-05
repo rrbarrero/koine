@@ -118,7 +118,7 @@ async fn large_file_round_trips_under_the_owner_key() {
     let data: Vec<u8> = (0..3 * 1024 * 1024 + 17).map(|i| (i % 251) as u8).collect();
     std::fs::write(&src, &data).unwrap();
     let s = store(&url, ACCESS, &dir.path().join("cache")).unwrap();
-    let atts = s.upload(&msg("m1"), None, &[src]).await.unwrap();
+    let atts = s.upload(&msg("m1"), None, None, &[src]).await.unwrap();
     assert_eq!(atts[0].key.to_string(), "koine/team/me/m1/big.bin");
     assert_eq!(atts[0].size, data.len() as u64);
     assert_eq!(atts[0].sha256.as_str(), hex::encode(Sha::digest(&data)));
@@ -140,7 +140,11 @@ async fn corrupted_download_leaves_no_file() {
     let src = dir.path().join("a.txt");
     std::fs::write(&src, "hello world").unwrap();
     let s = store(&url, ACCESS, dir.path()).unwrap();
-    let att = s.upload(&msg("m3"), None, &[src]).await.unwrap().remove(0);
+    let att = s
+        .upload(&msg("m3"), None, None, &[src])
+        .await
+        .unwrap()
+        .remove(0);
     state.lock().unwrap().corrupt = true;
     let out = dir.path().join("out");
     std::fs::create_dir(&out).unwrap();
@@ -164,13 +168,13 @@ async fn duplicate_names_wrong_keys_and_plain_http_are_rejected() {
     }
     let err = store(&url, ACCESS, dir.path())
         .unwrap()
-        .upload(&msg("m4"), None, &[a.clone(), b])
+        .upload(&msg("m4"), None, None, &[a.clone(), b])
         .await
         .unwrap_err();
     assert!(err.to_string().contains("duplicate"), "{err}");
     let err = store(&url, "someone-else", dir.path())
         .unwrap()
-        .upload(&msg("m5"), None, &[a])
+        .upload(&msg("m5"), None, None, &[a])
         .await
         .unwrap_err();
     assert!(format!("{err:#}").contains("403"), "{err:#}");

@@ -243,10 +243,14 @@ impl Wake {
     pub(crate) async fn offer(&self, msg: &Inbound) -> anyhow::Result<Admission> {
         let env = &msg.envelope;
         let state = self.inner.state.lock().await;
-        let direct = env.to.as_ref() == Some(state.identity.agent_id()) && env.group.is_none();
+        let to_me = env.to.as_ref() == Some(state.identity.agent_id());
+        let direct = to_me && env.group.is_none();
         let verified = msg.verified == Verification::Verified;
+        // A group message wakes only when it asks to: the panel does it for
+        // the members a message names.
         let explicit = env.wake
-            && direct
+            && to_me
+            && !env.fyi
             && verified
             && env.in_reply_to.is_none()
             && (msg.from_user || self.inner.allow_from.contains(&env.from));
@@ -629,6 +633,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_group_message_that_names_this_member_can_wake_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let wake = open(dir.path(), Arc::new(RecordingTrigger::default()));
+        let mut mention = message("mention", "operator", true);
+        mention.envelope.group = Some(koine_protocol::GroupName::parse("group").unwrap());
+        assert_eq!(wake.offer(&mention).await.unwrap(), Admission::Stored);
+        let mut stranger = message("stranger-mention", "stranger", true);
+        stranger.envelope.group = mention.envelope.group.clone();
+        assert_eq!(wake.offer(&stranger).await.unwrap(), Admission::Refused);
+    }
+
+    #[tokio::test]
     async fn only_authorized_messages_wake_and_ack_follows_storage() {
         let dir = tempfile::tempdir().unwrap();
         let trigger = Arc::new(RecordingTrigger::default());
@@ -648,9 +664,11 @@ mod tests {
                 .unwrap(),
             Admission::Refused
         );
-        let mut marked_group = message("marked-group", "operator", true);
-        marked_group.envelope.group = Some(koine_protocol::GroupName::parse("group").unwrap());
-        assert_eq!(wake.offer(&marked_group).await.unwrap(), Admission::Refused);
+        // An informative copy never wakes, even marked.
+        let mut copy = message("marked-copy", "operator", true);
+        copy.envelope.group = Some(koine_protocol::GroupName::parse("group").unwrap());
+        copy.envelope.fyi = true;
+        assert_eq!(wake.offer(&copy).await.unwrap(), Admission::Refused);
         assert_eq!(inbox.status().await.pending, 2);
         assert!(!dir.path().join("wake.json").exists());
 

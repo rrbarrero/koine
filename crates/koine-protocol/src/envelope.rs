@@ -35,6 +35,11 @@ pub struct Envelope {
     /// Requests a new turn at the direct recipient.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wake: bool,
+    /// An informative copy: another member's reply to a group message, a
+    /// question meant for other members, or a member's message to the
+    /// group copied to the panel. Read it; never answer it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fyi: bool,
     /// Message body.
     pub text: String,
     /// Message this one answers.
@@ -304,6 +309,7 @@ pub(crate) mod tests {
             to: Some(AgentId::parse("bob").unwrap()),
             group: None,
             wake: false,
+            fyi: false,
             text: "hi".into(),
             in_reply_to: None,
             hops: 0,

@@ -260,6 +260,7 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         version: VERSION.to_owned(),
         public_key: signer.as_ref().map(SigningKey::public_key),
         wake: wake.is_some(),
+        group_modes: true,
     };
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
     let bus: Arc<dyn BusPort> = bus;

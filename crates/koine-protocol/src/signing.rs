@@ -3,8 +3,8 @@
 //! The signed bytes are the domain tag [`DOMAIN`] followed by a JSON object
 //! with a fixed field order: `id`, `from`, `to`, `text`, `in_reply_to`,
 //! `hops`, `sent_at` (RFC 3339, nanoseconds, `Z`), `attachments` (`key`,
-//! `name`, `size`, `sha256`) and, only when set, `group` and `wake`. The `signature`
-//! field itself is not signed.
+//! `name`, `size`, `sha256`) and, only when set, `group`, `wake` and `fyi`.
+//! The `signature` field itself is not signed.
 
 use std::fmt;
 
@@ -33,6 +33,8 @@ struct CanonicalEnvelope<'a> {
     group: Option<&'a GroupName>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     wake: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    fyi: bool,
 }
 
 /// Bytes an envelope's signature covers.
@@ -48,6 +50,7 @@ pub fn canonical_payload(env: &Envelope) -> Vec<u8> {
         attachments: &env.attachments,
         group: env.group.as_ref(),
         wake: env.wake,
+        fyi: env.fyi,
     };
     let mut payload = DOMAIN.to_vec();
     serde_json::to_writer(&mut payload, &canonical).expect("canonical envelope serializes");
@@ -275,6 +278,23 @@ mod tests {
         let mut dropped = env;
         dropped.group = None;
         assert_eq!(pk.verify(&dropped), Err(VerifyError::Invalid));
+    }
+
+    #[test]
+    fn an_informative_copy_is_signed_as_one() {
+        let pk = key(1).public_key();
+        let plain = String::from_utf8(canonical_payload(&envelope())).unwrap();
+        assert!(!plain.contains("fyi"), "messages without it sign as before");
+        let mut env = envelope();
+        env.fyi = true;
+        key(1).sign(&mut env);
+        assert_eq!(pk.verify(&env), Ok(()));
+        let wire: Envelope = serde_json::from_str(&serde_json::to_string(&env).unwrap()).unwrap();
+        assert!(wire.fyi);
+        assert_eq!(pk.verify(&wire), Ok(()));
+        let mut stripped = env;
+        stripped.fyi = false;
+        assert_eq!(pk.verify(&stripped), Err(VerifyError::Invalid));
     }
 
     #[test]

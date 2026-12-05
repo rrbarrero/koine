@@ -31,6 +31,7 @@ pub fn card(id: &str) -> AgentCard {
         version: String::new(),
         public_key: None,
         wake: false,
+        group_modes: false,
     }
 }
 
@@ -42,6 +43,7 @@ pub fn envelope(id: &str, from: &str, to: Option<&str>) -> Envelope {
         to: to.map(|t| AgentId::parse(t).unwrap()),
         group: None,
         wake: false,
+        fyi: false,
         text: "hi".into(),
         in_reply_to: None,
         hops: 0,
@@ -151,6 +153,7 @@ impl BlobStore for FakeBlobStore {
         &self,
         message_id: &MessageId,
         _recipient: Option<&AgentId>,
+        _group: Option<&koine_protocol::GroupName>,
         files: &[PathBuf],
     ) -> anyhow::Result<Vec<Attachment>> {
         Ok(files

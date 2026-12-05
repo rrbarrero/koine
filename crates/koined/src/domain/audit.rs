@@ -78,9 +78,11 @@ pub enum AuditAction {
     ToolDenied,
     /// An administrator changed the managed scope for tool reviews.
     ToolManagementChanged,
+    /// A working group's mode changed (subject: `<ns>:<group> <mode>`).
+    GroupModeChanged,
 }
 
-const ACTIONS: [(AuditAction, &str); 31] = [
+const ACTIONS: [(AuditAction, &str); 32] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -118,6 +120,7 @@ const ACTIONS: [(AuditAction, &str); 31] = [
         AuditAction::ToolManagementChanged,
         "tool_management_changed",
     ),
+    (AuditAction::GroupModeChanged, "group_mode_changed"),
 ];
 
 impl AuditAction {

@@ -111,6 +111,7 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             "/api/v1/admin/groups/{id}/members/{agent_id}",
             put(api_groups::add_member).delete(api_groups::remove_member),
         )
+        .route("/api/v1/admin/groups/{id}/mode", put(api_groups::set_mode))
         .route(
             "/api/v1/admin/groups/{id}/conversation",
             get(api_groups::conversation),

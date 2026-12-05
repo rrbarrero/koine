@@ -32,6 +32,9 @@ pub struct UploadRequest {
     pub declared_size: u64,
     /// Recipient agent id (same namespace), `None` for a broadcast.
     pub recipient: Option<String>,
+    /// Working group of the caller's namespace the message goes to, when it
+    /// has no single recipient: only its members may download the file.
+    pub group: Option<String>,
 }
 
 /// Why an upload failed.
@@ -137,6 +140,22 @@ impl Attachments {
                 return Err(UploadError::Invalid(format!("unknown recipient {to}")));
             }
         }
+        let group = req
+            .group
+            .map(koine_protocol::GroupName::parse)
+            .transpose()
+            .map_err(invalid)?
+            .filter(|_| recipient.is_none());
+        if let Some(name) = &group {
+            let ns = caller.namespace();
+            let groups = self.store.groups().map_err(backend)?;
+            let Some((_, g)) = groups.iter().find(|(n, g)| n == ns && &g.name == name) else {
+                return Err(UploadError::Invalid(format!("unknown group {name}")));
+            };
+            if !caller.agent_id().is_operator() && !g.has(caller.agent_id()) {
+                return Err(UploadError::Invalid(format!("not a member of {name}")));
+            }
+        }
         let key = AttachmentKey::new(
             caller.namespace().clone(),
             caller.agent_id().clone(),
@@ -188,6 +207,7 @@ impl Attachments {
         let stored = StoredAttachment {
             key,
             recipient,
+            group,
             size: bytes,
             sha256,
             created_at: now,
@@ -216,7 +236,15 @@ impl Attachments {
         if now >= stored.expires_at {
             return Err(DownloadError::NotFound);
         }
-        if !stored.can_download(caller, now) {
+        // Membership as it is now, not when the file was sent.
+        let is_member = |group: &koine_protocol::GroupName, id: &koine_protocol::AgentId| {
+            self.store.groups().is_ok_and(|groups| {
+                groups
+                    .iter()
+                    .any(|(ns, g)| ns == caller.namespace() && &g.name == group && g.has(id))
+            })
+        };
+        if !stored.can_download(caller, now, is_member) {
             return Err(DownloadError::Forbidden);
         }
         let body = self

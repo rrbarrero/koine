@@ -226,8 +226,12 @@ impl Inbox {
     }
 
     /// Stores and, when the target supports it, pushes one inbound message.
+    ///
+    /// An informative copy (`fyi`) is only stored: it is read with `inbox`,
+    /// and never pushed, wakes the agent or spends a turn.
     pub async fn receive(&self, msg: Inbound) {
         let admission = match &self.wake {
+            _ if msg.envelope.fyi => Ok(Admission::Ordinary),
             Some(wake) => wake.offer(&msg).await,
             None if msg.envelope.wake => Ok(Admission::Refused),
             None => Ok(Admission::Ordinary),
@@ -259,12 +263,12 @@ impl Inbox {
                 return;
             }
             st.remember(msg.clone());
-            if !self.pushes() {
+            if !self.pushes() || msg.envelope.fyi {
                 keep_pending(&mut st, msg.clone());
             }
         }
         self.received_version.send_modify(|v| *v += 1);
-        if !self.pushes() {
+        if !self.pushes() || msg.envelope.fyi {
             return;
         }
         if self.keeps_copy() {
@@ -575,7 +579,15 @@ impl Inbox {
             return 0;
         }
         if self.keeps_copy() {
-            let pending: Vec<Inbound> = self.state.lock().await.pending.iter().cloned().collect();
+            let pending: Vec<Inbound> = self
+                .state
+                .lock()
+                .await
+                .pending
+                .iter()
+                .filter(|m| !m.envelope.fyi)
+                .cloned()
+                .collect();
             for msg in &pending {
                 match self.target.push(msg, None).await {
                     Ok(_) => msg.ack.settle(),
@@ -586,7 +598,11 @@ impl Inbox {
         }
         let (pending, session): (Vec<Inbound>, _) = {
             let mut st = self.state.lock().await;
-            (st.pending.drain(..).collect(), st.session.clone())
+            // Informative copies stay for `inbox`: they are never pushed.
+            let (kept, push): (VecDeque<Inbound>, VecDeque<Inbound>) =
+                st.pending.drain(..).partition(|m| m.envelope.fyi);
+            st.pending = kept;
+            (push.into_iter().collect(), st.session.clone())
         };
         let start = tokio::time::Instant::now();
         let (mut delivered, mut attempted) = (0, 0);
@@ -723,6 +739,24 @@ mod tests {
         let (msg, count) = tracked("m2", "a");
         inbox.receive(msg).await;
         assert_eq!(acks(&count), 1);
+    }
+
+    #[tokio::test]
+    async fn an_informative_copy_waits_for_inbox_without_a_push_or_a_turn() {
+        let target = Arc::new(FakeTarget::push(vec![]));
+        let inbox = Inbox::new(target.clone(), None, Some("s1".into())).with_turn_limit(1);
+        let mut copy = inbound("c1", "peer", None);
+        copy.envelope.fyi = true;
+        copy.envelope.wake = true;
+        inbox.receive(copy).await;
+        assert!(target.pushed().is_empty(), "not pushed");
+        assert_eq!(inbox.retry_pending().await, 0, "nor pushed on retry");
+        assert!(target.pushed().is_empty());
+        inbox.receive(inbound("m1", "peer", None)).await;
+        assert_eq!(target.pushed().len(), 1, "the copy took no turn");
+        let kept = inbox.take_pending(None).await;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].envelope.id.as_str(), "c1");
     }
 
     #[tokio::test]

@@ -16,7 +16,7 @@ pub mod topics;
 
 pub use card::{AgentCard, AgentKind};
 pub use envelope::{Attachment, AttachmentKey, Envelope, EnvelopeError, FileName};
-pub use group::{Group, Groups};
+pub use group::{Group, GroupMode, Groups};
 pub use ids::{
     AgentId, AgentIdentity, Alias, GroupName, InvalidId, MessageId, Namespace, OPERATOR_ID,
     ProbeClientId, Sha256,

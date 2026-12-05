@@ -80,6 +80,31 @@ pub struct Sent {
     pub recipients: Vec<AgentId>,
     /// The working group it went to.
     pub group: Option<GroupName>,
+    /// Who got an informative copy of it, as its group's mode asks.
+    pub copies: Vec<AgentId>,
+}
+
+/// Refuses to answer an informative copy: answering every copy is how a
+/// group conversation would turn into a storm.
+/// The group whose members may download a reply's files: the parent's, when
+/// the reply is also copied to others.
+fn upload_group<'a>(copies: &[AgentId], parent: &'a Envelope) -> Option<&'a GroupName> {
+    if copies.is_empty() {
+        None
+    } else {
+        parent.group.as_ref()
+    }
+}
+
+fn refuse_fyi(parent: &Envelope) -> Result<(), ServiceError> {
+    if parent.fyi {
+        return Err(ServiceError::InvalidParams(format!(
+            "message {} is an informative copy (fyi) for you to read: do not answer it. \
+             If you must, write to {} with send.",
+            parent.id, parent.from
+        )));
+    }
+    Ok(())
 }
 
 /// Where `fetch_attachment` finds the attachment.
@@ -287,7 +312,7 @@ impl BridgeService {
                     .collect();
                 json!({
                     "name": g.name, "description": g.description,
-                    "member": g.has(me), "members": members,
+                    "member": g.has(me), "members": members, "mode": g.mode,
                 })
             })
             .collect();
@@ -347,9 +372,105 @@ impl BridgeService {
         let parent = self.inbox.get(message_id).await.ok_or_else(|| {
             ServiceError::InvalidParams(format!("unknown message_id {message_id}"))
         })?;
+        refuse_fyi(&parent.envelope)?;
         let to = parent.envelope.from.clone();
-        self.publish(Some(to), text, files, Some(&parent.envelope), false, false)
-            .await
+        let copies = self.group_copies(&parent.envelope, &to).await;
+        // Files a copy carries must be readable by everyone it goes to.
+        let upload_for = copies.is_empty().then_some(&to);
+        let upload_group = upload_group(&copies, &parent.envelope);
+        let (mut env, attachments) = self
+            .prepare(
+                upload_for,
+                upload_group,
+                text,
+                files,
+                Some(&parent.envelope),
+            )
+            .await?;
+        self.admit_reply(&parent.envelope, &to, &copies, &env.text)?;
+        env.to = Some(to.clone());
+        self.sign_and_publish(&mut env).await?;
+        self.publish_copies(&env, &copies).await?;
+        Ok(Sent {
+            message_id: env.id,
+            attachments,
+            recipients: vec![to],
+            group: None,
+            copies,
+        })
+    }
+
+    /// Who gets an informative copy of a reply to `parent` sent to `to`:
+    /// with a group's `replies_to_group`, the other connected members whose
+    /// bridge follows group modes; with `panel_sees_agents`, the panel.
+    async fn group_copies(&self, parent: &Envelope, to: &AgentId) -> Vec<AgentId> {
+        let Some(name) = &parent.group else {
+            return Vec::new();
+        };
+        let groups = self.bus.groups().await;
+        let Some(group) = groups.get(name) else {
+            return Vec::new();
+        };
+        let me = self.bus.identity().agent_id();
+        let mut copies = Vec::new();
+        if group.mode.replies_to_group {
+            let cards = self.bus.agents().await;
+            copies.extend(
+                group
+                    .members
+                    .iter()
+                    .filter(|m| *m != me && *m != to && !m.is_operator())
+                    .filter(|m| {
+                        cards
+                            .iter()
+                            .any(|c| &c.id == *m && c.online && c.group_modes)
+                    })
+                    .cloned(),
+            );
+        }
+        if group.mode.panel_sees_agents && !to.is_operator() {
+            copies.push(AgentId::operator());
+        }
+        copies
+    }
+
+    /// Counts a reply to `to` and its informative `copies` against the
+    /// storm guard: alone it is one message to `to`; with copies, one per
+    /// recipient, like a message to the group.
+    fn admit_reply(
+        &self,
+        parent: &Envelope,
+        to: &AgentId,
+        copies: &[AgentId],
+        text: &str,
+    ) -> Result<(), ServiceError> {
+        match (&parent.group, copies.is_empty()) {
+            (Some(group), false) => {
+                let recipients: Vec<AgentId> = std::iter::once(to.clone())
+                    .chain(copies.iter().cloned())
+                    .collect();
+                self.admit(
+                    Outgoing::Group {
+                        name: group.as_str(),
+                        recipients: &recipients,
+                    },
+                    text,
+                )
+            }
+            _ => self.admit(Outgoing::Agent(to), text),
+        }
+    }
+
+    /// Publishes `env` again to each of `copies`, marked informative.
+    async fn publish_copies(&self, env: &Envelope, copies: &[AgentId]) -> Result<(), ServiceError> {
+        for to in copies {
+            let mut copy = env.clone();
+            copy.to = Some(to.clone());
+            copy.fyi = true;
+            copy.wake = false;
+            self.sign_and_publish(&mut copy).await?;
+        }
+        Ok(())
     }
 
     async fn reply_to_wake(
@@ -360,8 +481,10 @@ impl BridgeService {
         text: String,
         files: Vec<PathBuf>,
     ) -> Result<Sent, ServiceError> {
+        refuse_fyi(parent)?;
         let _reply = wake.reply_guard().await;
         let to = parent.from.clone();
+        let copies = self.group_copies(parent, &to).await;
         let (envelope, published) = match wake
             .response(id)
             .await
@@ -369,8 +492,17 @@ impl BridgeService {
         {
             Some(response) => (response.envelope, response.published),
             None => {
-                let (mut env, _) = self.prepare(Some(&to), text, files, Some(parent)).await?;
-                self.admit(Outgoing::Agent(&to), &env.text)?;
+                let upload_for = copies.is_empty().then_some(&to);
+                let (mut env, _) = self
+                    .prepare(
+                        upload_for,
+                        upload_group(&copies, parent),
+                        text,
+                        files,
+                        Some(parent),
+                    )
+                    .await?;
+                self.admit_reply(parent, &to, &copies, &env.text)?;
                 env.to = Some(to.clone());
                 self.sign(&mut env)?;
                 wake.save_response(id, env.clone())
@@ -384,6 +516,7 @@ impl BridgeService {
                 .publish(&envelope)
                 .await
                 .map_err(|e| ServiceError::internal(&e))?;
+            self.publish_copies(&envelope, &copies).await?;
             wake.mark_published(id)
                 .await
                 .map_err(|e| ServiceError::internal(&e))?;
@@ -393,6 +526,7 @@ impl BridgeService {
             attachments: envelope.attachments,
             recipients: vec![to],
             group: None,
+            copies,
         })
     }
 
@@ -417,14 +551,22 @@ impl BridgeService {
                 group.name
             )));
         }
+        let copies = if group.mode.panel_sees_agents {
+            vec![AgentId::operator()]
+        } else {
+            Vec::new()
+        };
+        let recipients: Vec<AgentId> = members.iter().chain(&copies).cloned().collect();
         self.admit(
             Outgoing::Group {
                 name: group.name.as_str(),
-                recipients: &members,
+                recipients: &recipients,
             },
             &text,
         )?;
-        let (env, attachments) = self.prepare(None, text, files, None).await?;
+        let (env, attachments) = self
+            .prepare(None, Some(&group.name), text, files, None)
+            .await?;
         let mut env = env;
         env.group = Some(group.name.clone());
         for member in &members {
@@ -432,11 +574,13 @@ impl BridgeService {
             copy.to = Some(member.clone());
             self.sign_and_publish(&mut copy).await?;
         }
+        self.publish_copies(&env, &copies).await?;
         Ok(Sent {
             message_id: env.id,
             attachments,
             recipients: members,
             group: env.group,
+            copies,
         })
     }
 
@@ -449,7 +593,7 @@ impl BridgeService {
         wake: bool,
         wake_on_reply: bool,
     ) -> Result<Sent, ServiceError> {
-        let (mut env, attachments) = self.prepare(to.as_ref(), text, files, parent).await?;
+        let (mut env, attachments) = self.prepare(to.as_ref(), None, text, files, parent).await?;
         match &to {
             Some(to) => self.admit(Outgoing::Agent(to), &env.text)?,
             None => {
@@ -481,14 +625,18 @@ impl BridgeService {
             attachments,
             recipients: to.into_iter().collect(),
             group: None,
+            copies: Vec::new(),
         })
     }
 
     /// A new unsigned envelope (no recipient yet) with `files` uploaded
     /// for `to` (`None`: anyone in the namespace may download them).
+    /// `to` and `group` say who may download the attachments: the
+    /// addressee, or the members of `group` when there is no addressee.
     async fn prepare(
         &self,
         to: Option<&AgentId>,
+        group: Option<&GroupName>,
         text: String,
         files: Vec<PathBuf>,
         parent: Option<&Envelope>,
@@ -511,7 +659,7 @@ impl BridgeService {
                 )
             })?;
             store
-                .upload(&id, to, &files)
+                .upload(&id, to, group, &files)
                 .await
                 .map_err(|e| ServiceError::internal(&e))?
         };
@@ -519,8 +667,10 @@ impl BridgeService {
             id,
             from: self.bus.identity().agent_id().clone(),
             to: None,
-            group: None,
+            // A reply stays in the group of the message it answers.
+            group: parent.and_then(|p| p.group.clone()),
             wake: false,
+            fyi: false,
             text,
             in_reply_to: parent.map(|p| p.id.clone()),
             hops,
@@ -954,6 +1104,143 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("payments"), "not a member: {text}");
+    }
+
+    /// A service for `me` in group `payments` (me, bob, carol, dave) in
+    /// `mode`: carol's bridge follows group modes, dave's does not.
+    fn group_service(mode: &str) -> (BridgeService, Arc<FakeBus>) {
+        let mut carol = card("carol");
+        carol.group_modes = true;
+        let bus = Arc::new(FakeBus::new(
+            "me",
+            vec![card("me"), card("bob"), carol, card("dave")],
+        ));
+        *bus.groups.lock().unwrap() = groups(&format!(
+            r#"{{"groups":[{{"name":"payments","members":["bob","carol","dave","me"],"mode":{mode}}}]}}"#
+        ));
+        let target: Arc<dyn TargetAdapter> = Arc::new(FakeTarget::pull());
+        let svc = BridgeService::new(
+            bus.clone(),
+            Inbox::new(target.clone(), None, None),
+            target,
+            None,
+            None,
+            None,
+        );
+        (svc, bus)
+    }
+
+    fn group_message(id: &str, from: &str) -> crate::ports::Inbound {
+        let mut msg = inbound(id, from, None);
+        msg.envelope.group = Some(GroupName::parse("payments").unwrap());
+        msg
+    }
+
+    fn sent_to(bus: &FakeBus) -> Vec<(String, bool)> {
+        bus.published()
+            .iter()
+            .map(|e| (e.to.as_ref().unwrap().to_string(), e.fyi))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_reply_keeps_the_group_and_copies_only_what_the_mode_asks() {
+        // Economy: the reply goes back alone, still in the group.
+        let (svc, bus) = group_service("{}");
+        svc.inbox().receive(group_message("q1", "operator")).await;
+        let sent = svc.reply("q1", "done".into(), vec![]).await.unwrap();
+        assert_eq!(sent_to(&bus), [("operator".to_owned(), false)]);
+        assert_eq!(
+            bus.published()[0].group.as_ref().unwrap().as_str(),
+            "payments"
+        );
+        assert!(sent.copies.is_empty());
+
+        // Replies to the group: an informative copy to each other member
+        // whose bridge follows modes (carol), not to the asker, nor dave.
+        let (svc, bus) = group_service(r#"{"replies_to_group":true}"#);
+        svc.inbox().receive(group_message("q1", "bob")).await;
+        let sent = svc.reply("q1", "done".into(), vec![]).await.unwrap();
+        assert_eq!(
+            sent_to(&bus),
+            [("bob".to_owned(), false), ("carol".to_owned(), true)]
+        );
+        assert_eq!(sent.copies, [AgentId::parse("carol").unwrap()]);
+        let ids: Vec<_> = bus.published().iter().map(|e| e.id.clone()).collect();
+        assert_eq!(ids[0], ids[1], "the copy is the same message");
+
+        // The panel sees members talking: it gets a copy of a reply to bob,
+        // but not a second one of a reply meant for it.
+        let (svc, bus) = group_service(r#"{"panel_sees_agents":true}"#);
+        svc.inbox().receive(group_message("q1", "bob")).await;
+        svc.inbox().receive(group_message("q2", "operator")).await;
+        svc.reply("q1", "a".into(), vec![]).await.unwrap();
+        svc.reply("q2", "b".into(), vec![]).await.unwrap();
+        assert_eq!(
+            sent_to(&bus),
+            [
+                ("bob".to_owned(), false),
+                ("operator".to_owned(), true),
+                ("operator".to_owned(), false)
+            ]
+        );
+
+        // A direct message has no group to copy to.
+        let (svc, bus) = group_service(r#"{"replies_to_group":true,"panel_sees_agents":true}"#);
+        svc.inbox().receive(inbound("d1", "bob", None)).await;
+        svc.reply("d1", "x".into(), vec![]).await.unwrap();
+        assert_eq!(sent_to(&bus), [("bob".to_owned(), false)]);
+        assert!(bus.published()[0].group.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_copies_counts_one_message_per_recipient() {
+        let (svc, bus) = group_service(r#"{"replies_to_group":true}"#);
+        let svc = svc.with_send_limit(2);
+        svc.inbox().receive(group_message("q1", "bob")).await;
+        svc.inbox().receive(group_message("q2", "bob")).await;
+        svc.reply("q1", "a".into(), vec![]).await.unwrap();
+        let err = svc.reply("q2", "b".into(), vec![]).await.unwrap_err();
+        assert!(
+            matches!(&err, ServiceError::InvalidRequest(m) if m.contains("too fast")),
+            "{err:?}"
+        );
+        assert_eq!(bus.published().len(), 2, "bob and carol's copy");
+    }
+
+    #[tokio::test]
+    async fn an_informative_copy_cannot_be_answered() {
+        let (svc, bus) = group_service(r#"{"replies_to_group":true}"#);
+        let mut copy = group_message("c1", "bob");
+        copy.envelope.fyi = true;
+        svc.inbox().receive(copy).await;
+        let err = svc.reply("c1", "thanks".into(), vec![]).await.unwrap_err();
+        assert!(matches!(err, ServiceError::InvalidParams(m) if m.contains("informative copy")));
+        assert!(bus.published().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_group_broadcast_reaches_the_panel_only_when_it_sees_agents() {
+        let (svc, bus) = group_service("{}");
+        let sent = svc
+            .broadcast("x".into(), vec![], Some("payments"))
+            .await
+            .unwrap();
+        assert!(
+            sent_to(&bus)
+                .iter()
+                .all(|(to, fyi)| to != "operator" && !fyi)
+        );
+        assert!(sent.copies.is_empty());
+        let (svc, bus) = group_service(r#"{"panel_sees_agents":true}"#);
+        svc.broadcast("x".into(), vec![], Some("payments"))
+            .await
+            .unwrap();
+        assert_eq!(
+            sent_to(&bus).last().unwrap(),
+            &("operator".to_owned(), true)
+        );
+        assert_eq!(bus.published().len(), 4, "bob, carol, dave and the panel");
     }
 
     #[tokio::test]
