@@ -351,7 +351,9 @@ pub struct MqttBus {
     client: AsyncClient,
     identity: AgentIdentity,
     topics: Topics,
-    card: AgentCard,
+    /// The card this bridge publishes; a launcher updates it as its
+    /// sessions change.
+    card: std::sync::Mutex<AgentCard>,
     alias: Alias,
     cards: watch::Sender<BTreeMap<AgentId, AgentCard>>,
     groups: Mutex<koine_protocol::Groups>,
@@ -410,7 +412,7 @@ impl MqttBus {
             client,
             identity,
             topics,
-            card,
+            card: std::sync::Mutex::new(card),
             alias,
             cards: watch::Sender::new(cards),
             groups: Mutex::default(),
@@ -422,6 +424,32 @@ impl MqttBus {
         let (tx, rx) = mpsc::channel(INBOUND_CAPACITY);
         tokio::spawn(bus.clone().run(eventloop, tx, opts));
         Ok((bus, rx))
+    }
+
+    fn card(&self) -> AgentCard {
+        self.card.lock().expect("card lock").clone()
+    }
+
+    /// Replaces this bridge's card with `change` applied and republishes it,
+    /// retained. Its id and namespace never change.
+    pub async fn update_card(&self, change: impl FnOnce(&mut AgentCard)) -> anyhow::Result<()> {
+        let card = {
+            let mut card = self.card.lock().expect("card lock");
+            let (id, namespace) = (card.id.clone(), card.namespace.clone());
+            change(&mut card);
+            card.id = id;
+            card.namespace = namespace;
+            card.since = chrono::Utc::now();
+            card.clone()
+        };
+        self.publish_qos1(
+            self.topics.card(&card.id),
+            true,
+            serde_json::to_vec(&card)?,
+            false,
+        )
+        .await?;
+        Ok(())
     }
 
     async fn publish_qos1(
@@ -524,7 +552,8 @@ impl MqttBus {
 
     async fn on_connect(&self) -> anyhow::Result<()> {
         let t = &self.topics;
-        let me = &self.card.id;
+        let card = self.card();
+        let me = &card.id;
         // Idempotent; covers brokers that dropped the session.
         for topic in [
             t.inbox(me),
@@ -535,7 +564,7 @@ impl MqttBus {
         ] {
             self.client.subscribe(topic, QoS::AtLeastOnce).await?;
         }
-        self.publish_qos1(t.card(me), true, serde_json::to_vec(&self.card)?, false)
+        self.publish_qos1(t.card(me), true, serde_json::to_vec(&card)?, false)
             .await?;
         Ok(())
     }
@@ -562,7 +591,7 @@ impl MqttBus {
     /// which is acknowledged once delivered; anything else is done with.
     async fn on_publish(&self, topic: &str, payload: &[u8]) -> Option<Envelope> {
         match self.topics.parse(topic) {
-            Some(Topic::Probe(id)) if id == self.card.id => {
+            Some(Topic::Probe(id)) if id == *self.identity.agent_id() => {
                 let _ = self
                     .client
                     .publish(
@@ -681,11 +710,11 @@ impl BusPort for MqttBus {
     async fn shutdown(&self) {
         let offline = AgentCard {
             online: false,
-            ..self.card.clone()
+            ..self.card()
         };
         if let Ok(payload) = serde_json::to_vec(&offline) {
             let _ = self
-                .publish_qos1(self.topics.card(&self.card.id), true, payload, false)
+                .publish_qos1(self.topics.card(&offline.id), true, payload, false)
                 .await;
         }
         let _ = self.client.disconnect().await;

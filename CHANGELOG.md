@@ -6,6 +6,16 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Sessions from the panel: `koine launcher` runs on a host and opens a client
+  (Codex, Claude Code, Antigravity, OpenCode) in a project, in a detached tmux
+  session, when the operator asks from **Sessions** in the panel. It offers
+  the projects where an agent already ran, plus Git worktrees under
+  `--root`, accepts only commands signed by the operator, and can send a
+  first message once the new agent connects. Launches and closes are audited
+  and rate limited.
+
 ## [0.5.0] - 2026-12-05
 
 ### Added

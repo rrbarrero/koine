@@ -221,6 +221,7 @@ fn connect_agent_with_wake(
         public_key: Some(key.public_key()),
         wake,
         group_modes,
+        launcher: None,
     };
     let fast = BusOptions {
         reconnect_base: Duration::from_millis(200),
@@ -261,6 +262,7 @@ fn message(from: &Agent, to: Option<&Agent>, text: &str) -> Envelope {
         sent_at: chrono::Utc::now(),
         attachments: Vec::new(),
         signature: None,
+        launch: None,
     };
     from.key.sign(&mut env);
     env
@@ -1692,4 +1694,213 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
         );
     }
     agent.bus.shutdown().await;
+}
+
+/// Sessions kept in memory: the e2e runner has no tmux.
+#[derive(Default)]
+struct MemorySessions(std::sync::Mutex<Vec<koine::app::launcher::OpenSession>>);
+
+impl koine::app::launcher::Sessions for MemorySessions {
+    fn list(&self) -> anyhow::Result<Vec<koine::app::launcher::OpenSession>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn start(&self, name: &str, project: &std::path::Path, _argv: &[String]) -> anyhow::Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(koine::app::launcher::OpenSession {
+                name: name.into(),
+                project: project.display().to_string(),
+                started_at: chrono::Utc::now(),
+            });
+        Ok(())
+    }
+    fn stop(&self, name: &str) -> anyhow::Result<()> {
+        self.0.lock().unwrap().retain(|s| s.name != name);
+        Ok(())
+    }
+}
+
+struct FixedProjects(Vec<std::path::PathBuf>);
+
+impl koine::app::launcher::Projects for FixedProjects {
+    fn list(&self) -> Vec<std::path::PathBuf> {
+        self.0.clone()
+    }
+}
+
+impl Admin {
+    async fn get(&self, path: &str) -> Value {
+        let r = self
+            .http
+            .get(format!("{API}{path}"))
+            .header("cookie", &self.cookie)
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{path}: {}", r.status());
+        r.json().await.unwrap()
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
+    use koine::app::launcher::{Client, Launcher};
+    use koine_protocol::launch::{LAUNCHER_KIND, LauncherInfo};
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let (token, key) = admin.enroll(&ns, "lnch").await;
+    let identity = AgentIdentity::new(ns.clone(), AgentId::parse(agent_id("lnch")).unwrap());
+    let project = tempfile::tempdir().unwrap();
+    let project_path = project.path().canonicalize().unwrap();
+    let sessions = Arc::new(MemorySessions::default());
+    let launcher = Arc::new(Launcher::new(
+        sessions.clone(),
+        Arc::new(FixedProjects(vec![project_path.clone()])),
+        vec![Client {
+            name: "codex".into(),
+            argv: vec!["/usr/bin/true".into()],
+        }],
+    ));
+    let card = AgentCard {
+        id: identity.agent_id().clone(),
+        alias: None,
+        namespace: ns.clone(),
+        kind: AgentKind::Other(LAUNCHER_KIND.into()),
+        host: "e2e".into(),
+        cwd: "/".into(),
+        description: String::new(),
+        online: true,
+        since: chrono::Utc::now(),
+        version: String::new(),
+        public_key: Some(key.public_key()),
+        wake: false,
+        group_modes: false,
+        launcher: Some(LauncherInfo {
+            clients: vec!["codex".into()],
+            projects: vec![project_path.display().to_string()],
+            sessions: Vec::new(),
+        }),
+    };
+    let (bus, rx) =
+        MqttBus::connect(&connection(&identity, &token), card, BusOptions::default()).unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(koine::cli::launcher::serve(
+        bus.clone(),
+        rx,
+        launcher,
+        key,
+        identity.clone(),
+        Duration::from_secs(1),
+        async {
+            let _ = stop_rx.await;
+        },
+    ));
+
+    let id = identity.to_string();
+    let mut listed = Value::Null;
+    for _ in 0..100 {
+        listed = admin.get("/api/v1/admin/launchers").await;
+        if listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["id"] == id.as_str())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["id"] == id.as_str()),
+        "the panel lists the launcher: {listed}"
+    );
+
+    let base = format!("/api/v1/admin/launchers/{id}/sessions");
+    admin
+        .post(
+            &base,
+            json!({"client": "codex", "project": project_path.display().to_string()}),
+        )
+        .await;
+    let mut answered = false;
+    for _ in 0..100 {
+        let conv = admin
+            .get(&format!("/api/v1/admin/conversations/{id}"))
+            .await;
+        if conv["messages"].as_array().unwrap().iter().any(|m| {
+            m["direction"] == "received"
+                && m["text"].as_str().unwrap_or("").starts_with("Opened codex")
+        }) {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(answered, "the launcher ran the signed command and answered");
+    let open = sessions.0.lock().unwrap().clone();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].project, project_path.display().to_string());
+
+    // The panel sees the session on the card, then closes it.
+    let name = open[0].name.clone();
+    let mut seen = false;
+    for _ in 0..50 {
+        let listed = admin.get("/api/v1/admin/launchers").await;
+        if listed.to_string().contains(&name) {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(seen, "the card lists the session");
+    let r = admin
+        .http
+        .delete(format!("{API}{base}/{name}"))
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    for _ in 0..50 {
+        if sessions.0.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(sessions.0.lock().unwrap().is_empty(), "closed");
+
+    // A command that does not come from the operator is ignored.
+    let (mallory_token, mallory_key) = admin.enroll(&ns, "mallory").await;
+    let mallory = connect_agent(
+        AgentIdentity::new(ns.clone(), AgentId::parse(agent_id("mallory")).unwrap()),
+        mallory_token,
+        mallory_key,
+    );
+    wait_for_card(&mallory.bus, identity.agent_id()).await;
+    let mut forged = message(&mallory, None, "open it");
+    forged.to = Some(identity.agent_id().clone());
+    forged.launch = Some(koine_protocol::launch::LaunchCommand::Start {
+        client: "codex".into(),
+        project: project_path.display().to_string(),
+    });
+    mallory.key.sign(&mut forged);
+    mallory.bus.publish(&forged).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        sessions.0.lock().unwrap().is_empty(),
+        "only the operator can open sessions"
+    );
+
+    let _ = stop_tx.send(());
+    serving.await.unwrap().unwrap();
+    bus.shutdown().await;
+    mallory.bus.shutdown().await;
 }

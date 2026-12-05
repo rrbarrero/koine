@@ -36,6 +36,9 @@ pub async fn project_profile(
     root: &Path,
     choice: Option<&str>,
 ) -> anyhow::Result<Profile> {
+    if let Err(e) = dirs.remember_project(root) {
+        tracing::debug!("could not record the project for launchers: {e:#}");
+    }
     if let Some(r) = dirs.project_binding(target, root)? {
         return bound(dirs, target, root, choice, r).await;
     }
@@ -129,6 +132,27 @@ async fn create(
         project = %root.display(),
         "created this project's agent"
     );
+    Ok(profile)
+}
+
+/// The profile of this machine's launcher, `<machine>-launcher`, created
+/// with the machine token the first time.
+pub async fn launcher_profile(dirs: &ProfileDir, choice: Option<&str>) -> anyhow::Result<Profile> {
+    let machine = choose(dirs, Target::Generic, Path::new("the launcher"), choice)?;
+    let id = AgentId::parse(format!("{}-launcher", machine.name))
+        .context("the machine name is too long for a launcher id")?;
+    let r = ProfileRef {
+        namespace: machine.namespace.clone(),
+        agent_id: id.clone(),
+    };
+    if dirs.exists(&r) {
+        return dirs.load(&r);
+    }
+    let key = new_signing_key()?;
+    let enrolled = request(&machine, &id, &key).await?;
+    let profile = enrolled.into_profile(dirs, machine.ca_cert.clone(), Target::Generic);
+    dirs.save(&profile, &key, true)?;
+    tracing::info!(agent = %r.identity(), "created this machine's launcher");
     Ok(profile)
 }
 

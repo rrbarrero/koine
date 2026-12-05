@@ -3,7 +3,7 @@
 //! The signed bytes are the domain tag [`DOMAIN`] followed by a JSON object
 //! with a fixed field order: `id`, `from`, `to`, `text`, `in_reply_to`,
 //! `hops`, `sent_at` (RFC 3339, nanoseconds, `Z`), `attachments` (`key`,
-//! `name`, `size`, `sha256`) and, only when set, `group`, `wake` and `fyi`.
+//! `name`, `size`, `sha256`) and, only when set, `group`, `wake`, `fyi` and `launch`.
 //! The `signature` field itself is not signed.
 
 use std::fmt;
@@ -35,6 +35,8 @@ struct CanonicalEnvelope<'a> {
     wake: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     fyi: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch: Option<&'a crate::launch::LaunchCommand>,
 }
 
 /// Bytes an envelope's signature covers.
@@ -51,6 +53,7 @@ pub fn canonical_payload(env: &Envelope) -> Vec<u8> {
         group: env.group.as_ref(),
         wake: env.wake,
         fyi: env.fyi,
+        launch: env.launch.as_ref(),
     };
     let mut payload = DOMAIN.to_vec();
     serde_json::to_writer(&mut payload, &canonical).expect("canonical envelope serializes");
@@ -206,6 +209,14 @@ mod tests {
             ("to", Box::new(|e| e.to = None)),
             ("text", Box::new(|e| e.text.push('!'))),
             ("wake", Box::new(|e| e.wake = true)),
+            (
+                "launch",
+                Box::new(|e| {
+                    e.launch = Some(crate::launch::LaunchCommand::Stop {
+                        session: "koine-x".into(),
+                    })
+                }),
+            ),
             ("hops", Box::new(|e| e.hops += 1)),
             (
                 "in_reply_to",

@@ -162,6 +162,7 @@ async fn main() -> anyhow::Result<()> {
         attachments.clone(),
         env!("CARGO_PKG_VERSION").to_owned(),
     )?);
+    tokio::spawn(operator.clone().deliver_first_messages());
     tokio::spawn(
         OperatorLink {
             host: cfg.broker_host.clone(),

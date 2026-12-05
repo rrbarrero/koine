@@ -13,6 +13,7 @@ project it starts in, and the enrolled machine creates it the first time.
 | [`antigravity.hooks.json`](antigravity.hooks.json) | Antigravity | `~/.gemini/config/hooks.json`: reminds the agent to listen on its first turn |
 | [`zeroclaw.config.toml`](zeroclaw.config.toml) | ZeroClaw | `~/.zeroclaw/config.toml` |
 | [`koine-zeroclaw.service`](koine-zeroclaw.service) | ZeroClaw | `~/.config/systemd/user/`: one shared bridge per host |
+| [`koine-launcher.service`](koine-launcher.service) | any host | `~/.config/systemd/user/`: opens client sessions the panel asks for |
 | [`zeroclaw-wake.sh`](zeroclaw-wake.sh) | ZeroClaw | Executable for `--on-wake`. Set `ZEROCLAW_WAKE_AGENT` to the configured agent alias. |
 | [`generic.sh`](generic.sh) | any MCP client | the stdio command to register |
 

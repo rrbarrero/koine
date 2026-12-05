@@ -93,6 +93,7 @@
       <div class="flex flex-wrap items-center gap-3">
         <h1 class="text-2xl font-semibold tracking-tight">Agents</h1>
         <span id="feed-state" class="badge" data-variant="outline">connecting…</span>
+        <button id="sessions-open" type="button" class="btn" data-variant="outline" data-size="sm" hidden>Sessions</button>
         <label class="label text-muted-foreground ms-auto gap-2 font-normal">Namespace
           <select id="agents-ns" class="select w-auto"><option value="">All namespaces</option></select>
         </label>
@@ -433,6 +434,40 @@
       </form>
       <p id="approvals-error" class="text-destructive text-sm empty:hidden" role="status"></p>
       <ul id="approvals-list" class="grid gap-3"></ul>
+    </section>
+    <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
+  </div>
+</dialog>
+
+<dialog id="sessions-dialog" class="dialog" aria-labelledby="sessions-title">
+  <div class="w-[min(42rem,calc(100vw-2rem))] max-w-none!">
+    <header>
+      <h2 id="sessions-title">Sessions</h2>
+      <p>Open a client in a project of a host that runs <code>koine launcher</code>. It runs in tmux; its agent appears in the list once it connects.</p>
+    </header>
+    <section class="grid max-h-[60vh] gap-4 overflow-y-auto">
+      <form id="session-start" class="grid gap-3">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="label grid gap-1.5">Host
+            <select id="session-host" class="select w-full" required></select>
+          </label>
+          <label class="label grid gap-1.5">Client
+            <select id="session-client" class="select w-full" required></select>
+          </label>
+        </div>
+        <label class="label grid gap-1.5">Project
+          <select id="session-project" class="select w-full" required></select>
+        </label>
+        <label class="label grid gap-1.5">First message (optional)
+          <textarea id="session-first" class="textarea w-full" rows="3" maxlength="8000" placeholder="Sent as you once the session's agent connects"></textarea>
+        </label>
+        <p id="session-error" class="text-destructive text-sm empty:hidden" role="status"></p>
+        <div><button id="session-submit" type="submit" class="btn" data-size="sm">Start session</button></div>
+      </form>
+      <div class="grid gap-2">
+        <h3 class="text-sm font-semibold">Open sessions</h3>
+        <ul id="session-list" class="grid gap-2"></ul>
+      </div>
     </section>
     <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
   </div>

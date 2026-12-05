@@ -41,6 +41,7 @@ pub fn card(
         public_key: Some(key),
         wake: false,
         group_modes: false,
+        launcher: None,
     }
 }
 
@@ -157,6 +158,7 @@ mod tests {
             sent_at: DateTime::UNIX_EPOCH,
             attachments: Vec::new(),
             signature: None,
+            launch: None,
         }
     }
 

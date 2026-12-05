@@ -44,6 +44,27 @@ pub enum Command {
     Init(InitArgs),
     /// Check enrolled profiles: API, broker, card and running bridge.
     Status(StatusArgs),
+    /// Open and close client sessions (in tmux) that the operator asks for
+    /// from the panel.
+    Launcher(LauncherArgs),
+}
+
+/// Options of `koine launcher`.
+#[derive(Debug, clap::Args)]
+pub struct LauncherArgs {
+    /// Also offer the Git worktrees under this directory (repeatable). By
+    /// default only projects where an agent already ran are offered.
+    #[arg(long = "root", env = "KOINE_LAUNCHER_ROOTS", value_delimiter = ',')]
+    pub roots: Vec<PathBuf>,
+    /// Enrolled machine to use, when there are several.
+    #[arg(long, env = "KOINE_MACHINE")]
+    pub machine: Option<String>,
+    /// tmux executable.
+    #[arg(long, env = "KOINE_TMUX", default_value = "tmux")]
+    pub tmux: PathBuf,
+    /// Seconds between refreshes of the launcher's card.
+    #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(5..=3600))]
+    pub refresh_secs: u64,
 }
 
 /// Client-specific tool approval hooks.

@@ -304,6 +304,43 @@ impl ProfileDir {
         }
     }
 
+    /// Records `root` as a project an agent ran in, so a launcher can offer
+    /// it. Bindings are named by a hash and cannot list their paths.
+    pub fn remember_project(&self, root: &Path) -> anyhow::Result<()> {
+        let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
+        write_private(
+            &self
+                .0
+                .join("projects")
+                .join("known")
+                .join(hex::encode(hash)),
+            root.as_os_str().as_encoded_bytes(),
+        )
+    }
+
+    /// Projects recorded by [`Self::remember_project`] that still exist.
+    pub fn known_projects(&self) -> anyhow::Result<Vec<PathBuf>> {
+        let dir = self.0.join("projects").join("known");
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+        };
+        let mut projects = Vec::new();
+        for entry in entries.flatten() {
+            if let Ok(raw) = std::fs::read(entry.path())
+                && let Ok(path) = String::from_utf8(raw)
+            {
+                let path = PathBuf::from(path);
+                if path.is_absolute() && path.is_dir() {
+                    projects.push(path);
+                }
+            }
+        }
+        projects.sort();
+        Ok(projects)
+    }
+
     /// Lock file serializing the creation of the profile for this project
     /// root and target, so two bridges starting together create one agent.
     pub fn project_lock_path(&self, target: Target, root: &Path) -> PathBuf {

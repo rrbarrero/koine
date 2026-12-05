@@ -40,6 +40,9 @@ pub struct Envelope {
     /// group copied to the panel. Read it; never answer it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fyi: bool,
+    /// A command for a host's launcher, from the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<crate::launch::LaunchCommand>,
     /// Message body.
     pub text: String,
     /// Message this one answers.
@@ -316,6 +319,7 @@ pub(crate) mod tests {
             sent_at: "2026-01-01T00:00:00.123456789Z".parse().unwrap(),
             attachments: vec![attachment("notes.txt")],
             signature: None,
+            launch: None,
         }
     }
 

@@ -5,6 +5,7 @@ mod api_approvals;
 pub mod api_attachments;
 pub mod api_enroll;
 pub mod api_groups;
+pub mod api_launch;
 pub mod api_operator;
 pub mod card_watch;
 pub mod mqtt_hook;
@@ -86,6 +87,15 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route("/api/v1/admin/agents", get(api_admin::list_agents))
         .route("/api/v1/admin/agents/{id}", delete(api_admin::delete_agent))
         .route("/api/v1/admin/machines", get(api_admin::list_machines))
+        .route("/api/v1/admin/launchers", get(api_launch::list))
+        .route(
+            "/api/v1/admin/launchers/{id}/sessions",
+            post(api_launch::start),
+        )
+        .route(
+            "/api/v1/admin/launchers/{id}/sessions/{name}",
+            delete(api_launch::stop),
+        )
         .route("/api/v1/admin/flood", get(api_admin::flood))
         .route("/api/v1/admin/flood/restore", post(api_admin::restore_pair))
         // The handler keeps each file within the attachment quota.

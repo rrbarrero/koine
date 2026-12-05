@@ -80,9 +80,15 @@ pub enum AuditAction {
     ToolManagementChanged,
     /// A working group's mode changed (subject: `<ns>:<group> <mode>`).
     GroupModeChanged,
+    /// An administrator opened a client session through a host's launcher
+    /// (subject: `<launcher> <client> <project>`).
+    SessionLaunched,
+    /// An administrator closed a launcher's session (subject:
+    /// `<launcher> <session>`).
+    SessionClosed,
 }
 
-const ACTIONS: [(AuditAction, &str); 32] = [
+const ACTIONS: [(AuditAction, &str); 34] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -121,6 +127,8 @@ const ACTIONS: [(AuditAction, &str); 32] = [
         "tool_management_changed",
     ),
     (AuditAction::GroupModeChanged, "group_mode_changed"),
+    (AuditAction::SessionLaunched, "session_launched"),
+    (AuditAction::SessionClosed, "session_closed"),
 ];
 
 impl AuditAction {

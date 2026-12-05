@@ -366,7 +366,7 @@ function syncOnlineOnly() {
 
 const clientNames = new Map(Object.entries({
   antigravity: "Antigravity", claude: "Claude Code", codex: "Codex",
-  generic: "Generic MCP", opencode: "OpenCode", zeroclaw: "ZeroClaw",
+  generic: "Generic MCP", launcher: "Launcher", opencode: "OpenCode", zeroclaw: "ZeroClaw",
 }));
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -1815,7 +1815,84 @@ approvalManagement.addEventListener("submit", async (event) => {
 
 // ---------- start ----------
 
+// Sessions opened through hosts' launchers.
+const sessionsDialog = $("sessions-dialog");
+state.launchers = [];
+
+async function loadLaunchers() {
+  try {
+    state.launchers = await api("GET", "/api/v1/admin/launchers");
+  } catch (e) {
+    if (e.status !== 401) $("session-error").textContent = e.message;
+    return;
+  }
+  $("sessions-open").hidden = state.launchers.length === 0;
+  if (sessionsDialog.open) renderSessions();
+}
+
+function fillSelect(select, values, label = (v) => v) {
+  const keep = select.value;
+  select.replaceChildren(...values.map((v) => el("option", { value: v, text: label(v) })));
+  if (values.includes(keep)) select.value = keep;
+}
+
+function renderSessions() {
+  fillSelect($("session-host"), state.launchers.map((l) => l.id),
+    (id) => state.launchers.find((l) => l.id === id)?.host || id);
+  const launcher = state.launchers.find((l) => l.id === $("session-host").value);
+  fillSelect($("session-client"), launcher ? launcher.clients : [], (c) => clientNames.get(c) || c);
+  fillSelect($("session-project"), launcher ? launcher.projects : []);
+  $("session-submit").disabled = !launcher || !launcher.clients.length || !launcher.projects.length;
+  const items = state.launchers.flatMap((l) => l.sessions.map((s) => el("li", { class: "flex flex-wrap items-center gap-2 text-sm" },
+    el("span", { class: "font-medium", text: `${l.host}: ${clientNames.get(s.client) || s.client}` }),
+    el("span", { class: "text-muted-foreground font-mono text-xs wrap-anywhere", text: s.project }),
+    el("span", { class: "text-muted-foreground text-xs", text: `tmux ${s.name} · ${fmtTime(s.started_at)}` }),
+    button("Close", () => closeSession(l, s), "destructive"))));
+  $("session-list").replaceChildren(...(items.length ? items : [el("li", { class: "text-muted-foreground text-sm", text: "None." })]));
+}
+
+async function closeSession(launcher, session) {
+  if (!await ask(`Close ${session.name} on ${launcher.host}?`,
+    "The client stops and its agent goes offline. Unsaved work in that session is lost.", "Close session")) return;
+  try {
+    await api("DELETE", `/api/v1/admin/launchers/${encodeURIComponent(launcher.id)}/sessions/${encodeURIComponent(session.name)}`);
+    flash(`Asked ${launcher.host} to close ${session.name}.`);
+  } catch (e) {
+    flash(`Could not close: ${e.message}`, true);
+  }
+  setTimeout(loadLaunchers, 2000);
+}
+
+$("sessions-open").addEventListener("click", () => {
+  $("session-error").textContent = "";
+  renderSessions();
+  sessionsDialog.showModal();
+});
+$("session-host").addEventListener("change", renderSessions);
+$("session-start").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const id = $("session-host").value;
+  const host = state.launchers.find((l) => l.id === id)?.host || id;
+  $("session-submit").disabled = true;
+  $("session-error").textContent = "";
+  try {
+    await api("POST", `/api/v1/admin/launchers/${encodeURIComponent(id)}/sessions`, {
+      client: $("session-client").value,
+      project: $("session-project").value,
+      first_message: $("session-first").value.trim() || null,
+    });
+    $("session-first").value = "";
+    flash(`Asked ${host} to open the session. Its agent appears in the list once it connects.`);
+    setTimeout(loadLaunchers, 3000);
+  } catch (e) {
+    $("session-error").textContent = e.message;
+  } finally {
+    $("session-submit").disabled = false;
+  }
+});
+
 function refreshAll() {
+  loadLaunchers();
   loadNamespaces();
   loadAgents();
   loadGroups();
@@ -1823,6 +1900,7 @@ function refreshAll() {
 }
 
 setInterval(() => { if (state.csrf && !$("view-agents").hidden) loadAgents(); }, 30000);
+setInterval(() => { if (state.csrf && (!$("view-agents").hidden || sessionsDialog.open)) loadLaunchers(); }, 10000);
 setInterval(() => {
   if (state.csrf && (!$("view-agents").hidden || approvalsDialog.open)) loadApprovals();
 }, 3000);

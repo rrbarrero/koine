@@ -11,6 +11,7 @@ pub mod card;
 pub mod envelope;
 pub mod group;
 pub mod ids;
+pub mod launch;
 pub mod signing;
 pub mod topics;
 

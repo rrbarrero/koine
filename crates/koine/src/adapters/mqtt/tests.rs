@@ -189,6 +189,7 @@ fn card(id: &str) -> AgentCard {
         public_key: None,
         wake: false,
         group_modes: false,
+        launcher: None,
     }
 }
 
@@ -204,6 +205,7 @@ fn envelope(id: &str, from: &AgentId, to: Option<&AgentId>) -> Envelope {
         group: None,
         wake: false,
         fyi: false,
+        launch: None,
         text: format!("body of {id}"),
         in_reply_to: None,
         hops: 0,
@@ -242,7 +244,10 @@ async fn two_bridges_exchange_direct_and_broadcast_messages() {
     let (alice_id, bob_id) = (unique("alice"), unique("bob"));
     let (alice, _alice_rx) = MqttBus::connect(&c, card(&alice_id), fast()).unwrap();
     let (bob, mut bob_rx) = MqttBus::connect(&c, card(&bob_id), fast()).unwrap();
-    let (a, b) = (alice.card.id.clone(), bob.card.id.clone());
+    let (a, b) = (
+        alice.identity.agent_id().clone(),
+        bob.identity.agent_id().clone(),
+    );
     wait_for_card(&alice, &b).await;
     wait_for_card(&bob, &a).await;
 
@@ -352,7 +357,7 @@ async fn strict_intake_accepts_offline_messages_when_the_sender_key_arrives_late
 async fn oversized_messages_are_refused_before_publishing() {
     let addr = broker().await;
     let (bus, _rx) = MqttBus::connect(&plain(addr), card(&unique("big")), fast()).unwrap();
-    let me = bus.card.id.clone();
+    let me = bus.identity.agent_id().clone();
     let mut env = envelope("huge", &me, None);
     env.text = "x".repeat(MAX_PACKET_BYTES);
     let err = bus.publish(&env).await.unwrap_err();
@@ -365,8 +370,8 @@ async fn full_inbound_queue_applies_backpressure_without_losing_order() {
     let c = plain(addr);
     let (receiver, mut rx) = MqttBus::connect(&c, card(&unique("slow")), fast()).unwrap();
     let (sender, _srx) = MqttBus::connect(&c, card(&unique("fast")), fast()).unwrap();
-    let to = receiver.card.id.clone();
-    let from = sender.card.id.clone();
+    let to = receiver.identity.agent_id().clone();
+    let from = sender.identity.agent_id().clone();
     wait_for_card(&sender, &to).await;
     wait_for_card(&receiver, &from).await;
 
@@ -453,7 +458,7 @@ async fn recovers_after_broker_drops_without_false_takeover() {
     let mut proxy = CuttableProxy::start(addr, None).await;
     let via_proxy = plain(proxy.addr);
     let (bus, mut rx) = MqttBus::connect(&via_proxy, card(&unique("resilient")), fast()).unwrap();
-    let me = bus.card.id.clone();
+    let me = bus.identity.agent_id().clone();
     wait_for_card(&bus, &me).await;
 
     // Three drops, each after the connection lived longer than the flap
@@ -468,7 +473,7 @@ async fn recovers_after_broker_drops_without_false_takeover() {
 
     // Subscriptions are back: a message sent now is delivered.
     let (peer, _prx) = MqttBus::connect(&plain(addr), card(&unique("peer")), fast()).unwrap();
-    let peer_id = peer.card.id.clone();
+    let peer_id = peer.identity.agent_id().clone();
     wait_for_card(&peer, &me).await;
     peer.publish(&envelope("after-outage", &peer_id, Some(&me)))
         .await

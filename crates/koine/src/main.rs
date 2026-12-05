@@ -22,7 +22,7 @@ use koine::app::inbox::Inbox;
 use koine::app::intake::Intake;
 use koine::app::service::BridgeService;
 use koine::app::wake::Wake;
-use koine::cli::{clients, init, status};
+use koine::cli::{clients, init, launcher, status};
 use koine::config::{BridgeArgs, Cli, Command, HookClient, InitArgs, VERSION, default_id};
 use koine::ports::{BlobStore, BusPort};
 use koine_protocol::{AgentCard, AgentId, AgentIdentity, Alias, Namespace, SigningKey, Topics};
@@ -66,6 +66,7 @@ async fn main() -> anyhow::Result<()> {
             codex::bind_thread(&home, clients::SERVER, &thread).await
         }
         Command::Init(args) => init(&args).await,
+        Command::Launcher(args) => launcher::run(&args).await,
         Command::Status(args) => {
             let dirs = ProfileDir::from_env()?;
             let only = args.profile.as_deref().map(str::parse).transpose()?;
@@ -261,6 +262,7 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         public_key: signer.as_ref().map(SigningKey::public_key),
         wake: wake.is_some(),
         group_modes: true,
+        launcher: None,
     };
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
     let bus: Arc<dyn BusPort> = bus;

@@ -1,0 +1,22 @@
+# systemd user unit: this host's launcher, which opens client sessions the
+# operator asks for from the panel.
+# Install: cp koine-launcher.service ~/.config/systemd/user/ &&
+#          systemctl --user daemon-reload && systemctl --user enable --now koine-launcher
+# Attach to a session it opened with `tmux attach -t koine-…`.
+[Unit]
+Description=koine launcher
+After=network-online.target
+
+[Service]
+# Clients and koine itself must be on this PATH.
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# Add --root <dir> to also offer the Git worktrees below a directory.
+ExecStart=%h/.local/bin/koine launcher
+Restart=on-failure
+RestartSec=5
+# Sessions live in tmux: stopping or restarting the launcher keeps them.
+KillMode=process
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

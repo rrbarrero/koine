@@ -3,5 +3,6 @@
 pub mod guard;
 pub mod inbox;
 pub mod intake;
+pub mod launcher;
 pub mod service;
 pub mod wake;

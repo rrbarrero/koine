@@ -261,6 +261,7 @@ mod tests {
             public_key: key.map(SigningKey::public_key),
             wake: false,
             group_modes: false,
+            launcher: None,
         }
     }
 

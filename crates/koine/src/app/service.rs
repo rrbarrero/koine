@@ -677,6 +677,7 @@ impl BridgeService {
             sent_at: chrono::Utc::now(),
             attachments: attachments.clone(),
             signature: None,
+            launch: None,
         };
         Ok((env, attachments))
     }

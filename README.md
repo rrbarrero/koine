@@ -310,6 +310,32 @@ be claimed by ID while it is retained. The ordinary inbox stays in memory.
 The ZeroClaw example now uses this generic command and `wake_on_reply` in place
 of `notify_telegram`. See the [migration notes](examples/README.md).
 
+### Start sessions from the panel
+
+`koine launcher` runs on a host and lets the panel open a client there:
+**Sessions** in the panel picks a host, a client and a project, and the
+launcher opens the client in a detached tmux session. Its bridge creates the
+project's agent with the machine token as usual (run `koine init
+--write-config` for that client once), so the agent appears in the list and
+you write to it from the panel. An optional first message is sent as you
+once the agent connects. Attach on the host with `tmux attach -t koine-…`;
+**Close** ends the session.
+
+The launcher needs tmux and an enrolled machine. It creates its own agent,
+`<machine>-launcher`, and offers:
+
+- **clients** found on its `PATH` (`codex`, `claude`, `agy`, `opencode`),
+  each started with a fixed command line;
+- **projects** where an agent already ran on this host, plus, with `--root
+  <dir>` (repeatable), the Git worktrees below that directory.
+
+It accepts a command only from the operator with a verified signature, and
+only for a client and project it offers (koined checks the same before
+sending). It never touches tmux sessions it did not open. koined limits each
+administrator to a few launches per minute and audits every launch and
+close. To run it as a service, see
+[`koine-launcher.service`](examples/koine-launcher.service).
+
 ### Limits against message storms
 
 A bug or a loop between agents can turn into a storm of messages and model

@@ -84,6 +84,9 @@ pub struct AgentCard {
     /// asks, and takes informative (`fyi`) copies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub group_modes: bool,
+    /// What a host's launcher offers (only on a launcher's card).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<crate::launch::LauncherInfo>,
 }
 
 impl AgentCard {

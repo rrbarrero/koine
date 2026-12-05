@@ -1099,6 +1099,7 @@ fn panel_card(ns: &str, id: &str, online: bool) -> koine_protocol::AgentCard {
         public_key: None,
         wake: false,
         group_modes: false,
+        launcher: None,
     }
 }
 
@@ -1873,6 +1874,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
         public_key: Some(bob_key.public_key()),
         wake: false,
         group_modes: false,
+        launcher: None,
     };
     api.live.apply(CardChange::Updated(Box::new(card.clone())));
     let uri = "/api/v1/admin/conversations/team:m-bob";
@@ -1956,6 +1958,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
             sent_at: chrono::DateTime::UNIX_EPOCH,
             attachments: Vec::new(),
             signature: None,
+            launch: None,
         };
         key.sign(&mut e);
         serde_json::to_vec(&e).unwrap()
@@ -2351,6 +2354,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             public_key: None,
             wake: true,
             group_modes: false,
+            launcher: None,
         })));
     }
     let (status, _, body) = call_raw(
@@ -2405,6 +2409,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
         sent_at: chrono::DateTime::UNIX_EPOCH,
         attachments: Vec::new(),
         signature: None,
+        launch: None,
     };
     api.operator.receive(
         "koine/v1/team/agents/operator/inbox",
@@ -2460,6 +2465,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             public_key: Some(key.public_key()),
             wake: true,
             group_modes: false,
+            launcher: None,
         })));
     }
     let claim = |id: &str, from: &str, signed: bool| {
@@ -2476,6 +2482,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             sent_at: chrono::DateTime::UNIX_EPOCH,
             attachments: Vec::new(),
             signature: None,
+            launch: None,
         };
         if signed {
             key.sign(&mut e);
@@ -2555,6 +2562,7 @@ async fn a_groups_mode_decides_who_a_message_reaches() {
             public_key: None,
             wake,
             group_modes: modes,
+            launcher: None,
         })));
     }
     let groups = get(&api, &s, "/api/v1/admin/groups").await;
@@ -2717,6 +2725,7 @@ async fn agents_are_told_when_their_groups_change() {
             public_key: None,
             wake: false,
             group_modes: false,
+            launcher: None,
         })));
     }
     let sent = || {
@@ -2852,6 +2861,7 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
             public_key: None,
             wake: true,
             group_modes: false,
+            launcher: None,
         })));
     }
     let uri = "/api/v1/admin/messages";
@@ -3279,4 +3289,161 @@ async fn approval_submissions_are_limited_per_authenticated_agent() {
     assert!(pending.iter().all(|request| !request.truncated));
     api.world.clock.advance(chrono::Duration::seconds(2));
     assert_eq!(submit(&a, 30, false).await.status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
+    use koine_protocol::launch::{LaunchCommand, LaunchedSession, LauncherInfo};
+    use koine_protocol::{AgentCard, AgentId, AgentKind};
+
+    use crate::app::live::CardChange;
+
+    let api = api();
+    let s = login(&api).await;
+    let card = |id: &str, kind: AgentKind, cwd: &str, launcher: Option<LauncherInfo>| AgentCard {
+        id: AgentId::parse(id).unwrap(),
+        alias: None,
+        namespace: koine_protocol::Namespace::parse("default").unwrap(),
+        kind,
+        host: "cachyos".into(),
+        cwd: cwd.into(),
+        description: String::new(),
+        online: true,
+        since: api.world.clock.now(),
+        version: String::new(),
+        public_key: None,
+        wake: false,
+        group_modes: false,
+        launcher,
+    };
+    let info = LauncherInfo {
+        clients: vec!["codex".into()],
+        projects: vec!["/srv/work/devel/koine".into()],
+        sessions: vec![LaunchedSession {
+            name: "koine-codex-old-123456".into(),
+            client: "codex".into(),
+            project: "/srv/work/devel/old".into(),
+            started_at: chrono::DateTime::UNIX_EPOCH,
+        }],
+    };
+    api.live.apply(CardChange::Updated(Box::new(card(
+        "cachyos-launcher",
+        AgentKind::Other("launcher".into()),
+        "/srv/work",
+        Some(info),
+    ))));
+    api.live.apply(CardChange::Updated(Box::new(card(
+        "cachyos-codex-x",
+        AgentKind::Codex,
+        "/srv/work/x",
+        None,
+    ))));
+    tokio::spawn(api.operator.clone().deliver_first_messages());
+    // Let it subscribe to the card feed before anything changes.
+    tokio::task::yield_now().await;
+
+    let listed = get(&api, &s, "/api/v1/admin/launchers").await;
+    assert_eq!(listed.body.as_array().unwrap().len(), 1, "{}", listed.body);
+    assert_eq!(listed.body[0]["clients"], json!(["codex"]));
+
+    let uri = "/api/v1/admin/launchers/default:cachyos-launcher/sessions";
+    let refused = [
+        json!({"client": "claude", "project": "/srv/work/devel/koine"}),
+        json!({"client": "codex", "project": "/etc"}),
+    ];
+    for body in refused {
+        let r = post(&api, &s, uri, body.clone()).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let not_a_launcher = post(
+        &api,
+        &s,
+        "/api/v1/admin/launchers/default:cachyos-codex-x/sessions",
+        json!({"client": "codex", "project": "/srv/work/devel/koine"}),
+    )
+    .await;
+    assert_eq!(not_a_launcher.status, StatusCode::CONFLICT);
+    assert!(api.operator_bus.delivered.lock().unwrap().is_empty());
+
+    let r = post(
+        &api,
+        &s,
+        uri,
+        json!({"client": "codex", "project": "/srv/work/devel/koine", "first_message": "lee el README"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let (_, env) = api.operator_bus.delivered.lock().unwrap().remove(0);
+    assert_eq!(env.to.as_ref().unwrap().as_str(), "cachyos-launcher");
+    assert_eq!(
+        env.launch,
+        Some(LaunchCommand::Start {
+            client: "codex".into(),
+            project: "/srv/work/devel/koine".into()
+        })
+    );
+    let op_key = api
+        .live
+        .snapshot()
+        .into_iter()
+        .find(|c| c.id.is_operator())
+        .and_then(|c| c.public_key)
+        .expect("operator card");
+    assert_eq!(op_key.verify(&env), Ok(()), "signed, launch included");
+
+    // The new session's agent connects: it gets the first message once.
+    let new_agent = card(
+        "cachyos-codex-koine",
+        AgentKind::Codex,
+        "/srv/work/devel/koine",
+        None,
+    );
+    api.live
+        .apply(CardChange::Updated(Box::new(new_agent.clone())));
+    let mut first = None;
+    for _ in 0..50 {
+        if let Some((_, env)) = api.operator_bus.delivered.lock().unwrap().pop() {
+            first = Some(env);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let first = first.expect("first message sent");
+    assert_eq!(first.to.unwrap().as_str(), "cachyos-codex-koine");
+    assert_eq!(first.text, "lee el README");
+    api.live.apply(CardChange::Updated(Box::new(AgentCard {
+        description: "changed".into(),
+        ..new_agent
+    })));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        api.operator_bus.delivered.lock().unwrap().is_empty(),
+        "only once"
+    );
+
+    let headers = s.write();
+    let closed = delete(
+        &api,
+        &headers,
+        "/api/v1/admin/launchers/default:cachyos-launcher/sessions/work",
+    )
+    .await;
+    assert_eq!(closed.status, StatusCode::BAD_REQUEST, "not its session");
+    let closed = delete(
+        &api,
+        &headers,
+        "/api/v1/admin/launchers/default:cachyos-launcher/sessions/koine-codex-old-123456",
+    )
+    .await;
+    assert_eq!(closed.status, StatusCode::OK, "{}", closed.body);
+    let audit = get(&api, &s, "/api/v1/admin/audit").await;
+    let actions: Vec<_> = audit
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].clone())
+        .collect();
+    assert!(actions.contains(&json!("session_launched")), "{actions:?}");
+    assert!(actions.contains(&json!("session_closed")), "{actions:?}");
 }

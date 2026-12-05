@@ -4,6 +4,7 @@
 //! each conversation.
 
 mod approvals;
+mod launch;
 
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -128,6 +129,8 @@ pub struct Operator {
     since: DateTime<Utc>,
     version: String,
     events: broadcast::Sender<OperatorMessage>,
+    /// First messages waiting for sessions opened from the panel.
+    first_messages: std::sync::Mutex<Vec<launch::FirstMessage>>,
 }
 
 impl Operator {
@@ -156,6 +159,7 @@ impl Operator {
             since,
             version,
             events: broadcast::channel(EVENTS_CAPACITY).0,
+            first_messages: std::sync::Mutex::default(),
         })
     }
 
@@ -550,6 +554,7 @@ impl Operator {
             sent_at: self.clock.now(),
             attachments,
             signature: None,
+            launch: None,
         }
     }
 

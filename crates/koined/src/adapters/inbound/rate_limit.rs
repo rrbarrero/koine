@@ -18,6 +18,12 @@ pub const DEFAULT_PER_IP: Rate = Rate {
     burst: 5.0,
 };
 
+/// Sessions an administrator may open through launchers.
+const LAUNCHES_PER_ADMIN: Rate = Rate {
+    per_minute: 6.0,
+    burst: 3.0,
+};
+
 const APPROVALS_PER_AGENT: Rate = Rate {
     per_minute: 30.0,
     burst: 30.0,
@@ -92,6 +98,7 @@ pub struct HttpLimits {
     login: Mutex<Limiter>,
     enroll: Mutex<Limiter>,
     approvals: Mutex<Limiter>,
+    launches: Mutex<Limiter>,
     trusted: Vec<Cidr>,
     clock: Arc<dyn Clock>,
 }
@@ -103,6 +110,7 @@ impl HttpLimits {
             login: Mutex::new(Limiter::new(rate)),
             enroll: Mutex::new(Limiter::new(rate)),
             approvals: Mutex::new(Limiter::new(APPROVALS_PER_AGENT)),
+            launches: Mutex::new(Limiter::new(LAUNCHES_PER_ADMIN)),
             trusted,
             clock,
         }
@@ -114,6 +122,23 @@ impl HttpLimits {
         let mut limiter = self.approvals.lock().expect("approval limiter");
         limiter.forget_idle(now - chrono::Duration::minutes(2));
         limiter.take(&agent.to_string(), now)
+    }
+
+    /// Whether the administrator may open another session now.
+    pub fn check_launch(&self, admin: &str) -> Result<(), u64> {
+        let now = self.clock.now();
+        let mut limiter = self.launches.lock().expect("launch limiter");
+        limiter.forget_idle(now - chrono::Duration::minutes(2));
+        limiter.check(admin, now)
+    }
+
+    /// Counts a session the administrator opened.
+    pub fn record_launch(&self, admin: &str) {
+        let now = self.clock.now();
+        self.launches
+            .lock()
+            .expect("launch limiter")
+            .record(admin, now);
     }
 
     /// The client's IP (see [`client_ip`]).
