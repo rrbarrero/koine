@@ -60,6 +60,58 @@ impl Store for CountingStore {
     fn recent_events(&self, limit: u32) -> Result<Vec<AuditEvent>, StoreError> {
         self.inner.recent_events(limit)
     }
+    fn approval_management(
+        &self,
+        agent: &AgentIdentity,
+    ) -> Result<koine_protocol::approval::ApprovalManagement, StoreError> {
+        self.inner.approval_management(agent)
+    }
+    fn set_approval_management(
+        &self,
+        agent: &AgentIdentity,
+        conversation: Option<&str>,
+        managed: bool,
+        audit: &AuditEvent,
+    ) -> Result<(), StoreError> {
+        self.inner
+            .set_approval_management(agent, conversation, managed, audit)
+    }
+    fn begin_approval(
+        &self,
+        request: &koine_protocol::approval::ApprovalRequest,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.inner.begin_approval(request, audit)
+    }
+    fn approval_status(
+        &self,
+        agent: &AgentIdentity,
+        id: &koine_protocol::MessageId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<crate::domain::approval::ApprovalStatus, StoreError> {
+        self.inner.approval_status(agent, id, now)
+    }
+    fn pending_approvals(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<koine_protocol::approval::ApprovalRequest>, StoreError> {
+        self.inner.pending_approvals(now)
+    }
+    fn pending_approval(
+        &self,
+        id: &koine_protocol::MessageId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<koine_protocol::approval::ApprovalRequest>, StoreError> {
+        self.inner.pending_approval(id, now)
+    }
+    fn decide_approval(
+        &self,
+        id: &koine_protocol::MessageId,
+        decision: &koine_protocol::approval::SignedApproval,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.inner.decide_approval(id, decision, audit)
+    }
     fn operator_key(&self, fresh: &[u8; 32]) -> Result<[u8; 32], StoreError> {
         self.inner.operator_key(fresh)
     }

@@ -1,0 +1,153 @@
+//! Agent and administrator endpoints for Antigravity tool approvals.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use koine_protocol::approval::SignedApproval;
+use koine_protocol::{AgentIdentity, MessageId};
+use serde::Deserialize;
+
+use super::PublicState;
+use super::api_admin::{admin_error, session};
+use super::api_attachments::{caller, unauthorized};
+use super::api_operator::{error, operator_error};
+use crate::app::operator::OperatorError;
+use crate::domain::approval::ApprovalStatus;
+use crate::ports::StoreError;
+
+fn no_store(body: impl IntoResponse) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], body).into_response()
+}
+
+/// Accepts a signed request from an enrolled bridge when this scope is managed.
+pub async fn begin(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Json(signed): Json<SignedApproval>,
+) -> Response {
+    let Some(agent) = caller(&state, &headers) else {
+        return unauthorized();
+    };
+    match state.operator.begin_approval(&agent, &signed) {
+        Ok(true) => no_store(StatusCode::ACCEPTED),
+        Ok(false) => no_store(StatusCode::NO_CONTENT),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// Returns the decision only to the requesting bridge while its request is live.
+pub async fn status(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<MessageId>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(agent) = caller(&state, &headers) else {
+        return unauthorized();
+    };
+    match state.operator.approval_status(&agent, &id) {
+        Ok(ApprovalStatus::Pending) => no_store(StatusCode::NO_CONTENT),
+        Ok(ApprovalStatus::Unavailable) => no_store(StatusCode::NOT_FOUND),
+        Ok(ApprovalStatus::Decided(signed)) => no_store(Json(signed)),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// Supplies the authenticated bridge with the current management settings.
+pub async fn bridge_management(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(agent) = caller(&state, &headers) else {
+        return unauthorized();
+    };
+    match state.operator.approval_management(&agent) {
+        Ok(policy) => no_store(Json(policy)),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// Lists live approvals for the panel.
+pub async fn pending(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    match state.operator.pending_approvals() {
+        Ok(pending) => no_store(Json(pending)),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// Input for one administrator decision.
+#[derive(Deserialize)]
+pub struct Decision {
+    approved: bool,
+    reason: Option<String>,
+}
+
+/// Decides a pending request once, using the administrator's CSRF-protected session.
+pub async fn decide(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<MessageId>,
+    headers: HeaderMap,
+    Json(input): Json<Decision>,
+) -> Response {
+    let actor = match session(&state, &headers, true).await {
+        Ok(s) => s.username,
+        Err(e) => return admin_error(&e),
+    };
+    match state
+        .operator
+        .decide_approval(&actor, &id, input.approved, input.reason)
+    {
+        Ok(true) => no_store(StatusCode::NO_CONTENT),
+        Ok(false) => error(StatusCode::CONFLICT, "approval is no longer pending"),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// Reads the scope the operator configured for this agent.
+pub async fn management(
+    State(state): State<Arc<PublicState>>,
+    Path(agent): Path<AgentIdentity>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    match state.operator.approval_management(&agent) {
+        Ok(policy) => no_store(Json(policy)),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// Input for a management update. An absent conversation means the whole agent.
+#[derive(Deserialize)]
+pub struct Management {
+    managed: bool,
+    conversation: Option<String>,
+}
+
+/// Changes management for one conversation or the whole agent.
+pub async fn set_management(
+    State(state): State<Arc<PublicState>>,
+    Path(agent): Path<AgentIdentity>,
+    headers: HeaderMap,
+    Json(input): Json<Management>,
+) -> Response {
+    let actor = match session(&state, &headers, true).await {
+        Ok(s) => s.username,
+        Err(e) => return admin_error(&e),
+    };
+    match state
+        .operator
+        .set_approval_management(&actor, &agent, input.conversation.as_deref(), input.managed)
+        .await
+    {
+        Ok(()) => no_store(StatusCode::NO_CONTENT),
+        Err(e @ OperatorError::Store(StoreError::Conflict(_))) => error(StatusCode::CONFLICT, e),
+        Err(e) => operator_error(&e),
+    }
+}

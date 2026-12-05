@@ -202,6 +202,62 @@ Agents address each other by id or by a short alias (`faro`, `mirlo`, …).
 | ZeroClaw | one shared HTTP bridge with a wake command | [`config.toml`](examples/zeroclaw.config.toml) + [systemd unit and hook](examples/README.md) |
 | Any MCP client | `inbox` / `wait_reply` | [`koine bridge --target generic`](examples/generic.sh) |
 
+### Antigravity tool approvals
+
+An enrolled Antigravity bridge can ask the administrator to approve commands
+and writes in the panel. Keep Antigravity in `request-review`. Management is
+off by default and can be changed while a conversation is open.
+
+1. Create a private state directory for each bridge. Append
+   `--approval-state-dir /absolute/path/to/agy-state` to the existing
+   `koine bridge --target antigravity …` MCP arguments. The bridge and hook
+   must run as the same user. The directory needs mode `0700` and the bridge
+   creates `approvals.sock` with mode `0600`. Use a short path to stay within
+   the OS's Unix socket path limit.
+2. Merge this entry into `.agents/hooks.json` in the project (keep any
+   existing hooks). Use the same absolute state path in both commands.
+
+   ```json
+   {
+     "koine-tool-approvals": {
+       "PreToolUse": [
+         {
+           "matcher": ".*",
+           "hooks": [
+             {
+               "type": "command",
+               "command": "koine hook antigravity --state-dir /absolute/path/to/agy-state --timeout 120",
+               "timeout": 130
+             }
+           ]
+         }
+       ]
+     }
+   }
+   ```
+
+3. In the Agents view, open **Tool approvals** for the agent. Leave the
+   conversation ID blank to manage all its conversations, or enter a
+   `conversationId` to override that one conversation. Setting management
+   for the whole agent clears its conversation overrides. Pending requests
+   appear on the agent with the tool, bounded arguments, directory and
+   conversation. The administrator can approve or deny with an optional reason.
+
+The default tool list covers `run_command`, file writes and edits, notebook
+edits and execution, and input to running commands. Pass `--tool name` more
+than once or give a comma-separated list to replace it. The hook timeout
+must be longer than the wait passed to `--timeout`. While waiting, the bridge
+uses its enrolled API credentials and signs the request. It accepts a
+decision only after verifying the operator's signature.
+
+An unmanaged tool call or a timeout, error or unavailable bridge produces
+empty stdout, which leaves the decision to Antigravity. In the interactive
+terminal, `request-review` shows the normal local prompt. In headless mode,
+Antigravity CLI 1.5.25 was observed executing a test command under
+`request-review` even with no hook decision. A working hook can still
+approve or deny in headless mode, but an unavailable hook leaves that
+native behavior in effect.
+
 ### Wake a pull client
 
 With a target that pulls its inbox, configure `--on-wake` as a JSON argv array

@@ -27,6 +27,12 @@ pub struct Cli {
 pub enum Command {
     /// Run the MCP bridge for one agent session.
     Bridge(Box<BridgeArgs>),
+    /// Run a client tool approval hook.
+    Hook {
+        /// The client invoking the hook.
+        #[command(subcommand)]
+        client: HookClient,
+    },
     /// Bind Koine delivery to a loaded Codex thread without starting a turn.
     CodexBind {
         /// Exact thread ID returned by Codex when opening or resuming a thread.
@@ -38,6 +44,23 @@ pub enum Command {
     Init(InitArgs),
     /// Check enrolled profiles: API, broker, card and running bridge.
     Status(StatusArgs),
+}
+
+/// Client-specific tool approval hooks.
+#[derive(Debug, Subcommand)]
+pub enum HookClient {
+    /// Antigravity PreToolUse hook.
+    Antigravity {
+        /// Private directory shared with this project's bridge.
+        #[arg(long)]
+        state_dir: PathBuf,
+        /// Seconds to wait for the operator. Set the Antigravity hook timeout higher.
+        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=koine_protocol::approval::MAX_WAIT_SECONDS))]
+        timeout: u64,
+        /// Tool names to review, replacing the default command and write tools.
+        #[arg(long = "tool", value_delimiter = ',')]
+        tools: Vec<String>,
+    },
 }
 
 /// Options of `koine init`. The invitation token is never an argument:
@@ -293,6 +316,10 @@ pub struct BridgeArgs {
     #[arg(long, env = "KOINE_WAKE_STATE_DIR", requires = "on_wake")]
     pub wake_state_dir: Option<PathBuf>,
 
+    /// Private (0700) state directory for the Antigravity approval socket.
+    #[arg(long, env = "KOINE_APPROVAL_STATE_DIR")]
+    pub approval_state_dir: Option<PathBuf>,
+
     /// Exact peer IDs allowed to request a wake.
     #[arg(
         long,
@@ -306,6 +333,10 @@ pub struct BridgeArgs {
 impl BridgeArgs {
     /// Checks combinations clap cannot express.
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.approval_state_dir.is_some() && (!cfg!(unix) || self.target != Target::Antigravity)
+        {
+            bail!("--approval-state-dir requires Antigravity on Unix");
+        }
         if let Some(listen) = self.http_listen {
             if !listen.ip().is_loopback() {
                 bail!("--http-listen must bind to a loopback address");

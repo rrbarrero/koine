@@ -6,6 +6,7 @@
 //! storage keys without further checks.
 
 pub mod alias;
+pub mod approval;
 pub mod card;
 pub mod envelope;
 pub mod group;

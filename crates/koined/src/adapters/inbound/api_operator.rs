@@ -19,7 +19,7 @@ use crate::app::operator::{MAX_FILES, MAX_RECIPIENTS, OperatorError, OutgoingFil
 use crate::domain::operator::OperatorMessage;
 use crate::ports::StoreError;
 
-fn error(status: StatusCode, msg: impl std::fmt::Display) -> Response {
+pub(super) fn error(status: StatusCode, msg: impl std::fmt::Display) -> Response {
     (status, Json(json!({ "error": msg.to_string() }))).into_response()
 }
 

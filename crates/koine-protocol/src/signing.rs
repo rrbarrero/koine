@@ -76,8 +76,11 @@ impl SigningKey {
 
     /// Signs `env` in place, replacing any previous signature.
     pub fn sign(&self, env: &mut Envelope) {
-        let signature = self.0.sign(&canonical_payload(env));
-        env.signature = Some(hex::encode(signature.to_bytes()));
+        env.signature = Some(self.sign_bytes(&canonical_payload(env)));
+    }
+
+    pub(crate) fn sign_bytes(&self, payload: &[u8]) -> String {
+        hex::encode(self.0.sign(payload).to_bytes())
     }
 }
 
@@ -113,11 +116,15 @@ impl PublicKey {
     /// Checks `env`'s signature against this key.
     pub fn verify(&self, env: &Envelope) -> Result<(), VerifyError> {
         let hex_sig = env.signature.as_deref().ok_or(VerifyError::Missing)?;
+        self.verify_bytes(&canonical_payload(env), hex_sig)
+    }
+
+    pub(crate) fn verify_bytes(&self, payload: &[u8], hex_sig: &str) -> Result<(), VerifyError> {
         let mut bytes = [0u8; 64];
         hex::decode_to_slice(hex_sig, &mut bytes).map_err(|_| VerifyError::Malformed)?;
         let signature = Signature::from_bytes(&bytes);
         self.0
-            .verify_strict(&canonical_payload(env), &signature)
+            .verify_strict(payload, &signature)
             .map_err(|_| VerifyError::Invalid)
     }
 }

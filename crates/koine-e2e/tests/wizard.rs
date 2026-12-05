@@ -11,6 +11,8 @@
 
 mod common;
 
+use common::koine_bin;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -31,13 +33,6 @@ fn root() -> PathBuf {
 
 fn ca() -> PathBuf {
     root().join("deploy/.dev-certs/ca.pem")
-}
-
-/// The `koine` binary (`make test-e2e` builds it first).
-fn koine_bin() -> PathBuf {
-    std::env::var_os("KOINE_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root().join("target/debug/koine"))
 }
 
 fn tls() -> Arc<rustls::ClientConfig> {

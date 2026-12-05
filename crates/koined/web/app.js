@@ -8,6 +8,10 @@ const state = {
   username: null,
   agents: [],          // enrolled agents (koined database)
   agentsLoaded: false,
+  approvals: [],
+  approvalsRead: 0,
+  approvalPeer: null,
+  approvalPolicy: null,
   machines: [],        // enrolled machines
   flood: null,         // storm guard: { cut_pairs, limited_senders }
   cards: new Map(),    // "<ns>:<id>" -> live card
@@ -125,6 +129,9 @@ async function api(method, path, body) {
 
 function showLogin() {
   stopFeed();
+  state.approvals = [];
+  state.approvalsRead++;
+  if ($("approvals-dialog").open) $("approvals-dialog").close();
   state.csrf = null;
   state.ticket = null;
   $("app-view").hidden = true;
@@ -482,7 +489,7 @@ function unreadIndicator(count) {
     $("unread-message-icon").content.cloneNode(true), count > 99 ? "99+" : count);
 }
 
-function renderAgentRow({ id, namespace, agentId, agent, card, client, host, status: presence }) {
+function renderAgentRow({ id, namespace, agentId, agent, card, kind, client, host, status: presence }) {
   const online = presence === "online";
   const status = card
     ? el("td", { class: "c-status" }, el("span", { class: "inline-flex items-center gap-2" },
@@ -496,6 +503,10 @@ function renderAgentRow({ id, namespace, agentId, agent, card, client, host, sta
     : el("td", { class: "c-access" }, badge("not enrolled", "outline"));
   const buttons = [];
   const unread = state.unread.get(id) || 0;
+  const pending = state.approvals.filter((request) => request.agent === id).length;
+  if (!pending && kind === "antigravity" && agent?.enabled) {
+    buttons.push(button("Tool approvals", () => openApprovals(id)));
+  }
   if (agent && agent.enabled) {
     buttons.push(button("Rotate token", () => rotate(id)), button("Disable", () => disable(id), "destructive"));
   } else if (agent) {
@@ -525,7 +536,9 @@ function renderAgentRow({ id, namespace, agentId, agent, card, client, host, sta
           ? el("button", { type: "button", class: "font-medium underline-offset-3 hover:underline",
             title: "Write to this agent", onclick: () => openChat(id), text: card.alias || agentId })
           : el("span", { class: "font-medium", text: agentId }),
-        unread ? unreadIndicator(unread) : null),
+        unread ? unreadIndicator(unread) : null,
+        pending ? button(pending === 1 ? "Approval pending" : `${pending} approvals pending`,
+          () => openApprovals(id), "secondary") : null),
       el("span", { class: "text-muted-foreground block text-xs", text: agentId }),
       groupChips(namespace, agentId)),
     meta ? el("td", { class: "c-meta text-muted-foreground text-xs md:hidden", text: meta }) : null,
@@ -1367,15 +1380,144 @@ $("invite-form").addEventListener("submit", async (ev) => {
   } catch (e) { if (e.status !== 401) flash(`Invitation failed: ${e.message}`, true); }
 });
 
+// ---------- tool approvals ----------
+
+const approvalsDialog = $("approvals-dialog");
+const approvalsList = $("approvals-list");
+const approvalConversation = $("approval-conversation");
+const approvalManagement = $("approval-management");
+const approvalPath = (peer) => `/api/v1/admin/approval-management/${encodeURIComponent(peer)}`;
+
+function updateApprovalScope() {
+  const policy = state.approvalPolicy;
+  const conversation = approvalConversation.value.trim();
+  const enabled = policy && (Object.hasOwn(policy.conversations, conversation)
+    ? policy.conversations[conversation] : policy.managed);
+  $("approval-managed").textContent = !policy ? "Loading management settings…"
+    : `${conversation ? "This conversation" : "Agent default"}: ${enabled ? "managed" : "local approval"}`;
+  const choices = new Set(Object.keys(policy?.conversations || {}));
+  for (const request of state.approvals) {
+    if (request.agent === state.approvalPeer) choices.add(request.conversation);
+  }
+  $("approval-conversations").replaceChildren(...Array.from(choices, (value) => el("option", { value })));
+  for (const control of approvalManagement.querySelectorAll("button")) control.disabled = !policy;
+}
+
+function renderPendingApprovals() {
+  const pending = state.approvals.filter((request) => request.agent === state.approvalPeer);
+  const drafts = new Map(Array.from(approvalsList.querySelectorAll("[data-approval-reason]"),
+    (input) => [input.dataset.approvalReason, input.value]));
+  const rows = pending.map((request) => {
+    const reason = el("input", { class: "input w-full", maxlength: "1024",
+      placeholder: "Optional reason", "aria-label": "Optional decision reason",
+      "data-approval-reason": request.id, value: drafts.get(request.id) || "" });
+    const approve = button("Approve", () => decide(true), "default");
+    const deny = button("Deny", () => decide(false), "destructive");
+    async function decide(approved) {
+      approve.disabled = deny.disabled = true;
+      $("approvals-error").textContent = "";
+      try {
+        await api("POST", `/api/v1/admin/approvals/${encodeURIComponent(request.id)}`,
+          { approved, reason: reason.value.trim() || null });
+        await loadApprovals();
+      } catch (e) {
+        if (e.status !== 401) $("approvals-error").textContent = e.message;
+        if (e.status === 409) await loadApprovals();
+      } finally {
+        approve.disabled = deny.disabled = false;
+      }
+    }
+    return el("li", { class: "grid gap-2 rounded-md border p-3" },
+      el("strong", { text: request.tool }),
+      el("pre", { class: "rounded-md bg-muted p-2 text-sm whitespace-pre-wrap wrap-anywhere", text: request.summary }),
+      request.truncated ? el("p", { class: "text-sm", text: "The argument summary or working directory was truncated." }) : null,
+      el("div", { class: "text-muted-foreground text-xs wrap-anywhere" },
+        el("p", { text: `Directory: ${request.cwd || "—"}` }),
+        el("p", { text: `Conversation: ${request.conversation}` }),
+        el("p", { text: `Expires: ${fmtTime(request.expires_at)}` })),
+      reason,
+      el("div", { class: "flex flex-wrap gap-2" }, approve, deny));
+  });
+  approvalsList.replaceChildren(...(rows.length ? rows : [el("li", {
+    class: "text-muted-foreground text-sm", text: "No pending tool approvals.",
+  })]));
+  updateApprovalScope();
+}
+
+async function loadApprovals() {
+  const read = ++state.approvalsRead;
+  try {
+    const pending = await api("GET", "/api/v1/admin/approvals");
+    if (read !== state.approvalsRead || JSON.stringify(pending) === JSON.stringify(state.approvals)) return;
+    state.approvals = pending;
+    renderAgents();
+    if (approvalsDialog.open) renderPendingApprovals();
+  } catch (e) {
+    if (e.status !== 401 && approvalsDialog.open) $("approvals-error").textContent = e.message;
+  }
+}
+
+async function loadApprovalPolicy(peer) {
+  try {
+    const policy = await api("GET", approvalPath(peer));
+    if (state.approvalPeer !== peer) return;
+    state.approvalPolicy = policy;
+    updateApprovalScope();
+  } catch (e) {
+    if (e.status !== 401 && state.approvalPeer === peer) $("approvals-error").textContent = e.message;
+  }
+}
+
+function openApprovals(peer) {
+  state.approvalPeer = peer;
+  state.approvalPolicy = null;
+  $("approvals-agent").textContent = peer;
+  $("approvals-error").textContent = "";
+  approvalConversation.value = "";
+  approvalsList.replaceChildren();
+  renderPendingApprovals();
+  approvalsDialog.showModal();
+  loadApprovalPolicy(peer);
+  loadApprovals();
+}
+
+approvalsDialog.addEventListener("close", () => {
+  state.approvalPeer = null;
+  state.approvalPolicy = null;
+  approvalsList.replaceChildren();
+});
+approvalConversation.addEventListener("input", updateApprovalScope);
+approvalManagement.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const peer = state.approvalPeer;
+  if (!peer || !state.approvalPolicy || !event.submitter) return;
+  const conversation = approvalConversation.value.trim() || null;
+  const managed = event.submitter.value === "on";
+  for (const control of approvalManagement.querySelectorAll("button")) control.disabled = true;
+  $("approvals-error").textContent = "";
+  try {
+    await api("PUT", approvalPath(peer), { managed, conversation });
+    await Promise.all([loadApprovalPolicy(peer), loadApprovals()]);
+  } catch (e) {
+    if (e.status !== 401) $("approvals-error").textContent = e.message;
+  } finally {
+    if (state.approvalPeer === peer) updateApprovalScope();
+  }
+});
+
 // ---------- start ----------
 
 function refreshAll() {
   loadNamespaces();
   loadAgents();
   loadGroups();
+  loadApprovals();
 }
 
 setInterval(() => { if (state.csrf && !$("view-agents").hidden) loadAgents(); }, 30000);
+setInterval(() => {
+  if (state.csrf && (!$("view-agents").hidden || approvalsDialog.open)) loadApprovals();
+}, 3000);
 
 (async () => {
   try {

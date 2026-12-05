@@ -70,9 +70,17 @@ pub enum AuditAction {
     /// An administrator lifted the storm guard's cut of two agents
     /// (subject: `<ns>:<a> <b>`).
     PairRestored,
+    /// An agent asked an operator to review a tool use.
+    ToolApprovalRequested,
+    /// An administrator approved a tool use.
+    ToolApproved,
+    /// An administrator denied a tool use.
+    ToolDenied,
+    /// An administrator changed the managed scope for tool reviews.
+    ToolManagementChanged,
 }
 
-const ACTIONS: [(AuditAction, &str); 27] = [
+const ACTIONS: [(AuditAction, &str); 31] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -100,6 +108,16 @@ const ACTIONS: [(AuditAction, &str); 27] = [
     (AuditAction::GroupMemberRemoved, "group_member_removed"),
     (AuditAction::GroupMessageSent, "group_message_sent"),
     (AuditAction::PairRestored, "pair_restored"),
+    (
+        AuditAction::ToolApprovalRequested,
+        "tool_approval_requested",
+    ),
+    (AuditAction::ToolApproved, "tool_approved"),
+    (AuditAction::ToolDenied, "tool_denied"),
+    (
+        AuditAction::ToolManagementChanged,
+        "tool_management_changed",
+    ),
 ];
 
 impl AuditAction {

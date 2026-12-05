@@ -1,6 +1,7 @@
 //! Inbound adapters: the public HTTP API and the internal broker hook.
 
 pub mod api_admin;
+mod api_approvals;
 pub mod api_attachments;
 pub mod api_enroll;
 pub mod api_groups;
@@ -140,6 +141,26 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             put(api_attachments::upload).layer(DefaultBodyLimit::disable()),
         )
         .route("/api/v1/attachments/{*key}", get(api_attachments::download))
+        .route(
+            "/api/v1/approvals",
+            post(api_approvals::begin).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/v1/approvals/management",
+            get(api_approvals::bridge_management),
+        )
+        .route("/api/v1/approvals/{id}", get(api_approvals::status))
+        .route("/api/v1/admin/approvals", get(api_approvals::pending))
+        .route(
+            "/api/v1/admin/approvals/{id}",
+            post(api_approvals::decide).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/admin/approval-management/{agent}",
+            get(api_approvals::management)
+                .put(api_approvals::set_management)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/healthz", get(|| async { "ok" }))
         .merge(web::router())
         .with_state(state)

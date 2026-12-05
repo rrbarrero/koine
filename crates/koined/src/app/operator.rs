@@ -3,6 +3,8 @@
 //! key of its own, keeps its card on the bus in every namespace, and keeps
 //! each conversation.
 
+mod approvals;
+
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 

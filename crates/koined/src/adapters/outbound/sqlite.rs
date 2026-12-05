@@ -20,6 +20,10 @@ use crate::domain::totp::TotpSecret;
 use crate::ports::{NamespaceInfo, Store, StoreError};
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
+use super::sqlite_approvals;
+use crate::domain::approval::ApprovalStatus;
+use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
+
 const MIGRATIONS: &[&str] = &[
     r"
 CREATE TABLE admins (
@@ -152,6 +156,7 @@ CREATE TABLE work_group_members (
     FOREIGN KEY (namespace, group_name) REFERENCES work_groups(namespace, name) ON DELETE CASCADE
 );
 ",
+    sqlite_approvals::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -164,7 +169,7 @@ fn step_sql(step: u64) -> Result<i64, StoreError> {
     i64::try_from(step).map_err(|_| backend(format!("time step {step} out of range")))
 }
 
-fn backend(e: impl std::fmt::Display) -> StoreError {
+pub(super) fn backend(e: impl std::fmt::Display) -> StoreError {
     StoreError::Backend(e.to_string())
 }
 
@@ -177,7 +182,7 @@ fn conflict_or_backend(e: rusqlite::Error, what: &str) -> StoreError {
     }
 }
 
-fn ts(t: DateTime<Utc>) -> String {
+pub(super) fn ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339()
 }
 
@@ -381,6 +386,20 @@ fn observation_row(row: &Row<'_>) -> rusqlite::Result<Observation> {
         failed_probes: row.get(5)?,
         last_checked: parse_ts(&row.get::<_, String>(6)?)?,
     })
+}
+
+pub(super) fn insert_audit(c: &Connection, e: &AuditEvent) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO audit_events (at, action, subject, actor) VALUES (?1, ?2, ?3, ?4)",
+        params![ts(e.at), e.action.as_str(), e.subject, e.actor],
+    )
+    .map_err(backend)?;
+    c.execute(
+        "DELETE FROM audit_events WHERE id <= ?1",
+        [c.last_insert_rowid() - AUDIT_KEEP],
+    )
+    .map_err(backend)?;
+    Ok(())
 }
 
 /// SQLite-backed [`Store`].
@@ -1194,20 +1213,59 @@ impl Store for SqliteStore {
     }
 
     fn record_event(&self, e: &AuditEvent) -> Result<(), StoreError> {
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO audit_events (at, action, subject, actor) VALUES (?1, ?2, ?3, ?4)",
-                params![ts(e.at), e.action.as_str(), e.subject, e.actor],
-            )
-            .map_err(backend)?;
-            let last = c.last_insert_rowid();
-            c.execute(
-                "DELETE FROM audit_events WHERE id <= ?1",
-                [last - AUDIT_KEEP],
-            )
-            .map_err(backend)?;
-            Ok(())
-        })
+        self.with(|c| insert_audit(c, e))
+    }
+
+    fn approval_management(&self, agent: &AgentIdentity) -> Result<ApprovalManagement, StoreError> {
+        self.with(|c| sqlite_approvals::management(c, agent))
+    }
+
+    fn set_approval_management(
+        &self,
+        agent: &AgentIdentity,
+        conversation: Option<&str>,
+        managed: bool,
+        audit: &AuditEvent,
+    ) -> Result<(), StoreError> {
+        self.with(|c| sqlite_approvals::set_management(c, agent, conversation, managed, audit))
+    }
+
+    fn begin_approval(
+        &self,
+        request: &ApprovalRequest,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_approvals::begin(c, request, audit))
+    }
+
+    fn approval_status(
+        &self,
+        agent: &AgentIdentity,
+        id: &koine_protocol::MessageId,
+        now: DateTime<Utc>,
+    ) -> Result<ApprovalStatus, StoreError> {
+        self.with(|c| sqlite_approvals::status(c, agent, id, now))
+    }
+
+    fn pending_approvals(&self, now: DateTime<Utc>) -> Result<Vec<ApprovalRequest>, StoreError> {
+        self.with(|c| sqlite_approvals::pending(c, now))
+    }
+
+    fn pending_approval(
+        &self,
+        id: &koine_protocol::MessageId,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ApprovalRequest>, StoreError> {
+        self.with(|c| sqlite_approvals::pending_one(c, id, now))
+    }
+
+    fn decide_approval(
+        &self,
+        id: &koine_protocol::MessageId,
+        decision: &SignedApproval,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_approvals::decide(c, id, decision, audit))
     }
 
     fn recent_events(&self, limit: u32) -> Result<Vec<AuditEvent>, StoreError> {

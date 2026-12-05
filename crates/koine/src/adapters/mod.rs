@@ -1,6 +1,8 @@
 //! Adapters: MCP (inbound), the bus, attachments and the coding-agent
 //! clients (outbound).
 
+#[cfg(unix)]
+pub mod approvals;
 pub mod blob_http;
 pub mod blob_s3;
 pub mod machine;

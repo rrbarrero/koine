@@ -2,6 +2,7 @@
 
 pub mod acl;
 pub mod agent;
+pub mod approval;
 pub mod attachment;
 pub mod audit;
 pub mod credentials;

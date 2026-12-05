@@ -7,6 +7,15 @@ use koined::domain::totp::{self, TotpSecret};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+/// The CLI built by `make test-e2e`.
+pub fn koine_bin() -> std::path::PathBuf {
+    std::env::var_os("KOINE_BIN")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/koine")
+        })
+}
+
 /// The development administrator (see `deploy/docker-compose.dev.yml`).
 const USERNAME: &str = "admin";
 const PASSWORD: &str = "dev-admin-password";

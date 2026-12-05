@@ -26,13 +26,13 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
-fn caller(state: &PublicState, headers: &HeaderMap) -> Option<AgentIdentity> {
+pub(super) fn caller(state: &PublicState, headers: &HeaderMap) -> Option<AgentIdentity> {
     header(headers, "authorization")
         .and_then(|v| v.strip_prefix("Bearer "))
         .and_then(|token| state.access.authenticate_bearer(token.trim()))
 }
 
-fn unauthorized() -> Response {
+pub(super) fn unauthorized() -> Response {
     error(StatusCode::UNAUTHORIZED, "invalid or revoked token")
 }
 

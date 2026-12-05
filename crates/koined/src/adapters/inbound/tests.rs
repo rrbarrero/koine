@@ -2639,3 +2639,257 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
         .collect();
     assert_eq!(sent, ["side:x-ops", "team:m-api"]);
 }
+
+#[tokio::test]
+async fn approvals_require_signatures_and_admin_session_and_are_decided_once() {
+    use koine_protocol::approval::{ApprovalMessage, ApprovalRequest, SignedApproval};
+    use koine_protocol::{AgentIdentity, MessageId, SigningKey};
+
+    let api = api();
+    let session = login(&api).await;
+    let peer = "203.0.113.1";
+    assert_eq!(
+        post(
+            &api,
+            &session,
+            "/api/v1/admin/namespaces",
+            json!({"name":"tools"})
+        )
+        .await
+        .status,
+        StatusCode::CREATED
+    );
+    let (_, _, machine) = enroll_machine(&api, &session, "tools", "host").await;
+    let enrolled = provision(&api, &machine, "host-agy", 11).await;
+    assert_eq!(enrolled.status, StatusCode::CREATED);
+    let signed_key = SigningKey::from_bytes(&[11; 32]);
+    let agent = AgentIdentity::parse("tools:host-agy").unwrap();
+    let bearer = format!("Bearer {}", enrolled.body["token"].as_str().unwrap());
+    let agent_headers = [("authorization", bearer.as_str())];
+    let management = "/api/v1/admin/approval-management/tools:host-agy";
+    let proposal = |id: &str, conversation: &str| ApprovalRequest {
+        id: MessageId::parse(id).unwrap(),
+        agent: agent.clone(),
+        conversation: conversation.into(),
+        tool: "run_command".into(),
+        summary: "echo review".into(),
+        truncated: false,
+        cwd: "/workspace".into(),
+        expires_at: api.world.clock.now() + chrono::Duration::seconds(30),
+    };
+    let sign = |request| {
+        json!(SignedApproval::new(
+            ApprovalMessage::Request(request),
+            &signed_key
+        ))
+    };
+    let put = json!({"managed":true,"conversation":"picked"});
+    let begin = "/api/v1/approvals";
+
+    let review = sign(proposal("one", "picked"));
+    assert_eq!(
+        call(
+            &api.public,
+            "POST",
+            begin,
+            peer,
+            &agent_headers,
+            review.clone()
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(
+            &api.public,
+            "PUT",
+            management,
+            peer,
+            &session.read(),
+            put.clone()
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&api.public, "PUT", management, peer, &session.write(), put)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    let mut tampered = review.clone();
+    tampered["message"]["summary"] = json!("changed");
+    assert_eq!(
+        call(&api.public, "POST", begin, peer, &agent_headers, tampered)
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(
+            &api.public,
+            "POST",
+            begin,
+            peer,
+            &agent_headers,
+            sign(proposal("other", "local"))
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(
+            &api.public,
+            "POST",
+            begin,
+            peer,
+            &agent_headers,
+            review.clone()
+        )
+        .await
+        .status,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        call(&api.public, "POST", begin, peer, &agent_headers, review)
+            .await
+            .status,
+        StatusCode::ACCEPTED
+    );
+    let pending = call(
+        &api.public,
+        "GET",
+        "/api/v1/admin/approvals",
+        peer,
+        &session.read(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(pending.body.as_array().unwrap().len(), 1);
+    let decision = json!({"approved":true});
+    let admin_path = "/api/v1/admin/approvals/one";
+    assert_eq!(
+        call(
+            &api.public,
+            "POST",
+            admin_path,
+            peer,
+            &agent_headers,
+            decision.clone()
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post(&api, &session, admin_path, decision.clone())
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post(&api, &session, admin_path, decision).await.status,
+        StatusCode::CONFLICT
+    );
+    let status_path = "/api/v1/approvals/one";
+    let reply = call(
+        &api.public,
+        "GET",
+        status_path,
+        peer,
+        &agent_headers,
+        Value::Null,
+    )
+    .await;
+    let signed: SignedApproval = serde_json::from_value(reply.body).unwrap();
+    api.operator.ensure_cards().await.unwrap();
+    let operator = api
+        .live
+        .get(&AgentIdentity::parse("tools:operator").unwrap())
+        .unwrap();
+    signed.verify(&operator.public_key.unwrap()).unwrap();
+    assert!(
+        matches!(signed.message, ApprovalMessage::Decision(d) if d.approved && d.agent == agent)
+    );
+    let other = provision(&api, &machine, "host-other", 12).await;
+    let wrong = format!("Bearer {}", other.body["token"].as_str().unwrap());
+    assert_eq!(
+        call(
+            &api.public,
+            "GET",
+            status_path,
+            peer,
+            &[("authorization", &wrong)],
+            Value::Null
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+
+    assert_eq!(
+        call(
+            &api.public,
+            "POST",
+            begin,
+            peer,
+            &agent_headers,
+            sign(proposal("two", "picked"))
+        )
+        .await
+        .status,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        call(
+            &api.public,
+            "PUT",
+            management,
+            peer,
+            &session.write(),
+            json!({"managed":false})
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post(
+            &api,
+            &session,
+            "/api/v1/admin/approvals/two",
+            json!({"approved":false})
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+    api.world.clock.advance(chrono::Duration::seconds(31));
+    assert_eq!(
+        call(
+            &api.public,
+            "GET",
+            status_path,
+            peer,
+            &agent_headers,
+            Value::Null
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    let events = api.world.store.recent_events(40).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.action == crate::domain::audit::AuditAction::ToolApprovalRequested)
+            .count(),
+        2
+    );
+    assert!(events.iter().any(
+        |e| e.action == crate::domain::audit::AuditAction::ToolApproved && e.actor == "admin"
+    ));
+}

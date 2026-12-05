@@ -23,7 +23,7 @@ use koine::app::intake::Intake;
 use koine::app::service::BridgeService;
 use koine::app::wake::Wake;
 use koine::cli::{clients, init, status};
-use koine::config::{BridgeArgs, Cli, Command, InitArgs, VERSION, default_id};
+use koine::config::{BridgeArgs, Cli, Command, HookClient, InitArgs, VERSION, default_id};
 use koine::ports::{BlobStore, BusPort};
 use koine_protocol::{AgentCard, AgentId, AgentIdentity, Alias, Namespace, SigningKey, Topics};
 use rmcp::transport::streamable_http_server::{
@@ -46,6 +46,20 @@ async fn main() -> anyhow::Result<()> {
         Command::Bridge(args) => {
             args.validate()?;
             bridge(&args).await
+        }
+        Command::Hook {
+            client:
+                HookClient::Antigravity {
+                    state_dir,
+                    timeout,
+                    tools,
+                },
+        } => {
+            #[cfg(unix)]
+            koine::adapters::approvals::hook(&state_dir, &tools, timeout).await;
+            #[cfg(not(unix))]
+            let _ = (state_dir, timeout, tools);
+            Ok(())
         }
         Command::CodexBind { thread } => {
             let home = codex::codex_home().context("cannot locate CODEX_HOME")?;
@@ -249,6 +263,26 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     };
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
     let bus: Arc<dyn BusPort> = bus;
+
+    #[cfg(unix)]
+    let _approval_server = if let Some(dir) = &args.approval_state_dir {
+        Some(koine::adapters::approvals::ApprovalBridge::start(
+            tls::http_client(&tls_config, Duration::from_secs(3))?,
+            api_url
+                .as_deref()
+                .context("approvals require an enrolled agent API URL")?,
+            token
+                .clone()
+                .context("approvals require an enrolled agent token")?,
+            signer
+                .clone()
+                .context("approvals require an enrolled signing key")?,
+            bus.clone(),
+            dir,
+        )?)
+    } else {
+        None
+    };
 
     let inbox = Inbox::new(built.target.clone(), wake.clone(), args.session.clone())
         .with_turn_limit(args.max_turns_per_hour);

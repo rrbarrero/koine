@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures_util::Stream;
+use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 use koine_protocol::{
     AgentCard, AgentId, AgentIdentity, AttachmentKey, Envelope, Group, GroupName, Groups, Namespace,
 };
@@ -262,6 +263,45 @@ pub trait Store: Send + Sync {
     fn record_event(&self, event: &AuditEvent) -> Result<(), StoreError>;
     /// The latest `limit` audit events, newest first.
     fn recent_events(&self, limit: u32) -> Result<Vec<AuditEvent>, StoreError>;
+    /// The operator's approval policy for an agent, off by default.
+    fn approval_management(&self, agent: &AgentIdentity) -> Result<ApprovalManagement, StoreError>;
+    /// Changes one conversation override or the whole agent and cancels requests
+    /// that are no longer managed.
+    fn set_approval_management(
+        &self,
+        agent: &AgentIdentity,
+        conversation: Option<&str>,
+        managed: bool,
+        audit: &AuditEvent,
+    ) -> Result<(), StoreError>;
+    /// Adds an approval while it is managed, with an audit event on first delivery.
+    fn begin_approval(
+        &self,
+        request: &ApprovalRequest,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError>;
+    /// The current decision (if any), scoped to the calling agent.
+    fn approval_status(
+        &self,
+        agent: &AgentIdentity,
+        id: &koine_protocol::MessageId,
+        now: DateTime<Utc>,
+    ) -> Result<crate::domain::approval::ApprovalStatus, StoreError>;
+    /// Active requests waiting for a decision.
+    fn pending_approvals(&self, now: DateTime<Utc>) -> Result<Vec<ApprovalRequest>, StoreError>;
+    /// Looks up a request that still accepts a decision.
+    fn pending_approval(
+        &self,
+        id: &koine_protocol::MessageId,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ApprovalRequest>, StoreError>;
+    /// Records at most one decision, atomically with its audit event.
+    fn decide_approval(
+        &self,
+        id: &koine_protocol::MessageId,
+        decision: &SignedApproval,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError>;
     /// The operator's signing key, storing `fresh` if there is none yet.
     fn operator_key(&self, fresh: &[u8; 32]) -> Result<[u8; 32], StoreError>;
     /// Keeps a message of the operator (old ones may be pruned). `false` if

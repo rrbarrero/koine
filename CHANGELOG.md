@@ -17,6 +17,10 @@ uses [semantic versioning](https://semver.org/).
   (`--max-sends-per-min`, `--max-turns-per-hour`). The operator's messages
   are never held back.
 
+- Opt-in Antigravity tool approvals from the admin panel, scoped to an
+  agent or conversation, with signed decisions, expiration and an audit
+  trail. See the [hook configuration](README.md#antigravity-tool-approvals).
+
 ## [0.4.0] - 2026-12-04
 
 ### Changed

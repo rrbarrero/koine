@@ -1391,3 +1391,119 @@ async fn only_koined_publishes_the_working_groups() {
         "koined did not refuse the publish"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires make dev-up"]
+async fn dashboard_approves_and_denies_an_antigravity_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    use koine::adapters::approvals::ApprovalBridge;
+    use koine_protocol::approval::ApprovalRequest;
+    use tokio::io::AsyncWriteExt;
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let agent = agent(&admin, &ns, "approval").await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _bridge = ApprovalBridge::start(
+        http_client(&tls(), Duration::from_secs(3)).unwrap(),
+        API,
+        Secret::new(agent.token.clone()),
+        agent.key.clone(),
+        agent.bus.clone(),
+        dir.path(),
+    )
+    .unwrap();
+
+    let invoke = |conversation: &str| {
+        let mut child = tokio::process::Command::new(common::koine_bin())
+            .args(["hook", "antigravity", "--timeout", "20", "--state-dir"])
+            .arg(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let json = json!({
+            "hookEventName": "PreToolUse", "conversationId": conversation, "cwd": "/workspace",
+            "toolCall": { "id": "probe", "name": "run_command", "args": {"CommandLine": "echo probe"} },
+        }).to_string();
+        async move {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(json.as_bytes())
+                .await
+                .unwrap();
+            let output = child.wait_with_output().await.unwrap();
+            assert!(output.status.success());
+            output.stdout
+        }
+    };
+    assert!(invoke("local-default").await.is_empty());
+
+    let url = format!("{API}/api/v1/admin/approval-management/{}", agent.identity);
+    let response = admin
+        .http
+        .put(url)
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .json(&json!({"conversation": "managed", "managed": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
+    wait_for_card(&agent.bus, &AgentId::operator()).await;
+    // Management is synchronized without restarting the bridge or the hook.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(invoke("another-conversation").await.is_empty());
+
+    for (approved, expected) in [
+        (true, json!({"decision":"auto_approve"})),
+        (
+            false,
+            json!({"decision":"deny","reason":"operator declined"}),
+        ),
+    ] {
+        let hook = tokio::spawn(invoke("managed"));
+        let request = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let pending: Vec<ApprovalRequest> = admin
+                    .http
+                    .get(format!("{API}/api/v1/admin/approvals"))
+                    .header("cookie", &admin.cookie)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                if let Some(request) = pending.into_iter().find(|r| r.agent == agent.identity) {
+                    break request;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("hook reached the dashboard");
+        assert_eq!(request.summary, "echo probe");
+        assert_eq!(request.conversation, "managed");
+        admin
+            .post(
+                &format!("/api/v1/admin/approvals/{}", request.id),
+                json!({"approved": approved, "reason": "operator declined"}),
+            )
+            .await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&hook.await.unwrap()).unwrap(),
+            expected
+        );
+    }
+    agent.bus.shutdown().await;
+}

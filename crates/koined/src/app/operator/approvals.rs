@@ -1,0 +1,165 @@
+//! Tool approval use cases. Only the operator's key signs a decision.
+
+use chrono::Duration;
+use koine_protocol::approval::{
+    ApprovalDecision, ApprovalManagement, ApprovalMessage, ApprovalRequest, MAX_CWD,
+    MAX_IDENTIFIER, MAX_REASON, MAX_SUMMARY, MAX_WAIT_SECONDS, SignedApproval,
+};
+use koine_protocol::{AgentIdentity, MessageId};
+
+use super::{Operator, OperatorError};
+use crate::domain::approval::ApprovalStatus;
+use crate::domain::audit::{AuditAction, AuditEvent};
+use crate::ports::StoreError;
+
+fn identifier(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= MAX_IDENTIFIER
+        && !value.chars().any(char::is_control)
+}
+
+impl Operator {
+    /// An agent's management default and conversation overrides.
+    pub fn approval_management(
+        &self,
+        agent: &AgentIdentity,
+    ) -> Result<ApprovalManagement, OperatorError> {
+        Ok(self.store.approval_management(agent)?)
+    }
+
+    /// Sets management for one conversation or for the whole agent.
+    pub async fn set_approval_management(
+        &self,
+        actor: &str,
+        agent: &AgentIdentity,
+        conversation: Option<&str>,
+        managed: bool,
+    ) -> Result<(), OperatorError> {
+        if agent.agent_id().is_operator() || conversation.is_some_and(|id| !identifier(id)) {
+            return Err(OperatorError::Invalid("invalid approval scope".into()));
+        }
+        if managed {
+            let enrolled = self
+                .store
+                .agent(agent)?
+                .ok_or_else(|| StoreError::NotFound(format!("agent {agent}")))?;
+            if !enrolled.enabled {
+                return Err(StoreError::Conflict(format!("disabled agent {agent}")).into());
+            }
+            // A new namespace may not yet have reached the periodic card sweep.
+            self.ensure_card(agent.namespace()).await?;
+        }
+        let subject = format!(
+            "{agent} {} {}",
+            conversation.unwrap_or("all"),
+            if managed { "on" } else { "off" }
+        );
+        let audit = AuditEvent {
+            at: self.clock.now(),
+            action: AuditAction::ToolManagementChanged,
+            subject,
+            actor: actor.to_owned(),
+        };
+        Ok(self
+            .store
+            .set_approval_management(agent, conversation, managed, &audit)?)
+    }
+
+    /// Keeps a still-managed request signed by the authenticated agent.
+    pub fn begin_approval(
+        &self,
+        agent: &AgentIdentity,
+        signed: &SignedApproval,
+    ) -> Result<bool, OperatorError> {
+        let ApprovalMessage::Request(request) = &signed.message else {
+            return Err(OperatorError::Invalid(
+                "expected a signed tool approval request".into(),
+            ));
+        };
+        let now = self.clock.now();
+        if &request.agent != agent
+            || !identifier(&request.conversation)
+            || !identifier(&request.tool)
+            || request.cwd.len() > MAX_CWD
+            || request.summary.len() > MAX_SUMMARY
+            || request.expires_at <= now
+            || request.expires_at > now + Duration::seconds(MAX_WAIT_SECONDS as i64 + 10)
+        {
+            return Err(OperatorError::Invalid(
+                "invalid tool approval request".into(),
+            ));
+        }
+        let key = self
+            .store
+            .agent(agent)?
+            .filter(|a| a.enabled)
+            .and_then(|a| a.public_key);
+        if !key.is_some_and(|key| signed.verify(&key).is_ok()) {
+            return Err(OperatorError::Invalid(
+                "tool approval request signature did not verify".into(),
+            ));
+        }
+        let audit = AuditEvent {
+            at: now,
+            action: AuditAction::ToolApprovalRequested,
+            subject: format!("{} {}", agent, request.id),
+            actor: agent.to_string(),
+        };
+        Ok(self.store.begin_approval(request, &audit)?)
+    }
+
+    /// The agent's still-valid decision, scoped to its authenticated identity.
+    pub fn approval_status(
+        &self,
+        agent: &AgentIdentity,
+        id: &MessageId,
+    ) -> Result<ApprovalStatus, OperatorError> {
+        Ok(self.store.approval_status(agent, id, self.clock.now())?)
+    }
+
+    /// All active requests for the admin panel.
+    pub fn pending_approvals(&self) -> Result<Vec<ApprovalRequest>, OperatorError> {
+        Ok(self.store.pending_approvals(self.clock.now())?)
+    }
+
+    /// Signs and keeps one operator decision while the request is still open.
+    pub fn decide_approval(
+        &self,
+        actor: &str,
+        id: &MessageId,
+        approved: bool,
+        reason: Option<String>,
+    ) -> Result<bool, OperatorError> {
+        let reason = reason
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        if reason.as_ref().is_some_and(|s| s.len() > MAX_REASON) {
+            return Err(OperatorError::Invalid(format!(
+                "a reason can be at most {MAX_REASON} bytes"
+            )));
+        }
+        let Some(request) = self.store.pending_approval(id, self.clock.now())? else {
+            return Ok(false);
+        };
+        let signed = SignedApproval::new(
+            ApprovalMessage::Decision(ApprovalDecision {
+                id: id.clone(),
+                agent: request.agent.clone(),
+                approved,
+                reason,
+            }),
+            &self.key,
+        );
+        let audit = AuditEvent {
+            at: self.clock.now(),
+            action: if approved {
+                AuditAction::ToolApproved
+            } else {
+                AuditAction::ToolDenied
+            },
+            subject: format!("{} {}", request.agent, id),
+            actor: actor.to_owned(),
+        };
+        Ok(self.store.decide_approval(id, &signed, &audit)?)
+    }
+}
