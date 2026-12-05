@@ -112,6 +112,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             put(api_groups::add_member).delete(api_groups::remove_member),
         )
         .route(
+            "/api/v1/admin/groups/{id}/conversation",
+            get(api_groups::conversation),
+        )
+        .route(
             "/api/v1/admin/groups/{id}/messages",
             post(api_groups::send).layer(DefaultBodyLimit::disable()),
         )

@@ -21,6 +21,11 @@ uses [semantic versioning](https://semver.org/).
   agent or conversation, with signed decisions, expiration and an audit
   trail. See the [hook configuration](README.md#antigravity-tool-approvals).
 
+- The panel has a chat per working group: what you wrote to the group and
+  every member's reply, in one conversation. Replies from bridges that do
+  not mark them with the group join it through the message they answer.
+  Naming members with `@alias` sends a message only to them.
+
 ### Changed
 
 - The agents table shows client icons next to their names, versions without

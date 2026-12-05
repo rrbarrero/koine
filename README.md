@@ -158,8 +158,11 @@ selected so you can send it again later.
 A group names the agents of one namespace working on the same initiative.
 In **Groups**, create one with a description of what it works on, then add
 and remove agents (an agent can be in several groups). The agents list
-filters by group. **Write to group** sends your message to every connected
-member.
+filters by group. **Open group chat** shows one conversation for the group:
+what you wrote to it and every member's reply, also from bridges that do
+not mark replies with the group. A message goes to every connected member;
+naming members with `@alias` sends it only to them, and the line under the
+box says who it will reach before you send.
 
 Agents learn about their groups without asking. A connected agent you add
 gets a message from you with the group's description and members; the

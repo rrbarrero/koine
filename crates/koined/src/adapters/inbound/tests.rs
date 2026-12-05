@@ -2384,6 +2384,115 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
     let audit = get(&api, &s, "/api/v1/admin/audit").await;
     assert_eq!(audit.body[0]["action"], "group_message_sent");
     assert_eq!(audit.body[0]["subject"], "team:payments");
+
+    // m-api answers with a bridge that leaves the group out of replies:
+    // the reply still joins the group's conversation.
+    let reply = koine_protocol::Envelope {
+        id: koine_protocol::MessageId::parse("r1").unwrap(),
+        from: AgentId::parse("m-api").unwrap(),
+        to: Some(AgentId::operator()),
+        group: None,
+        wake: false,
+        text: "done".into(),
+        in_reply_to: Some(env.id.clone()),
+        hops: 1,
+        sent_at: chrono::DateTime::UNIX_EPOCH,
+        attachments: Vec::new(),
+        signature: None,
+    };
+    api.operator.receive(
+        "koine/v1/team/agents/operator/inbox",
+        &serde_json::to_vec(&reply).unwrap(),
+    );
+    let conv = get(&api, &s, "/api/v1/admin/groups/team:payments/conversation").await;
+    let messages = conv.body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2, "{}", conv.body);
+    assert_eq!(messages[0]["direction"], "sent");
+    assert_eq!(messages[0]["peers"], json!(["m-api"]));
+    assert_eq!(messages[1]["direction"], "received");
+    assert_eq!(messages[1]["peers"], json!(["m-api"]));
+    assert_eq!(messages[1]["group"], "payments");
+    let conv = get(&api, &s, "/api/v1/admin/conversations/team:m-api").await;
+    assert_eq!(
+        conv.body["messages"][1]["group"], "payments",
+        "and in the 1:1 chat"
+    );
+
+    // Mentions: only the members named, and only members.
+    let mention = |to: &'static [&'static str]| {
+        call_raw(&api.public, "POST", uri, &write, &ct, circular("@who", to))
+    };
+    let (status, _, _) = mention(&["m-ops"]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "not a member");
+    let (status, _, _) = mention(&["m-web"]).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "the only one named is offline"
+    );
+    let (status, _, body) = mention(&["m-api", "m-web"]).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["offline"], json!(["m-web"]));
+    assert_eq!(body["sent"].as_array().unwrap().len(), 1);
+
+    // A message naming the group joins it only if it is genuine and comes
+    // from a member.
+    let key = koine_protocol::SigningKey::from_bytes(&[5; 32]);
+    for id in ["m-api", "m-ops"] {
+        api.live.apply(CardChange::Updated(Box::new(AgentCard {
+            id: AgentId::parse(id).unwrap(),
+            alias: None,
+            namespace: koine_protocol::Namespace::parse("team").unwrap(),
+            kind: AgentKind::Codex,
+            host: "m".into(),
+            cwd: "/w".into(),
+            description: String::new(),
+            online: true,
+            since: chrono::DateTime::UNIX_EPOCH,
+            version: String::new(),
+            public_key: Some(key.public_key()),
+            wake: true,
+        })));
+    }
+    let claim = |id: &str, from: &str, signed: bool| {
+        let mut e = koine_protocol::Envelope {
+            id: koine_protocol::MessageId::parse(id).unwrap(),
+            from: AgentId::parse(from).unwrap(),
+            to: Some(AgentId::operator()),
+            group: Some(koine_protocol::GroupName::parse("payments").unwrap()),
+            wake: false,
+            text: format!("claim {id}"),
+            in_reply_to: None,
+            hops: 0,
+            sent_at: chrono::DateTime::UNIX_EPOCH,
+            attachments: Vec::new(),
+            signature: None,
+        };
+        if signed {
+            key.sign(&mut e);
+        }
+        serde_json::to_vec(&e).unwrap()
+    };
+    let inbox = "koine/v1/team/agents/operator/inbox";
+    api.operator.receive(inbox, &claim("c1", "m-ops", true));
+    api.operator.receive(inbox, &claim("c2", "m-api", false));
+    api.operator.receive(inbox, &claim("c3", "m-api", true));
+    let conv = get(&api, &s, "/api/v1/admin/groups/team:payments/conversation").await;
+    let ids: Vec<&str> = conv.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["direction"] == "received")
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["r1", "c3"], "not a stranger's, nor a forgery");
+    let ops = get(&api, &s, "/api/v1/admin/conversations/team:m-ops").await;
+    assert_eq!(
+        ops.body["messages"][0]["id"], "c1",
+        "it stays in the 1:1 chat"
+    );
+    assert_eq!(ops.body["messages"][0]["group"], Value::Null);
 }
 
 #[tokio::test]

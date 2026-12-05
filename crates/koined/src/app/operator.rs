@@ -22,7 +22,7 @@ use super::audit::record;
 use super::live::LiveCards;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::{AuditAction, AuditEvent};
-use crate::domain::operator::{self, Direction, OperatorMessage};
+use crate::domain::operator::{self, Direction, GroupEntry, OperatorMessage};
 use crate::ports::{ByteStream, Clock, OperatorBus, Random, Store, StoreError};
 
 /// Messages of a conversation the panel shows.
@@ -320,21 +320,29 @@ impl Operator {
     }
 
     /// Sends `text` and `files` from administrator `by` to every connected
-    /// member of `group` in `ns`: each gets its own copy, with the same
-    /// message id and the group named in it.
+    /// member of `group` in `ns`, or only to the members in `only` (the
+    /// ones mentioned) when it is not empty: each gets its own copy, with
+    /// the same message id and the group named in it.
     pub async fn send_group(
         &self,
         by: &str,
         ns: &Namespace,
         group: &Group,
+        only: &[AgentId],
         text: String,
         files: Vec<OutgoingFile>,
     ) -> Result<GroupSent, OperatorError> {
         check_message(&text, &files)?;
+        if let Some(stranger) = only.iter().find(|m| !group.has(m)) {
+            return Err(OperatorError::Invalid(format!(
+                "{stranger} is not a member of {ns}:{}",
+                group.name
+            )));
+        }
         let (online, offline): (Vec<AgentId>, Vec<AgentId>) = group
             .members
             .iter()
-            .filter(|m| !m.is_operator())
+            .filter(|m| !m.is_operator() && (only.is_empty() || only.contains(m)))
             .cloned()
             .partition(|m| {
                 self.live
@@ -342,8 +350,13 @@ impl Operator {
                     .is_some_and(|c| c.online)
             });
         if online.is_empty() {
+            let who = if only.is_empty() {
+                "member"
+            } else {
+                "mentioned member"
+            };
             return Err(OperatorError::Invalid(format!(
-                "no member of {ns}:{} is connected; messages only reach connected agents",
+                "no {who} of {ns}:{} is connected; messages only reach connected agents",
                 group.name
             )));
         }
@@ -534,6 +547,7 @@ impl Operator {
         let message = OperatorMessage {
             peer: peer.clone(),
             direction: Direction::Sent,
+            group: envelope.group.clone(),
             envelope,
             verified: true,
             by: Some(by.to_owned()),
@@ -608,10 +622,31 @@ impl Operator {
             .get(&sender)
             .and_then(|c| c.public_key)
             .is_some_and(|key| key.verify(&envelope).is_ok());
-        let Some(message) = OperatorMessage::received(&ns, envelope, verified, self.clock.now())
+        let Some(mut message) =
+            OperatorMessage::received(&ns, envelope, verified, self.clock.now())
         else {
             return;
         };
+        // A message names its group only if it is genuine and its sender
+        // is a member: anyone else could slip into a group's conversation.
+        if let Some(name) = message.group.take()
+            && message.verified
+            && self.is_member(&ns, &name, &message.envelope.from)
+        {
+            message.group = Some(name);
+        }
+        // A reply belongs to the group of the message it answers. Bridges
+        // before the group was kept in replies leave it out.
+        if message.group.is_none()
+            && let Some(parent) = &message.envelope.in_reply_to
+        {
+            match self.store.sent_group(&message.peer, parent.as_str()) {
+                Ok(group) => message.group = group,
+                Err(e) => {
+                    tracing::warn!(peer = %message.peer, "could not look up a reply's group: {e}")
+                }
+            }
+        }
         match self.store.record_message(&message) {
             Ok(true) => {
                 let _ = self.events.send(message);
@@ -623,10 +658,35 @@ impl Operator {
         }
     }
 
+    /// Whether `agent` belongs to group `name` of `ns`.
+    fn is_member(&self, ns: &Namespace, name: &GroupName, agent: &AgentId) -> bool {
+        match self.store.groups() {
+            Ok(groups) => groups
+                .iter()
+                .any(|(n, g)| n == ns && &g.name == name && g.has(agent)),
+            Err(e) => {
+                tracing::warn!(%ns, group = %name, "could not check a group's members: {e}");
+                false
+            }
+        }
+    }
+
     /// The latest messages with `peer`, oldest first.
     pub fn conversation(&self, peer: &str) -> Result<Vec<OperatorMessage>, OperatorError> {
         let peer = AgentIdentity::parse(peer).map_err(|e| OperatorError::Invalid(e.to_string()))?;
         Ok(self.store.conversation(&peer, CONVERSATION_LIMIT)?)
+    }
+
+    /// The latest entries of the conversation of `group` in `ns`, oldest
+    /// first.
+    pub fn group_conversation(
+        &self,
+        ns: &Namespace,
+        group: &GroupName,
+    ) -> Result<Vec<GroupEntry>, OperatorError> {
+        Ok(self
+            .store
+            .group_conversation(ns, group, CONVERSATION_LIMIT)?)
     }
 
     /// A file of a message the operator sent or received.

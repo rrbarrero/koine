@@ -222,9 +222,39 @@ pub async fn remove_member(
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// `GET /api/v1/admin/groups/{id}/conversation`: the latest messages of
+/// the group, oldest first. A message sent to the group comes once, with
+/// the members it went to in `peers`.
+pub async fn conversation(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    let (ns, group) = match state.groups.get(&id) {
+        Ok(g) => g,
+        Err(e) => return group_error(&e),
+    };
+    match state.operator.group_conversation(&ns, &group.name) {
+        Ok(list) => Json(json!({
+            "attachments": state.operator.attachments_enabled(),
+            "messages": list.iter().map(|e| {
+                let mut m = message_json(&e.message);
+                m["peers"] = json!(e.peers);
+                m
+            }).collect::<Vec<_>>(),
+        }))
+        .into_response(),
+        Err(e) => operator_error(&e),
+    }
+}
+
 /// `POST /api/v1/admin/groups/{id}/messages`: writes to every connected
-/// member (multipart `text` and `file` fields, like a conversation). The
-/// answer lists the copies sent and the members left out.
+/// member (multipart `text` and `file` fields, like a conversation), or,
+/// with `to` fields (agent ids), only to those members. The answer lists
+/// the copies sent and the members left out.
 pub async fn send(
     State(state): State<Arc<PublicState>>,
     Path(id): Path<String>,
@@ -243,9 +273,18 @@ pub async fn send(
         Ok(read) => read,
         Err((status, message)) => return error(status, message),
     };
+    let only = match form
+        .to
+        .iter()
+        .map(AgentId::parse)
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(only) => only,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e),
+    };
     match state
         .operator
-        .send_group(&by.username, &ns, &group, form.text, form.files)
+        .send_group(&by.username, &ns, &group, &only, form.text, form.files)
         .await
     {
         Ok(s) => (

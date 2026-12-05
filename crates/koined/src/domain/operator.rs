@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use koine_protocol::{
-    AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Envelope, Namespace, PublicKey,
+    AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Envelope, GroupName, Namespace, PublicKey,
 };
 
 /// Kind written on the operator's card.
@@ -92,6 +92,20 @@ pub struct OperatorMessage {
     pub by: Option<String>,
     /// When the control plane sent or received it.
     pub at: DateTime<Utc>,
+    /// Working group of the peer's namespace the message belongs to: the
+    /// one it was sent to, or, for a reply, the one of the message it
+    /// answers.
+    pub group: Option<GroupName>,
+}
+
+/// A message of a group's conversation. A message sent to the group is
+/// one entry with every member it went to; a reply is one entry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupEntry {
+    /// The message (for one sent to the group, the first member's copy).
+    pub message: OperatorMessage,
+    /// Sent: the members it went to. Received: the member who wrote it.
+    pub peers: Vec<AgentId>,
 }
 
 impl OperatorMessage {
@@ -109,6 +123,7 @@ impl OperatorMessage {
         Some(Self {
             peer: AgentIdentity::new(namespace.clone(), envelope.from.clone()),
             direction: Direction::Received,
+            group: envelope.group.clone(),
             envelope,
             verified,
             by: None,

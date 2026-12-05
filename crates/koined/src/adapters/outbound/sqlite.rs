@@ -15,7 +15,7 @@ use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
-use crate::domain::operator::{Direction, OperatorMessage};
+use crate::domain::operator::{Direction, GroupEntry, OperatorMessage};
 use crate::domain::totp::TotpSecret;
 use crate::ports::{NamespaceInfo, Store, StoreError};
 
@@ -157,6 +157,11 @@ CREATE TABLE work_group_members (
 );
 ",
     sqlite_approvals::MIGRATION,
+    // `<namespace>:<group>` of a message that belongs to a working group.
+    r"
+ALTER TABLE operator_messages ADD COLUMN group_id TEXT;
+CREATE INDEX operator_messages_group ON operator_messages(group_id, id);
+",
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -369,7 +374,22 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<OperatorMessage> {
         verified: row.get(3)?,
         by: row.get(4)?,
         at: parse_ts(&row.get::<_, String>(5)?)?,
+        group: row
+            .get::<_, Option<String>>(6)?
+            .map(|id| group_of(&id))
+            .transpose()?,
     })
+}
+
+/// `<namespace>:<group>` of `group` in the namespace of `peer`.
+fn group_id(peer: &AgentIdentity, group: &GroupName) -> String {
+    format!("{}:{group}", peer.namespace())
+}
+
+/// The group name of a stored `<namespace>:<group>`.
+fn group_of(id: &str) -> rusqlite::Result<GroupName> {
+    let name = id.split_once(':').map_or(id, |(_, name)| name);
+    GroupName::parse(name).map_err(invalid)
 }
 
 fn observation_row(row: &Row<'_>) -> rusqlite::Result<Observation> {
@@ -1314,8 +1334,8 @@ impl Store for SqliteStore {
         self.with(|c| {
             let n = c
                 .execute(
-                    "INSERT OR IGNORE INTO operator_messages (peer, direction, message_id, envelope, verified, by_admin, at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT OR IGNORE INTO operator_messages (peer, direction, message_id, envelope, verified, by_admin, at, group_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         m.peer.to_string(),
                         m.direction.as_str(),
@@ -1324,6 +1344,7 @@ impl Store for SqliteStore {
                         m.verified,
                         m.by,
                         ts(m.at),
+                        m.group.as_ref().map(|g| group_id(&m.peer, g)),
                     ],
                 )
                 .map_err(backend)?;
@@ -1348,13 +1369,76 @@ impl Store for SqliteStore {
         self.with(|c| {
             let mut stmt = c
                 .prepare(
-                    "SELECT peer, direction, envelope, verified, by_admin, at FROM (
+                    "SELECT peer, direction, envelope, verified, by_admin, at, group_id FROM (
                          SELECT * FROM operator_messages WHERE peer = ?1 ORDER BY id DESC LIMIT ?2
                      ) ORDER BY id",
                 )
                 .map_err(backend)?;
             let rows = stmt
                 .query_map(params![peer.to_string(), limit], message_row)
+                .map_err(backend)?;
+            rows.collect::<Result<_, _>>().map_err(backend)
+        })
+    }
+
+    fn sent_group(
+        &self,
+        peer: &AgentIdentity,
+        message_id: &str,
+    ) -> Result<Option<GroupName>, StoreError> {
+        self.with(|c| {
+            let id: Option<Option<String>> = c
+                .query_row(
+                    "SELECT group_id FROM operator_messages
+                     WHERE peer = ?1 AND direction = 'sent' AND message_id = ?2",
+                    params![peer.to_string(), message_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(backend)?;
+            id.flatten()
+                .map(|id| group_of(&id))
+                .transpose()
+                .map_err(backend)
+        })
+    }
+
+    fn group_conversation(
+        &self,
+        namespace: &Namespace,
+        group: &GroupName,
+        limit: u32,
+    ) -> Result<Vec<GroupEntry>, StoreError> {
+        self.with(|c| {
+            // A message sent to the group is one row per member: they share
+            // the message id and become one entry.
+            let mut stmt = c
+                .prepare(
+                    "SELECT peer, direction, envelope, verified, by_admin, at, group_id, peers FROM (
+                         SELECT MIN(id) AS first, peer, direction, envelope, verified, by_admin, at,
+                                group_id, group_concat(peer, ' ') AS peers
+                         FROM operator_messages WHERE group_id = ?1
+                         GROUP BY direction, message_id,
+                                  CASE direction WHEN 'sent' THEN '' ELSE peer END
+                         ORDER BY first DESC LIMIT ?2
+                     ) ORDER BY first",
+                )
+                .map_err(backend)?;
+            let rows = stmt
+                .query_map(
+                    params![format!("{namespace}:{group}"), limit],
+                    |row| {
+                        let peers: String = row.get(7)?;
+                        Ok(GroupEntry {
+                            message: message_row(row)?,
+                            peers: peers
+                                .split(' ')
+                                .map(|p| AgentIdentity::parse(p).map(|p| p.agent_id().clone()))
+                                .collect::<Result<_, _>>()
+                                .map_err(invalid)?,
+                        })
+                    },
+                )
                 .map_err(backend)?;
             rows.collect::<Result<_, _>>().map_err(backend)
         })
@@ -1593,6 +1677,7 @@ mod tests {
             verified: true,
             by: Some("admin".into()),
             at: now(),
+            group: None,
         };
         assert!(s.record_message(&message("m1", Direction::Sent)).unwrap());
         assert!(!s.record_message(&message("m1", Direction::Sent)).unwrap());
@@ -1612,6 +1697,82 @@ mod tests {
         );
         let other = AgentIdentity::parse("team:ann").unwrap();
         assert!(s.conversation(&other, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_group_conversation_shows_a_sent_message_once_with_its_members() {
+        let s = SqliteStore::in_memory().unwrap();
+        let team = Namespace::parse("team").unwrap();
+        let payments = GroupName::parse("payments").unwrap();
+        let message =
+            |peer: &str, id: &str, direction, group: Option<&GroupName>| OperatorMessage {
+                peer: AgentIdentity::parse(&format!("team:{peer}")).unwrap(),
+                direction,
+                envelope: koine_protocol::Envelope {
+                    id: koine_protocol::MessageId::parse(id).unwrap(),
+                    from: AgentId::operator(),
+                    to: Some(AgentId::parse(peer).unwrap()),
+                    group: group.cloned(),
+                    wake: false,
+                    text: format!("text {id}"),
+                    in_reply_to: None,
+                    hops: 0,
+                    sent_at: now(),
+                    attachments: Vec::new(),
+                    signature: None,
+                },
+                verified: true,
+                by: None,
+                at: now(),
+                group: group.cloned(),
+            };
+        for peer in ["ann", "bob"] {
+            s.record_message(&message(peer, "g1", Direction::Sent, Some(&payments)))
+                .unwrap();
+        }
+        s.record_message(&message("bob", "d1", Direction::Sent, None))
+            .unwrap();
+        s.record_message(&message("ann", "r1", Direction::Received, Some(&payments)))
+            .unwrap();
+        s.record_message(&message("bob", "r1", Direction::Received, Some(&payments)))
+            .unwrap();
+
+        let entries = s.group_conversation(&team, &payments, 10).unwrap();
+        let shape: Vec<_> = entries
+            .iter()
+            .map(|e| {
+                let peers: Vec<_> = e.peers.iter().map(AgentId::as_str).collect();
+                (e.message.envelope.id.as_str(), e.message.direction, peers)
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("g1", Direction::Sent, vec!["ann", "bob"]),
+                ("r1", Direction::Received, vec!["ann"]),
+                ("r1", Direction::Received, vec!["bob"]),
+            ],
+            "one entry per message sent, one per reply; the direct message is not in it"
+        );
+        assert_eq!(entries[0].message.group.as_ref(), Some(&payments));
+        let latest = s.group_conversation(&team, &payments, 1).unwrap();
+        assert_eq!(latest[0].peers, [AgentId::parse("bob").unwrap()]);
+        let other = Namespace::parse("other").unwrap();
+        assert!(
+            s.group_conversation(&other, &payments, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        let bob = AgentIdentity::parse("team:bob").unwrap();
+        assert_eq!(s.sent_group(&bob, "g1").unwrap(), Some(payments.clone()));
+        assert_eq!(s.sent_group(&bob, "d1").unwrap(), None, "direct");
+        assert_eq!(
+            s.sent_group(&bob, "r1").unwrap(),
+            None,
+            "received, not sent"
+        );
+        assert_eq!(s.sent_group(&bob, "nope").unwrap(), None);
     }
 
     #[test]

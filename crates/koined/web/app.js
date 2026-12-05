@@ -17,11 +17,11 @@ const state = {
   cards: new Map(),    // "<ns>:<id>" -> live card
   feed: null,
   namespaces: [],
-  chat: null,          // open conversation: { id, attachments, files }
+  chat: null,          // open conversation: { id, group, attachments, files }; group: the group whose chat it is
   unread: new Map(),   // "<ns>:<id>" -> replies not seen yet
   groups: [],          // working groups: { id, namespace, name, description, members }
   groupsLoaded: false,
-  groupMsg: null,      // message being written: { group } or { to: [ids] }, plus files
+  groupMsg: null,      // circular being written: { to: [ids], files }
   selected: new Set(), // "<ns>:<id>" of the agents chosen for a circular
 };
 
@@ -847,9 +847,21 @@ function fmtSize(n) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function messageNode(m) {
+// Name of a group member: its alias, or its id.
+const memberName = (namespace, agentId) => state.cards.get(`${namespace}:${agentId}`)?.alias || agentId;
+
+// Who a message of a group's chat went to, or came from.
+function groupMeta(m, g) {
+  const names = (m.peers || []).map((id) => memberName(g.namespace, id));
+  if (m.direction !== "sent") return names[0] || m.from;
+  return names.length > 3 ? `to ${names.length} members` : `to ${names.join(", ")}`;
+}
+
+function messageNode(m, g = null) {
   const sent = m.direction === "sent";
-  const meta = [fmtTime(m.at), sent ? `you (${m.by})` : null, m.group ? `to group ${m.group}` : null]
+  const meta = (g
+    ? [sent ? null : groupMeta(m, g), fmtTime(m.at), sent ? `you (${m.by})` : null, sent ? groupMeta(m, g) : null]
+    : [fmtTime(m.at), sent ? `you (${m.by})` : null, m.group ? `to group ${m.group}` : null])
     .filter(Boolean).join(" · ");
   const files = m.attachments.map((a) => el("li", {},
     el("a", { href: fileUrl(a.key), download: a.name, class: "underline underline-offset-3", text: a.name }),
@@ -862,16 +874,47 @@ function messageNode(m) {
       meta, !sent && !m.verified ? badge("unverified signature", "destructive") : null));
 }
 
+// Adds a message to the open chat, or replaces the one with its id (a
+// group message shown from one member's copy before the full answer).
 function appendMessage(m) {
   const log = $("chat-log");
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   log.querySelector("[data-empty]")?.remove();
-  log.append(messageNode(m));
+  const node = messageNode(m, state.chat?.group);
+  const key = `${m.direction}:${m.id}:${m.direction === "sent" ? "" : m.peer}`;
+  node.dataset.key = key;
+  const old = log.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  if (old) old.replaceWith(node); else log.append(node);
   if (atBottom || m.direction === "sent") log.scrollTop = log.scrollHeight;
+}
+
+// Members of the open group chat named with @alias (or @id) in `text`.
+function mentionedMembers(g, text) {
+  const named = new Set([...text.matchAll(/(?:^|[^\w@])@([\w-]+(?:\.[\w-]+)*)/g)].map((x) => x[1].toLowerCase()));
+  return g.members.filter((id) => named.has(id.toLowerCase()) || named.has(memberName(g.namespace, id).toLowerCase()));
+}
+
+// Under the box, who the message will reach.
+function renderRecipients() {
+  const g = state.chat?.group;
+  const out = $("chat-recipients");
+  out.hidden = !g;
+  if (!g) return;
+  const online = (id) => Boolean(state.cards.get(`${g.namespace}:${id}`)?.online);
+  const named = mentionedMembers(g, $("chat-text").value);
+  const reach = (named.length ? named : g.members).filter(online);
+  const left = (named.length ? named : g.members).filter((id) => !online(id));
+  const names = (ids) => ids.map((id) => memberName(g.namespace, id)).join(", ");
+  out.textContent = !reach.length
+    ? (named.length ? `→ nobody: ${names(named)} ${named.length === 1 ? "is" : "are"} offline.` : "→ nobody: no member is connected.")
+    : (named.length ? `→ only ${names(reach)}` : `→ everyone connected (${reach.length} of ${g.members.length})`) +
+      (left.length ? `; offline, not sent: ${names(left)}.` : ".");
+  $("chat-send").disabled = !reach.length;
 }
 
 function renderChatHeader() {
   if (!state.chat) return;
+  if (state.chat.group) return renderGroupChatHeader();
   const { id } = state.chat;
   const card = state.cards.get(id);
   const agentId = id.slice(id.indexOf(":") + 1);
@@ -890,6 +933,20 @@ function renderChatHeader() {
     : ["Offline: messages only reach connected agents."]));
 }
 
+function renderGroupChatHeader() {
+  const g = state.chat.group;
+  const online = g.members.filter((id) => state.cards.get(`${g.namespace}:${id}`)?.online).length;
+  $("chat-name").textContent = g.name;
+  $("chat-dot").hidden = true;
+  $("chat-id").textContent = g.id;
+  $("chat-where").textContent = `${g.members.length} ${g.members.length === 1 ? "member" : "members"} · ${online} online`;
+  $("chat-attach").hidden = !state.chat.attachments;
+  $("chat-note").replaceChildren(
+    el("span", { class: "max-md:hidden", text: "@name writes only to that member. Each agent treats it as your instructions. Ctrl+Enter sends." }),
+    el("span", { class: "md:hidden", text: "@name writes only to that member." }));
+  renderRecipients();
+}
+
 function renderChatFiles() {
   $("chat-files").replaceChildren(...state.chat.files.map((f, i) => el("li", { class: "flex items-center gap-2" },
     `${f.name} (${fmtSize(f.size)})`,
@@ -898,7 +955,10 @@ function renderChatFiles() {
 }
 
 async function openChat(id) {
-  state.chat = { id, attachments: false, files: [] };
+  state.chat = { id, group: null, attachments: false, files: [] };
+  $("chat-dot").hidden = false;
+  $("chat-text").placeholder = "Write to the agent…";
+  hideMentions();
   state.unread.delete(id);
   renderAgents();
   $("chat-log").replaceChildren(el("p", { "data-empty": "", class: "text-muted-foreground py-6 text-center", text: "Loading…" }));
@@ -920,8 +980,41 @@ async function openChat(id) {
   } catch (e) { if (e.status !== 401) flash(`Could not load the conversation: ${e.message}`, true); }
 }
 
+// The chat of working group `g`: what was written to it and every reply.
+async function openGroupChat(g) {
+  state.chat = { id: g.id, group: g, attachments: false, files: [] };
+  $("chat-log").replaceChildren(el("p", { "data-empty": "", class: "text-muted-foreground py-6 text-center", text: "Loading…" }));
+  $("chat-text").value = "";
+  $("chat-text").placeholder = "Write to the group… (@name: only to them)";
+  hideMentions();
+  renderChatFiles();
+  renderChatHeader();
+  $("chat-dialog").showModal();
+  $("chat-text").focus();
+  try {
+    const r = await api("GET", `${groupUrl(g)}/conversation`);
+    if (state.chat?.group?.id !== g.id) return;
+    state.chat.attachments = r.attachments;
+    renderChatHeader();
+    $("chat-log").replaceChildren(r.messages.length ? [] : el("p", {
+      "data-empty": "", class: "text-muted-foreground py-6 text-center", text: "No messages yet.",
+    }));
+    for (const m of r.messages) appendMessage(m);
+    $("chat-log").scrollTop = $("chat-log").scrollHeight;
+  } catch (e) { if (e.status !== 401) flash(`Could not load the group's messages: ${e.message}`, true); }
+}
+
 function onMessage(m) {
-  if (state.chat?.id === m.peer && $("chat-dialog").open) {
+  const open = $("chat-dialog").open ? state.chat : null;
+  const g = open?.group;
+  if (g && m.group === g.name && m.peer.startsWith(`${g.namespace}:`)) {
+    const peer = m.peer.slice(g.namespace.length + 1);
+    // A copy of our own send: the send's answer shows it with every member.
+    const shown = m.direction === "sent" && $("chat-log").querySelector(`[data-key="${CSS.escape(`sent:${m.id}:`)}"]`);
+    if (!shown) appendMessage({ ...m, peers: [peer] });
+    return;
+  }
+  if (open && !g && open.id === m.peer) {
     // Our own sends are already shown.
     if (!$("chat-log").querySelector(`[data-id="${CSS.escape(m.id)}"]`)) appendMessage(m);
     return;
@@ -939,7 +1032,90 @@ $("chat-file-input").addEventListener("change", (ev) => {
   renderChatFiles();
 });
 
+// ----- @mentions in a group chat -----
+
+// The `@word` being typed right before the caret, if any.
+function mentionQuery() {
+  const box = $("chat-text");
+  const before = box.value.slice(0, box.selectionStart);
+  const m = /(?:^|\s)@([\w.-]*)$/.exec(before);
+  return m ? { text: m[1].toLowerCase(), start: before.length - m[1].length - 1 } : null;
+}
+
+function hideMentions() {
+  const list = $("chat-mentions");
+  list.hidden = true;
+  list.replaceChildren();
+  $("chat-text").removeAttribute("aria-activedescendant");
+}
+
+function renderMentions() {
+  const g = state.chat?.group;
+  const q = g && mentionQuery();
+  if (!q) return hideMentions();
+  const online = (id) => Boolean(state.cards.get(`${g.namespace}:${id}`)?.online);
+  const options = g.members
+    .filter((id) => id.toLowerCase().startsWith(q.text) || memberName(g.namespace, id).toLowerCase().startsWith(q.text))
+    .sort((a, b) => Number(online(b)) - Number(online(a)) || memberName(g.namespace, a).localeCompare(memberName(g.namespace, b)))
+    .slice(0, 8);
+  if (!options.length) return hideMentions();
+  const list = $("chat-mentions");
+  const active = Math.min(Number(list.dataset.active || 0), options.length - 1);
+  list.dataset.active = String(active);
+  list.replaceChildren(...options.map((id, i) => el("li", {
+    id: `chat-mention-${i}`, role: "option", "aria-selected": String(i === active), "data-member": id,
+    class: `flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-sm${i === active ? " bg-accent text-accent-foreground" : ""}`,
+    // Keep the focus in the box.
+    onmousedown: (ev) => { ev.preventDefault(); pickMention(id); },
+  },
+  el("span", { class: `dot shrink-0${online(id) ? " on" : ""}`, "aria-hidden": "true" }),
+  el("span", { class: "font-medium", text: memberName(g.namespace, id) }),
+  memberName(g.namespace, id) !== id ? el("span", { class: "text-muted-foreground text-xs", text: id }) : null)));
+  list.hidden = false;
+  $("chat-text").setAttribute("aria-activedescendant", `chat-mention-${active}`);
+}
+
+function pickMention(id) {
+  const box = $("chat-text");
+  const q = mentionQuery();
+  if (!q) return;
+  const name = `@${memberName(state.chat.group.namespace, id)} `;
+  box.setRangeText(name, q.start, box.selectionStart, "end");
+  hideMentions();
+  renderRecipients();
+}
+
+$("chat-text").addEventListener("input", () => {
+  delete $("chat-mentions").dataset.active;
+  renderMentions();
+  renderRecipients();
+});
+$("chat-text").addEventListener("click", renderMentions);
+$("chat-text").addEventListener("blur", hideMentions);
+
 $("chat-text").addEventListener("keydown", (ev) => {
+  const list = $("chat-mentions");
+  if (!list.hidden && !ev.ctrlKey && !ev.metaKey) {
+    const n = list.children.length;
+    const active = Number(list.dataset.active || 0);
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      list.dataset.active = String((active + (ev.key === "ArrowDown" ? 1 : n - 1)) % n);
+      renderMentions();
+      return;
+    }
+    if (ev.key === "Enter" || ev.key === "Tab") {
+      ev.preventDefault();
+      pickMention(list.children[active].dataset.member);
+      return;
+    }
+    if (ev.key === "Escape") {
+      // Close the list, not the dialog.
+      ev.preventDefault();
+      hideMentions();
+      return;
+    }
+  }
   if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) $("chat-form").requestSubmit();
 });
 
@@ -951,11 +1127,20 @@ $("chat-form").addEventListener("submit", async (ev) => {
   const form = new FormData();
   form.append("text", text);
   for (const f of chat.files) form.append("file", f, f.name);
+  if (chat.group) for (const id of mentionedMembers(chat.group, text)) form.append("to", id);
   $("chat-send").disabled = true;
   try {
-    const m = await api("POST", `/api/v1/admin/conversations/${encodeURIComponent(chat.id)}`, form);
+    let m;
+    if (chat.group) {
+      const r = await api("POST", `${groupUrl(chat.group)}/messages`, form);
+      m = { ...r.sent[0], peers: r.sent.map((s) => s.peer.slice(chat.group.namespace.length + 1)) };
+      const names = r.offline.map((id) => memberName(chat.group.namespace, id));
+      if (names.length) flash(`Offline, not sent: ${names.join(", ")}.`);
+    } else {
+      m = await api("POST", `/api/v1/admin/conversations/${encodeURIComponent(chat.id)}`, form);
+    }
     if (state.chat === chat) {
-      if (!$("chat-log").querySelector(`[data-id="${CSS.escape(m.id)}"]`)) appendMessage(m);
+      if (chat.group || !$("chat-log").querySelector(`[data-id="${CSS.escape(m.id)}"]`)) appendMessage(m);
       $("chat-text").value = "";
       chat.files = [];
       renderChatFiles();
@@ -967,7 +1152,7 @@ $("chat-form").addEventListener("submit", async (ev) => {
   }
 });
 
-$("chat-dialog").addEventListener("close", () => { state.chat = null; });
+$("chat-dialog").addEventListener("close", () => { state.chat = null; hideMentions(); });
 
 // ---------- groups ----------
 
@@ -1001,6 +1186,9 @@ async function loadGroups(preferredGroup) {
     if (request !== groupsLoad) return;
     state.groups = groups.sort((a, b) => a.name.localeCompare(b.name) || a.namespace.localeCompare(b.namespace));
     state.groupsLoaded = true;
+    // An open group chat follows changes to its members.
+    const fresh = state.chat?.group && state.groups.find((g) => g.id === state.chat.group.id);
+    if (fresh) state.chat.group = fresh;
   } catch (e) {
     if (request !== groupsLoad) return;
     if (!state.groupsLoaded) $("groups-count").textContent = "Groups unavailable";
@@ -1153,7 +1341,7 @@ function groupDetails(g) {
       members.length ? el("div", { class: "flex flex-wrap gap-2" }, members) : el("p", { class: "text-muted-foreground text-sm", text: "No members yet." }),
       el("div", { class: "flex items-center gap-2" }, pick, add)),
     el("footer", { class: "flex flex-wrap items-center gap-2 border-t pt-4" },
-      button("Write to group", () => openGroupMessage(g), "primary"),
+      button("Open group chat", () => openGroupChat(g), "primary"),
       button("Show agents", () => { $("agents-group").value = g.id; showView("agents"); renderAgents(); }),
       button("Delete group", () => deleteGroup(g), "destructive")));
 }
@@ -1227,10 +1415,6 @@ function openCompose(msg, title, ids) {
   $("group-msg-text").focus();
 }
 
-function openGroupMessage(g) {
-  openCompose({ group: g.id }, g.name, g.members.map((m) => `${g.namespace}:${m}`));
-}
-
 function openCircular(ids) {
   openCompose({ to: ids }, `${ids.length} ${ids.length === 1 ? "agent" : "agents"}`, ids);
 }
@@ -1256,10 +1440,7 @@ $("group-msg-form").addEventListener("submit", async (ev) => {
   for (const f of msg.files) form.append("file", f, f.name);
   $("group-msg-send").disabled = true;
   try {
-    const url = msg.group
-      ? `/api/v1/admin/groups/${encodeURIComponent(msg.group)}/messages`
-      : "/api/v1/admin/messages";
-    const r = await api("POST", url, form);
+    const r = await api("POST", "/api/v1/admin/messages", form);
     $("group-dialog").close();
     const failed = r.failed || [];
     if (msg.to) {

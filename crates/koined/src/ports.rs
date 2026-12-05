@@ -17,7 +17,7 @@ use crate::domain::audit::AuditEvent;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
-use crate::domain::operator::OperatorMessage;
+use crate::domain::operator::{GroupEntry, OperatorMessage};
 use crate::domain::totp::TotpSecret;
 
 /// A stream of bytes (request or object bodies).
@@ -314,4 +314,19 @@ pub trait Store: Send + Sync {
         peer: &AgentIdentity,
         limit: u32,
     ) -> Result<Vec<OperatorMessage>, StoreError>;
+    /// The working group of the message `message_id` the operator sent to
+    /// `peer`, if it was sent to a group.
+    fn sent_group(
+        &self,
+        peer: &AgentIdentity,
+        message_id: &str,
+    ) -> Result<Option<GroupName>, StoreError>;
+    /// The latest `limit` entries of the conversation of `group` in
+    /// `namespace`, oldest first.
+    fn group_conversation(
+        &self,
+        namespace: &Namespace,
+        group: &GroupName,
+        limit: u32,
+    ) -> Result<Vec<GroupEntry>, StoreError>;
 }

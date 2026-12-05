@@ -376,7 +376,11 @@
     <section id="chat-log" class="grid max-h-[55vh] min-h-32 content-start gap-3 overflow-y-auto pe-1 max-md:max-h-none max-md:min-h-0" aria-live="polite"></section>
     <footer class="block!">
       <form id="chat-form" class="grid gap-2">
-        <textarea id="chat-text" name="text" class="textarea min-h-20" placeholder="Write to the agent…" aria-label="Message"></textarea>
+        <div class="relative">
+          <textarea id="chat-text" name="text" class="textarea min-h-20" placeholder="Write to the agent…" aria-label="Message"></textarea>
+          <ul id="chat-mentions" class="bg-popover text-popover-foreground absolute inset-x-0 bottom-full z-10 mb-1 grid max-h-48 gap-0.5 overflow-y-auto rounded-md border p-1 shadow-md" role="listbox" aria-label="Group members" hidden></ul>
+        </div>
+        <p id="chat-recipients" class="text-muted-foreground text-xs" aria-live="polite" hidden></p>
         <ul id="chat-files" class="text-muted-foreground grid gap-1 text-xs empty:hidden"></ul>
         <div class="flex flex-wrap items-center gap-2">
           <label id="chat-attach" class="btn" data-variant="outline" data-size="sm">Attach files<input id="chat-file-input" type="file" multiple class="sr-only"></label>

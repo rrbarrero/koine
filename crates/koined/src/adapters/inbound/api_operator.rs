@@ -51,7 +51,7 @@ pub(super) fn message_json(m: &OperatorMessage) -> Value {
         "id": env.id, "peer": m.peer.to_string(), "direction": m.direction.as_str(),
         "from": env.from, "to": env.to, "text": env.text, "attachments": env.attachments,
         "in_reply_to": env.in_reply_to, "at": m.at, "by": m.by, "verified": m.verified,
-        "group": env.group,
+        "group": m.group,
     })
 }
 

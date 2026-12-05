@@ -128,6 +128,21 @@ impl Store for CountingStore {
     ) -> Result<Vec<crate::domain::operator::OperatorMessage>, StoreError> {
         self.inner.conversation(peer, limit)
     }
+    fn sent_group(
+        &self,
+        peer: &AgentIdentity,
+        message_id: &str,
+    ) -> Result<Option<koine_protocol::GroupName>, StoreError> {
+        self.inner.sent_group(peer, message_id)
+    }
+    fn group_conversation(
+        &self,
+        ns: &Namespace,
+        group: &koine_protocol::GroupName,
+        limit: u32,
+    ) -> Result<Vec<crate::domain::operator::GroupEntry>, StoreError> {
+        self.inner.group_conversation(ns, group, limit)
+    }
     fn create_invite(&self, i: &Invite) -> Result<(), StoreError> {
         self.inner.create_invite(i)
     }
