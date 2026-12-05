@@ -44,6 +44,11 @@ services:
       KOINED_RATE_HTTP_BURST: "60"
       KOINED_JANITOR_TTL_SECS: "4"
       KOINED_JANITOR_INTERVAL_SECS: "2"
+      # Storm guard sized for the suite; the storm test exceeds the pair
+      # limit on purpose.
+      KOINED_FLOOD_SENDER_PER_MIN: "600"
+      KOINED_FLOOD_SENDER_BURST: "200"
+      KOINED_FLOOD_PAIR_MAX: "40"
       DEV_INTERNAL_PASSWORD: dev-internal-password
       DEV_ADMIN_PASSWORD: dev-admin-password
       # Add it to an authenticator app to sign in to the development panel.

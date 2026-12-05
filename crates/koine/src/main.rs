@@ -227,7 +227,9 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
             .map(AgentId::parse)
             .collect::<Result<_, _>>()?;
         let trigger = Arc::new(CommandTrigger::parse(command)?);
-        Some(Wake::open(dir, identity.clone(), allowed, trigger)?)
+        let wake = Wake::open(dir, identity.clone(), allowed, trigger)?;
+        wake.set_turn_limit(args.max_turns_per_hour);
+        Some(wake)
     } else {
         None
     };
@@ -248,7 +250,8 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
     let bus: Arc<dyn BusPort> = bus;
 
-    let inbox = Inbox::new(built.target.clone(), wake.clone(), args.session.clone());
+    let inbox = Inbox::new(built.target.clone(), wake.clone(), args.session.clone())
+        .with_turn_limit(args.max_turns_per_hour);
     let (inbox_tx, inbox_rx) = tokio::sync::mpsc::channel(mqtt::INBOUND_CAPACITY);
     let intake = Intake::new(agent_id, args.allow_from.clone(), args.verify_mode());
     tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
@@ -298,7 +301,8 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         blobs,
         wake.clone(),
         signer,
-    );
+    )
+    .with_send_limit(args.max_sends_per_min);
     // The instructions name the agent's groups: wait briefly for them.
     service.load_my_groups(GROUPS_WAIT).await;
     let server = McpServer::new(service);

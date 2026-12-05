@@ -5,11 +5,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use koine_protocol::AgentIdentity;
+use koine_protocol::{AgentIdentity, Topic};
 use tokio::sync::Mutex;
 
 use crate::domain::acl::{self, Access, Role};
 use crate::domain::credentials::{AgentToken, digest_eq, sha256_hex};
+use crate::domain::flood::{
+    CutPair, Destination, FloodGuard, FloodPolicy, LimitedSender, Pair, Refusal,
+};
 use crate::domain::rate::{Limiter, Rate};
 use crate::domain::sessions::{SessionRegistry, classify};
 use crate::ports::{BrokerControl, Clock, Store, StoreError};
@@ -63,8 +66,11 @@ pub struct AccessControl {
     internal: InternalAccount,
     pub(crate) state: Arc<Mutex<AccessState>>,
     failures: std::sync::Mutex<Limiter>,
+    flood: std::sync::Mutex<FloodGuard>,
     auth_requests: AtomicU64,
     acl_denied: AtomicU64,
+    flood_denied: AtomicU64,
+    pair_cuts: AtomicU64,
 }
 
 impl AccessControl {
@@ -75,6 +81,7 @@ impl AccessControl {
         broker: Arc<dyn BrokerControl>,
         internal: InternalAccount,
         failures: Rate,
+        flood: FloodPolicy,
     ) -> Result<Self, StoreError> {
         let mut state = AccessState::default();
         for (identity, generation) in store.mqtt_main_sessions()? {
@@ -90,8 +97,11 @@ impl AccessControl {
             internal,
             state: Arc::new(Mutex::new(state)),
             failures: std::sync::Mutex::new(Limiter::new(failures)),
+            flood: std::sync::Mutex::new(FloodGuard::new(flood)),
             auth_requests: AtomicU64::new(0),
             acl_denied: AtomicU64::new(0),
+            flood_denied: AtomicU64::new(0),
+            pair_cuts: AtomicU64::new(0),
         })
     }
 
@@ -103,6 +113,41 @@ impl AccessControl {
     /// Value of `koined_mqtt_acl_denied_total`.
     pub fn acl_denied(&self) -> u64 {
         self.acl_denied.load(Ordering::Relaxed)
+    }
+
+    /// Value of `koined_mqtt_flood_denied_total`: publishes refused by the
+    /// storm guard (also counted in `acl_denied`).
+    pub fn flood_denied(&self) -> u64 {
+        self.flood_denied.load(Ordering::Relaxed)
+    }
+
+    /// Value of `koined_mqtt_pair_cuts_total`.
+    pub fn pair_cuts(&self) -> u64 {
+        self.pair_cuts.load(Ordering::Relaxed)
+    }
+
+    /// Pairs of agents cut by the storm guard right now.
+    pub fn cut_pairs(&self) -> Vec<CutPair> {
+        self.flood
+            .lock()
+            .expect("flood guard")
+            .cut_pairs(self.clock.now())
+    }
+
+    /// Agents refused for their sending rate in the last minutes.
+    pub fn limited_senders(&self) -> Vec<LimitedSender> {
+        self.flood
+            .lock()
+            .expect("flood guard")
+            .limited_senders(self.clock.now())
+    }
+
+    /// Lifts the cut of a pair. Returns whether it was cut.
+    pub fn restore_pair(&self, pair: &Pair) -> bool {
+        self.flood
+            .lock()
+            .expect("flood guard")
+            .restore(pair, self.clock.now())
     }
 
     /// Decides a CONNECT. True only for a valid credential whose client id
@@ -242,8 +287,51 @@ impl AccessControl {
         let Some(&generation) = st.generations.get(&identity) else {
             return false;
         };
-        st.sessions.is_active(&identity, client_id, generation, now)
-            && acl::allowed(&identity, role, topic, access)
+        if !(st.sessions.is_active(&identity, client_id, generation, now)
+            && acl::allowed(&identity, role, topic, access))
+        {
+            return false;
+        }
+        if access != Access::Write || role != Role::Main {
+            return true;
+        }
+        let Some((ns, topic)) = Topic::parse(topic) else {
+            return true;
+        };
+        let destination = match &topic {
+            Topic::Inbox(to) => Destination::Agent(to),
+            Topic::Broadcast => Destination::Broadcast {
+                recipients: st
+                    .generations
+                    .keys()
+                    .filter(|other| other.namespace() == &ns && *other != &identity)
+                    .count(),
+            },
+            _ => return true,
+        };
+        drop(st);
+        let verdict = self
+            .flood
+            .lock()
+            .expect("flood guard")
+            .check(&identity, destination, now);
+        match verdict {
+            Ok(()) => true,
+            Err(refusal) => {
+                self.flood_denied.fetch_add(1, Ordering::Relaxed);
+                match refusal {
+                    Refusal::Sender { retry_after, first } if first => tracing::warn!(
+                        %identity, retry_after, "storm guard: sender over its rate, dropping its messages"
+                    ),
+                    Refusal::Pair { until, tripped } if tripped => {
+                        self.pair_cuts.fetch_add(1, Ordering::Relaxed);
+                        tracing::warn!(%identity, ?topic, %until, "storm guard: pair cut after too many messages");
+                    }
+                    _ => {}
+                }
+                false
+            }
+        }
     }
 
     /// Removes expired probe sessions and disconnects them.

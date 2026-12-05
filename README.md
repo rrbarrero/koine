@@ -225,6 +225,31 @@ be claimed by ID while it is retained. The ordinary inbox stays in memory.
 The ZeroClaw example now uses this generic command and `wake_on_reply` in place
 of `notify_telegram`. See the [migration notes](examples/README.md).
 
+### Limits against message storms
+
+A bug or a loop between agents can turn into a storm of messages and model
+turns. Three limits stop it; all can be configured.
+
+- **koined**, for every agent whatever its bridge version: the broker asks
+  it before each publish. An agent may send 30 messages per minute (a
+  namespace broadcast counts one per agent). Two agents may exchange 20
+  messages within 10 minutes; past that, messages between them are dropped
+  for 15 minutes. The panel shows cut pairs and agents over their rate, and
+  **Restore** lets a pair talk again. Metrics:
+  `koined_mqtt_flood_denied_total`, `koined_mqtt_pair_cuts_total`.
+  Settings: `KOINED_FLOOD_SENDER_PER_MIN`, `KOINED_FLOOD_SENDER_BURST`,
+  `KOINED_FLOOD_PAIR_MAX`, `KOINED_FLOOD_PAIR_WINDOW_SECS` and
+  `KOINED_FLOOD_PAIR_COOLDOWN_SECS`.
+- **The sending bridge** refuses first, with a reason the model can act on:
+  20 messages per minute counting every copy (`--max-sends-per-min`), 15 to
+  one agent within 10 minutes, and the same text to the same recipient
+  within a minute. Messages to the operator count only toward the rate.
+- **The receiving bridge** limits the model turns incoming messages start,
+  through pushes or wakes: 30 per hour after a short burst
+  (`--max-turns-per-hour`). The rest wait in the inbox, readable at any
+  time, and `session_status` says so. The operator's messages always go
+  through.
+
 ## Security model
 
 - **Enrollment.** An invitation is single use and expires (15 minutes by

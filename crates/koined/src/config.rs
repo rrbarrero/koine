@@ -96,6 +96,28 @@ pub struct Config {
     #[arg(long, env = "KOINED_RATE_MQTT_FAILURES_BURST", default_value_t = 10.0)]
     pub rate_mqtt_failures_burst: f64,
 
+    /// Messages one agent may send per minute (storm guard); a namespace
+    /// broadcast costs one per live agent.
+    #[arg(long, env = "KOINED_FLOOD_SENDER_PER_MIN", default_value_t = 30.0)]
+    pub flood_sender_per_min: f64,
+
+    /// Burst of messages one agent may send at once (storm guard).
+    #[arg(long, env = "KOINED_FLOOD_SENDER_BURST", default_value_t = 30.0)]
+    pub flood_sender_burst: f64,
+
+    /// Messages two agents may exchange within the pair window before the
+    /// pair is cut (storm guard).
+    #[arg(long, env = "KOINED_FLOOD_PAIR_MAX", default_value_t = 20)]
+    pub flood_pair_max: usize,
+
+    /// Window of `--flood-pair-max`, in seconds.
+    #[arg(long, env = "KOINED_FLOOD_PAIR_WINDOW_SECS", default_value_t = 600)]
+    pub flood_pair_window_secs: u32,
+
+    /// How long a cut pair stays cut, in seconds.
+    #[arg(long, env = "KOINED_FLOOD_PAIR_COOLDOWN_SECS", default_value_t = 900)]
+    pub flood_pair_cooldown_secs: u32,
+
     /// Memory budget for concurrent Argon2id hashes, in MiB.
     #[arg(long, env = "KOINED_ARGON2_MEM_BUDGET_MIB", default_value_t = 64)]
     pub argon2_mem_budget_mib: u32,

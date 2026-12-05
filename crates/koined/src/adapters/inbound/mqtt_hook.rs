@@ -75,9 +75,17 @@ async fn metrics(State(access): State<Arc<AccessControl>>) -> impl IntoResponse 
              koined_mqtt_auth_requests_total {}\n\
              # HELP koined_mqtt_acl_denied_total Topic accesses refused to broker sessions.\n\
              # TYPE koined_mqtt_acl_denied_total counter\n\
-             koined_mqtt_acl_denied_total {}\n",
+             koined_mqtt_acl_denied_total {}\n\
+             # HELP koined_mqtt_flood_denied_total Publishes refused by the storm guard.\n\
+             # TYPE koined_mqtt_flood_denied_total counter\n\
+             koined_mqtt_flood_denied_total {}\n\
+             # HELP koined_mqtt_pair_cuts_total Agent pairs cut by the storm guard.\n\
+             # TYPE koined_mqtt_pair_cuts_total counter\n\
+             koined_mqtt_pair_cuts_total {}\n",
             access.auth_requests(),
-            access.acl_denied()
+            access.acl_denied(),
+            access.flood_denied(),
+            access.pair_cuts()
         ),
     )
 }

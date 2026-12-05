@@ -14,6 +14,7 @@ use koine_protocol::{
 };
 use serde_json::{Value, json};
 
+use crate::app::guard::{DEFAULT_SENDS_PER_MIN, OutboundGuard, Outgoing};
 use crate::app::inbox::{Inbox, InboxStatus, TimeoutOutOfRange, WaitMessageOutcome};
 use crate::app::wake::{Claim, Wake};
 use crate::ports::{BlobStore, BusPort, Inbound, TargetAdapter};
@@ -107,6 +108,8 @@ pub struct BridgeService {
     signer: Option<SigningKey>,
     /// The agent's groups when it started, for the instructions.
     my_groups: Arc<std::sync::OnceLock<String>>,
+    /// Storm guard on what this bridge sends.
+    outbound: Arc<std::sync::Mutex<OutboundGuard>>,
 }
 
 impl BridgeService {
@@ -127,7 +130,29 @@ impl BridgeService {
             wake,
             signer,
             my_groups: Arc::default(),
+            outbound: Arc::new(std::sync::Mutex::new(OutboundGuard::new(
+                DEFAULT_SENDS_PER_MIN,
+            ))),
         }
+    }
+
+    /// Allows at most `per_minute` outgoing messages per minute, counting
+    /// each copy of a group or broadcast message.
+    #[must_use]
+    pub fn with_send_limit(mut self, per_minute: u32) -> Self {
+        self.outbound = Arc::new(std::sync::Mutex::new(OutboundGuard::new(per_minute)));
+        self
+    }
+
+    fn admit(&self, to: Outgoing<'_>, text: &str) -> Result<(), ServiceError> {
+        self.outbound
+            .lock()
+            .expect("outbound guard")
+            .admit(to, text, chrono::Utc::now())
+            .map_err(|reason| {
+                tracing::warn!("storm guard: {reason}");
+                ServiceError::InvalidRequest(reason)
+            })
     }
 
     /// Reads the agent's working groups (waiting up to `limit` for them to
@@ -345,6 +370,7 @@ impl BridgeService {
             Some(response) => (response.envelope, response.published),
             None => {
                 let (mut env, _) = self.prepare(Some(&to), text, files, Some(parent)).await?;
+                self.admit(Outgoing::Agent(&to), &env.text)?;
                 env.to = Some(to.clone());
                 self.sign(&mut env)?;
                 wake.save_response(id, env.clone())
@@ -391,6 +417,13 @@ impl BridgeService {
                 group.name
             )));
         }
+        self.admit(
+            Outgoing::Group {
+                name: group.name.as_str(),
+                recipients: &members,
+            },
+            &text,
+        )?;
         let (env, attachments) = self.prepare(None, text, files, None).await?;
         let mut env = env;
         env.group = Some(group.name.clone());
@@ -417,6 +450,20 @@ impl BridgeService {
         wake_on_reply: bool,
     ) -> Result<Sent, ServiceError> {
         let (mut env, attachments) = self.prepare(to.as_ref(), text, files, parent).await?;
+        match &to {
+            Some(to) => self.admit(Outgoing::Agent(to), &env.text)?,
+            None => {
+                let me = self.bus.identity().agent_id().clone();
+                let recipients = self
+                    .bus
+                    .agents()
+                    .await
+                    .iter()
+                    .filter(|c| c.id != me)
+                    .count();
+                self.admit(Outgoing::Broadcast { recipients }, &env.text)?;
+            }
+        }
         env.to = to.clone();
         env.wake = wake;
         self.sign(&mut env)?;
@@ -907,6 +954,39 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("payments"), "not a member: {text}");
+    }
+
+    #[tokio::test]
+    async fn the_storm_guard_refuses_with_a_reason_the_model_can_act_on() {
+        let (svc, bus) = service_with(FakeTarget::pull(), false);
+        let svc = svc.with_send_limit(2);
+        svc.send("bob", "a".into(), vec![], false, false)
+            .await
+            .unwrap();
+        let dup = svc
+            .send("bob", "a".into(), vec![], false, false)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&dup, ServiceError::InvalidRequest(m) if m.contains("same text")),
+            "{dup:?}"
+        );
+        svc.send("bob", "b".into(), vec![], false, false)
+            .await
+            .unwrap();
+        let fast = svc
+            .send("bob", "c".into(), vec![], false, false)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&fast, ServiceError::InvalidRequest(m) if m.contains("too fast")),
+            "{fast:?}"
+        );
+        assert_eq!(
+            bus.published().len(),
+            2,
+            "refused messages are not published"
+        );
     }
 
     #[tokio::test]

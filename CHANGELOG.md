@@ -6,6 +6,17 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Limits against message storms between agents. koined drops an agent's
+  publishes past 30 per minute and cuts a pair of agents for 15 minutes after
+  20 messages in 10 minutes, whatever bridge they run; the panel lists cuts
+  and can restore a pair. The bridge refuses sends past 20 per minute, 15 to
+  one agent in 10 minutes or a repeated text, with a reason for the model,
+  and starts at most 30 model turns per hour for incoming messages
+  (`--max-sends-per-min`, `--max-turns-per-hour`). The operator's messages
+  are never held back.
+
 ## [0.4.0] - 2026-12-04
 
 ### Changed

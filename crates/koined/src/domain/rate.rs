@@ -61,12 +61,24 @@ impl Limiter {
 
     /// Takes one event. `Err(retry_after_secs)` when over the limit.
     pub fn take(&mut self, key: &str, now: DateTime<Utc>) -> Result<(), u64> {
+        self.take_n(key, 1.0, now)
+    }
+
+    /// Takes `n` events at once, or none. `Err(retry_after_secs)` when the
+    /// bucket holds fewer.
+    pub fn take_n(&mut self, key: &str, n: f64, now: DateTime<Utc>) -> Result<(), u64> {
         let tokens = self.refill(key, now).tokens;
-        if tokens < 1.0 {
-            return Err(self.wait(tokens));
+        if tokens < n {
+            return Err(self.wait(tokens - n + 1.0));
         }
-        self.refill(key, now).tokens -= 1.0;
+        self.refill(key, now).tokens -= n;
         Ok(())
+    }
+
+    /// Drops buckets untouched since `before`, so memory follows active keys.
+    /// Use a horizon long enough for a bucket to refill completely.
+    pub fn forget_idle(&mut self, before: DateTime<Utc>) {
+        self.buckets.retain(|_, b| b.at > before);
     }
 
     /// Checks without taking: `Err(retry_after_secs)` when exhausted.

@@ -5,6 +5,7 @@ pub mod agent;
 pub mod attachment;
 pub mod audit;
 pub mod credentials;
+pub mod flood;
 pub mod invite;
 pub mod janitor;
 pub mod machine;

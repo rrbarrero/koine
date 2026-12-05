@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex, mpsc, watch};
 
+use crate::app::guard::{DEFAULT_TURNS_PER_HOUR, TurnBudget};
 use crate::app::wake::{Admission, Wake};
 use crate::ports::{Delivered, Inbound, PushError, TargetAdapter};
 
@@ -145,6 +146,8 @@ pub struct Inbox {
     deliver: Arc<Mutex<()>>,
     /// At most one `wait_message` listens at a time.
     waiting_message: Arc<AtomicBool>,
+    /// Model turns pushes may start; messages over it wait in the inbox.
+    turns: Arc<std::sync::Mutex<TurnBudget>>,
 }
 
 impl Inbox {
@@ -165,7 +168,31 @@ impl Inbox {
             wake,
             deliver: Arc::new(Mutex::new(())),
             waiting_message: Arc::new(AtomicBool::new(false)),
+            turns: Arc::new(std::sync::Mutex::new(TurnBudget::new(
+                DEFAULT_TURNS_PER_HOUR,
+            ))),
         }
+    }
+
+    /// Pushes at most `per_hour` messages per hour (after a short burst):
+    /// each push may start a model turn. The rest wait in the inbox, where
+    /// the agent can read them, and are pushed when the budget refills.
+    /// Messages from the operator are always pushed.
+    #[must_use]
+    pub fn with_turn_limit(mut self, per_hour: u32) -> Self {
+        self.turns = Arc::new(std::sync::Mutex::new(TurnBudget::new(per_hour)));
+        self
+    }
+
+    /// Takes one turn for `msg`, or `Err(retry_after_secs)`.
+    fn take_turn(&self, msg: &Inbound) -> Result<(), u64> {
+        if msg.from_user {
+            return Ok(());
+        }
+        self.turns
+            .lock()
+            .expect("turn budget")
+            .take(chrono::Utc::now())
     }
 
     fn pushes(&self) -> bool {
@@ -233,18 +260,7 @@ impl Inbox {
             }
             st.remember(msg.clone());
             if !self.pushes() {
-                st.pending.push_back(msg.clone());
-                if !msg.ack.is_settled()
-                    && let Some(oldest) = st
-                        .pending
-                        .iter()
-                        .rev()
-                        .filter(|m| !m.ack.is_settled())
-                        .nth(PULL_UNSETTLED_CAP)
-                {
-                    // The oldest overflow stays readable in this bridge.
-                    oldest.ack.settle();
-                }
+                keep_pending(&mut st, msg.clone());
             }
         }
         self.received_version.send_modify(|v| *v += 1);
@@ -256,6 +272,13 @@ impl Inbox {
             return;
         }
         let _deliver = self.deliver.lock().await;
+        if let Err(retry) = self.take_turn(&msg) {
+            let mut st = self.state.lock().await;
+            st.last_error = Some(turn_limit(retry));
+            tracing::warn!(id = %msg.envelope.id, retry, "turn limit reached, message kept pending");
+            keep_pending(&mut st, msg);
+            return;
+        }
         let session = self.state.lock().await.session.clone();
         let result = tokio::time::timeout(PUSH_TIMEOUT, self.target.push(&msg, session.as_deref()))
             .await
@@ -274,10 +297,17 @@ impl Inbox {
     }
 
     async fn push_keeping_copy(&self, msg: Inbound) {
-        match self.target.push(&msg, None).await {
-            Ok(_) => msg.ack.settle(),
-            Err(e) => {
-                tracing::warn!(id = %msg.envelope.id, "channel push failed, kept for inbox: {e}");
+        if let Err(retry) = self.take_turn(&msg) {
+            // Kept for `inbox`; settled so the broker keeps delivering.
+            tracing::warn!(id = %msg.envelope.id, retry, "turn limit reached, kept for inbox without a push");
+            msg.ack.settle();
+            self.state.lock().await.last_error = Some(turn_limit(retry));
+        } else {
+            match self.target.push(&msg, None).await {
+                Ok(_) => msg.ack.settle(),
+                Err(e) => {
+                    tracing::warn!(id = %msg.envelope.id, "channel push failed, kept for inbox: {e}");
+                }
             }
         }
         let mut st = self.state.lock().await;
@@ -568,6 +598,13 @@ impl Inbox {
                 break;
             }
             let msg = &pending[attempted];
+            if let Err(retry) = self.take_turn(msg) {
+                // Over the budget: wait, but let the operator's through.
+                self.state.lock().await.last_error = Some(turn_limit(retry));
+                requeue.push(msg.clone());
+                attempted += 1;
+                continue;
+            }
             let budget = left.min(PUSH_TIMEOUT);
             let result = tokio::time::timeout(budget, self.target.push(msg, session.as_deref()))
                 .await
@@ -607,6 +644,28 @@ impl Inbox {
     }
 }
 
+/// Queues a message that is not pushed now. Past [`PULL_UNSETTLED_CAP`]
+/// unsettled messages the oldest is settled, so the broker's inflight window
+/// never fills; it stays readable in this bridge.
+fn keep_pending(st: &mut InboxState, msg: Inbound) {
+    let unsettled = !msg.ack.is_settled();
+    st.pending.push_back(msg);
+    if unsettled
+        && let Some(oldest) = st
+            .pending
+            .iter()
+            .rev()
+            .filter(|m| !m.ack.is_settled())
+            .nth(PULL_UNSETTLED_CAP)
+    {
+        oldest.ack.settle();
+    }
+}
+
+fn turn_limit(retry: u64) -> String {
+    format!("turn limit reached: messages wait in the inbox; the next push is in about {retry}s")
+}
+
 fn timed_out(after: Duration) -> PushError {
     PushError::Transient(format!("push timed out after {after:?}"))
 }
@@ -619,7 +678,7 @@ mod tests {
     fn inbox(target: FakeTarget, session: Option<&str>) -> (Inbox, Arc<FakeTarget>) {
         let target = Arc::new(target);
         (
-            Inbox::new(target.clone(), None, session.map(str::to_owned)),
+            Inbox::new(target.clone(), None, session.map(str::to_owned)).with_turn_limit(u32::MAX),
             target,
         )
     }
@@ -664,6 +723,34 @@ mod tests {
         let (msg, count) = tracked("m2", "a");
         inbox.receive(msg).await;
         assert_eq!(acks(&count), 1);
+    }
+
+    #[tokio::test]
+    async fn the_turn_limit_keeps_extra_pushes_pending_but_not_the_operators() {
+        let target = Arc::new(FakeTarget::push(vec![]));
+        let inbox = Inbox::new(target.clone(), None, Some("s1".into())).with_turn_limit(10);
+        for i in 0..12 {
+            inbox.receive(inbound(&format!("m{i}"), "peer", None)).await;
+        }
+        assert_eq!(target.pushed().len(), 10, "a burst of ten turns");
+        let status = inbox.status().await;
+        assert_eq!(status.pending, 2);
+        assert!(status.last_error.unwrap().contains("turn limit"));
+        assert!(!status.hard_failed, "not a delivery failure");
+        let mut from_user = inbound("op", "operator", None);
+        from_user.from_user = true;
+        inbox.receive(from_user).await;
+        assert_eq!(
+            target.pushed().len(),
+            11,
+            "the operator always gets through"
+        );
+        assert_eq!(inbox.retry_pending().await, 0, "still over the limit");
+        assert_eq!(
+            inbox.take_pending(None).await.len(),
+            2,
+            "readable meanwhile"
+        );
     }
 
     #[tokio::test]

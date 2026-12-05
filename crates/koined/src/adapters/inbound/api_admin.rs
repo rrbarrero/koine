@@ -15,6 +15,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use chrono::Duration;
 use futures_util::Stream;
+use koine_protocol::{AgentId, Namespace};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
@@ -24,6 +25,7 @@ use super::api_enroll::too_many;
 use super::rate_limit::Endpoint;
 use crate::app::admin::{Admin, AdminError, AdminSession, LoginStep};
 use crate::app::live::{CardChange, LiveCards};
+use crate::domain::flood::Pair;
 use crate::domain::operator::OperatorMessage;
 use crate::ports::StoreError;
 
@@ -350,6 +352,74 @@ pub async fn list_agents(State(state): State<Arc<PublicState>>, headers: HeaderM
         .into_response(),
         Err(e) => error(&e),
     }
+}
+
+/// `GET /api/v1/admin/flood`: pairs the storm guard cut and agents it
+/// refused for their rate in the last minutes.
+pub async fn flood(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return error(&e);
+    }
+    let cut: Vec<_> = state
+        .access
+        .cut_pairs()
+        .into_iter()
+        .map(|c| {
+            json!({
+                "namespace": c.pair.namespace, "a": c.pair.a, "b": c.pair.b, "until": c.until,
+            })
+        })
+        .collect();
+    let limited: Vec<_> = state
+        .access
+        .limited_senders()
+        .into_iter()
+        .map(|l| json!({ "id": l.identity.to_string(), "at": l.at }))
+        .collect();
+    Json(json!({ "cut_pairs": cut, "limited_senders": limited })).into_response()
+}
+
+/// `POST /api/v1/admin/flood/restore` body.
+#[derive(Deserialize)]
+pub struct RestorePairRequest {
+    namespace: String,
+    a: String,
+    b: String,
+}
+
+/// `POST /api/v1/admin/flood/restore`: lifts the cut of a pair.
+pub async fn restore_pair(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Json(req): Json<RestorePairRequest>,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    let (Ok(ns), Ok(a), Ok(b)) = (
+        Namespace::parse(&req.namespace),
+        AgentId::parse(&req.a),
+        AgentId::parse(&req.b),
+    ) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid pair"})),
+        )
+            .into_response();
+    };
+    let pair = Pair::new(ns, a, b);
+    if !state.access.restore_pair(&pair) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "that pair is not cut"})),
+        )
+            .into_response();
+    }
+    state
+        .admin
+        .audit_pair_restored(&by, format!("{}:{} {}", pair.namespace, pair.a, pair.b));
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// `GET /api/v1/admin/machines`.

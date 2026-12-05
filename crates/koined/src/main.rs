@@ -25,6 +25,7 @@ use koined::app::mqtt_access::{AccessControl, InternalAccount};
 use koined::app::operator::Operator;
 use koined::app::passwords::{PasswordPool, PoolConfig};
 use koined::config::{Config, read_secret_file};
+use koined::domain::flood::FloodPolicy;
 use koined::domain::rate::Rate;
 use koined::domain::totp::TotpSecret;
 use koined::ports::{Clock, Random, Store};
@@ -69,6 +70,15 @@ async fn main() -> anyhow::Result<()> {
             Rate {
                 per_minute: cfg.rate_mqtt_failures_per_min,
                 burst: cfg.rate_mqtt_failures_burst,
+            },
+            FloodPolicy {
+                sender: Rate {
+                    per_minute: cfg.flood_sender_per_min,
+                    burst: cfg.flood_sender_burst,
+                },
+                pair_max: cfg.flood_pair_max,
+                pair_window: chrono::Duration::seconds(cfg.flood_pair_window_secs.into()),
+                pair_cooldown: chrono::Duration::seconds(cfg.flood_pair_cooldown_secs.into()),
             },
         )
         .context("restoring main MQTT sessions")?,

@@ -415,6 +415,11 @@ impl Admin {
         self.audit(by, AuditAction::LoggedOut, by.username.clone());
     }
 
+    /// Records that `by` lifted the storm guard's cut of a pair.
+    pub fn audit_pair_restored(&self, by: &AdminSession, subject: String) {
+        self.audit(by, AuditAction::PairRestored, subject);
+    }
+
     fn audit(&self, by: &AdminSession, action: AuditAction, subject: impl Into<String>) {
         self.audit_as(&by.username, action, subject);
     }

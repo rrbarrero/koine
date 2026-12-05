@@ -9,6 +9,7 @@ const state = {
   agents: [],          // enrolled agents (koined database)
   agentsLoaded: false,
   machines: [],        // enrolled machines
+  flood: null,         // storm guard: { cut_pairs, limited_senders }
   cards: new Map(),    // "<ns>:<id>" -> live card
   feed: null,
   namespaces: [],
@@ -363,16 +364,45 @@ const clientNames = new Map(Object.entries({
 
 async function loadAgents() {
   try {
-    [state.agents, state.machines] = await Promise.all([
+    [state.agents, state.machines, state.flood] = await Promise.all([
       api("GET", "/api/v1/admin/agents"),
       api("GET", "/api/v1/admin/machines"),
+      api("GET", "/api/v1/admin/flood"),
     ]);
     state.agentsLoaded = true;
     renderAgents();
     renderMachines();
+    renderFlood();
   } catch (e) {
     if (e.status !== 401) flash(`Could not load agents: ${e.message}`, true);
   }
+}
+
+// Pairs the storm guard cut and agents it refused for sending too fast.
+function renderFlood() {
+  const flood = state.flood || { cut_pairs: [], limited_senders: [] };
+  const items = [
+    ...flood.cut_pairs.map((p) => el("li", { class: "flex flex-wrap items-center gap-2" },
+      el("span", { text: `${p.a} ↔ ${p.b} (${p.namespace}) exchanged too many messages; cut until ${fmtTime(p.until)}.` }),
+      button("Restore", () => restorePair(p)))),
+    ...flood.limited_senders.map((l) => el("li", {
+      text: `${l.id} is sending faster than allowed; its excess messages are dropped (last at ${fmtTime(l.at)}).`,
+    })),
+  ];
+  $("flood-list").replaceChildren(...items);
+  $("flood").hidden = items.length === 0;
+}
+
+async function restorePair(p) {
+  if (!await ask(`Let ${p.a} and ${p.b} message each other again?`,
+    "Do it only once the loop that caused the cut has stopped.", "Restore", false)) return;
+  try {
+    await api("POST", "/api/v1/admin/flood/restore", { namespace: p.namespace, a: p.a, b: p.b });
+    flash(`${p.a} ↔ ${p.b} restored.`);
+  } catch (e) {
+    flash(`Could not restore: ${e.message}`, true);
+  }
+  loadAgents();
 }
 
 function renderMachines() {

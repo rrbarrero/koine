@@ -262,6 +262,7 @@ impl World {
                 broker.clone(),
                 InternalAccount::new("koined", INTERNAL_PASSWORD),
                 DEFAULT_AUTH_FAILURES,
+                crate::domain::flood::FloodPolicy::default(),
             )
             .unwrap(),
         );
@@ -409,6 +410,57 @@ async fn connect_binds_the_client_id_to_the_username() {
     // Token of another agent, or garbage.
     assert!(!acc.authenticate("ns:b", &a.token, "ns:b").await);
     assert!(!acc.authenticate("ns:a", "koi_garbage", "ns:a").await);
+}
+
+#[tokio::test]
+async fn the_storm_guard_cuts_a_ping_pong_but_not_reads_or_other_pairs() {
+    let w = World::new();
+    let a = w.agent("ns", "a").await;
+    let b = w.agent("ns", "b").await;
+    let acc = &w.access;
+    assert!(acc.authenticate("ns:a", &a.token, "ns:a").await);
+    assert!(acc.authenticate("ns:b", &b.token, "ns:b").await);
+    const INBOX_B: &str = "koine/v1/ns/agents/b/inbox";
+    let pair_max = crate::domain::flood::FloodPolicy::default().pair_max;
+    for i in 0..pair_max {
+        let ok = if i % 2 == 0 {
+            acc.acl("ns:a", "ns:a", INBOX_B, 2).await
+        } else {
+            acc.acl("ns:b", "ns:b", INBOX_A, 2).await
+        };
+        assert!(ok, "message {i} is within the pair limit");
+    }
+    assert!(
+        !acc.acl("ns:a", "ns:a", INBOX_B, 2).await,
+        "the pair is cut"
+    );
+    assert!(
+        !acc.acl("ns:b", "ns:b", INBOX_A, 2).await,
+        "in both directions"
+    );
+    assert!(
+        acc.acl("ns:a", "ns:a", "koine/v1/ns/agents/c/inbox", 2)
+            .await,
+        "other pairs keep working"
+    );
+    assert!(
+        acc.acl("ns:a", "ns:a", "koine/v1/ns/agents/operator/inbox", 2)
+            .await,
+        "replies to the operator are not a pair"
+    );
+    assert!(
+        acc.acl("ns:b", "ns:b", INBOX_B, 1).await,
+        "reads are not limited"
+    );
+    assert_eq!(acc.pair_cuts(), 1);
+    assert_eq!(acc.flood_denied(), 2);
+    let cut = acc.cut_pairs();
+    assert_eq!(cut.len(), 1);
+    assert!(acc.restore_pair(&cut[0].pair));
+    assert!(
+        acc.acl("ns:a", "ns:a", INBOX_B, 2).await,
+        "restored by the admin"
+    );
 }
 
 #[tokio::test]
@@ -643,6 +695,7 @@ async fn restart_restores_only_main_sessions_with_current_credentials() {
             Arc::new(FakeBroker::default()),
             InternalAccount::new("koined", INTERNAL_PASSWORD),
             DEFAULT_AUTH_FAILURES,
+            crate::domain::flood::FloodPolicy::default(),
         )
         .unwrap()
     };

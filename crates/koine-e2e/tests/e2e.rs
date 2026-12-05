@@ -885,6 +885,83 @@ async fn panel_chat_wakes_the_agent_and_gets_one_reply() {
     agent.bus.shutdown().await;
 }
 
+/// `KOINED_FLOOD_PAIR_MAX` in the dev stack.
+const DEV_PAIR_MAX: usize = 40;
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn the_broker_drops_a_ping_pong_past_the_pair_limit_until_restored() {
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let ping = agent(&admin, &ns, "ping").await;
+    let mut pong = agent(&admin, &ns, "pong").await;
+    let mut other = agent(&admin, &ns, "other").await;
+    wait_for_card(&ping.bus, pong.identity.agent_id()).await;
+    wait_for_card(&ping.bus, other.identity.agent_id()).await;
+    let cuts_before = metric("koined_mqtt_pair_cuts_total");
+
+    // A bridge without its own guard: every publish reaches the broker.
+    for i in 0..=DEV_PAIR_MAX {
+        let env = message(&ping, Some(&pong), &format!("storm {i}"));
+        ping.bus.publish(&env).await.unwrap();
+    }
+    let mut got = 0;
+    while receives(&mut pong.rx, Duration::from_secs(3))
+        .await
+        .is_some()
+    {
+        got += 1;
+    }
+    assert_eq!(got, DEV_PAIR_MAX, "the publish past the limit is dropped");
+    assert_eq!(metric("koined_mqtt_pair_cuts_total"), cuts_before + 1);
+
+    ping.bus
+        .publish(&message(&ping, Some(&other), "still here"))
+        .await
+        .unwrap();
+    assert!(
+        receives(&mut other.rx, Duration::from_secs(5))
+            .await
+            .is_some(),
+        "the sender keeps talking to others"
+    );
+
+    let flood: Value = admin
+        .http
+        .get(format!("{API}/api/v1/admin/flood"))
+        .header("cookie", &admin.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cut = flood["cut_pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["namespace"] == ns.as_str())
+        .expect("the panel lists the cut pair")
+        .clone();
+    admin
+        .post(
+            "/api/v1/admin/flood/restore",
+            json!({"namespace": ns, "a": cut["a"], "b": cut["b"]}),
+        )
+        .await;
+    ping.bus
+        .publish(&message(&ping, Some(&pong), "after restore"))
+        .await
+        .unwrap();
+    let env = receives(&mut pong.rx, Duration::from_secs(5))
+        .await
+        .expect("restored by the administrator");
+    assert_eq!(env.text, "after restore");
+    for agent in [ping, pong, other] {
+        agent.bus.shutdown().await;
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs the docker compose dev stack (make test-e2e)"]
 async fn unread_pull_inbox_keeps_receiving_and_redelivers_the_latest_fifteen() {

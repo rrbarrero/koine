@@ -13,6 +13,7 @@ use koine_protocol::{AgentId, AgentIdentity, Envelope, MessageId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard, watch};
 
+use crate::app::guard::{DEFAULT_TURNS_PER_HOUR, TurnBudget};
 use crate::ports::{Ack, Inbound, Verification, WakeTrigger};
 
 const GRACE: chrono::Duration = chrono::Duration::seconds(150);
@@ -120,6 +121,8 @@ struct Inner {
     state: Mutex<State>,
     changed: watch::Sender<()>,
     reply: Mutex<()>,
+    /// Turns the trigger may start; past it, wakes wait for the budget.
+    turns: std::sync::Mutex<TurnBudget>,
 }
 
 impl Wake {
@@ -195,6 +198,7 @@ impl Wake {
                 state: Mutex::new(state),
                 changed: watch::Sender::new(()),
                 reply: Mutex::new(()),
+                turns: std::sync::Mutex::new(TurnBudget::new(DEFAULT_TURNS_PER_HOUR)),
             }),
         })
     }
@@ -287,6 +291,13 @@ impl Wake {
         Ok(Admission::Stored)
     }
 
+    /// Starts at most `per_hour` turns per hour (after a short burst). Wakes
+    /// over the budget stay pending until it refills; the operator's always
+    /// go through.
+    pub fn set_turn_limit(&self, per_hour: u32) {
+        *self.inner.turns.lock().expect("turn budget") = TurnBudget::new(per_hour);
+    }
+
     /// Starts the single dispatcher after MCP is ready. The owner aborts this
     /// task on shutdown so durable state is only held while the bridge runs.
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
@@ -304,11 +315,11 @@ impl Wake {
                     .messages
                     .iter()
                     .filter(|(_, job)| job.stage == Stage::Pending)
-                    .map(|(id, job)| (state.due_at(job), id))
+                    .map(|(id, job)| (state.due_at(job), id, job.envelope.from.is_operator()))
                     .min()
-                    .map(|(due, id)| (due, id.clone()))
+                    .map(|(due, id, op)| (due, id.clone(), op))
             };
-            let Some((due, id)) = next else {
+            let Some((due, id, from_operator)) = next else {
                 if changed.changed().await.is_err() {
                     return;
                 }
@@ -319,6 +330,46 @@ impl Wake {
             {
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {},
+                    _ = changed.changed() => {},
+                }
+                continue;
+            }
+            let budget = if from_operator {
+                Ok(())
+            } else {
+                self.inner
+                    .turns
+                    .lock()
+                    .expect("turn budget")
+                    .take(Utc::now())
+            };
+            if let Err(retry) = budget {
+                // The operator's wakes do not wait behind a peer's.
+                let operator = {
+                    let state = self.inner.state.lock().await;
+                    let now = Utc::now();
+                    state
+                        .messages
+                        .iter()
+                        .filter(|(_, job)| {
+                            job.stage == Stage::Pending
+                                && job.envelope.from.is_operator()
+                                && state.due_at(job) <= now
+                        })
+                        .map(|(id, job)| (state.due_at(job), id.clone()))
+                        .min()
+                        .map(|(_, id)| id)
+                };
+                if let Some(op) = operator {
+                    if let Err(e) = self.dispatch(&op).await {
+                        tracing::warn!(id = %op, "wake state update failed: {e:#}");
+                        tokio::time::sleep(STORE_RETRY).await;
+                    }
+                    continue;
+                }
+                tracing::warn!(%id, retry, "turn limit reached, wake postponed");
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(retry)) => {},
                     _ = changed.changed() => {},
                 }
                 continue;
@@ -641,6 +692,49 @@ mod tests {
             wake.claim(&id).await.unwrap(),
             Some(Claim::AlreadyHandled)
         ));
+    }
+
+    #[tokio::test]
+    async fn the_turn_limit_postpones_peer_wakes_but_not_the_operators() {
+        let dir = tempfile::tempdir().unwrap();
+        let trigger = Arc::new(RecordingTrigger::default());
+        let wake = open(dir.path(), trigger.clone());
+        wake.set_turn_limit(1);
+        for (id, from) in [
+            ("first", "allowed"),
+            ("second", "allowed"),
+            ("op", "operator"),
+        ] {
+            assert_eq!(
+                wake.offer(&message(id, from, true)).await.unwrap(),
+                Admission::Stored
+            );
+        }
+        let worker = wake.start();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        worker.abort();
+        let mut fired: Vec<String> = trigger
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect();
+        fired.sort();
+        assert_eq!(fired.len(), 2, "{fired:?}");
+        assert!(fired.contains(&"op".to_owned()), "{fired:?}");
+        assert_eq!(
+            wake.inner
+                .state
+                .lock()
+                .await
+                .messages
+                .values()
+                .filter(|r| r.stage == Stage::Pending)
+                .count(),
+            1,
+            "one peer wake waits for the budget"
+        );
     }
 
     #[tokio::test]

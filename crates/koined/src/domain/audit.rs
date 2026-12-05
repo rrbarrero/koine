@@ -67,9 +67,12 @@ pub enum AuditAction {
     GroupMemberRemoved,
     /// An administrator wrote to a working group from the panel.
     GroupMessageSent,
+    /// An administrator lifted the storm guard's cut of two agents
+    /// (subject: `<ns>:<a> <b>`).
+    PairRestored,
 }
 
-const ACTIONS: [(AuditAction, &str); 26] = [
+const ACTIONS: [(AuditAction, &str); 27] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -96,6 +99,7 @@ const ACTIONS: [(AuditAction, &str); 26] = [
     (AuditAction::GroupMemberAdded, "group_member_added"),
     (AuditAction::GroupMemberRemoved, "group_member_removed"),
     (AuditAction::GroupMessageSent, "group_message_sent"),
+    (AuditAction::PairRestored, "pair_restored"),
 ];
 
 impl AuditAction {

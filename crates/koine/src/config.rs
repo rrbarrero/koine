@@ -274,6 +274,17 @@ pub struct BridgeArgs {
     #[arg(long, env = "KOINE_OPENCODE_SERVICE_FILE")]
     pub opencode_service_file: Option<PathBuf>,
 
+    /// Outgoing messages this bridge may send per minute, counting each
+    /// copy of a group or broadcast message (storm guard).
+    #[arg(long, env = "KOINE_MAX_SENDS_PER_MIN", default_value_t = crate::app::guard::DEFAULT_SENDS_PER_MIN)]
+    pub max_sends_per_min: u32,
+
+    /// Model turns incoming messages may start per hour, through pushes or
+    /// wakes (storm guard). The rest wait in the inbox; the operator's
+    /// messages always go through.
+    #[arg(long, env = "KOINE_MAX_TURNS_PER_HOUR", default_value_t = crate::app::guard::DEFAULT_TURNS_PER_HOUR)]
+    pub max_turns_per_hour: u32,
+
     /// JSON argv for the wake command, with one standalone {message_id} argument.
     #[arg(long, env = "KOINE_ON_WAKE")]
     pub on_wake: Option<String>,
