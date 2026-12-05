@@ -1,10 +1,10 @@
-//! Client IP resolution behind the trusted proxy, and per-IP limits for the
-//! public endpoints that verify credentials.
+//! Rate limits for the public API, with client IP resolution behind the trusted proxy.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use axum::http::HeaderMap;
+use koine_protocol::AgentIdentity;
 
 use crate::domain::rate::{Limiter, Rate};
 use crate::ports::Clock;
@@ -16,6 +16,11 @@ pub const CLIENT_IP_HEADER: &str = "x-real-ip";
 pub const DEFAULT_PER_IP: Rate = Rate {
     per_minute: 10.0,
     burst: 5.0,
+};
+
+const APPROVALS_PER_AGENT: Rate = Rate {
+    per_minute: 30.0,
+    burst: 30.0,
 };
 
 /// An IP network (`a.b.c.d/n`, `addr/n` for IPv6, or a bare address).
@@ -82,10 +87,11 @@ pub enum Endpoint {
     Enroll,
 }
 
-/// Per-IP limits of the public endpoints.
+/// Public API limits for client IPs and authenticated agents.
 pub struct HttpLimits {
     login: Mutex<Limiter>,
     enroll: Mutex<Limiter>,
+    approvals: Mutex<Limiter>,
     trusted: Vec<Cidr>,
     clock: Arc<dyn Clock>,
 }
@@ -96,9 +102,18 @@ impl HttpLimits {
         Self {
             login: Mutex::new(Limiter::new(rate)),
             enroll: Mutex::new(Limiter::new(rate)),
+            approvals: Mutex::new(Limiter::new(APPROVALS_PER_AGENT)),
             trusted,
             clock,
         }
+    }
+
+    /// Takes an approval submission from the authenticated agent's budget.
+    pub fn take_approval(&self, agent: &AgentIdentity) -> Result<(), u64> {
+        let now = self.clock.now();
+        let mut limiter = self.approvals.lock().expect("approval limiter");
+        limiter.forget_idle(now - chrono::Duration::minutes(2));
+        limiter.take(&agent.to_string(), now)
     }
 
     /// The client's IP (see [`client_ip`]).

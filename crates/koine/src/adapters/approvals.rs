@@ -17,9 +17,9 @@ use koine_protocol::{AgentId, MessageId, OPERATOR_ID, SigningKey};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Mutex, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::{interval, sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use super::secrets::Secret;
 use crate::ports::BusPort;
@@ -28,7 +28,7 @@ const SOCKET: &str = "approvals.sock";
 const MAX_HOOK_BYTES: u64 = 1024 * 1024;
 const MAX_SOCKET_BYTES: u64 = 64 * 1024;
 const LOCAL_IO_TIMEOUT: Duration = Duration::from_secs(2);
-const MANAGEMENT_INTERVAL: Duration = Duration::from_secs(2);
+const MANAGEMENT_TTL: Duration = Duration::from_secs(5);
 const DECISION_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_WAITING: usize = 32;
 
@@ -233,6 +233,7 @@ pub struct ApprovalBridge {
     token: Secret,
     signer: SigningKey,
     bus: Arc<dyn BusPort>,
+    management: Mutex<Option<(Instant, ApprovalManagement)>>,
 }
 
 /// Keeps the private approval socket alive for the lifetime of the bridge.
@@ -245,7 +246,7 @@ impl Drop for ApprovalServer {
 }
 
 impl ApprovalBridge {
-    /// Starts serving Antigravity hooks and watching operator management settings.
+    /// Starts serving Antigravity hooks.
     pub fn start(
         http: reqwest::Client,
         api: &str,
@@ -265,6 +266,7 @@ impl ApprovalBridge {
             token,
             signer,
             bus,
+            management: Mutex::new(None),
         });
         Ok(ApprovalServer(tokio::spawn(bridge.run(socket))))
     }
@@ -283,17 +285,7 @@ impl ApprovalBridge {
     }
 
     async fn run(self: Arc<Self>, socket: LocalSocket) {
-        let (management, current) = watch::channel(ApprovalManagement::default());
         let mut tasks = JoinSet::new();
-        let client = self.clone();
-        tasks.spawn(async move {
-            let mut tick = interval(MANAGEMENT_INTERVAL);
-            loop {
-                tick.tick().await;
-                let settings = client.management().await.unwrap_or_default();
-                management.send_replace(settings);
-            }
-        });
         let capacity = Arc::new(Semaphore::new(MAX_WAITING));
         loop {
             tokio::select! {
@@ -301,10 +293,9 @@ impl ApprovalBridge {
                     Ok((stream, _)) => {
                         if let Ok(permit) = capacity.clone().try_acquire_owned() {
                             let client = self.clone();
-                            let current = current.clone();
                             tasks.spawn(async move {
                                 let _permit = permit;
-                                client.handle(stream, current).await;
+                                client.handle(stream).await;
                             });
                         }
                     }
@@ -313,22 +304,32 @@ impl ApprovalBridge {
                         break;
                     }
                 },
-                _ = tasks.join_next() => {},
+                _ = tasks.join_next(), if !tasks.is_empty() => {},
             }
         }
     }
 
-    async fn management(&self) -> anyhow::Result<ApprovalManagement> {
-        Ok(self
+    async fn manages(&self, conversation: &str) -> anyhow::Result<bool> {
+        // Keep the lock across refresh so simultaneous hooks share one GET.
+        let mut cache = self.management.lock().await;
+        if let Some((fetched, policy)) = cache.as_ref()
+            && fetched.elapsed() < MANAGEMENT_TTL
+        {
+            return Ok(policy.manages(conversation));
+        }
+        let policy: ApprovalManagement = self
             .request(reqwest::Method::GET, Some("management"))
             .send()
             .await?
             .error_for_status()?
             .json()
-            .await?)
+            .await?;
+        let managed = policy.manages(conversation);
+        *cache = Some((Instant::now(), policy));
+        Ok(managed)
     }
 
-    async fn handle(&self, mut stream: UnixStream, current: watch::Receiver<ApprovalManagement>) {
+    async fn handle(&self, mut stream: UnixStream) {
         let mut bytes = Vec::new();
         let mut limited = (&mut stream).take(MAX_SOCKET_BYTES + 1);
         let read = limited.read_to_end(&mut bytes);
@@ -340,7 +341,7 @@ impl ApprovalBridge {
         let Ok(request) = serde_json::from_slice::<LocalRequest>(&bytes) else {
             return;
         };
-        if !request.valid() || !current.borrow().manages(&request.conversation) {
+        if !request.valid() || request.truncated {
             return;
         }
         let wait = Duration::from_secs(request.wait_seconds);
@@ -362,6 +363,9 @@ impl ApprovalBridge {
         request: LocalRequest,
         expires_at: DateTime<Utc>,
     ) -> anyhow::Result<Option<HookDecision>> {
+        if !self.manages(&request.conversation).await? {
+            return Ok(None);
+        }
         let operator = AgentId::parse(OPERATOR_ID).expect("reserved operator id");
         let Some(key) = self
             .bus

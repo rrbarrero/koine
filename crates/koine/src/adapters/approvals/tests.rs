@@ -64,3 +64,59 @@ async fn bridge_timeout_leaves_the_native_policy_in_control() {
     let request = LocalRequest::from_hook(input("run_command"), &[], 1).unwrap();
     assert_eq!(ask_socket(dir.path(), request).await, None);
 }
+
+#[tokio::test]
+async fn truncated_hooks_stay_local_and_eligible_hooks_share_a_management_lookup() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::{Json, Router, routing::get};
+
+    use crate::testing::FakeBus;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let router = Router::new().route(
+        "/api/v1/approvals/management",
+        get(move || {
+            let observed = observed.clone();
+            async move {
+                observed.fetch_add(1, Ordering::SeqCst);
+                Json(ApprovalManagement::default())
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let http = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let dir = directory();
+    let _bridge = ApprovalBridge::start(
+        reqwest::Client::new(),
+        &api,
+        Secret::new("test-token".into()),
+        SigningKey::from_bytes(&[3; 32]),
+        Arc::new(FakeBus::new("me", Vec::new())),
+        dir.path(),
+    )
+    .unwrap();
+
+    let mut command = input("run_command");
+    command.tool_call.args = json!({"CommandLine": "x".repeat(MAX_SUMMARY + 1)});
+    let mut cwd = input("run_command");
+    cwd.cwd = "x".repeat(MAX_CWD + 1);
+    for payload in [command, cwd] {
+        let req = LocalRequest::from_hook(payload, &[], 2).unwrap();
+        assert!(req.truncated);
+        assert_eq!(ask_socket(dir.path(), req).await, None);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let eligible = || LocalRequest::from_hook(input("run_command"), &[], 2).unwrap();
+    let (a, b) = tokio::join!(
+        ask_socket(dir.path(), eligible()),
+        ask_socket(dir.path(), eligible()),
+    );
+    assert_eq!((a, b), (None, None));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    http.abort();
+}

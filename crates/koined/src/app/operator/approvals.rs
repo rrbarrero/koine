@@ -99,6 +99,9 @@ impl Operator {
                 "tool approval request signature did not verify".into(),
             ));
         }
+        if request.truncated {
+            return Ok(false);
+        }
         let audit = AuditEvent {
             at: now,
             action: AuditAction::ToolApprovalRequested,
@@ -141,6 +144,11 @@ impl Operator {
         let Some(request) = self.store.pending_approval(id, self.clock.now())? else {
             return Ok(false);
         };
+        if approved && request.truncated {
+            return Err(OperatorError::Invalid(
+                "truncated tools require local approval".into(),
+            ));
+        }
         let signed = SignedApproval::new(
             ApprovalMessage::Decision(ApprovalDecision {
                 id: id.clone(),

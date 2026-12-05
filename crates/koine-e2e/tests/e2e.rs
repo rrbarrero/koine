@@ -1458,8 +1458,8 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
         .unwrap();
     assert_eq!(response.status(), 204);
     wait_for_card(&agent.bus, &AgentId::operator()).await;
-    // Management is synchronized without restarting the bridge or the hook.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // A hook rereads the policy after the existing five-second cache expires.
+    tokio::time::sleep(Duration::from_secs(6)).await;
     assert!(invoke("another-conversation").await.is_empty());
 
     for (approved, expected) in [

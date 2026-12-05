@@ -2893,3 +2893,90 @@ async fn approvals_require_signatures_and_admin_session_and_are_decided_once() {
         |e| e.action == crate::domain::audit::AuditAction::ToolApproved && e.actor == "admin"
     ));
 }
+
+#[tokio::test]
+async fn approval_submissions_are_limited_per_authenticated_agent() {
+    use koine_protocol::approval::{ApprovalMessage, ApprovalRequest, SignedApproval};
+    use koine_protocol::{AgentIdentity, MessageId, SigningKey};
+
+    let api = api();
+    let session = login(&api).await;
+    let peer = "203.0.113.1";
+    assert_eq!(
+        post(
+            &api,
+            &session,
+            "/api/v1/admin/namespaces",
+            json!({"name":"tools"}),
+        )
+        .await
+        .status,
+        StatusCode::CREATED
+    );
+    let (_, _, machine) = enroll_machine(&api, &session, "tools", "host").await;
+    let enroll = async |id, seed| {
+        let result = provision(&api, &machine, id, seed).await;
+        assert_eq!(result.status, StatusCode::CREATED);
+        let agent: AgentIdentity = format!("tools:{id}").parse().unwrap();
+        let response = call(
+            &api.public,
+            "PUT",
+            &format!("/api/v1/admin/approval-management/{agent}"),
+            peer,
+            &session.write(),
+            json!({"managed":true}),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::NO_CONTENT);
+        let bearer = format!("Bearer {}", result.body["token"].as_str().unwrap());
+        (agent, bearer, SigningKey::from_bytes(&[seed; 32]))
+    };
+    let a = enroll("host-a", 11).await;
+    let b = enroll("host-b", 12).await;
+
+    let submit = |(agent, bearer, key): &(AgentIdentity, String, SigningKey), i, truncated| {
+        let signed = SignedApproval::new(
+            ApprovalMessage::Request(ApprovalRequest {
+                id: MessageId::parse(format!("{}-{i}", agent.agent_id())).unwrap(),
+                agent: agent.clone(),
+                conversation: "test".into(),
+                tool: "run_command".into(),
+                summary: "echo review".into(),
+                truncated,
+                cwd: "/workspace".into(),
+                expires_at: api.world.clock.now() + chrono::Duration::seconds(30),
+            }),
+            key,
+        );
+        let bearer = bearer.clone();
+        let router = &api.public;
+        async move {
+            call(
+                router,
+                "POST",
+                "/api/v1/approvals",
+                peer,
+                &[("authorization", &bearer)],
+                json!(signed),
+            )
+            .await
+        }
+    };
+    assert_eq!(submit(&b, 0, true).await.status, StatusCode::NO_CONTENT);
+    for i in 0..30 {
+        assert_eq!(submit(&a, i, false).await.status, StatusCode::ACCEPTED);
+    }
+    let limited = submit(&a, 30, false).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.headers["retry-after"], "2");
+    assert_eq!(submit(&b, 1, false).await.status, StatusCode::ACCEPTED);
+    let pending = api
+        .world
+        .store
+        .pending_approvals(api.world.clock.now())
+        .unwrap();
+    assert_eq!(pending.len(), 31);
+    assert!(pending.iter().all(|request| !request.truncated));
+    api.world.clock.advance(chrono::Duration::seconds(2));
+    assert_eq!(submit(&a, 30, false).await.status, StatusCode::ACCEPTED);
+}

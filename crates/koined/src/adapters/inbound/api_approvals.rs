@@ -31,6 +31,12 @@ pub async fn begin(
     let Some(agent) = caller(&state, &headers) else {
         return unauthorized();
     };
+    if let Err(retry_after) = state.limits.take_approval(&agent) {
+        return no_store((
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            error(StatusCode::TOO_MANY_REQUESTS, "tool approval rate limit"),
+        ));
+    }
     match state.operator.begin_approval(&agent, &signed) {
         Ok(true) => no_store(StatusCode::ACCEPTED),
         Ok(false) => no_store(StatusCode::NO_CONTENT),

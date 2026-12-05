@@ -248,9 +248,12 @@ edits and execution, and input to running commands. Pass `--tool name` more
 than once or give a comma-separated list to replace it. The hook timeout
 must be longer than the wait passed to `--timeout`. While waiting, the bridge
 uses its enrolled API credentials and signs the request. It accepts a
-decision only after verifying the operator's signature.
+decision only after verifying the operator's signature. The bridge checks
+management when a hook arrives and caches it for five seconds. koined
+limits approval submissions to 30 per minute per agent.
 
-An unmanaged tool call or a timeout, error or unavailable bridge produces
+An unmanaged tool call, truncated arguments or directory, timeout, error,
+or unavailable bridge produces
 empty stdout, which leaves the decision to Antigravity. In the interactive
 terminal, `request-review` shows the normal local prompt. In headless mode,
 Antigravity CLI 1.5.25 was observed executing a test command under

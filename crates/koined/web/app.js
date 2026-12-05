@@ -1411,10 +1411,11 @@ function renderPendingApprovals() {
     const reason = el("input", { class: "input w-full", maxlength: "1024",
       placeholder: "Optional reason", "aria-label": "Optional decision reason",
       "data-approval-reason": request.id, value: drafts.get(request.id) || "" });
-    const approve = button("Approve", () => decide(true), "default");
+    const approve = request.truncated ? null : button("Approve", () => decide(true), "default");
     const deny = button("Deny", () => decide(false), "destructive");
     async function decide(approved) {
-      approve.disabled = deny.disabled = true;
+      if (approve) approve.disabled = true;
+      deny.disabled = true;
       $("approvals-error").textContent = "";
       try {
         await api("POST", `/api/v1/admin/approvals/${encodeURIComponent(request.id)}`,
@@ -1424,13 +1425,13 @@ function renderPendingApprovals() {
         if (e.status !== 401) $("approvals-error").textContent = e.message;
         if (e.status === 409) await loadApprovals();
       } finally {
-        approve.disabled = deny.disabled = false;
+        if (approve) approve.disabled = false;
+        deny.disabled = false;
       }
     }
     return el("li", { class: "grid gap-2 rounded-md border p-3" },
       el("strong", { text: request.tool }),
       el("pre", { class: "rounded-md bg-muted p-2 text-sm whitespace-pre-wrap wrap-anywhere", text: request.summary }),
-      request.truncated ? el("p", { class: "text-sm", text: "The argument summary or working directory was truncated." }) : null,
       el("div", { class: "text-muted-foreground text-xs wrap-anywhere" },
         el("p", { text: `Directory: ${request.cwd || "—"}` }),
         el("p", { text: `Conversation: ${request.conversation}` }),
