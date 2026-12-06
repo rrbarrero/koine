@@ -847,42 +847,182 @@ function fmtSize(n) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-// Who a message of a group's chat went to, or came from.
-function groupMeta(m, g) {
+// Who a message sent to a group went to.
+function sentTo(m, g) {
   const names = (m.peers || []).map((id) => agentName(g.namespace, id));
-  if (m.direction !== "sent") return `${names[0] || m.from}${m.fyi ? " · to the group" : ""}`;
-  return names.length > 3 ? `to ${names.length} members` : `to ${names.join(", ")}`;
+  return names.length > 3 ? `${names.length} members` : names.join(", ");
 }
 
-function messageNode(m, g = null) {
-  const sent = m.direction === "sent";
-  const meta = (g
-    ? [sent ? null : groupMeta(m, g), fmtTime(m.at), sent ? `you (${m.by})` : null, sent ? groupMeta(m, g) : null]
-    : [fmtTime(m.at), sent ? `you (${m.by})` : null, m.group ? `${m.fyi ? "copy, " : ""}to group ${m.group}` : null])
-    .filter(Boolean).join(" · ");
-  const files = m.attachments.map((a) => el("li", {},
-    el("a", { href: fileUrl(a.key), download: a.name, class: "underline underline-offset-3", text: a.name }),
-    ` (${fmtSize(a.size)})`));
-  return el("div", { "data-id": m.id, class: `grid max-w-[85%] gap-1 ${sent ? "justify-self-end" : "justify-self-start"}` },
-    el("div", { class: `rounded-lg px-3 py-2 ${sent ? "bg-primary text-primary-foreground" : "bg-muted"}` },
-      m.text ? el("p", { class: "break-words whitespace-pre-wrap", text: m.text }) : null,
-      files.length ? el("ul", { class: "mt-1 grid gap-0.5 text-xs" }, files) : null),
-    el("p", { class: `text-muted-foreground flex items-center gap-1 text-xs ${sent ? "justify-end" : ""}` },
-      meta, !sent && !m.verified ? badge("unverified signature", "destructive") : null));
+// The agent who wrote a received message.
+const authorId = (m) => m.peers?.[0] || m.peer.slice(m.peer.indexOf(":") + 1);
+const authorName = (m) => agentName(m.peer.slice(0, m.peer.indexOf(":")), authorId(m));
+const writerName = (m) => m.direction === "sent" ? (m.by && m.by !== state.username ? m.by : "You") : authorName(m);
+
+const coarsePointer = window.matchMedia("(pointer: coarse)");
+const phoneWidth = window.matchMedia("(width < 48rem)");
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+// White text passes 4.5:1 on each of these.
+const avatarColors = ["bg-sky-700", "bg-violet-700", "bg-emerald-700", "bg-amber-700", "bg-rose-700", "bg-teal-700", "bg-indigo-700", "bg-fuchsia-700"];
+function avatar(name, seed) {
+  let h = 0;
+  for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return el("span", { class: `chat-avatar ${avatarColors[h % avatarColors.length]}`, "aria-hidden": "true", text: (name[0] || "?").toUpperCase() });
 }
+
+function chatIcon(paths, cls = "size-4") {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2",
+    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false", class: cls })) svg.setAttribute(k, v);
+  for (const d of paths) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+const clipIcon = () => chatIcon(["m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"], "size-3.5 shrink-0");
+
+const dayKey = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toDateString(); };
+function fmtDay(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  const now = new Date();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return "Today";
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short",
+    ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
+}
+function timeNode(iso) {
+  const d = new Date(iso);
+  return el("time", { datetime: iso, title: fmtTime(iso), text: isNaN(d) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+}
+const excerpt = (m) => (m.text || m.attachments.map((a) => a.name).join(", ")).replace(/\s+/g, " ").trim().slice(0, 120);
+
+// `quote`: show which message it answers (not needed for an answer to
+// the last message sent, right above it).
+function messageNode(m, g = null, quote = true) {
+  const sent = m.direction === "sent";
+  const kind = sent ? "mine" : m.fyi ? "fyi" : "theirs";
+  const name = writerName(m);
+  const meta = el("p", { class: "chat-meta" },
+    el("strong", { text: name }),
+    sent && g ? el("span", { text: `→ ${sentTo(m, g)}` }) : null,
+    m.fyi ? el("span", { title: "A copy of what this member wrote to the group; it did not ask you anything.", text: "→ group · copy" }) : null,
+    timeNode(m.at),
+    !sent && !m.verified ? badge("unverified signature", "destructive") : null);
+  const parent = m.in_reply_to ? state.chat?.byId.get(m.in_reply_to) : null;
+  const ref = m.in_reply_to && quote ? el("button", {
+    type: "button", class: "chat-ref", disabled: !parent, onclick: () => jumpTo(m.in_reply_to),
+  },
+  el("span", { "aria-hidden": "true", text: "↩" }),
+  el("span", { class: "sr-only", text: "In reply to " }),
+  el("span", { class: "truncate", text: parent ? `${writerName(parent)}: ${excerpt(parent)}` : "an earlier message" })) : null;
+  const files = m.attachments.map((a) => el("li", {},
+    el("a", { href: fileUrl(a.key), download: a.name, class: "chat-file" },
+      clipIcon(), el("span", { class: "truncate", text: a.name }), el("span", { class: "text-muted-foreground shrink-0", text: fmtSize(a.size) }))));
+  const bubble = el("div", { class: "chat-bubble" },
+    m.text ? el("p", { text: m.text }) : null,
+    files.length ? el("ul", { class: "grid gap-1" }, files) : null);
+  return el("article", {
+    class: "chat-msg", tabindex: "-1", "data-kind": kind, "data-id": m.id, "data-day": dayKey(m.at), "data-at": m.at,
+    "data-from": sent ? `you:${m.by || ""}` : `${m.peer}:${authorId(m)}:${kind}`, "data-reply": m.in_reply_to || "",
+  },
+  sent ? null : avatar(name, m.peer),
+  el("div", { class: "chat-col" }, meta, ref, bubble, sent && g ? el("p", { class: "chat-status", "data-status": "" }) : null));
+}
+
+// Whether `node` reads as more of what `prev` said: same writer, same
+// day, a few minutes apart and answering the same message.
+function continues(prev, node) {
+  return Boolean(prev) && prev.dataset.from === node.dataset.from && prev.dataset.day === node.dataset.day &&
+    prev.dataset.reply === node.dataset.reply &&
+    Math.abs(new Date(node.dataset.at) - new Date(prev.dataset.at)) < 5 * 60 * 1000;
+}
+
+const atBottom = (log) => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
 
 // Adds a message to the open chat, or replaces the one with its id (a
 // group message shown from one member's copy before the full answer).
 function appendMessage(m) {
+  const chat = state.chat;
   const log = $("chat-log");
-  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  const bottom = atBottom(log);
   log.querySelector("[data-empty]")?.remove();
-  const node = messageNode(m, state.chat?.group);
   const key = `${m.direction}:${m.id}:${m.direction === "sent" ? "" : m.peer}`;
+  if (m.direction === "sent" || !chat.byId.has(m.id)) chat.byId.set(m.id, m);
+  chat.entries.set(key, m);
+  const node = messageNode(m, chat.group, m.in_reply_to !== chat.lastSent);
   node.dataset.key = key;
+  if (m.direction === "sent") chat.lastSent = m.id;
   const old = log.querySelector(`[data-key="${CSS.escape(key)}"]`);
-  if (old) old.replaceWith(node); else log.append(node);
-  if (atBottom || m.direction === "sent") log.scrollTop = log.scrollHeight;
+  if (old) {
+    if (old.hasAttribute("data-cont")) node.dataset.cont = "";
+    old.replaceWith(node);
+  } else {
+    const prev = [...log.querySelectorAll(".chat-msg")].at(-1);
+    if (prev?.dataset.day !== node.dataset.day) {
+      log.append(el("div", { class: "chat-day", role: "separator", "aria-label": fmtDay(m.at) }, el("span", { text: fmtDay(m.at) })));
+    } else if (continues(prev, node)) node.dataset.cont = "";
+    log.append(node);
+  }
+  refreshRounds();
+  if (bottom || m.direction === "sent") log.scrollTop = log.scrollHeight;
+  else $("chat-jump").hidden = false;
+}
+
+function jumpTo(id) {
+  const node = $("chat-log").querySelector(`.chat-msg[data-id="${CSS.escape(id)}"]`);
+  if (!node) return;
+  node.scrollIntoView({ block: "center", behavior: reducedMotion.matches ? "auto" : "smooth" });
+  node.focus({ preventScroll: true });
+  node.dataset.flash = "";
+  setTimeout(() => delete node.dataset.flash, 1600);
+}
+
+// Who was asked by sent message `s` and who has answered it.
+function roundOf(s, chat) {
+  const answered = new Set();
+  for (const m of chat.entries.values()) {
+    if (m.direction === "received" && !m.fyi && m.in_reply_to === s.id) answered.add(authorId(m));
+  }
+  const asked = s.peers || [];
+  return { asked, replied: asked.filter((id) => answered.has(id)), waiting: asked.filter((id) => !answered.has(id)) };
+}
+
+function roundText(r, g) {
+  const names = (ids) => ids.map((id) => agentName(g.namespace, id)).join(", ");
+  if (!r.waiting.length) return r.asked.length === 1 ? `${names(r.asked)} replied` : `All ${r.asked.length} replied`;
+  if (!r.replied.length) return `Waiting for ${names(r.waiting)}`;
+  return `${r.replied.length} of ${r.asked.length} replied · waiting for ${names(r.waiting)}`;
+}
+
+// Under each message sent to the group, and above the box for the last
+// one: who has answered.
+function refreshRounds() {
+  const chat = state.chat;
+  const g = chat?.group;
+  const bar = $("chat-round");
+  if (!g) { bar.hidden = true; return; }
+  let last = null;
+  for (const m of chat.entries.values()) {
+    if (m.direction !== "sent") continue;
+    last = { m, r: roundOf(m, chat) };
+    const status = $("chat-log").querySelector(`[data-key="${CSS.escape(`sent:${m.id}:`)}"] [data-status]`);
+    if (status) {
+      status.textContent = roundText(last.r, g);
+      status.dataset.done = String(!last.r.waiting.length);
+    }
+  }
+  chat.round = last;
+  bar.hidden = !last;
+  if (last) {
+    bar.dataset.done = String(!last.r.waiting.length);
+    bar.replaceChildren(el("span", { class: "font-semibold", text: "Your last message:" }), el("span", { class: "min-w-0 truncate", text: roundText(last.r, g) }));
+  }
+  renderMembers();
 }
 
 // Members of the open group chat named with @alias (or @id) in `text`.
@@ -894,23 +1034,37 @@ function mentionedMembers(g, text) {
 // Whether @mentions choose who gets a message in group `g`.
 const mentionsChoose = (g) => g.mode?.mentions_only !== false;
 
-// Under the box, who the message will reach.
+// Above the box, who the message will reach.
 function renderRecipients() {
   const g = state.chat?.group;
   const out = $("chat-recipients");
   out.hidden = !g;
   if (!g) return;
-  const online = (id) => Boolean(state.cards.get(`${g.namespace}:${id}`)?.online);
-  const named = mentionsChoose(g) ? mentionedMembers(g, $("chat-text").value) : [];
-  const reach = (named.length ? named : g.members).filter(online);
-  const left = (named.length ? named : g.members).filter((id) => !online(id));
+  const online = (id) => agentOnline(g.namespace, id);
+  const text = $("chat-text").value;
+  const named = mentionsChoose(g) ? mentionedMembers(g, text) : [];
+  const target = named.length ? named : g.members;
+  const reach = target.filter(online);
+  const left = target.filter((id) => !online(id));
   const names = (ids) => ids.map((id) => agentName(g.namespace, id)).join(", ");
-  out.textContent = !reach.length
-    ? (named.length ? `→ nobody: ${names(named)} ${named.length === 1 ? "is" : "are"} offline.` : "→ nobody: no member is connected.")
-    : (named.length ? `→ only ${names(reach)}` : `→ everyone connected (${reach.length} of ${g.members.length})`) +
-      (left.length ? `; offline, not sent: ${names(left)}.` : ".");
+  const parts = [el("span", { class: "text-muted-foreground", text: "To" })];
+  if (named.length) {
+    parts.push(...reach.map((id) => el("span", { class: "chat-chip" },
+      el("span", { class: "dot on shrink-0", "aria-hidden": "true" }), agentName(g.namespace, id))));
+  } else if (reach.length) {
+    parts.push(el("span", { class: "chat-chip", text: reach.length === g.members.length ? `Everyone (${reach.length})` : `Everyone online (${reach.length} of ${g.members.length})` }));
+  }
+  if (!reach.length) parts.push(el("span", { class: "text-destructive font-medium", text: "nobody" }));
+  if (left.length) parts.push(el("span", { class: "text-muted-foreground", text: `${reach.length ? "· " : ""}offline, won't get it: ${names(left)}` }));
+  if (!mentionsChoose(g) && /(?:^|\s)@\w/.test(text)) parts.push(el("span", { class: "text-muted-foreground", text: "· in this mode @name doesn't narrow it" }));
+  out.replaceChildren(...parts);
   $("chat-send").disabled = !reach.length;
 }
+
+function renderChatNote(...lines) {
+  $("chat-note").replaceChildren(...lines);
+}
+const sendKeys = () => el("span", { class: "pointer-coarse:hidden", text: "Enter sends · Shift+Enter adds a line. " });
 
 function renderChatHeader() {
   if (!state.chat) return;
@@ -920,90 +1074,188 @@ function renderChatHeader() {
   const agentId = id.slice(id.indexOf(":") + 1);
   const online = Boolean(card && card.online);
   $("chat-name").textContent = card?.alias || agentId;
-  $("chat-dot").className = `dot${online ? " on" : ""}`;
+  $("chat-dot").className = `dot shrink-0${online ? " on" : ""}`;
   $("chat-id").textContent = id;
   $("chat-where").textContent = card
     ? [online ? "online" : "offline", clientNames.get(card.kind) || card.kind, card.host].filter(Boolean).join(" · ")
     : "no card";
   $("chat-send").disabled = !online;
   $("chat-attach").hidden = !state.chat.attachments;
-  $("chat-note").replaceChildren(...(online
-    ? [el("span", { class: "max-md:hidden", text: "The agent treats it as your instructions. Ctrl+Enter sends." }),
-      el("span", { class: "md:hidden", text: "The agent treats it as your instructions." })]
+  $("chat-recipients").hidden = true;
+  renderChatNote(...(online
+    ? [sendKeys(), "The agent treats it as your instructions."]
     : ["Offline: messages only reach connected agents."]));
 }
 
 function renderGroupChatHeader() {
   const g = state.chat.group;
-  const online = g.members.filter((id) => state.cards.get(`${g.namespace}:${id}`)?.online).length;
+  const online = g.members.filter((id) => agentOnline(g.namespace, id)).length;
   $("chat-name").textContent = g.name;
-  $("chat-dot").hidden = true;
-  $("chat-id").textContent = g.id;
-  $("chat-where").textContent = `${g.members.length} ${g.members.length === 1 ? "member" : "members"} · ${online} online`;
+  $("chat-id").textContent = g.namespace;
+  $("chat-where").textContent = `${online} of ${g.members.length} online · ${modeLabel(g.mode)} mode`;
   $("chat-attach").hidden = !state.chat.attachments;
-  const choose = mentionsChoose(g);
-  $("chat-where").textContent += ` · ${modeLabel(g.mode)} mode`;
-  $("chat-note").replaceChildren(
-    el("span", { class: "max-md:hidden", text: `${choose ? "@name writes only to that member" : "Every member gets each message"}. Each agent treats it as your instructions. Ctrl+Enter sends.` }),
-    el("span", { class: "md:hidden", text: choose ? "@name writes only to that member." : "Every member gets each message." }));
+  $("chat-mention").hidden = !mentionsChoose(g);
+  renderChatNote(sendKeys(), mentionsChoose(g) ? "@name writes only to that member. " : "Every member gets each message. ",
+    el("span", { class: "max-md:hidden", text: "Each agent treats it as your instructions." }));
   renderRecipients();
+  renderMembers();
+  renderModeControl(g);
 }
 
+// The members of the open group, how they are and whether they answered
+// the last message.
+function renderMembers() {
+  const g = state.chat?.group;
+  if (!g) return;
+  const r = state.chat.round?.r;
+  const choose = mentionsChoose(g);
+  const online = (id) => agentOnline(g.namespace, id);
+  const rows = [...g.members]
+    .sort((a, b) => Number(online(b)) - Number(online(a)) || agentName(g.namespace, a).localeCompare(agentName(g.namespace, b)))
+    .map((id) => {
+      const card = state.cards.get(`${g.namespace}:${id}`);
+      const name = agentName(g.namespace, id);
+      const answer = r?.asked.includes(id) ? (r.replied.includes(id) ? ["replied", "done"] : ["waiting", "wait"]) : null;
+      const inner = [
+        avatar(name, `${g.namespace}:${id}`),
+        el("span", { class: "grid min-w-0 flex-1" },
+          el("span", { class: "flex min-w-0 items-center gap-1.5 font-medium" },
+            el("span", { class: `dot shrink-0${online(id) ? " on" : ""}`, "aria-hidden": "true" }),
+            el("span", { class: "truncate", text: name })),
+          el("span", { class: "text-muted-foreground truncate text-xs",
+            text: [online(id) ? "online" : "offline", clientNames.get(card?.kind) || card?.kind, card?.host].filter(Boolean).join(" · ") })),
+        answer ? el("span", { class: "chat-answer", "data-state": answer[1], text: answer[0] }) : null,
+      ];
+      return el("li", {}, choose
+        ? el("button", { type: "button", class: "chat-member", title: `Mention ${name}`, onclick: () => mentionMember(name) }, inner)
+        : el("div", { class: "chat-member" }, inner));
+    });
+  $("chat-members").replaceChildren(...rows);
+  $("chat-members-count").textContent = `${g.members.filter(online).length} of ${g.members.length} online`;
+  $("chat-members-hint").hidden = !choose || !g.members.length;
+}
+
+const modeHelp = {
+  economy: "Only the members you @mention get your message, or everyone if you mention nobody. Replies come back only to you.",
+  conversation: "Every member gets each message, and each reply reaches the whole group, so members talk to each other. It costs more turns.",
+};
+
+function renderModeControl(g) {
+  const select = $("chat-mode");
+  const mode = groupMode(g);
+  const current = presetOf(mode);
+  select.querySelector('option[value="custom"]').disabled = current !== "custom";
+  if (select.value !== current) select.value = current;
+  select.disabled = false;
+  $("chat-mode-help").textContent = modeHelp[current] ||
+    `${modeOptions.filter(([key]) => mode[key]).map(([, label]) => label).join("; ") || "No option on"}. Change it in the group's settings.`;
+}
+
+$("chat-mode").addEventListener("change", async (ev) => {
+  const g = state.chat?.group;
+  if (!g || !modePresets[ev.target.value]) return;
+  ev.target.disabled = true;
+  await saveMode(g, modePresets[ev.target.value]);
+  if (state.chat?.group) renderModeControl(state.chat.group);
+});
+
 function renderChatFiles() {
-  $("chat-files").replaceChildren(...state.chat.files.map((f, i) => el("li", { class: "flex items-center gap-2" },
-    `${f.name} (${fmtSize(f.size)})`,
-    el("button", { type: "button", class: "btn", "data-variant": "ghost", "data-size": "sm", text: "Remove",
-      onclick: () => { state.chat.files.splice(i, 1); renderChatFiles(); } }))));
+  $("chat-files").replaceChildren(...state.chat.files.map((f, i) => el("li", { class: "chat-chip" },
+    clipIcon(), el("span", { class: "max-w-48 truncate", text: f.name }), el("span", { class: "text-muted-foreground", text: fmtSize(f.size) }),
+    el("button", { type: "button", class: "chat-chip-x", "aria-label": `Remove ${f.name}`, text: "×",
+      onclick: () => { state.chat.files.splice(i, 1); renderChatFiles(); $("chat-text").focus(); } }))));
+}
+
+// The box grows with what is written, up to a limit.
+function autosize() {
+  const box = $("chat-text");
+  box.style.height = "auto";
+  box.style.height = `${Math.min(box.scrollHeight + box.offsetHeight - box.clientHeight, 192)}px`;
+}
+
+// On a phone the panel follows the visible viewport, so the on-screen
+// keyboard never covers the box.
+function fitChat() {
+  const panel = $("chat-dialog").firstElementChild;
+  const vv = window.visualViewport;
+  if (!$("chat-dialog").open || !phoneWidth.matches || !vv) {
+    panel.style.height = panel.style.top = "";
+    return;
+  }
+  const log = $("chat-log");
+  const bottom = atBottom(log);
+  panel.style.height = `${vv.height}px`;
+  panel.style.top = `${vv.offsetTop}px`;
+  if (bottom) log.scrollTop = log.scrollHeight;
+}
+window.visualViewport?.addEventListener("resize", fitChat);
+window.visualViewport?.addEventListener("scroll", fitChat);
+phoneWidth.addEventListener("change", fitChat);
+
+let chatOpener = null;
+let chatOpenerFallback = null;
+
+function showChat(chat, placeholder) {
+  state.chat = { ...chat, attachments: false, files: [], entries: new Map(), byId: new Map(), round: null, lastSent: null };
+  chatOpener = document.activeElement;
+  // The group's card may be drawn again while the chat is open.
+  chatOpenerFallback = chat.group ? `#group-entry-${CSS.escape(chat.group.id)} > summary` : null;
+  const dialog = $("chat-dialog");
+  const group = Boolean(chat.group);
+  dialog.toggleAttribute("data-group", group);
+  closeAside(false);
+  $("chat-aside").hidden = !group;
+  $("chat-members-toggle").hidden = !group;
+  $("chat-mention").hidden = true;
+  $("chat-round").hidden = true;
+  $("chat-jump").hidden = true;
+  $("chat-dot").hidden = group;
+  $("chat-text").placeholder = placeholder;
+  $("chat-text").value = "";
+  hideMentions();
+  const log = $("chat-log");
+  // Loading the history is not news: only what arrives later is read out.
+  log.setAttribute("aria-live", "off");
+  log.replaceChildren(el("p", { "data-empty": "", class: "text-muted-foreground m-auto py-6 text-center text-sm", text: "Loading…" }));
+  renderChatFiles();
+  renderChatHeader();
+  dialog.showModal();
+  autosize();
+  fitChat();
+  // On a touch screen, focusing the box would open the keyboard at once.
+  (coarsePointer.matches ? $("chat-title") : $("chat-text")).focus();
+}
+
+async function fillChat(url, current, what) {
+  const log = $("chat-log");
+  try {
+    const r = await api("GET", url);
+    if (!current()) return;
+    state.chat.attachments = r.attachments;
+    renderChatHeader();
+    log.replaceChildren(r.messages.length ? [] : el("p", {
+      "data-empty": "", class: "text-muted-foreground m-auto py-6 text-center text-sm", text: "No messages yet.",
+    }));
+    for (const m of r.messages) appendMessage(m);
+    log.scrollTop = log.scrollHeight;
+  } catch (e) {
+    if (e.status !== 401) flash(`Could not load ${what}: ${e.message}`, true);
+  } finally {
+    if (current()) requestAnimationFrame(() => log.setAttribute("aria-live", "polite"));
+  }
 }
 
 async function openChat(id) {
-  state.chat = { id, group: null, attachments: false, files: [] };
-  $("chat-dot").hidden = false;
-  $("chat-text").placeholder = "Write to the agent…";
-  hideMentions();
+  showChat({ id, group: null }, "Write to the agent…");
   state.unread.delete(id);
   renderAgents();
-  $("chat-log").replaceChildren(el("p", { "data-empty": "", class: "text-muted-foreground py-6 text-center", text: "Loading…" }));
-  $("chat-text").value = "";
-  renderChatFiles();
-  renderChatHeader();
-  $("chat-dialog").showModal();
-  $("chat-text").focus();
-  try {
-    const r = await api("GET", `/api/v1/admin/conversations/${encodeURIComponent(id)}`);
-    if (state.chat?.id !== id) return;
-    state.chat.attachments = r.attachments;
-    renderChatHeader();
-    $("chat-log").replaceChildren(r.messages.length ? [] : el("p", {
-      "data-empty": "", class: "text-muted-foreground py-6 text-center", text: "No messages yet.",
-    }));
-    for (const m of r.messages) appendMessage(m);
-    $("chat-log").scrollTop = $("chat-log").scrollHeight;
-  } catch (e) { if (e.status !== 401) flash(`Could not load the conversation: ${e.message}`, true); }
+  await fillChat(`/api/v1/admin/conversations/${encodeURIComponent(id)}`, () => state.chat?.id === id && !state.chat.group, "the conversation");
 }
 
 // The chat of working group `g`: what was written to it and every reply.
 async function openGroupChat(g) {
-  state.chat = { id: g.id, group: g, attachments: false, files: [] };
-  $("chat-log").replaceChildren(el("p", { "data-empty": "", class: "text-muted-foreground py-6 text-center", text: "Loading…" }));
-  $("chat-text").value = "";
-  $("chat-text").placeholder = "Write to the group… (@name: only to them)";
-  hideMentions();
-  renderChatFiles();
-  renderChatHeader();
-  $("chat-dialog").showModal();
-  $("chat-text").focus();
-  try {
-    const r = await api("GET", `${groupUrl(g)}/conversation`);
-    if (state.chat?.group?.id !== g.id) return;
-    state.chat.attachments = r.attachments;
-    renderChatHeader();
-    $("chat-log").replaceChildren(r.messages.length ? [] : el("p", {
-      "data-empty": "", class: "text-muted-foreground py-6 text-center", text: "No messages yet.",
-    }));
-    for (const m of r.messages) appendMessage(m);
-    $("chat-log").scrollTop = $("chat-log").scrollHeight;
-  } catch (e) { if (e.status !== 401) flash(`Could not load the group's messages: ${e.message}`, true); }
+  showChat({ id: g.id, group: g }, mentionsChoose(g) ? "Write to the group… @name writes only to them" : "Write to the group…");
+  await fillChat(`${groupUrl(g)}/conversation`, () => state.chat?.group?.id === g.id, "the group's messages");
 }
 
 function onMessage(m) {
@@ -1034,6 +1286,36 @@ $("chat-file-input").addEventListener("change", (ev) => {
   renderChatFiles();
 });
 
+// ----- the members panel (a sheet on phones) -----
+
+function closeAside(focusToggle = true) {
+  const aside = $("chat-aside");
+  if (!aside.hasAttribute("data-open")) return;
+  delete aside.dataset.open;
+  $("chat-members-toggle").setAttribute("aria-expanded", "false");
+  if (focusToggle) $("chat-members-toggle").focus();
+}
+
+$("chat-members-toggle").addEventListener("click", () => {
+  const aside = $("chat-aside");
+  if (aside.hasAttribute("data-open")) return closeAside();
+  aside.dataset.open = "";
+  $("chat-members-toggle").setAttribute("aria-expanded", "true");
+  $("chat-members-heading").focus();
+});
+$("chat-back").addEventListener("click", () => {
+  if ($("chat-aside").hasAttribute("data-open")) closeAside();
+  else $("chat-dialog").close();
+});
+$("chat-close").addEventListener("click", () => $("chat-dialog").close());
+$("chat-round").addEventListener("click", () => { if (state.chat?.round) jumpTo(state.chat.round.m.id); });
+$("chat-jump").addEventListener("click", () => {
+  const log = $("chat-log");
+  log.scrollTo({ top: log.scrollHeight, behavior: reducedMotion.matches ? "auto" : "smooth" });
+  $("chat-jump").hidden = true;
+});
+$("chat-log").addEventListener("scroll", () => { if (atBottom($("chat-log"))) $("chat-jump").hidden = true; }, { passive: true });
+
 // ----- @mentions in a group chat -----
 
 // The `@word` being typed right before the caret, if any.
@@ -1049,13 +1331,14 @@ function hideMentions() {
   list.hidden = true;
   list.replaceChildren();
   $("chat-text").removeAttribute("aria-activedescendant");
+  $("chat-text").setAttribute("aria-expanded", "false");
 }
 
 function renderMentions() {
   const g = state.chat?.group;
-  const q = g && mentionQuery();
+  const q = g && mentionsChoose(g) && mentionQuery();
   if (!q) return hideMentions();
-  const online = (id) => Boolean(state.cards.get(`${g.namespace}:${id}`)?.online);
+  const online = (id) => agentOnline(g.namespace, id);
   const options = g.members
     .filter((id) => id.toLowerCase().startsWith(q.text) || agentName(g.namespace, id).toLowerCase().startsWith(q.text))
     .sort((a, b) => Number(online(b)) - Number(online(a)) || agentName(g.namespace, a).localeCompare(agentName(g.namespace, b)))
@@ -1066,14 +1349,17 @@ function renderMentions() {
   list.dataset.active = String(active);
   list.replaceChildren(...options.map((id, i) => el("li", {
     id: `chat-mention-${i}`, role: "option", "aria-selected": String(i === active), "data-member": id,
-    class: `flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-sm${i === active ? " bg-accent text-accent-foreground" : ""}`,
-    // Keep the focus in the box.
+    class: "chat-mention",
+    // Keep the focus (and a phone's keyboard) in the box.
     onmousedown: (ev) => { ev.preventDefault(); pickMention(id); },
   },
-  el("span", { class: `dot shrink-0${online(id) ? " on" : ""}`, "aria-hidden": "true" }),
-  el("span", { class: "font-medium", text: agentName(g.namespace, id) }),
-  agentName(g.namespace, id) !== id ? el("span", { class: "text-muted-foreground text-xs", text: id }) : null)));
+  avatar(agentName(g.namespace, id), `${g.namespace}:${id}`),
+  el("span", { class: "grid min-w-0" },
+    el("span", { class: "truncate font-medium", text: agentName(g.namespace, id) }),
+    el("span", { class: "text-muted-foreground truncate text-xs",
+      text: [online(id) ? "online" : "offline", agentName(g.namespace, id) !== id ? id : null].filter(Boolean).join(" · ") })))));
   list.hidden = false;
+  $("chat-text").setAttribute("aria-expanded", "true");
   $("chat-text").setAttribute("aria-activedescendant", `chat-mention-${active}`);
 }
 
@@ -1081,14 +1367,34 @@ function pickMention(id) {
   const box = $("chat-text");
   const q = mentionQuery();
   if (!q) return;
-  const name = `@${agentName(state.chat.group.namespace, id)} `;
-  box.setRangeText(name, q.start, box.selectionStart, "end");
+  box.setRangeText(`@${agentName(state.chat.group.namespace, id)} `, q.start, box.selectionStart, "end");
   hideMentions();
   renderRecipients();
 }
 
+// Writes `text` at the caret, after a space if it would stick to a word.
+function insertAtCaret(text) {
+  const box = $("chat-text");
+  const start = box.selectionStart ?? box.value.length;
+  const end = box.selectionEnd ?? start;
+  const space = start > 0 && !/\s/.test(box.value[start - 1]) ? " " : "";
+  box.focus();
+  box.setRangeText(space + text, start, end, "end");
+  box.dispatchEvent(new Event("input"));
+}
+
+function mentionMember(name) {
+  closeAside(false);
+  insertAtCaret(`@${name} `);
+}
+
+// Buttons beside the box keep the focus (and a phone's keyboard) in it.
+for (const id of ["chat-mention", "chat-send"]) $(id).addEventListener("mousedown", (ev) => ev.preventDefault());
+$("chat-mention").addEventListener("click", () => insertAtCaret("@"));
+
 $("chat-text").addEventListener("input", () => {
   delete $("chat-mentions").dataset.active;
+  autosize();
   renderMentions();
   renderRecipients();
 });
@@ -1118,7 +1424,13 @@ $("chat-text").addEventListener("keydown", (ev) => {
       return;
     }
   }
-  if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) $("chat-form").requestSubmit();
+  if (ev.key !== "Enter" || ev.isComposing) return;
+  // Enter sends and Shift+Enter adds a line; on a touch screen Enter adds
+  // a line and the button sends. Ctrl+Enter always sends.
+  if (ev.ctrlKey || ev.metaKey || (!ev.shiftKey && !coarsePointer.matches)) {
+    ev.preventDefault();
+    $("chat-form").requestSubmit();
+  }
 });
 
 $("chat-form").addEventListener("submit", async (ev) => {
@@ -1126,6 +1438,7 @@ $("chat-form").addEventListener("submit", async (ev) => {
   const chat = state.chat;
   const text = $("chat-text").value;
   if (!text.trim() && !chat.files.length) return;
+  if ($("chat-send").disabled) return;
   const form = new FormData();
   form.append("text", text);
   for (const f of chat.files) form.append("file", f, f.name);
@@ -1146,6 +1459,7 @@ $("chat-form").addEventListener("submit", async (ev) => {
       $("chat-text").value = "";
       chat.files = [];
       renderChatFiles();
+      autosize();
     }
   } catch (e) {
     if (e.status !== 401) flash(`Not sent: ${e.message}`, true);
@@ -1154,7 +1468,22 @@ $("chat-form").addEventListener("submit", async (ev) => {
   }
 });
 
-$("chat-dialog").addEventListener("close", () => { state.chat = null; hideMentions(); });
+$("chat-dialog").addEventListener("cancel", (ev) => {
+  // On a phone, Escape (or the back gesture) first closes the members sheet.
+  if (phoneWidth.matches && $("chat-aside").hasAttribute("data-open")) {
+    ev.preventDefault();
+    closeAside();
+  }
+});
+$("chat-dialog").addEventListener("close", () => {
+  state.chat = null;
+  hideMentions();
+  closeAside(false);
+  fitChat();
+  const back = chatOpener?.isConnected ? chatOpener : chatOpenerFallback && document.querySelector(chatOpenerFallback);
+  back?.focus();
+  chatOpener = chatOpenerFallback = null;
+});
 
 // ---------- groups ----------
 

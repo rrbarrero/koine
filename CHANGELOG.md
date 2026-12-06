@@ -6,6 +6,22 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The panel's conversations, redrawn for desktop and phone. Messages carry
+  the writer's initial, name and time, with a line per day; a writer's
+  consecutive messages are grouped, copies a member wrote to the group are
+  dashed, and a reply to an earlier message quotes it (a tap shows it). Each
+  message sent to a group says who has replied and who is still awaited, and
+  the last one stays above the box. A group's members (online, replied,
+  waiting) and its mode, with a line on what each mode does, sit beside the
+  messages, or behind a button on a phone. The box grows as you type, shows
+  who will get the message, and offers @names from a button too; Enter
+  sends and Shift+Enter adds a line (on a phone, Enter adds a line and the
+  button sends). On a phone the chat fills the screen, follows the keyboard
+  and keeps every target at 44 px or more; focus returns where it was when
+  the chat closes, and only new messages are read out.
+
 ## [0.6.0] - 2026-12-06
 
 ### Added
