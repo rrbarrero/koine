@@ -1,12 +1,14 @@
-//! Client quota adapters: file-backed readers and the `koine statusline` capture helper.
+//! Client quota adapters and the `koine statusline` capture helper.
 
 pub mod antigravity;
+mod codex;
 pub mod file;
 pub mod statusline;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::adapters::targets::codex::codex_home;
 use crate::config::Target;
 use crate::ports::QuotaProvider;
 
@@ -51,16 +53,21 @@ pub fn quota_file(state_dir: &Path, client: &str) -> PathBuf {
 }
 
 /// Builds the quota provider for `target`, if supported.
-pub fn build_provider(target: Target, state_dir: Option<&Path>) -> Option<Box<dyn QuotaProvider>> {
-    let dir = state_dir?;
+pub fn build_provider(
+    target: Target,
+    state_dir: Option<&Path>,
+    cwd: &str,
+) -> Option<Box<dyn QuotaProvider>> {
     match target {
         Target::Antigravity => Some(Box::new(file::FileQuotaProvider::new(
-            quota_file(dir, Target::Antigravity.as_str()),
+            quota_file(state_dir?, Target::Antigravity.as_str()),
             DEFAULT_POLL_INTERVAL,
         ))),
-        Target::Claude | Target::Codex | Target::Opencode | Target::Zeroclaw | Target::Generic => {
-            None
-        }
+        Target::Codex => Some(Box::new(codex::CodexQuotaProvider::new(
+            codex_home()?,
+            cwd.to_owned(),
+        ))),
+        Target::Claude | Target::Opencode | Target::Zeroclaw | Target::Generic => None,
     }
 }
 

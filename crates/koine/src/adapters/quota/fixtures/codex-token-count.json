@@ -1,0 +1,21 @@
+{
+  "timestamp": "2027-01-15T00:00:00Z",
+  "type": "event_msg",
+  "payload": {
+    "type": "token_count",
+    "rate_limits": {
+      "limit_id": "codex",
+      "plan_type": "plus",
+      "primary": {
+        "used_percent": 37.0,
+        "window_minutes": 300,
+        "resets_at": 1800000000
+      },
+      "secondary": {
+        "used_percent": 18.0,
+        "window_minutes": 10080,
+        "resets_at": 1800400000
+      }
+    }
+  }
+}

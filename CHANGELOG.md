@@ -6,6 +6,13 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Codex bridges publish ChatGPT plan and quota windows in the admin panel.
+  They read the local app-server control socket and skip reporting when the
+  account quota is unavailable or cannot be attributed to the project.
+  The existing `--no-quota` flag disables reporting.
+
 ### Changed
 
 - Admin panel: redesigned the client quota presentation across the Agents table

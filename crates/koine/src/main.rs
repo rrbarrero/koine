@@ -344,7 +344,7 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         None
     } else {
         let state_dir = quota::default_state_dir();
-        quota::build_provider(args.target, state_dir.as_deref())
+        quota::build_provider(args.target, state_dir.as_deref(), &cwd)
             .map(|provider| tokio::spawn(quota_app::run(provider, bus.clone())))
     };
 

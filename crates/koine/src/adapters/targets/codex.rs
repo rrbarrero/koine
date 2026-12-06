@@ -142,28 +142,7 @@ pub async fn discover_thread(codex_home: &Path, cwd: &str) -> anyhow::Result<Opt
 
 async fn discover(codex_home: &Path, cwd: &str) -> anyhow::Result<Option<String>> {
     let mut rpc = Rpc::connect(codex_home).await?;
-    let loaded = rpc.call("thread/loaded/list", json!({})).await?;
-    // The request is unpaginated. An incomplete list cannot establish that
-    // a thread is alone in its directory.
-    anyhow::ensure!(
-        loaded["nextCursor"].is_null(),
-        "incomplete loaded thread list"
-    );
-    let mut threads = Vec::new();
-    let ids = loaded["data"]
-        .as_array()
-        .context("invalid loaded thread list")?;
-    for id in ids {
-        let id = id.as_str().context("invalid loaded thread id")?;
-        // A failed read could hide another eligible thread. Retry delivery
-        // instead of choosing from a partial list.
-        let read = rpc.call("thread/read", json!({ "threadId": id })).await?;
-        anyhow::ensure!(
-            read["thread"]["cwd"].is_string(),
-            "invalid Codex thread {id}"
-        );
-        threads.push((id.to_owned(), read["thread"].clone()));
-    }
+    let threads = rpc.loaded_threads().await?;
     let _ = rpc.ws.close(None).await;
     select_thread(&threads, cwd)
 }
@@ -212,13 +191,13 @@ pub async fn bind_thread(codex_home: &Path, server: &str, thread: &str) -> anyho
     .context("timed out waiting for the Codex MCP connection or bind")?
 }
 
-struct Rpc {
+pub(crate) struct Rpc {
     ws: tokio_tungstenite::WebSocketStream<UnixStream>,
     next_id: u64,
 }
 
 impl Rpc {
-    async fn connect(codex_home: &Path) -> anyhow::Result<Self> {
+    pub(crate) async fn connect(codex_home: &Path) -> anyhow::Result<Self> {
         let path = control_socket(codex_home);
         let stream = UnixStream::connect(&path)
             .await
@@ -236,6 +215,29 @@ impl Rpc {
         Ok(rpc)
     }
 
+    pub(crate) async fn loaded_threads(&mut self) -> anyhow::Result<Vec<(String, Value)>> {
+        let loaded = self.call("thread/loaded/list", json!({})).await?;
+        // A partial result can hide another thread for the same project.
+        anyhow::ensure!(
+            loaded["nextCursor"].is_null(),
+            "incomplete loaded thread list"
+        );
+        let ids = loaded["data"]
+            .as_array()
+            .context("invalid loaded thread list")?;
+        let mut threads = Vec::with_capacity(ids.len());
+        for id in ids {
+            let id = id.as_str().context("invalid loaded thread id")?;
+            let read = self.call("thread/read", json!({ "threadId": id })).await?;
+            anyhow::ensure!(
+                read["thread"]["cwd"].is_string(),
+                "invalid Codex thread {id}"
+            );
+            threads.push((id.to_owned(), read["thread"].clone()));
+        }
+        Ok(threads)
+    }
+
     async fn notify(&mut self, method: &str) -> anyhow::Result<()> {
         let msg = json!({ "method": method }).to_string();
         self.ws.send(Message::Text(msg.into())).await?;
@@ -243,7 +245,7 @@ impl Rpc {
     }
 
     /// Sends a request and waits for its response, skipping notifications.
-    async fn call(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
+    pub(crate) async fn call(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
         self.next_id += 1;
         let id = self.next_id;
         let msg = json!({ "id": id, "method": method, "params": params }).to_string();

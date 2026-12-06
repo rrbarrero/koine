@@ -338,6 +338,14 @@ header. Readings older than 15 minutes, offline cards, and windows whose
 reset time has passed are marked stale. Quota is omitted from the bridge's
 `list_agents` tool so peer agents do not receive it.
 
+Codex bridges read the ChatGPT account's quota from the local Codex app-server
+control socket on startup and roughly once a minute. Quota appears when the
+app-server supports the rate-limit RPC and the project has a loaded Codex
+thread using the first-party OpenAI provider. API-key sessions and ambiguous
+provider configurations leave the quota unavailable. The bridge publishes only
+the plan, quota windows, and measurement time. Pass `--no-quota` (or
+`KOINE_NO_QUOTA=1`) to disable quota publishing.
+
 To enable quota capture for Antigravity (`agy`), either run:
 
 ```sh
