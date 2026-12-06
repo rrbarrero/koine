@@ -18,6 +18,12 @@ uses [semantic versioning](https://semver.org/).
 - `DELETE /api/v1/approvals/{id}`: a bridge withdraws its own open request
   when the client settled it another way (audited as
   `tool_approval_cancelled`, removed from the panel at once).
+- Opt-in dashboard review of Bash confirmations for local interactive Codex
+  CLI sessions through `PermissionRequest`. Antigravity and Codex bridges
+  advertise their approval capability when their private socket opens, and
+  OpenCode v2 bridges do when their relay is active; the panel only offers
+  management for agents that announce it. Install the Codex hook with
+  `koine configure --target codex --approvals-hook` and review it in `/hooks`.
 
 ### Changed
 

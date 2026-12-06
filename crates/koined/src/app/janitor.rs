@@ -146,6 +146,7 @@ mod tests {
             public_key: None,
             wake: false,
             group_modes: false,
+            approvals: Vec::new(),
             launcher: None,
             quota: None,
         }

@@ -40,8 +40,8 @@ async fn absent_socket_and_unmanaged_scope_are_silent() {
     let request = || LocalRequest::from_hook(input("run_command"), &[], &[], 1).unwrap();
     assert_eq!(ask_socket(dir.path(), request()).await, None);
 
-    let local = LocalSocket::bind(dir.path()).unwrap();
-    assert!(LocalSocket::bind(dir.path()).is_err());
+    let local = ApprovalSocket::bind(dir.path()).unwrap();
+    assert!(ApprovalSocket::bind(dir.path()).is_err());
     let marker = async {
         let (stream, _) = local.listener.accept().await.unwrap();
         let mut bytes = Vec::new();
@@ -61,7 +61,7 @@ async fn absent_socket_and_unmanaged_scope_are_silent() {
 #[tokio::test]
 async fn bridge_timeout_leaves_the_native_policy_in_control() {
     let dir = directory();
-    let _local = LocalSocket::bind(dir.path()).unwrap();
+    let _local = ApprovalSocket::bind(dir.path()).unwrap();
     let request = LocalRequest::from_hook(input("run_command"), &[], &[], 1).unwrap();
     assert_eq!(ask_socket(dir.path(), request).await, None);
 }

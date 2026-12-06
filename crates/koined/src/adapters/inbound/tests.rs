@@ -1099,6 +1099,7 @@ fn panel_card(ns: &str, id: &str, online: bool) -> koine_protocol::AgentCard {
         public_key: None,
         wake: false,
         group_modes: false,
+        approvals: Vec::new(),
         launcher: None,
         quota: None,
     }
@@ -1879,6 +1880,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
         public_key: Some(bob_key.public_key()),
         wake: false,
         group_modes: false,
+        approvals: Vec::new(),
         launcher: None,
         quota: None,
     };
@@ -2360,6 +2362,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             public_key: None,
             wake: true,
             group_modes: false,
+            approvals: Vec::new(),
             launcher: None,
             quota: None,
         })));
@@ -2472,6 +2475,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             public_key: Some(key.public_key()),
             wake: true,
             group_modes: false,
+            approvals: Vec::new(),
             launcher: None,
             quota: None,
         })));
@@ -2570,6 +2574,7 @@ async fn a_groups_mode_decides_who_a_message_reaches() {
             public_key: None,
             wake,
             group_modes: modes,
+            approvals: Vec::new(),
             launcher: None,
             quota: None,
         })));
@@ -2734,6 +2739,7 @@ async fn agents_are_told_when_their_groups_change() {
             public_key: None,
             wake: false,
             group_modes: false,
+            approvals: Vec::new(),
             launcher: None,
             quota: None,
         })));
@@ -2871,6 +2877,7 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
             public_key: None,
             wake: true,
             group_modes: false,
+            approvals: Vec::new(),
             launcher: None,
             quota: None,
         })));
@@ -3630,6 +3637,7 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
         public_key: None,
         wake: false,
         group_modes: false,
+        approvals: Vec::new(),
         launcher,
         quota: None,
     };

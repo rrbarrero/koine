@@ -80,6 +80,15 @@ async fn async_main(command: Command) -> anyhow::Result<()> {
             let _ = (state_dir, timeout, tools, exclude);
             Ok(())
         }
+        Command::Hook {
+            client: HookClient::Codex { timeout },
+        } => {
+            #[cfg(unix)]
+            koine::adapters::approvals::codex_hook(timeout).await;
+            #[cfg(not(unix))]
+            let _ = timeout;
+            Ok(())
+        }
         Command::CodexBind { thread } => {
             let home = codex::codex_home().context("cannot locate CODEX_HOME")?;
             codex::bind_thread(&home, clients::SERVER, &thread).await
@@ -275,6 +284,52 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     } else {
         None
     };
+    #[cfg(unix)]
+    let approval_socket = if !args.no_approvals
+        && (args.approval_state_dir.is_some()
+            || (api_url.is_some() && token.is_some() && signer.is_some()))
+    {
+        match koine::adapters::approvals::ApprovalSocket::prepare(
+            args.target,
+            args.approval_state_dir.as_deref(),
+            Path::new(&cwd),
+        ) {
+            Ok(socket) => socket,
+            Err(error) if args.approval_state_dir.is_none() => {
+                tracing::warn!("tool approvals unavailable: {error:#}");
+                None
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
+    // OpenCode v2 asks through its service: no hook or socket to set up.
+    let opencode_approvals = match (args.target, &args.opencode_url, &api_url, &token, &signer) {
+        (koine::config::Target::Opencode, None, Some(_), Some(_), Some(_))
+            if !args.no_approvals =>
+        {
+            args.opencode_service_file.clone().or_else(|| {
+                koine::adapters::targets::opencode::service_path(
+                    std::env::var_os("XDG_STATE_HOME")
+                        .as_deref()
+                        .map(std::path::Path::new),
+                    std::env::var_os("HOME")
+                        .as_deref()
+                        .map(std::path::Path::new),
+                )
+            })
+        }
+        _ => None,
+    };
+    let mut approvals = Vec::new();
+    #[cfg(unix)]
+    if approval_socket.is_some() {
+        approvals.push(args.target.as_str().to_owned());
+    }
+    if opencode_approvals.is_some() {
+        approvals.push("opencode".to_owned());
+    }
     let card = AgentCard {
         id: agent_id.clone(),
         alias: Some(alias),
@@ -289,6 +344,7 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         public_key: signer.as_ref().map(SigningKey::public_key),
         wake: wake.is_some(),
         group_modes: true,
+        approvals,
         launcher: None,
         quota: None,
     };
@@ -296,33 +352,8 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     let bus: Arc<dyn BusPort> = bus;
 
     #[cfg(unix)]
-    let approval_dir = match (&args.approval_state_dir, args.target) {
-        (Some(dir), _) => Some(dir.clone()),
-        (None, koine::config::Target::Antigravity)
-            if !args.no_approvals && api_url.is_some() && token.is_some() && signer.is_some() =>
-        {
-            match (
-                koine::adapters::quota::default_state_dir(),
-                project_root(std::path::Path::new(&cwd)),
-            ) {
-                (Some(state), Ok(root)) => {
-                    let dir = koine::adapters::approvals::project_dir(&state, &root);
-                    match koine::adapters::approvals::create_dir(&dir) {
-                        Ok(()) => Some(dir),
-                        Err(e) => {
-                            tracing::warn!("tool approvals unavailable: {e:#}");
-                            None
-                        }
-                    }
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    #[cfg(unix)]
-    let _approval_server = if let Some(dir) = &approval_dir {
-        Some(koine::adapters::approvals::ApprovalBridge::start(
+    let _approval_server = if let Some(socket) = approval_socket {
+        let client = koine::adapters::approval_client::ApprovalClient::new(
             tls::http_client(&tls_config, Duration::from_secs(3))?,
             api_url
                 .as_deref()
@@ -334,7 +365,9 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
                 .clone()
                 .context("approvals require an enrolled signing key")?,
             bus.clone(),
-            dir,
+        )?;
+        Some(koine::adapters::approvals::ApprovalBridge::serve(
+            client, socket,
         )?)
     } else {
         None
@@ -355,51 +388,39 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
     tokio::spawn(inbox.clone().run(inbox_rx));
 
-    // OpenCode v2 asks through its service: no hook or socket to set up.
-    let _opencode_approvals = match (args.target, &args.opencode_url, &api_url, &token, &signer) {
-        (koine::config::Target::Opencode, None, Some(api), Some(token), Some(signer))
-            if !args.no_approvals =>
-        {
-            let service_file = args.opencode_service_file.clone().or_else(|| {
-                koine::adapters::targets::opencode::service_path(
-                    std::env::var_os("XDG_STATE_HOME")
-                        .as_deref()
-                        .map(std::path::Path::new),
-                    std::env::var_os("HOME")
-                        .as_deref()
-                        .map(std::path::Path::new),
+    let _opencode_approvals = match opencode_approvals {
+        Some(service_file) => {
+            use koine::adapters::opencode_approvals as oc;
+            let client = koine::adapters::approval_client::ApprovalClient::new(
+                tls::http_client(&tls_config, Duration::from_secs(3))?,
+                api_url
+                    .as_deref()
+                    .context("approvals require an enrolled agent API URL")?,
+                token
+                    .clone()
+                    .context("approvals require an enrolled agent token")?,
+                signer
+                    .clone()
+                    .context("approvals require an enrolled signing key")?,
+                bus.clone(),
+            )?;
+            let api = oc::ServiceApi::new(
+                tls::http_client(&tls_config, Duration::from_secs(10))?,
+                tls::stream_client(&tls_config)?,
+                service_file,
+                cwd.clone(),
+            );
+            Some(
+                oc::OpencodeApprovals::new(
+                    Arc::new(api),
+                    Arc::new(client),
+                    Arc::new(inbox.clone()),
+                    oc::Settings::new(cwd.clone()),
                 )
-            });
-            match service_file {
-                Some(service_file) => {
-                    use koine::adapters::opencode_approvals as oc;
-                    let client = koine::adapters::approval_client::ApprovalClient::new(
-                        tls::http_client(&tls_config, Duration::from_secs(3))?,
-                        api,
-                        token.clone(),
-                        signer.clone(),
-                        bus.clone(),
-                    )?;
-                    let api = oc::ServiceApi::new(
-                        tls::http_client(&tls_config, Duration::from_secs(10))?,
-                        tls::stream_client(&tls_config)?,
-                        service_file,
-                        cwd.clone(),
-                    );
-                    Some(
-                        oc::OpencodeApprovals::new(
-                            Arc::new(api),
-                            Arc::new(client),
-                            Arc::new(inbox.clone()),
-                            oc::Settings::new(cwd.clone()),
-                        )
-                        .spawn(),
-                    )
-                }
-                None => None,
-            }
+                .spawn(),
+            )
         }
-        _ => None,
+        None => None,
     };
 
     let cache = || default_cache_dir().context("no cache directory: set XDG_CACHE_HOME or HOME");

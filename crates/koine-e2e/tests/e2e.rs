@@ -5,6 +5,9 @@
 //! make test-e2e
 //! ```
 
+#[cfg(unix)]
+#[path = "common/codex_approvals.rs"]
+mod codex_approvals;
 mod common;
 
 use std::sync::Arc;
@@ -221,6 +224,7 @@ fn connect_agent_with_wake(
         public_key: Some(key.public_key()),
         wake,
         group_modes,
+        approvals: Vec::new(),
         launcher: None,
         quota: None,
     };
@@ -2088,6 +2092,7 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
         public_key: Some(key.public_key()),
         wake: false,
         group_modes: false,
+        approvals: Vec::new(),
         launcher: Some(LauncherInfo {
             clients: vec!["codex".into()],
             projects: vec![project_path.display().to_string()],

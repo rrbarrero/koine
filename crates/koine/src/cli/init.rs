@@ -272,10 +272,11 @@ pub fn configure(
     out: &mut dyn Write,
 ) -> anyhow::Result<()> {
     let antigravity = args.target == Target::Antigravity;
-    if !antigravity && (args.listen_hook || args.approvals_hook || args.statusline) {
-        bail!(
-            "--listen-hook, --approvals-hook and --statusline only apply to --target antigravity"
-        );
+    if !antigravity && (args.listen_hook || args.statusline) {
+        bail!("--listen-hook and --statusline only apply to --target antigravity");
+    }
+    if args.approvals_hook && !matches!(args.target, Target::Antigravity | Target::Codex) {
+        bail!("--approvals-hook requires --target antigravity or --target codex");
     }
     if !(args.mcp || args.listen_hook || args.approvals_hook || args.statusline) {
         bail!("choose what to configure: --mcp, --listen-hook, --approvals-hook or --statusline");
@@ -291,9 +292,23 @@ pub fn configure(
         }
     }
     if args.approvals_hook {
-        match clients::install_antigravity_approvals_hook(home)? {
+        let installed = if antigravity {
+            clients::install_antigravity_approvals_hook(home)?
+        } else {
+            let codex_home = std::env::var_os("CODEX_HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| home.join(".codex"));
+            clients::install_codex_approvals_hook(&codex_home)?
+        };
+        match installed {
             Some(file) => writeln!(out, "Added the tool approval hook to {}", file.display())?,
             None => writeln!(out, "The tool approval hook is already installed")?,
+        }
+        if !antigravity {
+            writeln!(
+                out,
+                "Review and trust the approval hook in Codex with /hooks."
+            )?;
         }
     }
     if args.statusline {

@@ -356,12 +356,12 @@ fn configure_writes_local_setup_without_an_invitation() {
         configure(&args(false, false), &dirs, &home, &mut Vec::new()).is_err(),
         "nothing chosen"
     );
-    let codex = crate::config::ConfigureArgs {
-        target: Target::Codex,
+    let opencode = crate::config::ConfigureArgs {
+        target: Target::Opencode,
         ..args(true, false)
     };
     assert!(
-        configure(&codex, &dirs, &home, &mut Vec::new()).is_err(),
-        "Antigravity only"
+        configure(&opencode, &dirs, &home, &mut Vec::new()).is_err(),
+        "requires an approval-capable client"
     );
 }

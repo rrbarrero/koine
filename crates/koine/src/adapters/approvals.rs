@@ -1,4 +1,8 @@
-//! Antigravity's private hook socket and the bridge's signed approval client.
+//! Private client hook sockets and the bridge's signed approval client.
+
+mod codex;
+
+pub use codex::hook as codex_hook;
 
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
@@ -21,6 +25,7 @@ use tokio::time::timeout;
 
 use super::approval_client::{ApprovalClient, Review};
 use super::secrets::Secret;
+use crate::config::Target;
 use crate::ports::BusPort;
 
 const SOCKET: &str = "approvals.sock";
@@ -68,6 +73,8 @@ struct LocalRequest {
     truncated: bool,
     cwd: String,
     wait_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex: Option<codex::RequestContext>,
 }
 
 /// Koine's own MCP tools: reviewing them would block the session on
@@ -90,8 +97,14 @@ fn reviews(tools: &[String], exclude: &[String], tool: &str) -> bool {
 /// The approval directory of the project at `root`: one per project, with a
 /// short name so the socket path stays within the Unix limit.
 pub fn project_dir(state_dir: &Path, root: &Path) -> PathBuf {
+    state_dir
+        .join("approvals/antigravity")
+        .join(project_hash(root))
+}
+
+fn project_hash(root: &Path) -> String {
     let hash = sha2::Sha256::digest(root.as_os_str().as_encoded_bytes());
-    state_dir.join("approvals").join(&hex::encode(hash)[..16])
+    hex::encode(&hash[..8])
 }
 
 /// Creates `dir` (and missing parents) with mode 0700.
@@ -153,6 +166,7 @@ impl LocalRequest {
             truncated,
             cwd: cwd[..cwd.floor_char_boundary(MAX_CWD)].to_owned(),
             wait_seconds,
+            codex: None,
         };
         req.valid().then_some(req)
     }
@@ -198,7 +212,16 @@ pub async fn hook(
             let Ok(root) = crate::adapters::profiles::project_root(Path::new(&input.cwd)) else {
                 return;
             };
-            project_dir(&state, &root)
+            let current = project_dir(&state, &root);
+            // A newly installed binary may run the hook before an existing
+            // Antigravity session restarts. Use its old socket only if the
+            // new path is absent, never after an unanswered approval.
+            if matches!(std::fs::symlink_metadata(current.join(SOCKET)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                state.join("approvals").join(project_hash(&root))
+            } else {
+                current
+            }
         }
     };
     if let Some(req) = LocalRequest::from_hook(input, tools, exclude, wait_seconds)
@@ -244,13 +267,48 @@ fn check_directory(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-struct LocalSocket {
+/// A bound private approval socket and its exclusive project lease.
+pub struct ApprovalSocket {
     listener: UnixListener,
     path: PathBuf,
     _lease: File,
+    codex: Option<codex::Scope>,
 }
 
-impl LocalSocket {
+impl ApprovalSocket {
+    /// Binds the socket before its capability can be advertised on the card.
+    pub fn prepare(
+        target: Target,
+        state_dir: Option<&Path>,
+        cwd: &Path,
+    ) -> anyhow::Result<Option<Self>> {
+        if !matches!(target, Target::Antigravity | Target::Codex) {
+            return Ok(None);
+        }
+        if let Some(dir) = state_dir {
+            return Self::bind(dir).map(Some);
+        }
+        let Some(state) = crate::adapters::quota::default_state_dir() else {
+            return Ok(None);
+        };
+        let root = crate::adapters::profiles::project_root(cwd)?;
+        let (dir, codex) = match target {
+            Target::Antigravity => (project_dir(&state, &root), None),
+            Target::Codex => {
+                let Some(home) = crate::adapters::targets::codex::codex_home() else {
+                    return Ok(None);
+                };
+                let scope = codex::Scope::new(home, root)?;
+                (scope.socket_dir(&state), Some(scope))
+            }
+            _ => unreachable!("checked target"),
+        };
+        create_dir(&dir)?;
+        let mut socket = Self::bind(&dir)?;
+        socket.codex = codex;
+        Ok(Some(socket))
+    }
+
     fn bind(dir: &Path) -> anyhow::Result<Self> {
         check_directory(dir)?;
         let lease = OpenOptions::new()
@@ -281,13 +339,14 @@ impl LocalSocket {
             listener: UnixListener::bind(&path)?,
             path,
             _lease: lease,
+            codex: None,
         };
         std::fs::set_permissions(&socket.path, Permissions::from_mode(0o600))?;
         Ok(socket)
     }
 }
 
-impl Drop for LocalSocket {
+impl Drop for ApprovalSocket {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
@@ -318,12 +377,16 @@ impl ApprovalBridge {
         state_dir: &Path,
     ) -> anyhow::Result<ApprovalServer> {
         let client = ApprovalClient::new(http, api, token, signer, bus)?;
-        let socket = LocalSocket::bind(state_dir)?;
+        Self::serve(client, ApprovalSocket::bind(state_dir)?)
+    }
+
+    /// Serves the prepared socket with the bridge's approval client.
+    pub fn serve(client: ApprovalClient, socket: ApprovalSocket) -> anyhow::Result<ApprovalServer> {
         let bridge = Arc::new(Self { client });
         Ok(ApprovalServer(tokio::spawn(bridge.run(socket))))
     }
 
-    async fn run(self: Arc<Self>, socket: LocalSocket) {
+    async fn run(self: Arc<Self>, socket: ApprovalSocket) {
         let mut tasks = JoinSet::new();
         let capacity = Arc::new(Semaphore::new(MAX_WAITING));
         loop {
@@ -332,9 +395,10 @@ impl ApprovalBridge {
                     Ok((stream, _)) => {
                         if let Ok(permit) = capacity.clone().try_acquire_owned() {
                             let client = self.clone();
+                            let scope = socket.codex.clone();
                             tasks.spawn(async move {
                                 let _permit = permit;
-                                client.handle(stream).await;
+                                client.handle(stream, scope.as_ref()).await;
                             });
                         }
                     }
@@ -348,7 +412,7 @@ impl ApprovalBridge {
         }
     }
 
-    async fn handle(&self, mut stream: UnixStream) {
+    async fn handle(&self, mut stream: UnixStream, scope: Option<&codex::Scope>) {
         let mut bytes = Vec::new();
         let mut limited = (&mut stream).take(MAX_SOCKET_BYTES + 1);
         let read = limited.read_to_end(&mut bytes);
@@ -365,7 +429,21 @@ impl ApprovalBridge {
         }
         let wait = Duration::from_secs(request.wait_seconds);
         let expires_at = Utc::now() + chrono::Duration::seconds(request.wait_seconds as i64);
-        let result = timeout(wait, self.review(request, expires_at)).await;
+        let result = timeout(wait, async {
+            match (scope, request.codex.as_ref()) {
+                (Some(scope), Some(context)) => {
+                    if request.tool != "Bash"
+                        || !scope.matches(&request.conversation, context).await
+                    {
+                        return Ok(None);
+                    }
+                }
+                (None, None) => {}
+                _ => return Ok(None),
+            }
+            self.review(request, expires_at).await
+        })
+        .await;
         match result {
             Ok(Ok(Some(answer))) => {
                 if let Ok(bytes) = serde_json::to_vec(&answer) {

@@ -125,6 +125,12 @@ pub enum HookClient {
         #[arg(long = "exclude-tool", value_delimiter = ',')]
         exclude: Vec<String>,
     },
+    /// Codex PermissionRequest hook for interactive Bash approvals.
+    Codex {
+        /// Seconds to wait for the operator. Set the Codex hook timeout higher.
+        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=koine_protocol::approval::MAX_WAIT_SECONDS))]
+        timeout: u64,
+    },
 }
 
 /// Options of `koine configure`.
@@ -139,7 +145,7 @@ pub struct ConfigureArgs {
     /// Antigravity: the SessionStart hook that starts listening.
     #[arg(long)]
     pub listen_hook: bool,
-    /// Antigravity: the global tool approval hook.
+    /// Antigravity or Codex: the global tool approval hook.
     #[arg(long)]
     pub approvals_hook: bool,
     /// Antigravity: the quota statusLine.
@@ -416,8 +422,8 @@ pub struct BridgeArgs {
     #[arg(long, env = "KOINE_APPROVAL_STATE_DIR")]
     pub approval_state_dir: Option<PathBuf>,
 
-    /// Do not relay tool approvals to the panel (the Antigravity approval
-    /// socket, OpenCode v2 permission requests).
+    /// Do not relay tool approvals to the panel (the Antigravity and Codex
+    /// approval sockets, OpenCode v2 permission requests).
     #[arg(
         long,
         env = "KOINE_NO_APPROVALS",

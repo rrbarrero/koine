@@ -83,6 +83,7 @@ pub async fn run(args: &LauncherArgs) -> anyhow::Result<()> {
         public_key: Some(signer.public_key()),
         wake: false,
         group_modes: false,
+        approvals: Vec::new(),
         launcher: Some(info.clone()),
         quota: None,
     };

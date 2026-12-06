@@ -260,6 +260,42 @@ pub fn install_antigravity_approvals_hook(home: &Path) -> anyhow::Result<Option<
     Ok(Some(file))
 }
 
+/// Appends the Codex hook without reordering other entries or marking it trusted.
+pub fn install_codex_approvals_hook(codex_home: &Path) -> anyhow::Result<Option<PathBuf>> {
+    const COMMAND: &str = "koine hook codex";
+    let file = codex_home.join("hooks.json");
+    let mut root = read_json(&file)?;
+    let hooks = root
+        .as_object_mut()
+        .context("Codex hooks.json must contain an object")?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("Codex hooks.json `hooks` must be an object")?;
+    let handlers = hooks
+        .entry("PermissionRequest")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .context("Codex hooks.json `PermissionRequest` must be an array")?;
+    if handlers.iter().any(|group| {
+        group["hooks"].as_array().is_some_and(|hooks| {
+            hooks
+                .iter()
+                .any(|hook| hook["type"] == "command" && hook["command"] == COMMAND)
+        })
+    }) {
+        return Ok(None);
+    }
+    handlers.push(json!({
+        "matcher": "^Bash$",
+        "hooks": [{ "type": "command", "command": COMMAND, "timeout": 330 }],
+    }));
+    let mut text = pretty(&root).into_bytes();
+    text.push(b'\n');
+    write_private(&file, &text)?;
+    Ok(Some(file))
+}
+
 /// Configures `statusLine` in `~/.gemini/antigravity-cli/settings.json` to run
 /// `koine statusline --client antigravity`. If a user `statusLine.command` is
 /// already configured, it is saved verbatim in `config_dir` (mode `0600`) and
@@ -448,6 +484,39 @@ mod tests {
             hooks.get(ANTIGRAVITY_APPROVALS_HOOK).is_some(),
             "kept beside the listen hook"
         );
+    }
+
+    #[test]
+    fn codex_approval_hook_appends_once_without_replacing_other_hooks() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("hooks.json");
+        let existing = json!({
+            "hooks": {
+                "SessionStart": [{"hooks": [{"type": "command", "command": "true"}]}],
+                "PermissionRequest": [{"matcher": "apply_patch", "hooks": [{"type": "command", "command": "true"}]}]
+            }
+        });
+        std::fs::write(&file, existing.to_string()).unwrap();
+        assert_eq!(
+            install_codex_approvals_hook(home.path()).unwrap(),
+            Some(file.clone())
+        );
+        let bytes = std::fs::read(&file).unwrap();
+        let actual: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            actual["hooks"]["SessionStart"],
+            existing["hooks"]["SessionStart"]
+        );
+        assert_eq!(
+            actual["hooks"]["PermissionRequest"][0],
+            existing["hooks"]["PermissionRequest"][0]
+        );
+        let new = &actual["hooks"]["PermissionRequest"][1];
+        assert_eq!(new["matcher"], "^Bash$");
+        assert_eq!(new["hooks"][0]["command"], "koine hook codex");
+        assert_eq!(new["hooks"][0]["timeout"], 330);
+        assert_eq!(install_codex_approvals_hook(home.path()).unwrap(), None);
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
     }
 
     #[test]

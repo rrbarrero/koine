@@ -913,8 +913,9 @@ function renderAgentRow({ id, namespace, agentId, agent, card, kind, client, hos
   const unread = state.unread.get(id) || 0;
   const pendingItems = activeApprovalsForAgent(id);
   const pending = pendingItems.length;
-  // Clients whose bridge relays tool approvals (OpenCode: v2 services).
-  if (!pending && (kind === "antigravity" || kind === "opencode") && agent?.enabled) {
+  // Only agents whose bridge announces approval support offer management.
+  const canManageApprovals = agent?.enabled && card?.approvals?.includes(kind);
+  if (!pending && canManageApprovals) {
     buttons.push(button("Tool approvals", () => openApprovals(id)));
   }
   if (agent && agent.enabled) {

@@ -84,6 +84,9 @@ pub struct AgentCard {
     /// asks, and takes informative (`fyi`) copies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub group_modes: bool,
+    /// Client hooks for which this bridge is accepting approval requests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<String>,
     /// What a host's launcher offers (only on a launcher's card).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher: Option<crate::launch::LauncherInfo>,
@@ -149,7 +152,15 @@ mod tests {
         assert!(card.public_key.is_none());
         let out = serde_json::to_value(&card).unwrap();
         assert!(!card.wake);
-        for absent in ["alias", "version", "public_key", "wake", "quota"] {
+        assert!(card.approvals.is_empty());
+        for absent in [
+            "alias",
+            "version",
+            "public_key",
+            "wake",
+            "quota",
+            "approvals",
+        ] {
             assert!(out.get(absent).is_none(), "{absent} in {out}");
         }
         assert_eq!(card.identity().to_string(), "default:a");
@@ -159,6 +170,15 @@ mod tests {
     fn card_with_invalid_id_is_rejected() {
         let json = minimal_json("codex").replace(r#""id":"a""#, r#""id":"a/b""#);
         assert!(serde_json::from_str::<AgentCard>(&json).is_err());
+    }
+
+    #[test]
+    fn approval_capability_round_trips() {
+        let mut card: AgentCard = serde_json::from_str(&minimal_json("codex")).unwrap();
+        card.approvals = vec!["codex".into()];
+        let json = serde_json::to_value(&card).unwrap();
+        assert_eq!(json["approvals"], serde_json::json!(["codex"]));
+        assert_eq!(serde_json::from_value::<AgentCard>(json).unwrap(), card);
     }
 
     #[test]

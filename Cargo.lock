@@ -1667,6 +1667,8 @@ version = "0.7.2"
 dependencies = [
  "anyhow",
  "chrono",
+ "futures-util",
+ "hex",
  "koine",
  "koine-protocol",
  "koined",
@@ -1677,6 +1679,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
 ]
 

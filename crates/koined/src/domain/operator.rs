@@ -41,6 +41,7 @@ pub fn card(
         public_key: Some(key),
         wake: false,
         group_modes: false,
+        approvals: Vec::new(),
         launcher: None,
         quota: None,
     }

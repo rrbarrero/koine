@@ -236,7 +236,7 @@ off by default and can be changed while a conversation is open.
 
 1. Each Antigravity bridge opens its own approval socket on start, under the
    state directory (`$KOINE_STATE_DIR`, `$XDG_STATE_HOME/koine` or
-   `~/.local/state/koine`), in `approvals/<hash of the project>/` (mode
+   `~/.local/state/koine`), in `approvals/antigravity/<hash of the project>/` (mode
    `0700`, socket `0600`). Nothing to configure. `--no-approvals` turns it off;
    `--approval-state-dir <dir>` picks another directory.
 2. Install one global hook, once per host:
@@ -307,6 +307,29 @@ the local service's event stream (`/api/event`) with the credentials in
 - The service's permission API is marked experimental. The bridge checks its
   OpenAPI document for every operation it uses and stays out otherwise.
   Measured with OpenCode 2.2.1 and 2.4.1. `--no-approvals` turns it off.
+### Codex tool approvals
+
+Enrolled Codex bridges can send ordinary Bash confirmation prompts from a
+local interactive Codex CLI session to the same **Tool approvals** dialog.
+Use a Codex version with the `PermissionRequest` hook (verified on 0.174.0).
+Install the hook once per Codex home:
+
+```sh
+koine configure --target codex --approvals-hook
+```
+
+In Codex, open `/hooks` and review and trust the new hook. Leave the session's
+native approval policy and sandbox enabled. Enable dashboard management for
+the agent or the individual conversation when you want to review requests
+remotely. Each decision applies to one request. When there is no verified
+decision, including on timeout, Codex continues its native approval flow.
+
+The bridge advertises support when its private socket opens, under
+`approvals/codex/` with a hash of the Codex home and project. The installed
+hook and its trust setting take effect in Codex itself. The bridge checks
+that a loaded local CLI thread owns the request. The dashboard path is for
+ordinary Bash confirmations and uses the existing signed approval API.
+`--no-approvals` disables the socket on the bridge.
 
 ### Wake a pull client
 
