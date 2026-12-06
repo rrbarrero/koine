@@ -1722,11 +1722,11 @@ impl koine::app::launcher::Sessions for MemorySessions {
     }
 }
 
-struct FixedProjects(Vec<std::path::PathBuf>);
+struct FixedProjects(std::sync::Mutex<Vec<std::path::PathBuf>>);
 
 impl koine::app::launcher::Projects for FixedProjects {
     fn list(&self) -> Vec<std::path::PathBuf> {
-        self.0.clone()
+        self.0.lock().unwrap().clone()
     }
 }
 
@@ -1757,9 +1757,12 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
     let project = tempfile::tempdir().unwrap();
     let project_path = project.path().canonicalize().unwrap();
     let sessions = Arc::new(MemorySessions::default());
+    let projects = Arc::new(FixedProjects(std::sync::Mutex::new(vec![
+        project_path.clone(),
+    ])));
     let launcher = Arc::new(Launcher::new(
         sessions.clone(),
-        Arc::new(FixedProjects(vec![project_path.clone()])),
+        projects.clone(),
         vec![Client {
             name: "codex".into(),
             argv: vec!["/usr/bin/true".into()],
@@ -1878,6 +1881,23 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(sessions.0.lock().unwrap().is_empty(), "closed");
+
+    // The card follows what the host offers without any command.
+    let later = project.path().join("later");
+    std::fs::create_dir_all(later.join(".git")).unwrap();
+    std::fs::create_dir_all(project.path().join("other")).unwrap();
+    *projects.0.lock().unwrap() = vec![project_path.clone(), later.canonicalize().unwrap()];
+    let later = later.canonicalize().unwrap().display().to_string();
+    let mut refreshed = false;
+    for _ in 0..50 {
+        let listed = admin.get("/api/v1/admin/launchers").await;
+        if listed.to_string().contains(&later) {
+            refreshed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(refreshed, "the periodic refresh republishes the card");
 
     // A command that does not come from the operator is ignored.
     let (mallory_token, mallory_key) = admin.enroll(&ns, "mallory").await;
