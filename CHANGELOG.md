@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-06
+
 ### Added
 
 - OpenCode v2 bridges send OpenCode's shell permission prompts to the panel's
@@ -24,9 +26,17 @@ uses [semantic versioning](https://semver.org/).
   OpenCode v2 bridges do when their relay is active; the panel only offers
   management for agents that announce it. Install the Codex hook with
   `koine configure --target codex --approvals-hook` and review it in `/hooks`.
+- `koine hook antigravity` follows Antigravity's own `settings.json`
+  permissions and modes: tool calls Antigravity allows, denies or
+  auto-proceeds by itself (including deny rules it cannot evaluate) stay with
+  Antigravity and never reach the panel. The workspace file counts only for
+  trusted workspaces and cannot turn off global secure mode.
 
 ### Changed
 
+- Admin panel: pending tool approvals are hard to miss: a pending count in
+  the tab title, pulsing badges on the agent row and its host group, a banner
+  in the agent's chat, a countdown to expiry, and opt-in browser notifications.
 - Admin panel: pending tool approvals arrive over the live event feed
   (`approvals` event on `/api/v1/admin/events`) as soon as one is requested,
   decided or cancelled, in every section of the panel. Each request leaves the
