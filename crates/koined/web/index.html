@@ -73,7 +73,7 @@
       <strong class="py-3 text-base font-semibold tracking-tight">koine</strong>
       <nav id="sections" class="tabs min-w-0 flex-1 basis-full overflow-x-auto sm:basis-auto">
         <div role="tablist" data-variant="line" aria-label="Sections">
-          <button type="button" role="tab" data-view="agents" aria-selected="true">Agents</button>
+          <button type="button" role="tab" data-view="agents" aria-selected="true" class="gap-1.5"><span>Agents</span><span id="nav-approvals-badge" class="nav-approval-badge tabular-nums" hidden></span></button>
           <button type="button" role="tab" data-view="groups" aria-selected="false">Groups</button>
           <button type="button" role="tab" data-view="connect" aria-selected="false"><span class="max-md:hidden">Connect machine</span><span class="md:hidden">Connect</span></button>
           <button type="button" role="tab" data-view="namespaces" aria-selected="false"><span class="max-md:hidden">Namespaces &amp; audit</span><span class="md:hidden">Namespaces</span></button>
@@ -84,6 +84,7 @@
         <button id="logout" type="button" class="btn" data-variant="ghost" data-size="sm">Sign out</button>
       </div>
     </div>
+    <div id="approval-banner" class="approval-banner" role="region" aria-label="Pending tool approvals" hidden></div>
   </header>
 
   <div id="flash" class="alert fixed right-4 bottom-4 z-50 w-auto max-w-md shadow-lg max-md:bottom-[calc(4.5rem+env(safe-area-inset-bottom))] max-md:left-4" role="status" hidden></div>
@@ -387,6 +388,7 @@
       </button>
     </header>
     <div id="chat-quota" class="chat-quota" hidden></div>
+    <div id="chat-approval" class="chat-approval" hidden></div>
     <div class="chat-body">
       <div class="chat-main">
         <div class="relative flex min-h-0 flex-1 flex-col">
@@ -461,26 +463,43 @@
 </dialog>
 
 <dialog id="approvals-dialog" class="dialog" aria-labelledby="approvals-title">
-  <div class="w-[min(42rem,calc(100vw-2rem))] max-w-none!">
-    <header>
-      <h2 id="approvals-title">Tool approvals</h2>
-      <p id="approvals-agent" class="wrap-anywhere"></p>
+  <div>
+    <header class="approvals-head">
+      <button id="approvals-back" type="button" class="btn approvals-icon-btn md:hidden" data-variant="ghost" aria-label="Back">
+        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <div class="grid min-w-0 flex-1 gap-0.5">
+        <h2 id="approvals-title" class="flex min-w-0 items-center gap-2 outline-none" tabindex="-1">
+          <span>Tool approvals</span>
+          <span id="approvals-counter" class="approval-count-pill tabular-nums" hidden></span>
+        </h2>
+        <p id="approvals-agent" class="text-muted-foreground truncate text-xs font-mono"></p>
+      </div>
+      <button id="approvals-next" type="button" class="btn approvals-next-btn" data-variant="outline" data-size="sm" hidden>Next pending</button>
+      <button id="approvals-close" type="button" class="btn approvals-icon-btn max-md:hidden" data-variant="ghost" aria-label="Close">
+        <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
     </header>
-    <section class="grid max-h-[60vh] gap-3 overflow-y-auto">
-      <form id="approval-management" class="grid gap-2">
-        <label class="label" for="approval-conversation">Conversation ID (optional)</label>
-        <input id="approval-conversation" class="input w-full" maxlength="128" list="approval-conversations" placeholder="Leave blank to manage all conversations">
-        <datalist id="approval-conversations"></datalist>
-        <p id="approval-managed" class="text-muted-foreground text-xs" aria-live="polite"></p>
+    <section class="approvals-body">
+      <p id="approvals-error" class="text-destructive text-sm empty:hidden" role="alert"></p>
+      <ul id="approvals-list" class="grid gap-3"></ul>
+      <form id="approval-management" class="approvals-settings">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-xs font-semibold tracking-wide uppercase text-muted-foreground">Remote management</h3>
+          <button id="approval-notify-toggle" type="button" class="btn" data-variant="ghost" data-size="sm" hidden></button>
+        </div>
+        <div class="grid gap-1.5">
+          <label class="label text-xs text-muted-foreground" for="approval-conversation">Conversation ID (optional)</label>
+          <input id="approval-conversation" class="input w-full" maxlength="128" list="approval-conversations" placeholder="Leave blank to manage all conversations">
+          <datalist id="approval-conversations"></datalist>
+          <p id="approval-managed" class="text-muted-foreground text-xs" aria-live="polite"></p>
+        </div>
         <div class="flex flex-wrap gap-2">
           <button type="submit" class="btn" data-variant="outline" data-size="sm" value="on">Manage</button>
           <button type="submit" class="btn" data-variant="outline" data-size="sm" value="off">Stop managing</button>
         </div>
       </form>
-      <p id="approvals-error" class="text-destructive text-sm empty:hidden" role="status"></p>
-      <ul id="approvals-list" class="grid gap-3"></ul>
     </section>
-    <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
   </div>
 </dialog>
 

@@ -9,10 +9,15 @@ const state = {
   agents: [],          // enrolled agents (koined database)
   agentsLoaded: false,
   approvals: [],
+  approvalsInitialized: false,
+  seenApprovals: new Set(),
+  openNotifications: new Map(), // request.id -> Notification
+  expiredApprovals: new Map(), // request.id -> expired request shown briefly in open dialog
   approvalsRead: 0,
   approvalPeer: null,
   approvalPolicy: null,
   approvalExpiry: null,
+  approvalTick: null,
   machines: [],        // enrolled machines
   flood: null,         // storm guard: { cut_pairs, limited_senders }
   cards: new Map(),    // "<ns>:<id>" -> live card
@@ -132,8 +137,16 @@ async function api(method, path, body) {
 function showLogin() {
   stopFeed();
   clearTimeout(state.approvalExpiry);
+  state.approvalExpiry = null;
   state.approvals = [];
+  state.approvalsInitialized = false;
+  state.seenApprovals.clear();
+  for (const n of state.openNotifications.values()) { try { n.close(); } catch { /* ignore */ } }
+  state.openNotifications.clear();
+  state.expiredApprovals.clear();
   state.approvalsRead++;
+  syncApprovalTicker();
+  renderApprovalIndicators();
   if ($("approvals-dialog").open) $("approvals-dialog").close();
   state.csrf = null;
   state.ticket = null;
@@ -898,7 +911,8 @@ function renderAgentRow({ id, namespace, agentId, agent, card, kind, client, hos
     : el("td", { class: "c-access" }, badge("not enrolled", "outline"));
   const buttons = [];
   const unread = state.unread.get(id) || 0;
-  const pending = state.approvals.filter((request) => request.agent === id).length;
+  const pendingItems = activeApprovalsForAgent(id);
+  const pending = pendingItems.length;
   if (!pending && kind === "antigravity" && agent?.enabled) {
     buttons.push(button("Tool approvals", () => openApprovals(id)));
   }
@@ -922,19 +936,19 @@ function renderAgentRow({ id, namespace, agentId, agent, card, kind, client, hos
     .filter(([key, text]) => text && showAgentColumn(key)).map(([, text]) => text).join(" · ");
   return el("tr", card ? {
     class: "cursor-pointer",
+    "data-approval-pending": pending ? "true" : undefined,
     title: "Open the conversation",
     onclick: (ev) => { if (!ev.target.closest("button, input")) openChat(id); },
-  } : {},
+  } : { "data-approval-pending": pending ? "true" : undefined },
     el("td", { class: "c-pick" }, pick),
     el("td", { class: "c-agent agent" },
-      el("span", { class: "flex min-w-0 items-center gap-1.5" },
+      el("span", { class: "flex min-w-0 flex-wrap items-center gap-1.5" },
         card
           ? el("button", { type: "button", class: "min-w-0 truncate font-medium underline-offset-3 hover:underline",
             title: `${displayName} — Write to this agent`, onclick: () => openChat(id), text: displayName })
           : el("span", { class: "min-w-0 truncate font-medium", title: displayName, text: displayName }),
         unread ? unreadIndicator(unread) : null,
-        pending ? button(pending === 1 ? "Approval pending" : `${pending} approvals pending`,
-          () => openApprovals(id), "secondary") : null),
+        pending ? approvalRowButton(id, pendingItems) : null),
       el("span", { class: "text-muted-foreground block truncate text-xs", title: agentId, text: agentId }),
       groupChips(namespace, agentId)),
     meta ? el("td", { class: "c-meta text-muted-foreground text-xs md:hidden", text: meta }) : null,
@@ -966,8 +980,9 @@ function renderAgentTable(rows) {
       const agents = groups.get(host);
       const open = !agentView.collapsedHosts.has(host);
       const count = `${agents.length} ${agents.length === 1 ? "agent" : "agents"}`;
+      const hostPending = agents.reduce((sum, r) => sum + activeApprovalsForAgent(r.id).length, 0);
       return el("tbody", {},
-        el("tr", { class: "agent-host-heading" }, el("th", { scope: "rowgroup", colspan },
+        el("tr", { class: "agent-host-heading", "data-approval-pending": hostPending ? "true" : undefined }, el("th", { scope: "rowgroup", colspan },
           el("button", {
             type: "button", class: "agent-host-toggle", "aria-expanded": String(open),
             title: open ? "Hide the agents of this host" : "Show the agents of this host",
@@ -975,7 +990,10 @@ function renderAgentTable(rows) {
           },
           el("span", { class: "min-w-0 wrap-anywhere", text: host || "Unknown host" }),
           " ",
-          el("span", { class: "text-muted-foreground text-xs font-normal", text: count })))),
+          el("span", { class: "text-muted-foreground text-xs font-normal", text: count }),
+          hostPending ? el("span", { class: "host-approval-badge tabular-nums" },
+            el("span", { class: "approval-pulse", "aria-hidden": "true" }),
+            `${hostPending} pending`) : null))),
         open ? agents.map(renderAgentRow) : null,
       );
     });
@@ -999,6 +1017,7 @@ function toggleAgentHost(host) {
 function renderAgents() {
   renderChatHeader();
   renderQuotaDialog();
+  renderApprovalIndicators();
   const rows = agentRows();
   updateAgentOptions("agents-client", new Map(rows.filter((r) => r.kind).map((r) => [r.kind, r.client])));
   updateAgentOptions("agents-host", new Map(rows.filter((r) => r.host).map((r) => [r.host, r.host])));
@@ -1415,6 +1434,7 @@ function renderChatHeader() {
     ? [online ? "online" : "offline", clientNames.get(card.kind) || card.kind, card.host].filter(Boolean).join(" · ")
     : "no card";
   renderChatQuota(id, card);
+  renderChatApproval(id);
   $("chat-send").disabled = !online;
   $("chat-attach").hidden = !state.chat.attachments;
   $("chat-recipients").hidden = true;
@@ -1473,6 +1493,8 @@ function renderGroupChatHeader() {
   $("chat-name").textContent = g.name;
   $("chat-quota").hidden = true;
   $("chat-quota").replaceChildren();
+  $("chat-approval").hidden = true;
+  $("chat-approval").replaceChildren();
   $("chat-id").textContent = g.namespace;
   $("chat-where").textContent = `${online} of ${g.members.length} online · ${modeLabel(g.mode)} mode`;
   $("chat-attach").hidden = !state.chat.attachments;
@@ -2400,11 +2422,238 @@ $("invite-form").addEventListener("submit", async (ev) => {
 
 // ---------- tool approvals ----------
 
+const BASE_TITLE = "koine admin";
+const APPROVAL_NOTIFY_KEY = "koine.approvalNotify";
 const approvalsDialog = $("approvals-dialog");
 const approvalsList = $("approvals-list");
 const approvalConversation = $("approval-conversation");
 const approvalManagement = $("approval-management");
 const approvalPath = (peer) => `/api/v1/admin/approval-management/${encodeURIComponent(peer)}`;
+
+function approvalExpiresMs(request) {
+  const ms = Date.parse(request?.expires_at || "");
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function activeApprovals(now = Date.now()) {
+  return state.approvals
+    .filter((r) => approvalExpiresMs(r) > now)
+    .sort((a, b) => approvalExpiresMs(a) - approvalExpiresMs(b));
+}
+
+function activeApprovalsForAgent(peer, now = Date.now()) {
+  return activeApprovals(now).filter((r) => r.agent === peer);
+}
+
+function peerDisplayName(peer) {
+  const card = state.cards.get(peer);
+  if (card?.alias) return card.alias;
+  const idx = peer.indexOf(":");
+  return idx >= 0 ? peer.slice(idx + 1) : peer;
+}
+
+function fmtApprovalCountdown(ms) {
+  const totalSecs = Math.max(0, Math.ceil(ms / 1000));
+  if (totalSecs < 60) return `${totalSecs}s`;
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return `${mins}m ${String(secs).padStart(2, "0")}s`;
+}
+
+function countdownTone(ms) {
+  if (ms <= 20_000) return "urgent";
+  if (ms <= 60_000) return "warn";
+  return "normal";
+}
+
+function approvalRowButton(id, pendingItems) {
+  const count = pendingItems.length;
+  const oldest = pendingItems[0];
+  const remaining = Math.max(0, approvalExpiresMs(oldest) - Date.now());
+  return el("button", {
+    type: "button",
+    class: "approval-btn",
+    title: `${count === 1 ? "Tool approval needed" : `${count} tool approvals needed`} (${oldest.tool})`,
+    onclick: (ev) => { ev.stopPropagation(); openApprovals(id); },
+  },
+    el("span", { class: "approval-pulse", "aria-hidden": "true" }),
+    el("span", { text: count === 1 ? "Approval needed" : `${count} approvals` }),
+    el("span", {
+      class: "approval-btn-time tabular-nums",
+      "data-approval-expires": oldest.expires_at,
+      "data-approval-format": "short",
+      text: fmtApprovalCountdown(remaining),
+    }));
+}
+
+function renderChatApproval(peer, now = Date.now()) {
+  const box = $("chat-approval");
+  if (!peer) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const items = activeApprovalsForAgent(peer, now);
+  if (!items.length) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const oldest = items[0];
+  const remaining = Math.max(0, approvalExpiresMs(oldest) - now);
+  const label = items.length === 1
+    ? `Approval needed: ${oldest.tool}`
+    : `${items.length} approvals needed · ${oldest.tool}`;
+  box.replaceChildren(
+    el("button", {
+      type: "button",
+      class: "chat-approval-btn",
+      onclick: () => openApprovals(peer),
+    },
+      el("span", { class: "approval-pulse", "aria-hidden": "true" }),
+      el("div", { class: "grid min-w-0 flex-1 gap-0.5 text-start" },
+        el("span", { class: "truncate text-xs font-semibold", text: label }),
+        el("span", { class: "truncate font-mono text-[0.75rem] opacity-85", text: oldest.summary })),
+      el("span", {
+        class: "approval-countdown tabular-nums",
+        "data-approval-expires": oldest.expires_at,
+        "data-approval-format": "left",
+        "data-urgency": countdownTone(remaining),
+        text: `${fmtApprovalCountdown(remaining)} left`,
+      }),
+      el("span", { class: "chat-approval-cta", text: "Review" })));
+  box.hidden = false;
+}
+
+function renderApprovalBanner(now = Date.now()) {
+  const banner = $("approval-banner");
+  const badgeEl = $("nav-approvals-badge");
+  const active = activeApprovals(now);
+  const count = active.length;
+  document.title = count ? `(${count}) koine` : BASE_TITLE;
+  if (count) {
+    badgeEl.textContent = String(count);
+    badgeEl.setAttribute("aria-label", `${count} pending ${count === 1 ? "approval" : "approvals"}`);
+    badgeEl.hidden = false;
+  } else {
+    badgeEl.textContent = "";
+    badgeEl.hidden = true;
+  }
+  if (!count) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  const oldest = active[0];
+  const remaining = Math.max(0, approvalExpiresMs(oldest) - now);
+  const agentName = peerDisplayName(oldest.agent);
+  const headline = count === 1 ? "Approval required" : `${count} approvals required`;
+  banner.replaceChildren(
+    el("div", { class: "approval-banner-inner" },
+      el("div", { class: "approval-banner-lead" },
+        el("span", { class: "approval-pulse", "aria-hidden": "true" }),
+        el("div", { class: "grid min-w-0 flex-1 gap-0.5" },
+          el("div", { class: "flex flex-wrap items-center gap-x-2 gap-y-1" },
+            el("strong", { class: "text-sm font-semibold", text: headline }),
+            count > 1 ? el("span", { class: "approval-count-pill tabular-nums", text: `1 of ${count}` }) : null,
+            el("span", { class: "text-xs font-medium", text: `${agentName} · ${oldest.tool}` }),
+            el("span", {
+              class: "approval-countdown tabular-nums",
+              "data-approval-expires": oldest.expires_at,
+              "data-approval-format": "left",
+              "data-urgency": countdownTone(remaining),
+              text: `${fmtApprovalCountdown(remaining)} left`,
+            })),
+          el("p", { class: "approval-banner-cmd font-mono text-xs", text: oldest.summary }))),
+      el("button", {
+        type: "button",
+        class: "btn approval-review-btn",
+        onclick: () => openApprovals(oldest.agent),
+        text: "Review",
+      })));
+  banner.hidden = false;
+}
+
+function renderApprovalIndicators(now = Date.now()) {
+  renderApprovalBanner(now);
+  if ($("chat-dialog").open && state.chat && !state.chat.group) {
+    renderChatApproval(state.chat.id, now);
+  }
+}
+
+function approvalNotifyEnabled() {
+  try { return localStorage.getItem(APPROVAL_NOTIFY_KEY) === "1"; } catch { return false; }
+}
+
+function updateNotifyButton() {
+  const btn = $("approval-notify-toggle");
+  if (!("Notification" in window)) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  const perm = Notification.permission;
+  const on = approvalNotifyEnabled() && perm === "granted";
+  btn.textContent = perm === "denied"
+    ? "Notifications blocked"
+    : on ? "Notifications enabled" : "Enable notifications";
+  btn.disabled = perm === "denied";
+  btn.setAttribute("aria-pressed", String(on));
+}
+
+function closeResolvedNotifications(activeIds) {
+  for (const [id, n] of state.openNotifications) {
+    if (!activeIds.has(id)) {
+      try { n.close(); } catch { /* ignore */ }
+      state.openNotifications.delete(id);
+    }
+  }
+}
+
+function maybeNotifyNewApprovals(pending) {
+  if (!("Notification" in window) || Notification.permission !== "granted" || !approvalNotifyEnabled()) return;
+  if (document.hasFocus()) return;
+  for (const request of pending) {
+    if (state.seenApprovals.has(request.id)) continue;
+    try {
+      const n = new Notification(`Approval required · ${peerDisplayName(request.agent)}`, {
+        body: `${request.tool}: ${request.summary.slice(0, 140)}`,
+        tag: request.id,
+      });
+      state.openNotifications.set(request.id, n);
+      n.onclose = () => { state.openNotifications.delete(request.id); };
+      n.onclick = () => {
+        window.focus();
+        openApprovals(request.agent);
+        n.close();
+      };
+    } catch { /* ignore notification errors */ }
+  }
+}
+
+function syncApprovalTicker() {
+  const needsTick = state.approvals.length > 0;
+  if (needsTick && !state.approvalTick) {
+    state.approvalTick = setInterval(tickApprovals, 1000);
+  } else if (!needsTick && state.approvalTick) {
+    clearInterval(state.approvalTick);
+    state.approvalTick = null;
+  }
+}
+
+function tickApprovals() {
+  const now = Date.now();
+  if (state.approvals.some((request) => approvalExpiresMs(request) <= now)) {
+    setApprovals(state.approvals);
+    return;
+  }
+  for (const node of document.querySelectorAll("[data-approval-expires]")) {
+    const ms = Math.max(0, Date.parse(node.dataset.approvalExpires) - now);
+    const fmt = node.dataset.approvalFormat;
+    node.textContent = fmt === "left" ? `${fmtApprovalCountdown(ms)} left` : fmtApprovalCountdown(ms);
+    if (node.hasAttribute("data-urgency")) node.dataset.urgency = countdownTone(ms);
+  }
+}
 
 function updateApprovalScope() {
   const policy = state.approvalPolicy;
@@ -2412,25 +2661,78 @@ function updateApprovalScope() {
   const enabled = policy && (Object.hasOwn(policy.conversations, conversation)
     ? policy.conversations[conversation] : policy.managed);
   $("approval-managed").textContent = !policy ? "Loading management settings…"
-    : `${conversation ? "This conversation" : "Agent default"}: ${enabled ? "managed" : "local approval"}`;
+    : `${conversation ? "This conversation" : "Agent default"}: ${enabled ? "managed remotely" : "local approval"}`;
   const choices = new Set(Object.keys(policy?.conversations || {}));
   for (const request of state.approvals) {
     if (request.agent === state.approvalPeer) choices.add(request.conversation);
   }
   $("approval-conversations").replaceChildren(...Array.from(choices, (value) => el("option", { value })));
-  for (const control of approvalManagement.querySelectorAll("button")) control.disabled = !policy;
+  for (const control of approvalManagement.querySelectorAll("button[type='submit']")) control.disabled = !policy;
+  updateNotifyButton();
 }
 
-function renderPendingApprovals() {
-  const pending = state.approvals.filter((request) => request.agent === state.approvalPeer);
+function renderPendingApprovals(focusDeny = false) {
+  const now = Date.now();
+  const allActive = activeApprovals(now);
+  const globalTotal = allActive.length;
+  const peerPending = allActive.filter((r) => r.agent === state.approvalPeer);
+  const peerExpired = [...state.expiredApprovals.values()].filter((r) => r.agent === state.approvalPeer);
+
+  const counterEl = $("approvals-counter");
+  if (globalTotal > 1 && peerPending.length > 0) {
+    const firstIdx = allActive.findIndex((r) => r.id === peerPending[0].id);
+    counterEl.textContent = `${firstIdx + 1} of ${globalTotal}`;
+    counterEl.hidden = false;
+  } else if (globalTotal > 0 && peerPending.length === 0) {
+    counterEl.textContent = `${globalTotal} elsewhere`;
+    counterEl.hidden = false;
+  } else {
+    counterEl.hidden = true;
+  }
+
+  const nextOther = allActive.find((r) => r.agent !== state.approvalPeer);
+  const nextBtn = $("approvals-next");
+  if (nextOther) {
+    nextBtn.textContent = `Next: ${peerDisplayName(nextOther.agent)}`;
+    nextBtn.dataset.peer = nextOther.agent;
+    nextBtn.hidden = false;
+  } else {
+    delete nextBtn.dataset.peer;
+    nextBtn.hidden = true;
+  }
+
   const drafts = new Map(Array.from(approvalsList.querySelectorAll("[data-approval-reason]"),
     (input) => [input.dataset.approvalReason, input.value]));
-  const rows = pending.map((request) => {
-    const reason = el("input", { class: "input w-full", maxlength: "1024",
-      placeholder: "Optional reason", "aria-label": "Optional decision reason",
-      "data-approval-reason": request.id, value: drafts.get(request.id) || "" });
-    const approve = request.truncated ? null : button("Approve", () => decide(true), "default");
-    const deny = button("Deny", () => decide(false), "destructive");
+
+  let firstDenyButton = null;
+  const activeRows = peerPending.map((request) => {
+    const globalPos = allActive.findIndex((r) => r.id === request.id) + 1;
+    const remaining = Math.max(0, approvalExpiresMs(request) - now);
+    const reason = el("input", {
+      class: "input w-full",
+      maxlength: "1024",
+      placeholder: "Optional reason",
+      "aria-label": "Optional decision reason",
+      "data-approval-reason": request.id,
+      value: drafts.get(request.id) || "",
+    });
+    const approve = request.truncated ? null : el("button", {
+      type: "button",
+      class: "btn approval-approve-btn",
+      "data-approval-action": "approve",
+      onclick: () => decide(true),
+      text: "Approve",
+    });
+    const deny = el("button", {
+      type: "button",
+      class: "btn approval-deny-btn",
+      "data-variant": "destructive",
+      "data-approval-action": "deny",
+      onclick: () => decide(false),
+      text: "Deny",
+    });
+    if (!firstDenyButton) firstDenyButton = deny;
+
     async function decide(approved) {
       if (approve) approve.disabled = true;
       deny.disabled = true;
@@ -2438,6 +2740,7 @@ function renderPendingApprovals() {
       try {
         await api("POST", `/api/v1/admin/approvals/${encodeURIComponent(request.id)}`,
           { approved, reason: reason.value.trim() || null });
+        state.expiredApprovals.delete(request.id);
         await loadApprovals();
       } catch (e) {
         if (e.status !== 401) $("approvals-error").textContent = e.message;
@@ -2447,36 +2750,85 @@ function renderPendingApprovals() {
         deny.disabled = false;
       }
     }
-    return el("li", { class: "grid gap-2 rounded-md border p-3" },
-      el("strong", { text: request.tool }),
-      el("pre", { class: "rounded-md bg-muted p-2 text-sm whitespace-pre-wrap wrap-anywhere", text: request.summary }),
-      el("div", { class: "text-muted-foreground text-xs wrap-anywhere" },
-        el("p", { text: `Directory: ${request.cwd || "—"}` }),
-        el("p", { text: `Conversation: ${request.conversation}` }),
-        el("p", { text: `Expires: ${fmtTime(request.expires_at)}` })),
+
+    return el("li", { class: "approval-card" },
+      el("div", { class: "approval-card-head" },
+        el("div", { class: "flex min-w-0 flex-wrap items-center gap-2" },
+          el("span", { class: "approval-pulse", "aria-hidden": "true" }),
+          el("strong", { class: "font-mono text-sm font-semibold", text: request.tool }),
+          globalTotal > 1 ? el("span", { class: "approval-count-pill tabular-nums", text: `${globalPos} of ${globalTotal}` }) : null),
+        el("span", {
+          class: "approval-countdown tabular-nums",
+          "data-approval-expires": request.expires_at,
+          "data-approval-format": "left",
+          "data-urgency": countdownTone(remaining),
+          text: `${fmtApprovalCountdown(remaining)} left`,
+        })),
+      el("pre", { class: "approval-summary", text: request.summary }),
+      el("dl", { class: "approval-meta-grid" },
+        el("dt", { text: "Directory" }),
+        el("dd", { class: "font-mono", text: request.cwd || "—" }),
+        el("dt", { text: "Conversation" }),
+        el("dd", { class: "font-mono", text: request.conversation }),
+        el("dt", { text: "Expires" }),
+        el("dd", { text: fmtTime(request.expires_at) })),
       reason,
-      el("div", { class: "flex flex-wrap gap-2" }, approve, deny));
+      el("div", { class: "approval-actions" }, approve, deny));
   });
-  approvalsList.replaceChildren(...(rows.length ? rows : [el("li", {
-    class: "text-muted-foreground text-sm", text: "No pending tool approvals.",
+
+  const expiredRows = peerExpired.map((request) =>
+    el("li", { class: "approval-card approval-card-expired", role: "status" },
+      el("div", { class: "approval-card-head" },
+        el("strong", { class: "font-mono text-sm font-semibold text-muted-foreground", text: request.tool }),
+        el("span", { class: "approval-expired-pill", text: "Expired" })),
+      el("p", { class: "text-sm text-muted-foreground", text: "Expired, back to the terminal." }),
+      el("p", { class: "truncate font-mono text-xs text-muted-foreground", text: request.summary })));
+
+  const allRows = [...activeRows, ...expiredRows];
+  approvalsList.replaceChildren(...(allRows.length ? allRows : [el("li", {
+    class: "rounded-xl border border-dashed p-4 text-center text-muted-foreground text-sm",
+    text: "No pending tool approvals for this agent.",
   })]));
   updateApprovalScope();
+
+  if (focusDeny && firstDenyButton) {
+    requestAnimationFrame(() => firstDenyButton.focus());
+  }
 }
 
 // Expiry sends no event: each request leaves the list at its expires_at.
 
 function setApprovals(pending) {
   clearTimeout(state.approvalExpiry);
+  state.approvalExpiry = null;
   const now = Date.now();
-  const open = pending.filter((request) => Date.parse(request.expires_at) > now);
+  const open = pending.filter((request) => approvalExpiresMs(request) > now);
   if (open.length) {
-    const next = Math.min(...open.map((request) => Date.parse(request.expires_at)));
-    state.approvalExpiry = setTimeout(() => setApprovals(state.approvals), next - now);
+    const next = Math.min(...open.map((request) => approvalExpiresMs(request)));
+    state.approvalExpiry = setTimeout(() => setApprovals(state.approvals), Math.max(0, next - now));
   }
-  if (JSON.stringify(open) === JSON.stringify(state.approvals)) return;
-  state.approvals = open;
-  renderAgents();
-  if (approvalsDialog.open) renderPendingApprovals();
+  const activeIds = new Set(open.map((r) => r.id));
+  closeResolvedNotifications(activeIds);
+  if (state.approvalsInitialized) maybeNotifyNewApprovals(open);
+  for (const r of open) state.seenApprovals.add(r.id);
+  state.approvalsInitialized = true;
+
+  const changed = JSON.stringify(open) !== JSON.stringify(state.approvals);
+  if (changed) {
+    if (approvalsDialog.open) {
+      for (const old of state.approvals) {
+        if (!activeIds.has(old.id) && approvalExpiresMs(old) <= now) {
+          state.expiredApprovals.set(old.id, old);
+        }
+      }
+    }
+    state.approvals = open;
+    renderAgents();
+    if (approvalsDialog.open) renderPendingApprovals(false);
+  } else {
+    renderApprovalIndicators(now);
+  }
+  syncApprovalTicker();
 }
 
 async function loadApprovals() {
@@ -2503,12 +2855,15 @@ async function loadApprovalPolicy(peer) {
 function openApprovals(peer) {
   state.approvalPeer = peer;
   state.approvalPolicy = null;
-  $("approvals-agent").textContent = peer;
+  const display = peerDisplayName(peer);
+  $("approvals-agent").textContent = display !== peer ? `${display} · ${peer}` : peer;
   $("approvals-error").textContent = "";
   approvalConversation.value = "";
   approvalsList.replaceChildren();
-  renderPendingApprovals();
-  approvalsDialog.showModal();
+  const hasPending = activeApprovalsForAgent(peer).length > 0;
+  renderPendingApprovals(hasPending);
+  if (!approvalsDialog.open) approvalsDialog.showModal();
+  if (!hasPending) $("approvals-title").focus();
   loadApprovalPolicy(peer);
   loadApprovals();
 }
@@ -2516,7 +2871,30 @@ function openApprovals(peer) {
 approvalsDialog.addEventListener("close", () => {
   state.approvalPeer = null;
   state.approvalPolicy = null;
+  state.expiredApprovals.clear();
   approvalsList.replaceChildren();
+});
+$("approvals-back").addEventListener("click", () => approvalsDialog.close());
+$("approvals-close").addEventListener("click", () => approvalsDialog.close());
+$("approvals-next").addEventListener("click", (ev) => {
+  const nextPeer = ev.currentTarget.dataset.peer;
+  if (nextPeer) openApprovals(nextPeer);
+});
+$("approval-notify-toggle").addEventListener("click", async () => {
+  if (!("Notification" in window)) return;
+  if (approvalNotifyEnabled() && Notification.permission === "granted") {
+    try { localStorage.removeItem(APPROVAL_NOTIFY_KEY); } catch { /* ignore */ }
+    updateNotifyButton();
+    return;
+  }
+  let perm = Notification.permission;
+  if (perm === "default") {
+    try { perm = await Notification.requestPermission(); } catch { perm = "denied"; }
+  }
+  if (perm === "granted") {
+    try { localStorage.setItem(APPROVAL_NOTIFY_KEY, "1"); } catch { /* ignore */ }
+  }
+  updateNotifyButton();
 });
 approvalConversation.addEventListener("input", updateApprovalScope);
 approvalManagement.addEventListener("submit", async (event) => {
@@ -2525,7 +2903,7 @@ approvalManagement.addEventListener("submit", async (event) => {
   if (!peer || !state.approvalPolicy || !event.submitter) return;
   const conversation = approvalConversation.value.trim() || null;
   const managed = event.submitter.value === "on";
-  for (const control of approvalManagement.querySelectorAll("button")) control.disabled = true;
+  for (const control of approvalManagement.querySelectorAll("button[type='submit']")) control.disabled = true;
   $("approvals-error").textContent = "";
   try {
     await api("PUT", approvalPath(peer), { managed, conversation });
