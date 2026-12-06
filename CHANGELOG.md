@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-06
+
 ### Added
 
 - Sessions from the panel: `koine launcher` runs on a host and opens a client
