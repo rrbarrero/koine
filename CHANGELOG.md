@@ -6,6 +6,20 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Client quota in the admin panel, starting with Antigravity (`agy`) on a
+  client-agnostic model (`AgentQuota` / `QuotaWindow` on `AgentCard`, omitted
+  from `list_agents`). `koine statusline --client antigravity` captures only
+  the plan tier and quota windows (no e-mail, paths or conversation IDs) into
+  `<state>/quota/antigravity.json` (mode `0600`), chains any existing user
+  `statusLine` command via `--chain-file` or `--chain`, prints a compact
+  fallback summary when unchained (`--quiet` to suppress), and can be wired
+  with `koine init --target antigravity --install-statusline`. Bridges poll
+  the file by `mtime`, publish throttled updates (`--no-quota` to disable),
+  and the panel displays remaining bars, reset countdowns, stale/offline
+  states, a detail dialog, and a compact strip in direct chats.
+
 ### Changed
 
 - The panel's conversations, redrawn for desktop and phone. Messages carry

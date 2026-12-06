@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use koine_protocol::{
-    AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Attachment, AttachmentKey, Envelope,
-    FileName, MessageId, Namespace, Sha256,
+    AgentCard, AgentId, AgentIdentity, AgentKind, AgentQuota, Alias, Attachment, AttachmentKey,
+    Envelope, FileName, MessageId, Namespace, Sha256,
 };
 use tokio::sync::watch;
 
@@ -33,6 +33,7 @@ pub fn card(id: &str) -> AgentCard {
         wake: false,
         group_modes: false,
         launcher: None,
+        quota: None,
     }
 }
 
@@ -89,6 +90,7 @@ pub struct FakeBus {
     /// Groups returned by `groups`.
     pub groups: Mutex<koine_protocol::Groups>,
     published: Mutex<Vec<Envelope>>,
+    quota_updates: Mutex<Vec<Option<AgentQuota>>>,
 }
 
 impl FakeBus {
@@ -100,12 +102,18 @@ impl FakeBus {
             cards: watch::Sender::new(cards),
             groups: Mutex::default(),
             published: Mutex::new(Vec::new()),
+            quota_updates: Mutex::new(Vec::new()),
         }
     }
 
     /// Everything published so far.
     pub fn published(&self) -> Vec<Envelope> {
         self.published.lock().unwrap().clone()
+    }
+
+    /// Every quota update published so far.
+    pub fn quota_updates(&self) -> Vec<Option<AgentQuota>> {
+        self.quota_updates.lock().unwrap().clone()
     }
 }
 
@@ -134,6 +142,10 @@ impl BusPort for FakeBus {
     }
     async fn publish(&self, env: &Envelope) -> anyhow::Result<()> {
         self.published.lock().unwrap().push(env.clone());
+        Ok(())
+    }
+    async fn update_quota(&self, quota: Option<AgentQuota>) -> anyhow::Result<()> {
+        self.quota_updates.lock().unwrap().push(quota);
         Ok(())
     }
     async fn error(&self) -> Option<String> {

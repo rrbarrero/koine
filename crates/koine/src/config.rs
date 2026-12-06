@@ -44,9 +44,44 @@ pub enum Command {
     Init(InitArgs),
     /// Check enrolled profiles: API, broker, card and running bridge.
     Status(StatusArgs),
+    /// Capture client quota from a statusLine JSON payload and optionally chain an existing command.
+    Statusline(StatuslineArgs),
     /// Open and close client sessions (in tmux) that the operator asks for
     /// from the panel.
     Launcher(LauncherArgs),
+}
+
+/// Options of `koine statusline`.
+#[derive(Debug, Args)]
+pub struct StatuslineArgs {
+    /// Client producing the statusLine JSON on stdin.
+    #[arg(long, value_enum)]
+    pub client: StatuslineClient,
+
+    /// Existing statusLine command to run with the exact same stdin.
+    #[arg(long, conflicts_with = "chain_file")]
+    pub chain: Option<String>,
+
+    /// Private file (mode 0600) holding the existing statusLine command to chain.
+    #[arg(long)]
+    pub chain_file: Option<PathBuf>,
+
+    /// Override the private state directory (default: $KOINE_STATE_DIR,
+    /// $XDG_STATE_HOME/koine or ~/.local/state/koine).
+    #[arg(long, env = "KOINE_STATE_DIR")]
+    pub state_dir: Option<PathBuf>,
+
+    /// Do not print a compact fallback status line when no command is chained.
+    #[arg(long)]
+    pub quiet: bool,
+}
+
+/// Clients supported by `koine statusline`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum StatuslineClient {
+    /// Antigravity CLI (`agy`).
+    #[value(alias = "agy")]
+    Antigravity,
 }
 
 /// Options of `koine launcher`.
@@ -124,6 +159,11 @@ pub struct InitArgs {
     /// first turn (`--write-config` adds it too).
     #[arg(long)]
     pub install_hook: bool,
+
+    /// Antigravity: configure statusLine in ~/.gemini/antigravity-cli/settings.json
+    /// to capture quota (chaining any existing statusLine command).
+    #[arg(long)]
+    pub install_statusline: bool,
 }
 
 /// Options of `koine status`.
@@ -340,6 +380,10 @@ pub struct BridgeArgs {
     /// Private (0700) state directory for the Antigravity approval socket.
     #[arg(long, env = "KOINE_APPROVAL_STATE_DIR")]
     pub approval_state_dir: Option<PathBuf>,
+
+    /// Disable publishing client quota on the agent card.
+    #[arg(long, env = "KOINE_NO_QUOTA")]
+    pub no_quota: bool,
 
     /// Exact peer IDs allowed to request a wake.
     #[arg(
@@ -687,5 +731,32 @@ mod tests {
         assert_eq!(b.verify_mode(), VerifyMode::Warn);
         let b = bridge(&["--target", "generic", "--verify-signatures", "strict"]).unwrap();
         assert_eq!(b.verify_mode(), VerifyMode::Strict);
+    }
+
+    #[test]
+    fn statusline_command_parses_client_and_chain_options() {
+        let Command::Statusline(s) =
+            Cli::try_parse_from(["koine", "statusline", "--client", "agy"])
+                .unwrap()
+                .command
+        else {
+            panic!("statusline");
+        };
+        assert_eq!(s.client, StatuslineClient::Antigravity);
+        assert!(s.chain.is_none() && s.chain_file.is_none());
+
+        assert!(
+            Cli::try_parse_from([
+                "koine",
+                "statusline",
+                "--client",
+                "antigravity",
+                "--chain",
+                "echo ok",
+                "--chain-file",
+                "/tmp/cmd",
+            ])
+            .is_err()
+        );
     }
 }

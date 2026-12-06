@@ -190,6 +190,7 @@ fn card(id: &str) -> AgentCard {
         wake: false,
         group_modes: false,
         launcher: None,
+        quota: None,
     }
 }
 
@@ -518,6 +519,67 @@ async fn mqtts_verifies_ca_and_hostname() {
     // The certificate names `localhost`, not 127.0.0.1.
     let wrong_host = conn(&format!("mqtts://127.0.0.1:{port}"), Some(&pki.ca_file));
     assert!(read_cards(&wrong_host, &topics, &identity).await.is_err());
+}
+
+#[tokio::test]
+async fn update_quota_publishes_and_republishes_after_reconnect() {
+    let addr = broker().await;
+    let mut proxy = CuttableProxy::start(addr, None).await;
+    let (bus, _rx) = MqttBus::connect(&plain(proxy.addr), card(&unique("agy")), fast()).unwrap();
+    let me = bus.identity.agent_id().clone();
+    proxy.wait_connections(1).await;
+
+    let (observer, _orx) = MqttBus::connect(&plain(addr), card(&unique("obs")), fast()).unwrap();
+    wait_for_card(&observer, &me).await;
+
+    let quota = koine_protocol::AgentQuota {
+        source: AgentKind::Antigravity,
+        plan: Some("Google AI Pro".into()),
+        measured_at: chrono::DateTime::parse_from_rfc3339("2026-12-06T10:00:00Z")
+            .unwrap()
+            .to_utc(),
+        windows: vec![
+            koine_protocol::QuotaWindow::normalized(
+                "gemini-5h",
+                Some("Gemini 5h"),
+                0.72,
+                None,
+                Some(18_000),
+                false,
+            )
+            .unwrap(),
+        ],
+    };
+    bus.update_quota(Some(quota.clone())).await.unwrap();
+
+    // Observer receives the updated card carrying quota.
+    let mut seen = false;
+    for _ in 0..100 {
+        if observer
+            .agents()
+            .await
+            .iter()
+            .any(|c| c.id == me && c.quota.as_ref() == Some(&quota))
+        {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(seen, "updated quota card never arrived");
+
+    // After a network drop and reconnect, on_connect republishes the current card with quota.
+    tokio::time::sleep(fast().recent_connection * 2).await;
+    proxy.cut_all();
+    proxy.wait_connections(2).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let topics = Topics::new(Namespace::parse("t").unwrap());
+    let cards = read_cards(&plain(addr), &topics, &observer.identity)
+        .await
+        .unwrap();
+    let retained = cards.iter().find(|c| c.id == me).expect("retained card");
+    assert!(retained.online);
+    assert_eq!(retained.quota.as_ref(), Some(&quota));
 }
 
 /// Acknowledges a received message, as the inbox does once delivered.

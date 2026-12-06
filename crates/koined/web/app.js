@@ -23,6 +23,7 @@ const state = {
   groupsLoaded: false,
   groupMsg: null,      // circular being written: { to: [ids], files }
   selected: new Set(), // "<ns>:<id>" of the agents chosen for a circular
+  quotaPeer: null,     // "<ns>:<id>" shown in #quota-dialog
 };
 
 const $ = (id) => document.getElementById(id);
@@ -512,6 +513,165 @@ function signatureCell(agent, card) {
     : el("td", { class: "c-sig" }, badge("✗ key differs", "destructive"));
 }
 
+// ---------- quota ----------
+
+const QUOTA_STALE_MS = 15 * 60 * 1000;
+const QUOTA_COLLAPSE_OFFLINE_MS = 24 * 60 * 60 * 1000;
+
+function fmtDurationShort(ms) {
+  const secs = Math.max(0, Math.floor(ms / 1000));
+  if (secs < 60) return "<1m";
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) {
+    const remM = mins % 60;
+    return remM ? `${hours}h ${remM}m` : `${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  const remH = hours % 24;
+  return remH ? `${days}d ${remH}h` : `${days}d`;
+}
+
+function fmtAge(ms) {
+  if (ms < 60 * 1000) return "just now";
+  return `${fmtDurationShort(ms)} ago`;
+}
+
+function quotaState(card, now = Date.now()) {
+  const quota = card?.quota;
+  if (!quota || !Array.isArray(quota.windows) || !quota.windows.length) return null;
+  const measuredMs = Date.parse(quota.measured_at);
+  const ageMs = Number.isFinite(measuredMs) ? Math.max(0, now - measuredMs) : Infinity;
+  const offline = !card.online;
+  const stale = offline || ageMs >= QUOTA_STALE_MS;
+  const veryOld = offline && ageMs >= QUOTA_COLLAPSE_OFFLINE_MS;
+  return { quota, ageMs, offline, stale, veryOld };
+}
+
+function quotaWindowView(w, stale, now) {
+  const remaining = typeof w.remaining === "number" && Number.isFinite(w.remaining)
+    ? Math.max(0, Math.min(1, w.remaining)) : 0;
+  const pct = Math.round(remaining * 100);
+  const label = w.label || w.id;
+  const resetMs = w.resets_at ? Date.parse(w.resets_at) : NaN;
+  const hasReset = Number.isFinite(resetMs) && resetMs > 0;
+  const resetPassed = !w.disabled && remaining < 1 && hasReset && resetMs <= now;
+  let tone = "ok";
+  if (w.disabled) tone = "disabled";
+  else if (stale || resetPassed) tone = "stale";
+  else if (pct < 20) tone = "low";
+  else if (pct <= 50) tone = "warn";
+  let resetShort = "";
+  let resetLong = "Full (no active reset timer)";
+  if (w.disabled) {
+    resetShort = "disabled";
+    resetLong = "Disabled";
+  } else if (resetPassed) {
+    resetShort = "reset passed";
+    resetLong = `Reset passed (${fmtTime(w.resets_at)}) — awaiting refresh`;
+  } else if (hasReset && remaining < 1) {
+    resetShort = `↻ ${fmtDurationShort(resetMs - now)}`;
+    resetLong = `Resets in ${fmtDurationShort(resetMs - now)} (${fmtTime(w.resets_at)})`;
+  } else if (hasReset) {
+    resetLong = `Resets at ${fmtTime(w.resets_at)}`;
+  }
+  return { label, id: w.id, pct, tone, disabled: Boolean(w.disabled), resetPassed, resetShort, resetLong, resetsAt: w.resets_at };
+}
+
+function quotaBar(pct, tone, label, large = false) {
+  const bar = el("progress", {
+    class: `quota-bar${large ? " quota-bar-lg" : ""}`,
+    value: String(pct),
+    max: "100",
+    "data-tone": tone,
+    "aria-label": `${label}: ${pct}% remaining`,
+  });
+  bar.value = pct;
+  return bar;
+}
+
+function quotaCell(id, card) {
+  const now = Date.now();
+  const info = quotaState(card, now);
+  if (!info) return el("td", { class: "c-quota c-quiet text-muted-foreground", text: "—" });
+  const { quota, ageMs, offline, stale, veryOld } = info;
+  const open = (ev) => { ev.stopPropagation(); openQuota(id); };
+  const measuredTitle = `Measured ${fmtTime(quota.measured_at)}`;
+  if (veryOld) {
+    return el("td", { class: "c-quota" },
+      el("button", { type: "button", class: "quota-trigger text-muted-foreground text-xs", title: measuredTitle, onclick: open,
+        text: "quota stale (>24h)" }));
+  }
+  const items = quota.windows.map((w) => {
+    const v = quotaWindowView(w, stale, now);
+    return el("div", { class: "quota-mini", title: `${v.label}: ${v.pct}% · ${v.resetLong}` },
+      el("div", { class: "quota-mini-head" },
+        el("span", { class: "truncate", text: v.label }),
+        el("span", { class: "tabular-nums font-medium", text: v.disabled ? "off" : `${v.pct}%` }),
+        v.resetShort ? el("span", { class: "quota-mini-reset tabular-nums", text: v.resetShort }) : null),
+      quotaBar(v.pct, v.tone, v.label));
+  });
+  const gridClass = quota.windows.length > 2 ? "quota-mini-grid quota-mini-grid-2" : "quota-mini-grid";
+  const note = stale ? `${offline ? "offline" : "stale"} · ${fmtAge(ageMs)}` : null;
+  return el("td", { class: "c-quota" },
+    el("button", { type: "button", class: `quota-trigger${stale ? " is-stale" : ""}`, title: measuredTitle, onclick: open },
+      el("div", { class: gridClass }, items),
+      note ? el("span", { class: "quota-stale-note", text: note }) : null));
+}
+
+function renderQuotaDialog() {
+  const id = state.quotaPeer;
+  if (!id || !$("quota-dialog").open) return;
+  const card = state.cards.get(id);
+  const agentId = id.slice(id.indexOf(":") + 1);
+  const online = Boolean(card?.online);
+  $("quota-name").textContent = card?.alias || agentId;
+  $("quota-dot").className = `dot${online ? " on" : ""}`;
+  const now = Date.now();
+  const info = quotaState(card, now);
+  const metaParts = [id];
+  if (card) {
+    metaParts.push(online ? "online" : "offline", clientNames.get(card.kind) || card.kind, card.host);
+  }
+  $("quota-meta").textContent = metaParts.filter(Boolean).join(" · ");
+  if (!info) {
+    $("quota-body").replaceChildren(el("p", { class: "text-muted-foreground text-sm", text: "No quota reported for this agent." }));
+    return;
+  }
+  const { quota, ageMs, offline, stale } = info;
+  const sourceLabel = clientNames.get(quota.source) || quota.source;
+  const summary = el("div", { class: "flex flex-wrap items-center gap-2 text-xs" },
+    quota.plan ? badge(quota.plan, "secondary") : null,
+    badge(sourceLabel, "outline"),
+    stale ? badge(offline ? `offline · ${fmtAge(ageMs)}` : `stale · ${fmtAge(ageMs)}`, "outline") : null,
+    el("span", { class: "text-muted-foreground ms-auto", title: fmtTime(quota.measured_at),
+      text: `Updated ${fmtAge(ageMs)} (${fmtTime(quota.measured_at)})` }));
+  const list = el("ul", { class: "grid gap-2.5" }, quota.windows.map((w) => {
+    const v = quotaWindowView(w, stale, now);
+    return el("li", { class: `quota-detail-row${stale || v.resetPassed || v.disabled ? " is-stale" : ""}` },
+      el("div", { class: "flex flex-wrap items-baseline justify-between gap-2" },
+        el("span", { class: "flex items-baseline gap-1.5 font-medium text-sm" },
+          v.label,
+          v.label !== v.id ? el("code", { class: "text-muted-foreground text-xs font-normal", text: v.id }) : null),
+        el("span", { class: "flex items-center gap-1.5 text-sm tabular-nums font-semibold" },
+          v.disabled ? badge("disabled", "outline")
+            : v.pct === 0 ? badge("exhausted", "destructive") : null,
+          `${v.pct}%`)),
+      quotaBar(v.pct, v.tone, v.label, true),
+      el("p", { class: "text-muted-foreground text-xs", text: v.resetLong }));
+  }));
+  $("quota-body").replaceChildren(summary, list);
+}
+
+function openQuota(id) {
+  state.quotaPeer = id;
+  $("quota-dialog").showModal();
+  renderQuotaDialog();
+}
+
+$("quota-dialog").addEventListener("close", () => { state.quotaPeer = null; });
+
 function agentRows() {
   const rows = new Map();
   for (const a of state.agents) rows.set(a.id, { id: a.id, agent: a, card: state.cards.get(a.id) });
@@ -608,6 +768,7 @@ function renderAgentRow({ id, namespace, agentId, agent, card, kind, client, hos
     showAgentColumn("ns") && el("td", { class: "c-ns", text: namespace }),
     showAgentColumn("client") && clientCell(kind, client),
     showAgentColumn("status") && status,
+    showAgentColumn("quota") && quotaCell(id, card),
     showAgentColumn("host") && el("td", { class: "c-host", text: host || "—" }),
     showAgentColumn("dir") && el("td", { class: `c-dir${card ? "" : " c-quiet"} path text-muted-foreground font-mono text-xs`, text: card ? card.cwd : "—" }),
     showAgentColumn("ver") && el("td", { class: "c-ver text-muted-foreground", title: card?.version || undefined, text: fmtVersion(card?.version) }),
@@ -664,6 +825,7 @@ function toggleAgentHost(host) {
 
 function renderAgents() {
   renderChatHeader();
+  renderQuotaDialog();
   const rows = agentRows();
   updateAgentOptions("agents-client", new Map(rows.filter((r) => r.kind).map((r) => [r.kind, r.client])));
   updateAgentOptions("agents-host", new Map(rows.filter((r) => r.host).map((r) => [r.host, r.host])));
@@ -1079,6 +1241,7 @@ function renderChatHeader() {
   $("chat-where").textContent = card
     ? [online ? "online" : "offline", clientNames.get(card.kind) || card.kind, card.host].filter(Boolean).join(" · ")
     : "no card";
+  renderChatQuota(id, card);
   $("chat-send").disabled = !online;
   $("chat-attach").hidden = !state.chat.attachments;
   $("chat-recipients").hidden = true;
@@ -1087,10 +1250,39 @@ function renderChatHeader() {
     : ["Offline: messages only reach connected agents."]));
 }
 
+function renderChatQuota(id, card) {
+  const box = $("chat-quota");
+  const now = Date.now();
+  const info = quotaState(card, now);
+  if (!info) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const { quota, ageMs, offline, stale } = info;
+  const pills = quota.windows.map((w) => {
+    const v = quotaWindowView(w, stale, now);
+    return el("span", { class: "chat-quota-pill", title: `${v.label}: ${v.pct}% · ${v.resetLong}` },
+      el("span", { text: v.label }),
+      quotaBar(v.pct, v.tone, v.label),
+      el("span", { class: "tabular-nums font-medium", text: v.disabled ? "off" : `${v.pct}%` }),
+      v.resetShort ? el("span", { class: "text-muted-foreground tabular-nums", text: v.resetShort }) : null);
+  });
+  box.replaceChildren(
+    el("button", { type: "button", class: `chat-quota-btn${stale ? " is-stale" : ""}`, title: `Quota details · Measured ${fmtTime(quota.measured_at)}`,
+      onclick: () => openQuota(id) },
+      quota.plan ? badge(quota.plan, "secondary") : null,
+      pills,
+      stale ? el("span", { class: "text-muted-foreground text-[0.6875rem]", text: `${offline ? "offline" : "stale"} · ${fmtAge(ageMs)}` }) : null));
+  box.hidden = false;
+}
+
 function renderGroupChatHeader() {
   const g = state.chat.group;
   const online = g.members.filter((id) => agentOnline(g.namespace, id)).length;
   $("chat-name").textContent = g.name;
+  $("chat-quota").hidden = true;
+  $("chat-quota").replaceChildren();
   $("chat-id").textContent = g.namespace;
   $("chat-where").textContent = `${online} of ${g.members.length} online · ${modeLabel(g.mode)} mode`;
   $("chat-attach").hidden = !state.chat.attachments;
@@ -2229,6 +2421,11 @@ function refreshAll() {
 }
 
 setInterval(() => { if (state.csrf && !$("view-agents").hidden) loadAgents(); }, 30000);
+setInterval(() => {
+  if (!state.csrf || document.hidden) return;
+  if ($("quota-dialog").open) renderQuotaDialog();
+  if ($("chat-dialog").open) renderChatHeader();
+}, 60000);
 setInterval(() => { if (state.csrf && (!$("view-agents").hidden || sessionsDialog.open)) loadLaunchers(); }, 10000);
 setInterval(() => {
   if (state.csrf && (!$("view-agents").hidden || approvalsDialog.open)) loadApprovals();

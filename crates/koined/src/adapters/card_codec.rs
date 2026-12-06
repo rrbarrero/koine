@@ -14,7 +14,13 @@ pub fn decode_card(topic: &str, payload: &[u8]) -> Option<CardChange> {
         return Some(CardChange::Removed(AgentIdentity::new(ns, owner)));
     }
     match serde_json::from_slice::<AgentCard>(payload) {
-        Ok(card) if card.id == owner && card.namespace == ns => {
+        Ok(mut card) if card.id == owner && card.namespace == ns => {
+            if let Some(quota) = &card.quota
+                && !quota.is_valid()
+            {
+                tracing::warn!(%topic, "dropping invalid quota from card");
+                card.quota = None;
+            }
             Some(CardChange::Updated(Box::new(card)))
         }
         _ => {
@@ -46,7 +52,47 @@ mod tests {
             wake: false,
             group_modes: false,
             launcher: None,
+            quota: None,
         }
+    }
+
+    #[test]
+    fn card_codec_keeps_valid_quota_and_drops_invalid_quota() {
+        let mut c = card("ns", "a");
+        let valid = koine_protocol::AgentQuota {
+            source: AgentKind::Antigravity,
+            plan: Some("Google AI Pro".into()),
+            measured_at: chrono::DateTime::parse_from_rfc3339("2026-12-06T10:00:00Z")
+                .unwrap()
+                .to_utc(),
+            windows: vec![
+                koine_protocol::QuotaWindow::normalized(
+                    "gemini-5h",
+                    Some("Gemini 5h"),
+                    0.75,
+                    None,
+                    Some(18_000),
+                    false,
+                )
+                .unwrap(),
+            ],
+        };
+        c.quota = Some(valid.clone());
+        let body = serde_json::to_vec(&c).unwrap();
+        assert_eq!(
+            decode_card("koine/v1/ns/agents/a/card", &body),
+            Some(CardChange::Updated(Box::new(c.clone())))
+        );
+
+        let mut bad = c.clone();
+        bad.quota.as_mut().unwrap().windows[0].remaining = 1.5;
+        let body = serde_json::to_vec(&bad).unwrap();
+        let mut expected = c;
+        expected.quota = None;
+        assert_eq!(
+            decode_card("koine/v1/ns/agents/a/card", &body),
+            Some(CardChange::Updated(Box::new(expected)))
+        );
     }
 
     #[test]

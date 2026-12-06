@@ -265,6 +265,9 @@ impl BridgeService {
             .filter(|c| only.is_none_or(|g| g.has(&c.id)))
             .map(|c| {
                 let mut v = json!(c);
+                if let Some(obj) = v.as_object_mut() {
+                    obj.remove("quota");
+                }
                 v["alias"] = json!(c.effective_alias());
                 if let Some(others) = conflicts.get(&c.id) {
                     v["alias_conflict"] = json!(others);
@@ -1367,6 +1370,31 @@ mod tests {
                 pull_svc.wait_message_timeout(Some(bad)),
                 Err(ServiceError::InvalidParams(_))
             ));
+        }
+    }
+
+    #[tokio::test]
+    async fn list_agents_omits_quota() {
+        let mut bob = card("bob");
+        bob.quota = Some(koine_protocol::AgentQuota {
+            source: koine_protocol::AgentKind::Antigravity,
+            plan: Some("Google AI Pro".into()),
+            measured_at: chrono::DateTime::parse_from_rfc3339("2026-12-06T10:00:00Z")
+                .unwrap()
+                .to_utc(),
+            windows: vec![
+                koine_protocol::QuotaWindow::normalized("gemini-5h", None, 0.5, None, None, false)
+                    .unwrap(),
+            ],
+        });
+        let bus = Arc::new(FakeBus::new("me", vec![card("me"), bob]));
+        let target: Arc<dyn TargetAdapter> = Arc::new(FakeTarget::pull());
+        let inbox = Inbox::new(target.clone(), None, None);
+        let svc = BridgeService::new(bus, inbox, target, None, None, None);
+        let listed = svc.list_agents(false, None).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        for agent in listed {
+            assert!(agent.get("quota").is_none(), "quota exposed in {agent}");
         }
     }
 }

@@ -89,6 +89,84 @@
   .client-icon > svg {
     @apply size-[18px] shrink-0;
   }
+
+  /* Quota meters (native <progress> so dynamic widths need no inline styles). */
+  .quota-trigger {
+    @apply grid w-full max-w-60 cursor-pointer gap-1 rounded-md p-1 -m-1 text-start hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring;
+  }
+  .quota-trigger.is-stale,
+  .chat-quota-btn.is-stale,
+  .quota-detail-row.is-stale {
+    @apply opacity-60;
+  }
+  .quota-mini-grid {
+    @apply grid gap-x-2.5 gap-y-1;
+  }
+  .quota-mini-grid-2 {
+    @apply grid-cols-2;
+  }
+  .quota-mini {
+    @apply grid min-w-0 gap-0.5;
+  }
+  .quota-mini-head {
+    @apply flex items-baseline gap-1 text-[0.6875rem] leading-tight;
+  }
+  .quota-mini-reset {
+    @apply text-muted-foreground ms-auto text-[0.625rem];
+  }
+  .quota-stale-note {
+    @apply text-muted-foreground text-[0.625rem] leading-none;
+  }
+  .quota-bar {
+    @apply block h-1.5 w-full appearance-none overflow-hidden rounded-full border-0 bg-muted;
+  }
+  .quota-bar-lg {
+    @apply h-2;
+  }
+  .quota-bar::-webkit-progress-bar {
+    @apply rounded-full bg-muted;
+  }
+  .quota-bar::-webkit-progress-value {
+    @apply rounded-full bg-emerald-500 transition-all;
+  }
+  .quota-bar::-moz-progress-bar {
+    @apply rounded-full bg-emerald-500 transition-all;
+  }
+  .quota-bar[data-tone="warn"]::-webkit-progress-value {
+    @apply bg-amber-500;
+  }
+  .quota-bar[data-tone="warn"]::-moz-progress-bar {
+    @apply bg-amber-500;
+  }
+  .quota-bar[data-tone="low"]::-webkit-progress-value {
+    @apply bg-destructive;
+  }
+  .quota-bar[data-tone="low"]::-moz-progress-bar {
+    @apply bg-destructive;
+  }
+  .quota-bar[data-tone="stale"]::-webkit-progress-value,
+  .quota-bar[data-tone="disabled"]::-webkit-progress-value {
+    @apply bg-muted-foreground/50;
+  }
+  .quota-bar[data-tone="stale"]::-moz-progress-bar,
+  .quota-bar[data-tone="disabled"]::-moz-progress-bar {
+    @apply bg-muted-foreground/50;
+  }
+  .quota-detail-row {
+    @apply grid gap-1.5 rounded-lg border p-3;
+  }
+  .chat-quota {
+    @apply border-b px-5 py-2 max-md:px-3;
+  }
+  .chat-quota-btn {
+    @apply flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border bg-muted/40 px-2.5 py-1.5 text-start text-xs hover:bg-muted/70 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring;
+  }
+  .chat-quota-pill {
+    @apply inline-flex items-center gap-1.5 text-[0.75rem];
+  }
+  .chat-quota-pill > .quota-bar {
+    @apply w-10;
+  }
 }
 
 /* Phones (below md). Nothing here applies from 48rem up, so the desktop
@@ -159,8 +237,11 @@
     #agents-table td.c-status {
       @apply col-start-3 row-start-1 self-start justify-self-end text-xs;
     }
-    #agents-table td:is(.c-meta, .c-dir, .actions) {
+    #agents-table td:is(.c-meta, .c-dir, .c-quota, .actions) {
       @apply col-span-2 col-start-2;
+    }
+    #agents-table td.c-quota .quota-trigger {
+      @apply max-w-none;
     }
     #agents-table td.c-access {
       @apply col-start-2 flex flex-wrap items-center gap-x-2 gap-y-1;

@@ -222,6 +222,7 @@ fn connect_agent_with_wake(
         wake,
         group_modes,
         launcher: None,
+        quota: None,
     };
     let fast = BusOptions {
         reconnect_base: Duration::from_millis(200),
@@ -1783,6 +1784,7 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
             projects: vec![project_path.display().to_string()],
             sessions: Vec::new(),
         }),
+        quota: None,
     };
     let (bus, rx) =
         MqttBus::connect(&connection(&identity, &token), card, BusOptions::default()).unwrap();
@@ -1903,4 +1905,174 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
     serving.await.unwrap().unwrap();
     bus.shutdown().await;
     mallory.bus.shutdown().await;
+}
+
+/// Capturing Antigravity's statusLine JSON through `koine statusline` writes a
+/// private sanitized quota file, the bridge publishes it on its retained card,
+/// and `koined` delivers it to the admin panel's SSE stream without any PII.
+#[tokio::test]
+#[ignore = "needs deploy/docker-compose.dev.yml (make test-e2e)"]
+async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
+    use tokio::io::AsyncWriteExt;
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let agy = agent(&admin, &ns, "agy").await;
+    let agy_id = agy.identity.agent_id().clone();
+    wait_for_card(&agy.bus, &agy_id).await;
+
+    // Open the panel SSE stream before quota is published.
+    let mut sse = admin
+        .http
+        .get(format!("{API}/api/v1/admin/events"))
+        .header("cookie", &admin.cookie)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status(), 200);
+
+    // Start the generic quota reporter over a file provider watching a private temp state dir.
+    let state_dir = tempfile::tempdir().unwrap();
+    let quota_path = koine::adapters::quota::quota_file(state_dir.path(), "antigravity");
+    let provider = Box::new(koine::adapters::quota::file::FileQuotaProvider::new(
+        quota_path.clone(),
+        Duration::from_millis(100),
+    ));
+    let bus_port: Arc<dyn BusPort> = agy.bus.clone();
+    let reporter = tokio::spawn(koine::app::quota::run(provider, bus_port));
+
+    // Run the real `koine statusline --client antigravity` binary with realistic agy JSON + PII.
+    let payload = json!({
+        "email": "e2e-user@example.com",
+        "cwd": "/work/secret-e2e-dir",
+        "conversation_id": "conv-e2e-secret-42",
+        "plan_tier": "Google AI Pro",
+        "quota": {
+            "gemini-5h": {
+                "remaining_fraction": 0.743,
+                "reset_time": "2026-12-06T15:09:20Z",
+                "reset_in_seconds": 15941
+            },
+            "gemini-weekly": {
+                "remaining_fraction": 0.928,
+                "reset_time": "2026-12-13T10:09:20Z",
+                "reset_in_seconds": 602741
+            },
+            "3p-5h": {
+                "remaining_fraction": 1.0,
+                "reset_time": "1970-01-01T00:00:00Z",
+                "reset_in_seconds": 0
+            },
+            "3p-weekly": {
+                "remaining_fraction": 0.7295,
+                "reset_time": "2026-12-06T16:58:31Z",
+                "reset_in_seconds": 22492
+            }
+        }
+    })
+    .to_string();
+
+    let mut child = tokio::process::Command::new(common::koine_bin())
+        .args(["statusline", "--client", "antigravity", "--state-dir"])
+        .arg(state_dir.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .await
+        .unwrap();
+    let out = child.wait_with_output().await.unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let raw_file = std::fs::read_to_string(&quota_path).unwrap();
+    for pii in [
+        "e2e-user@example.com",
+        "secret-e2e-dir",
+        "conv-e2e-secret-42",
+    ] {
+        assert!(
+            !raw_file.contains(pii),
+            "PII `{pii}` leaked into quota file"
+        );
+    }
+
+    // Wait for the panel SSE stream to deliver the card event carrying the 4 windows.
+    let mut buf = String::new();
+    let card_event = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            while let Some(end) = buf.find("\n\n") {
+                let event: String = buf.drain(..end + 2).collect();
+                let kind = event
+                    .lines()
+                    .find_map(|l| l.strip_prefix("event: "))
+                    .unwrap_or_default();
+                let data = event
+                    .lines()
+                    .find_map(|l| l.strip_prefix("data: "))
+                    .unwrap_or_default();
+                if kind == "card"
+                    && let Ok(v) = serde_json::from_str::<Value>(data)
+                    && v["namespace"] == ns.as_str()
+                    && v["id"] == agy_id.as_str()
+                    && v["quota"]["windows"]
+                        .as_array()
+                        .is_some_and(|w| w.len() == 4)
+                {
+                    return (data.to_owned(), v);
+                }
+            }
+            let chunk = sse.chunk().await.unwrap().expect("SSE feed stays open");
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    })
+    .await
+    .expect("SSE card event with quota arrived");
+
+    let (raw_sse, card_json) = card_event;
+    assert_eq!(card_json["quota"]["source"], "antigravity");
+    assert_eq!(card_json["quota"]["plan"], "Google AI Pro");
+    let windows = card_json["quota"]["windows"].as_array().unwrap();
+    assert_eq!(windows[0]["id"], "gemini-5h");
+    assert_eq!(windows[0]["remaining"], 0.743);
+    assert_eq!(windows[2]["id"], "3p-5h");
+    assert!(
+        windows[2].get("resets_at").is_none(),
+        "epoch 0 reset stripped"
+    );
+    for pii in [
+        "e2e-user@example.com",
+        "secret-e2e-dir",
+        "conv-e2e-secret-42",
+    ] {
+        assert!(!raw_sse.contains(pii), "PII `{pii}` leaked into SSE event");
+    }
+
+    // Verify retained card on Mosquitto also carries the quota and clean shutdown preserves it.
+    reporter.abort();
+    agy.bus.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let topics = Topics::new(ns.clone());
+    let retained = read_cards(
+        &connection(&agy.identity, &agy.token),
+        &topics,
+        &agy.identity,
+    )
+    .await
+    .unwrap();
+    let mine = retained
+        .iter()
+        .find(|c| c.id == agy_id)
+        .expect("retained card");
+    assert!(!mine.online);
+    assert_eq!(mine.quota.as_ref().unwrap().windows.len(), 4);
 }

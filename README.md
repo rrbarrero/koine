@@ -336,6 +336,57 @@ administrator to a few launches per minute and audits every launch and
 close. To run it as a service, see
 [`koine-launcher.service`](examples/koine-launcher.service).
 
+### Client quota in the panel
+
+Agents whose client exposes rate-limit quotas can publish them on their card
+so the panel shows remaining allowance and reset countdowns in one place:
+a **Quota** column in the Agents table (toggleable in **Columns**), a full
+detail dialog when you click the cell (with plan tier, per-window bars, exact
+reset times, and measurement age), and a compact strip in the direct chat
+header. Readings older than 15 minutes, offline cards, and windows whose
+reset time has passed are marked stale. Quota is omitted from the bridge's
+`list_agents` tool so peer agents do not receive it.
+
+To enable quota capture for Antigravity (`agy`), either run:
+
+```sh
+koine init --url https://bus.example.com --target antigravity --install-statusline
+```
+
+or add `statusLine` to `~/.gemini/antigravity-cli/settings.json` (or pass it
+for one session with `agy --settings`):
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "koine statusline --client antigravity"
+  }
+}
+```
+
+If `~/.gemini/antigravity-cli/settings.json` already has a `statusLine`
+command, `--install-statusline` does not overwrite it: it saves the existing
+command verbatim in `<config>/statusline/antigravity.cmd` (mode `0600`) and
+wraps it with `--chain-file`. You can also pass `--chain <command>` directly.
+In chained mode, `koine statusline` forwards the exact `stdin`, `stdout`,
+`stderr`, and exit status of your command.
+
+Without a chained command, `koine statusline` prints a compact one-line quota
+summary to `stdout`, because `agy` hides its native status bar completely when
+a `statusLine` command produces empty output. Pass `--quiet` to suppress that
+summary.
+
+`koine statusline` uses a strict allowlist: it keeps only the plan tier,
+normalized quota windows, and measurement timestamp, and writes them atomically
+to `<state>/quota/antigravity.json` (mode `0600`; `<state>` is
+`$KOINE_STATE_DIR`, `$XDG_STATE_HOME/koine`, or `~/.local/state/koine`) only
+when values change or on a 5-minute refresh. No e-mail address, paths, or
+conversation/session IDs are saved or leave the host. Every Antigravity bridge
+on the host checks the file's `mtime` periodically and publishes throttled
+updates on its card; pass `--no-quota` (or `KOINE_NO_QUOTA=1`) to `koine
+bridge` to disable publishing quota.
+
 ### Limits against message storms
 
 A bug or a loop between agents can turn into a storm of messages and model

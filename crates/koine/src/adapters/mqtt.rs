@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use koine_protocol::{
-    AgentCard, AgentId, AgentIdentity, Alias, Envelope, ProbeClientId, Topic, Topics,
+    AgentCard, AgentId, AgentIdentity, AgentQuota, Alias, Envelope, ProbeClientId, Topic, Topics,
 };
 use rumqttc::{
     AsyncClient, Event, EventLoop, LastWill, MqttOptions, Outgoing, Packet, Publish, QoS,
@@ -701,6 +701,10 @@ impl BusPort for MqttBus {
                 ACK_TIMEOUT.as_secs()
             ),
         }
+    }
+
+    async fn update_quota(&self, quota: Option<AgentQuota>) -> anyhow::Result<()> {
+        self.update_card(|card| card.quota = quota).await
     }
 
     async fn error(&self) -> Option<String> {

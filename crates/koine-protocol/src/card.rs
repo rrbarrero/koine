@@ -87,6 +87,9 @@ pub struct AgentCard {
     /// What a host's launcher offers (only on a launcher's card).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher: Option<crate::launch::LauncherInfo>,
+    /// Remaining client quota reported by this agent, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<crate::quota::AgentQuota>,
 }
 
 impl AgentCard {
@@ -146,7 +149,7 @@ mod tests {
         assert!(card.public_key.is_none());
         let out = serde_json::to_value(&card).unwrap();
         assert!(!card.wake);
-        for absent in ["alias", "version", "public_key", "wake"] {
+        for absent in ["alias", "version", "public_key", "wake", "quota"] {
             assert!(out.get(absent).is_none(), "{absent} in {out}");
         }
         assert_eq!(card.identity().to_string(), "default:a");

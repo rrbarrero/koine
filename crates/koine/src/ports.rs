@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use koine_protocol::{
-    AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Attachment, Envelope, Groups,
+    AgentCard, AgentId, AgentIdentity, AgentKind, AgentQuota, Alias, Attachment, Envelope, Groups,
 };
 use serde_json::{Map, Value};
 
@@ -33,6 +33,10 @@ pub trait BusPort: Send + Sync {
     async fn groups_loaded(&self, _limit: std::time::Duration) {}
     /// Publishes `env` and waits for the broker to acknowledge it.
     async fn publish(&self, env: &Envelope) -> anyhow::Result<()>;
+    /// Updates this bridge's card with the latest client quota snapshot and republishes it.
+    async fn update_quota(&self, _quota: Option<AgentQuota>) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// Last connection error that stopped the bus, if any (e.g. id taken over).
     async fn error(&self) -> Option<String>;
     /// Marks the agent offline and disconnects.
@@ -130,6 +134,14 @@ pub trait TargetAdapter: Send + Sync {
 pub trait WakeTrigger: Send + Sync {
     /// Runs the configured trigger to completion, or returns an error.
     async fn dispatch(&self, id: &koine_protocol::MessageId) -> anyhow::Result<()>;
+}
+
+/// Source of normalized quota snapshots for a coding-agent client.
+/// Adding a new client means adding one implementation of this trait.
+#[async_trait]
+pub trait QuotaProvider: Send + Sync {
+    /// Observes client quota updates and sends each valid snapshot on `tx`.
+    async fn run(self: Box<Self>, tx: tokio::sync::mpsc::Sender<AgentQuota>);
 }
 
 /// Result of checking an inbound envelope's signature.

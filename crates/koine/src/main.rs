@@ -17,9 +17,10 @@ use koine::adapters::mcp::McpServer;
 use koine::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
 use koine::adapters::profiles::{ProfileDir, project_root, read_signing_key};
 use koine::adapters::secrets::{Secret, read_secret_file};
-use koine::adapters::{targets, targets::codex, tls, wake::CommandTrigger};
+use koine::adapters::{quota, targets, targets::codex, tls, wake::CommandTrigger};
 use koine::app::inbox::Inbox;
 use koine::app::intake::Intake;
+use koine::app::quota as quota_app;
 use koine::app::service::BridgeService;
 use koine::app::wake::Wake;
 use koine::cli::{clients, init, launcher, status};
@@ -33,8 +34,24 @@ use rmcp::{ServiceExt, transport::stdio};
 use tower_service::Service;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    let command = Cli::parse().command;
+    // Fast path: `koine statusline` runs synchronously without spinning up a
+    // Tokio runtime or writing tracing noise to stderr.
+    if let Command::Statusline(args) = command {
+        let code = quota::statusline::run(&args);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(async_main(command))
+}
+
+async fn async_main(command: Command) -> anyhow::Result<()> {
     // stdout carries the MCP protocol: logs go to stderr.
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_env("KOINE_LOG").unwrap_or_else(|_| "info".into()))
@@ -42,7 +59,8 @@ async fn main() -> anyhow::Result<()> {
         .with_ansi(false)
         .init();
     tls::install_crypto_provider();
-    match Cli::parse().command {
+    match command {
+        Command::Statusline(_) => unreachable!("handled before starting Tokio"),
         Command::Bridge(args) => {
             args.validate()?;
             bridge(&args).await
@@ -263,6 +281,7 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         wake: wake.is_some(),
         group_modes: true,
         launcher: None,
+        quota: None,
     };
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
     let bus: Arc<dyn BusPort> = bus;
@@ -285,6 +304,14 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         )?)
     } else {
         None
+    };
+
+    let quota_task = if args.no_quota {
+        None
+    } else {
+        let state_dir = quota::default_state_dir();
+        quota::build_provider(args.target, state_dir.as_deref())
+            .map(|provider| tokio::spawn(quota_app::run(provider, bus.clone())))
     };
 
     let inbox = Inbox::new(built.target.clone(), wake.clone(), args.session.clone())
@@ -362,6 +389,9 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
             }
             result?;
         }
+    }
+    if let Some(task) = quota_task {
+        task.abort();
     }
     bus.shutdown().await;
     Ok(())

@@ -185,6 +185,7 @@ mod tests {
             wake: false,
             group_modes: false,
             launcher: None,
+            quota: None,
         }
     }
 

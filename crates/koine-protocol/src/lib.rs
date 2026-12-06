@@ -12,6 +12,7 @@ pub mod envelope;
 pub mod group;
 pub mod ids;
 pub mod launch;
+pub mod quota;
 pub mod signing;
 pub mod topics;
 
@@ -22,5 +23,6 @@ pub use ids::{
     AgentId, AgentIdentity, Alias, GroupName, InvalidId, MessageId, Namespace, OPERATOR_ID,
     ProbeClientId, Sha256,
 };
+pub use quota::{AgentQuota, QuotaWindow};
 pub use signing::{PublicKey, SigningKey, VerifyError};
 pub use topics::{Topic, Topics};

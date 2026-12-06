@@ -112,6 +112,7 @@ mod tests {
             wake: false,
             group_modes: false,
             launcher: None,
+            quota: None,
         }
     }
 
@@ -152,5 +153,35 @@ mod tests {
             rx.try_recv().unwrap(),
             CardChange::Removed(card("b", true).identity())
         );
+    }
+
+    #[test]
+    fn quota_changes_emit_only_when_value_changes() {
+        let live = LiveCards::default();
+        let mut c = card("a", true);
+        live.apply(CardChange::Updated(Box::new(c.clone())));
+        let (_, mut rx) = live.follow();
+
+        let q1 = koine_protocol::AgentQuota {
+            source: AgentKind::Antigravity,
+            plan: Some("Google AI Pro".into()),
+            measured_at: chrono::DateTime::parse_from_rfc3339("2026-12-06T10:00:00Z")
+                .unwrap()
+                .to_utc(),
+            windows: vec![
+                koine_protocol::QuotaWindow::normalized("gemini-5h", None, 0.8, None, None, false)
+                    .unwrap(),
+            ],
+        };
+        c.quota = Some(q1);
+        live.apply(CardChange::Updated(Box::new(c.clone())));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            CardChange::Updated(Box::new(c.clone()))
+        );
+
+        // Identical card with same quota emits nothing.
+        live.apply(CardChange::Updated(Box::new(c)));
+        assert!(rx.try_recv().is_err());
     }
 }

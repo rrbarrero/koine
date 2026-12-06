@@ -174,6 +174,9 @@ pub async fn run(args: &InitArgs, mut m: Host<'_>) -> anyhow::Result<ProfileRef>
     if args.install_hook && args.target != Some(Target::Antigravity) {
         bail!("--install-hook only applies to --target antigravity");
     }
+    if args.install_statusline && args.target != Some(Target::Antigravity) {
+        bail!("--install-statusline only applies to --target antigravity");
+    }
     let requested = args.name.as_deref().map(AgentId::parse).transpose()?;
     let ca_cert = args
         .ca_cert
@@ -241,6 +244,12 @@ pub async fn run(args: &InitArgs, mut m: Host<'_>) -> anyhow::Result<ProfileRef>
         match clients::install_antigravity_hook(&m.home)? {
             Some(file) => writeln!(out, "Added the SessionStart hook to {}", file.display())?,
             None => writeln!(out, "The SessionStart hook is already installed")?,
+        }
+    }
+    if args.install_statusline {
+        match clients::install_antigravity_statusline(&m.home, m.dirs.root())? {
+            Some(file) => writeln!(out, "Configured quota statusLine in {}", file.display())?,
+            None => writeln!(out, "The quota statusLine is already installed")?,
         }
     }
     Ok(r)

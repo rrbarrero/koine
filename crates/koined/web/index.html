@@ -175,6 +175,7 @@
               <th scope="col" data-agent-column="ns">Namespace</th>
               <th scope="col" data-agent-column="client">Client</th>
               <th scope="col" data-agent-column="status">Status</th>
+              <th scope="col" data-agent-column="quota">Quota</th>
               <th scope="col" data-agent-column="host">Host</th>
               <th scope="col" data-agent-column="dir">Directory</th>
               <th scope="col" data-agent-column="ver">Version</th>
@@ -385,6 +386,7 @@
         <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
     </header>
+    <div id="chat-quota" class="chat-quota" hidden></div>
     <div class="chat-body">
       <div class="chat-main">
         <div class="relative flex min-h-0 flex-1 flex-col">
@@ -512,6 +514,17 @@
         <ul id="session-list" class="grid gap-2"></ul>
       </div>
     </section>
+    <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
+  </div>
+</dialog>
+
+<dialog id="quota-dialog" class="dialog" aria-labelledby="quota-title">
+  <div class="w-[min(36rem,calc(100vw-2rem))] max-w-none!">
+    <header>
+      <h2 id="quota-title" class="flex items-center gap-2"><span id="quota-dot" class="dot"></span><span id="quota-name"></span></h2>
+      <p id="quota-meta" class="text-muted-foreground text-xs"></p>
+    </header>
+    <section id="quota-body" class="grid max-h-[60vh] gap-3 overflow-y-auto"></section>
     <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
   </div>
 </dialog>

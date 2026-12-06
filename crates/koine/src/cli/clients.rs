@@ -230,6 +230,62 @@ pub fn install_antigravity_hook(home: &Path) -> anyhow::Result<Option<PathBuf>> 
     Ok(Some(file))
 }
 
+/// Configures `statusLine` in `~/.gemini/antigravity-cli/settings.json` to run
+/// `koine statusline --client antigravity`. If a user `statusLine.command` is
+/// already configured, it is saved verbatim in `config_dir` (mode `0600`) and
+/// chained rather than overwritten. Returns `Ok(None)` if already installed.
+pub fn install_antigravity_statusline(
+    home: &Path,
+    config_dir: &Path,
+) -> anyhow::Result<Option<PathBuf>> {
+    let file = home.join(".gemini/antigravity-cli/settings.json");
+    let mut root = read_json(&file)?;
+    let obj = root
+        .as_object_mut()
+        .with_context(|| format!("{}: root is not a JSON object", file.display()))?;
+
+    let existing_cmd = obj
+        .get("statusLine")
+        .and_then(|v| v.get("command"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if let Some(cmd) = &existing_cmd
+        && (cmd.starts_with("koine statusline") || cmd.contains("koine statusline "))
+    {
+        return Ok(None);
+    }
+
+    let command = match existing_cmd {
+        Some(prev) => {
+            let chain_file =
+                crate::adapters::quota::statusline::chain_file_path(config_dir, "antigravity");
+            let mut body = prev.into_bytes();
+            body.push(b'\n');
+            write_private(&chain_file, &body)?;
+            let quoted = chain_file.display().to_string().replace('\'', "'\\''");
+            format!("koine statusline --client antigravity --chain-file '{quoted}'")
+        }
+        None => "koine statusline --client antigravity".to_owned(),
+    };
+
+    let entry = obj
+        .entry("statusLine")
+        .or_insert_with(|| json!({ "type": "command" }));
+    let sl_obj = entry
+        .as_object_mut()
+        .with_context(|| format!("{}: `statusLine` is not a JSON object", file.display()))?;
+    sl_obj.entry("type").or_insert_with(|| json!("command"));
+    sl_obj.insert("command".into(), json!(command));
+
+    let mut text = pretty(&root).into_bytes();
+    text.push(b'\n');
+    write_private(&file, &text)?;
+    Ok(Some(file))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,6 +392,58 @@ mod tests {
                 .unwrap()
                 .contains("mcp_koine_wait_message")
         );
+    }
+
+    #[test]
+    fn antigravity_statusline_installs_chains_and_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let cfg = tmp.path().join("config");
+        let settings = home.join(".gemini/antigravity-cli/settings.json");
+
+        // Fresh install without prior statusLine.
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, r#"{"zeta":1,"alpha":2}"#).unwrap();
+        let written = install_antigravity_statusline(&home, &cfg)
+            .unwrap()
+            .unwrap();
+        assert_eq!(written, settings);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(v["statusLine"]["type"], "command");
+        assert_eq!(
+            v["statusLine"]["command"],
+            "koine statusline --client antigravity"
+        );
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["zeta", "alpha", "statusLine"], "key order kept");
+        // Second call is idempotent.
+        assert_eq!(install_antigravity_statusline(&home, &cfg).unwrap(), None);
+
+        // Existing user statusLine is chained verbatim, never overwritten.
+        let home2 = tmp.path().join("home2");
+        let cfg2 = tmp.path().join("config2");
+        let settings2 = home2.join(".gemini/antigravity-cli/settings.json");
+        std::fs::create_dir_all(settings2.parent().unwrap()).unwrap();
+        std::fs::write(
+            &settings2,
+            r#"{"statusLine":{"type":"command","command":"my-bar --fmt 'a b' | tr a b","padding":2}}"#,
+        )
+        .unwrap();
+        install_antigravity_statusline(&home2, &cfg2)
+            .unwrap()
+            .unwrap();
+        let v2: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings2).unwrap()).unwrap();
+        assert_eq!(v2["statusLine"]["padding"], 2);
+        let cmd = v2["statusLine"]["command"].as_str().unwrap();
+        assert!(cmd.starts_with("koine statusline --client antigravity --chain-file "));
+        let chain_file = crate::adapters::quota::statusline::chain_file_path(&cfg2, "antigravity");
+        assert_eq!(
+            std::fs::read_to_string(&chain_file).unwrap().trim(),
+            "my-bar --fmt 'a b' | tr a b"
+        );
+        // Idempotent when already chained.
+        assert_eq!(install_antigravity_statusline(&home2, &cfg2).unwrap(), None);
     }
 }
 
