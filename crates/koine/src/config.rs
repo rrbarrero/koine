@@ -42,6 +42,9 @@ pub enum Command {
     /// Connect this machine to the bus with an invitation and print the
     /// client setup.
     Init(InitArgs),
+    /// Write a client's local Koine configuration on a machine that is
+    /// already connected (no invitation needed).
+    Configure(ConfigureArgs),
     /// Check enrolled profiles: API, broker, card and running bridge.
     Status(StatusArgs),
     /// Capture client quota from a statusLine JSON payload and optionally chain an existing command.
@@ -107,16 +110,41 @@ pub struct LauncherArgs {
 pub enum HookClient {
     /// Antigravity PreToolUse hook.
     Antigravity {
-        /// Private directory shared with this project's bridge.
+        /// Private directory shared with the project's bridge. By default,
+        /// the one the bridge of the payload's project opens on its own.
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: Option<PathBuf>,
         /// Seconds to wait for the operator. Set the Antigravity hook timeout higher.
-        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=koine_protocol::approval::MAX_WAIT_SECONDS))]
+        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=koine_protocol::approval::MAX_WAIT_SECONDS))]
         timeout: u64,
-        /// Tool names to review, replacing the default command and write tools.
+        /// Tool names to review, replacing the default command and write
+        /// tools; `*` reviews every tool except Koine's own.
         #[arg(long = "tool", value_delimiter = ',')]
         tools: Vec<String>,
+        /// Tool names never to review.
+        #[arg(long = "exclude-tool", value_delimiter = ',')]
+        exclude: Vec<String>,
     },
+}
+
+/// Options of `koine configure`.
+#[derive(Debug, Args)]
+pub struct ConfigureArgs {
+    /// Client to configure.
+    #[arg(long, value_enum)]
+    pub target: Target,
+    /// Add the koine MCP server to the client's configuration.
+    #[arg(long)]
+    pub mcp: bool,
+    /// Antigravity: the SessionStart hook that starts listening.
+    #[arg(long)]
+    pub listen_hook: bool,
+    /// Antigravity: the global tool approval hook.
+    #[arg(long)]
+    pub approvals_hook: bool,
+    /// Antigravity: the quota statusLine.
+    #[arg(long)]
+    pub statusline: bool,
 }
 
 /// Options of `koine init`. The invitation token is never an argument:
@@ -164,6 +192,11 @@ pub struct InitArgs {
     /// to capture quota (chaining any existing statusLine command).
     #[arg(long)]
     pub install_statusline: bool,
+
+    /// Antigravity: add one global PreToolUse hook (`koine hook antigravity`)
+    /// so the panel can review tool calls in any project.
+    #[arg(long)]
+    pub install_approvals_hook: bool,
 }
 
 /// Options of `koine status`.
@@ -378,8 +411,18 @@ pub struct BridgeArgs {
     pub wake_state_dir: Option<PathBuf>,
 
     /// Private (0700) state directory for the Antigravity approval socket.
+    /// By default an Antigravity bridge opens one per project under the
+    /// state directory, where `koine hook antigravity` finds it.
     #[arg(long, env = "KOINE_APPROVAL_STATE_DIR")]
     pub approval_state_dir: Option<PathBuf>,
+
+    /// Do not open the Antigravity approval socket.
+    #[arg(
+        long,
+        env = "KOINE_NO_APPROVALS",
+        conflicts_with = "approval_state_dir"
+    )]
+    pub no_approvals: bool,
 
     /// Disable publishing client quota on the agent card.
     #[arg(long, env = "KOINE_NO_QUOTA")]

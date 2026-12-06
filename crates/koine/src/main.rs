@@ -71,12 +71,13 @@ async fn async_main(command: Command) -> anyhow::Result<()> {
                     state_dir,
                     timeout,
                     tools,
+                    exclude,
                 },
         } => {
             #[cfg(unix)]
-            koine::adapters::approvals::hook(&state_dir, &tools, timeout).await;
+            koine::adapters::approvals::hook(state_dir.as_deref(), &tools, &exclude, timeout).await;
             #[cfg(not(unix))]
-            let _ = (state_dir, timeout, tools);
+            let _ = (state_dir, timeout, tools, exclude);
             Ok(())
         }
         Command::CodexBind { thread } => {
@@ -84,6 +85,14 @@ async fn async_main(command: Command) -> anyhow::Result<()> {
             codex::bind_thread(&home, clients::SERVER, &thread).await
         }
         Command::Init(args) => init(&args).await,
+        Command::Configure(args) => init::configure(
+            &args,
+            &ProfileDir::from_env()?,
+            &std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .context("HOME is not set")?,
+            &mut std::io::stdout(),
+        ),
         Command::Launcher(args) => launcher::run(&args).await,
         Command::Status(args) => {
             let dirs = ProfileDir::from_env()?;
@@ -272,7 +281,7 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         namespace,
         kind: built.target.kind(),
         host,
-        cwd,
+        cwd: cwd.clone(),
         description: args.description.clone(),
         online: true,
         since: chrono::Utc::now(),
@@ -287,7 +296,32 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     let bus: Arc<dyn BusPort> = bus;
 
     #[cfg(unix)]
-    let _approval_server = if let Some(dir) = &args.approval_state_dir {
+    let approval_dir = match (&args.approval_state_dir, args.target) {
+        (Some(dir), _) => Some(dir.clone()),
+        (None, koine::config::Target::Antigravity)
+            if !args.no_approvals && api_url.is_some() && token.is_some() && signer.is_some() =>
+        {
+            match (
+                koine::adapters::quota::default_state_dir(),
+                project_root(std::path::Path::new(&cwd)),
+            ) {
+                (Some(state), Ok(root)) => {
+                    let dir = koine::adapters::approvals::project_dir(&state, &root);
+                    match koine::adapters::approvals::create_dir(&dir) {
+                        Ok(()) => Some(dir),
+                        Err(e) => {
+                            tracing::warn!("tool approvals unavailable: {e:#}");
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    #[cfg(unix)]
+    let _approval_server = if let Some(dir) = &approval_dir {
         Some(koine::adapters::approvals::ApprovalBridge::start(
             tls::http_client(&tls_config, Duration::from_secs(3))?,
             api_url

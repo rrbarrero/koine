@@ -230,6 +230,36 @@ pub fn install_antigravity_hook(home: &Path) -> anyhow::Result<Option<PathBuf>> 
     Ok(Some(file))
 }
 
+/// Name of the global tool approval hook in Antigravity's `hooks.json`.
+const ANTIGRAVITY_APPROVALS_HOOK: &str = "koine-approvals";
+
+/// Seconds Antigravity lets the approval hook run: above the hook's
+/// default wait (300 s), so the hook always answers first.
+const APPROVALS_HOOK_TIMEOUT: u64 = 330;
+
+/// Adds one global `PreToolUse` hook running `koine hook antigravity`. It
+/// finds the socket of each project's bridge on its own, so no project needs
+/// its own `hooks.json`. Returns `Ok(None)` if already installed.
+pub fn install_antigravity_approvals_hook(home: &Path) -> anyhow::Result<Option<PathBuf>> {
+    let file = home.join(".gemini/config/hooks.json");
+    if read_json(&file)?.get(ANTIGRAVITY_APPROVALS_HOOK).is_some() {
+        return Ok(None);
+    }
+    insert_json(
+        &file,
+        &[ANTIGRAVITY_APPROVALS_HOOK],
+        json!({ "PreToolUse": [ {
+            "matcher": ".*",
+            "hooks": [ {
+                "type": "command",
+                "command": "koine hook antigravity",
+                "timeout": APPROVALS_HOOK_TIMEOUT,
+            } ],
+        } ] }),
+    )?;
+    Ok(Some(file))
+}
+
 /// Configures `statusLine` in `~/.gemini/antigravity-cli/settings.json` to run
 /// `koine statusline --client antigravity`. If a user `statusLine.command` is
 /// already configured, it is saved verbatim in `config_dir` (mode `0600`) and
@@ -391,6 +421,32 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("mcp_koine_wait_message")
+        );
+    }
+
+    #[test]
+    fn the_approval_hook_is_global_and_installed_once() {
+        let home = tempfile::tempdir().unwrap();
+        let file = install_antigravity_approvals_hook(home.path())
+            .unwrap()
+            .unwrap();
+        let hooks = read_json(&file).unwrap();
+        let handler = &hooks[ANTIGRAVITY_APPROVALS_HOOK]["PreToolUse"][0]["hooks"][0];
+        assert_eq!(handler["command"], "koine hook antigravity");
+        assert!(
+            handler["timeout"].as_u64().unwrap() > 300,
+            "longer than the hook's wait"
+        );
+        assert!(
+            install_antigravity_approvals_hook(home.path())
+                .unwrap()
+                .is_none()
+        );
+        install_antigravity_hook(home.path()).unwrap();
+        let hooks = read_json(&file).unwrap();
+        assert!(
+            hooks.get(ANTIGRAVITY_APPROVALS_HOOK).is_some(),
+            "kept beside the listen hook"
         );
     }
 

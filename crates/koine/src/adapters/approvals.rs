@@ -15,6 +15,7 @@ use koine_protocol::approval::{
 };
 use koine_protocol::{AgentId, MessageId, OPERATOR_ID, SigningKey};
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, Semaphore};
@@ -32,8 +33,13 @@ const MANAGEMENT_TTL: Duration = Duration::from_secs(5);
 const DECISION_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_WAITING: usize = 32;
 
+/// Commands, edits and input to running commands: in the Antigravity IDE
+/// and App (`write_to_file`, `replace_file_content`…) and in the CLI
+/// (`write_file`, `edit_file`).
 const DEFAULT_TOOLS: &[&str] = &[
     "run_command",
+    "write_file",
+    "edit_file",
     "write_to_file",
     "replace_file_content",
     "multi_replace_file_content",
@@ -68,16 +74,51 @@ struct LocalRequest {
     wait_seconds: u64,
 }
 
+/// Koine's own MCP tools: reviewing them would block the session on
+/// itself (the decision travels through the same bridge).
+const OWN_TOOLS_PREFIX: &str = "mcp_koine_";
+
+/// Whether `tool` goes to the panel: the default tools, the `tools` given,
+/// or every tool with `*`; never Koine's own tools or an `exclude`d one.
+fn reviews(tools: &[String], exclude: &[String], tool: &str) -> bool {
+    if tool.starts_with(OWN_TOOLS_PREFIX) || exclude.iter().any(|t| t == tool) {
+        return false;
+    }
+    if tools.is_empty() {
+        DEFAULT_TOOLS.contains(&tool)
+    } else {
+        tools.iter().any(|t| t == "*" || t == tool)
+    }
+}
+
+/// The approval directory of the project at `root`: one per project, with a
+/// short name so the socket path stays within the Unix limit.
+pub fn project_dir(state_dir: &Path, root: &Path) -> PathBuf {
+    let hash = sha2::Sha256::digest(root.as_os_str().as_encoded_bytes());
+    state_dir.join("approvals").join(&hex::encode(hash)[..16])
+}
+
+/// Creates `dir` (and missing parents) with mode 0700.
+pub fn create_dir(dir: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
 impl LocalRequest {
-    fn from_hook(input: HookInput, tools: &[String], wait_seconds: u64) -> Option<Self> {
+    fn from_hook(
+        input: HookInput,
+        tools: &[String],
+        exclude: &[String],
+        wait_seconds: u64,
+    ) -> Option<Self> {
         let tool = input.tool_call.name;
-        if input.hook_event_name != "PreToolUse"
-            || !(if tools.is_empty() {
-                DEFAULT_TOOLS.contains(&tool.as_str())
-            } else {
-                tools.contains(&tool)
-            })
-        {
+        if input.hook_event_name != "PreToolUse" || !reviews(tools, exclude, &tool) {
             return None;
         }
         let args = &input.tool_call.args;
@@ -98,6 +139,8 @@ impl LocalRequest {
                 "NotebookPath",
                 "Path",
                 "TargetFiles",
+                "file_path",
+                "path",
             ];
             let paths = paths
                 .iter()
@@ -137,13 +180,33 @@ enum HookDecision {
 }
 
 /// Reads one PreToolUse payload. Silence delegates to Antigravity's policy.
-pub async fn hook(state_dir: &Path, tools: &[String], wait_seconds: u64) {
+/// Without `state_dir`, the socket is the one of the project the payload's
+/// `cwd` belongs to, so one global hook serves every project.
+pub async fn hook(
+    state_dir: Option<&Path>,
+    tools: &[String],
+    exclude: &[String],
+    wait_seconds: u64,
+) {
     let input = {
         let stdin = io::stdin().lock().take(MAX_HOOK_BYTES);
         HookInput::deserialize(&mut serde_json::Deserializer::from_reader(stdin)).ok()
     };
-    if let Some(req) = input.and_then(|input| LocalRequest::from_hook(input, tools, wait_seconds))
-        && let Some(decision) = ask_socket(state_dir, req).await
+    let Some(input) = input else { return };
+    let dir = match state_dir {
+        Some(dir) => dir.to_owned(),
+        None => {
+            let Some(state) = crate::adapters::quota::default_state_dir() else {
+                return;
+            };
+            let Ok(root) = crate::adapters::profiles::project_root(Path::new(&input.cwd)) else {
+                return;
+            };
+            project_dir(&state, &root)
+        }
+    };
+    if let Some(req) = LocalRequest::from_hook(input, tools, exclude, wait_seconds)
+        && let Some(decision) = ask_socket(&dir, req).await
     {
         let _ = serde_json::to_writer(io::stdout().lock(), &decision);
         let _ = io::stdout().write_all(b"\n");
@@ -200,9 +263,17 @@ impl LocalSocket {
             .truncate(false)
             .mode(0o600)
             .open(dir.join("approvals.lock"))?;
-        lease
-            .try_lock()
-            .context("another bridge owns the approval socket")?;
+        // A bridge restarted quickly may find the old one still exiting.
+        let mut tries = 0;
+        while let Err(e) = lease.try_lock() {
+            tries += 1;
+            if tries >= 25 {
+                return Err(
+                    anyhow::Error::new(e).context("another bridge owns the approval socket")
+                );
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
         let path = dir.join(SOCKET);
         match std::fs::symlink_metadata(&path) {
             Ok(info) if info.file_type().is_socket() => std::fs::remove_file(&path)?,

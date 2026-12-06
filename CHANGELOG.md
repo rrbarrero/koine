@@ -6,6 +6,20 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Antigravity tool approvals without per-project setup. Each Antigravity
+  bridge opens its approval socket on its own, one per project under the
+  state directory (`--no-approvals` to turn it off), and one global hook
+  installed with `koine configure --target antigravity --approvals-hook` finds
+  it from the payload's `cwd`. `koine configure` writes a client's local setup
+  (`--mcp`, `--listen-hook`, `--approvals-hook`, `--statusline`) on a machine
+  already connected, without a new invitation. The default tools include the CLI's
+  `write_file` and `edit_file`; `--tool '*'` reviews every tool and
+  `--exclude-tool` leaves some out, never reviewing Koine's own tools. The
+  hook waits 300 seconds by default, and a restarted bridge retries the
+  socket lock for a few seconds.
+
 ## [0.7.0] - 2026-12-06
 
 ### Added

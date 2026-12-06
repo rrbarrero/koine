@@ -19,15 +19,15 @@ fn directory() -> tempfile::TempDir {
 
 #[test]
 fn filters_tools_and_bounds_arguments_without_splitting_unicode() {
-    assert!(LocalRequest::from_hook(input("view_file"), &[], 10).is_none());
-    assert!(LocalRequest::from_hook(input("write_to_file"), &[], 10).is_some());
+    assert!(LocalRequest::from_hook(input("view_file"), &[], &[], 10).is_none());
+    assert!(LocalRequest::from_hook(input("write_to_file"), &[], &[], 10).is_some());
     let custom = ["view_file".to_owned()];
-    assert!(LocalRequest::from_hook(input("view_file"), &custom, 10).is_some());
-    assert!(LocalRequest::from_hook(input("run_command"), &custom, 10).is_none());
+    assert!(LocalRequest::from_hook(input("view_file"), &custom, &[], 10).is_some());
+    assert!(LocalRequest::from_hook(input("run_command"), &custom, &[], 10).is_none());
 
     let mut payload = input("run_command");
     payload.tool_call.args = json!({"CommandLine": "😀".repeat(MAX_SUMMARY), "Cwd": "/chosen"});
-    let request = LocalRequest::from_hook(payload, &[], 10).unwrap();
+    let request = LocalRequest::from_hook(payload, &[], &[], 10).unwrap();
     assert_eq!(request.cwd, "/chosen");
     assert_eq!(request.summary.len(), MAX_SUMMARY);
     assert!(request.truncated);
@@ -36,7 +36,7 @@ fn filters_tools_and_bounds_arguments_without_splitting_unicode() {
 #[tokio::test]
 async fn absent_socket_and_unmanaged_scope_are_silent() {
     let dir = directory();
-    let request = || LocalRequest::from_hook(input("run_command"), &[], 1).unwrap();
+    let request = || LocalRequest::from_hook(input("run_command"), &[], &[], 1).unwrap();
     assert_eq!(ask_socket(dir.path(), request()).await, None);
 
     let local = LocalSocket::bind(dir.path()).unwrap();
@@ -61,7 +61,7 @@ async fn absent_socket_and_unmanaged_scope_are_silent() {
 async fn bridge_timeout_leaves_the_native_policy_in_control() {
     let dir = directory();
     let _local = LocalSocket::bind(dir.path()).unwrap();
-    let request = LocalRequest::from_hook(input("run_command"), &[], 1).unwrap();
+    let request = LocalRequest::from_hook(input("run_command"), &[], &[], 1).unwrap();
     assert_eq!(ask_socket(dir.path(), request).await, None);
 }
 
@@ -105,13 +105,13 @@ async fn truncated_hooks_stay_local_and_eligible_hooks_share_a_management_lookup
     let mut cwd = input("run_command");
     cwd.cwd = "x".repeat(MAX_CWD + 1);
     for payload in [command, cwd] {
-        let req = LocalRequest::from_hook(payload, &[], 2).unwrap();
+        let req = LocalRequest::from_hook(payload, &[], &[], 2).unwrap();
         assert!(req.truncated);
         assert_eq!(ask_socket(dir.path(), req).await, None);
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    let eligible = || LocalRequest::from_hook(input("run_command"), &[], 2).unwrap();
+    let eligible = || LocalRequest::from_hook(input("run_command"), &[], &[], 2).unwrap();
     let (a, b) = tokio::join!(
         ask_socket(dir.path(), eligible()),
         ask_socket(dir.path(), eligible()),
@@ -119,4 +119,43 @@ async fn truncated_hooks_stay_local_and_eligible_hooks_share_a_management_lookup
     assert_eq!((a, b), (None, None));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     http.abort();
+}
+
+#[test]
+fn reviews_cli_and_ide_tools_everything_with_a_star_but_never_koine_itself() {
+    let none: [String; 0] = [];
+    for tool in ["run_command", "write_file", "edit_file", "write_to_file"] {
+        assert!(reviews(&none, &none, tool), "{tool}");
+    }
+    assert!(!reviews(&none, &none, "view_file"));
+    let all = ["*".to_owned()];
+    assert!(reviews(&all, &none, "view_file"));
+    assert!(reviews(&all, &none, "invoke_subagent"));
+    assert!(
+        !reviews(&all, &none, "mcp_koine_wait_message"),
+        "would block on itself"
+    );
+    let skip = ["view_file".to_owned()];
+    assert!(!reviews(&all, &skip, "view_file"));
+    assert!(!reviews(&none, &["run_command".to_owned()], "run_command"));
+}
+
+#[test]
+fn each_project_gets_its_own_short_private_directory() {
+    let state = tempfile::tempdir().unwrap();
+    let a = project_dir(state.path(), Path::new("/srv/work/a"));
+    let b = project_dir(state.path(), Path::new("/srv/work/b"));
+    assert_ne!(a, b);
+    assert_eq!(
+        a,
+        project_dir(state.path(), Path::new("/srv/work/a")),
+        "stable"
+    );
+    assert_eq!(a.file_name().unwrap().len(), 16);
+    create_dir(&a).unwrap();
+    assert_eq!(
+        std::fs::metadata(&a).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    check_directory(&a).unwrap();
 }

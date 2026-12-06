@@ -334,3 +334,34 @@ async fn write_config_and_url_rules() {
     );
     assert!(api_base("http://127.0.0.1:8080").is_ok());
 }
+
+#[test]
+fn configure_writes_local_setup_without_an_invitation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let dirs = ProfileDir::new(tmp.path().join("config"));
+    let args = |approvals_hook, mcp| crate::config::ConfigureArgs {
+        target: Target::Antigravity,
+        mcp,
+        listen_hook: false,
+        approvals_hook,
+        statusline: false,
+    };
+    let mut out = Vec::new();
+    configure(&args(true, true), &dirs, &home, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("tool approval hook"), "{text}");
+    assert!(home.join(".gemini/config/hooks.json").exists());
+    assert!(
+        configure(&args(false, false), &dirs, &home, &mut Vec::new()).is_err(),
+        "nothing chosen"
+    );
+    let codex = crate::config::ConfigureArgs {
+        target: Target::Codex,
+        ..args(true, false)
+    };
+    assert!(
+        configure(&codex, &dirs, &home, &mut Vec::new()).is_err(),
+        "Antigravity only"
+    );
+}

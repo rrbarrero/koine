@@ -234,34 +234,21 @@ An enrolled Antigravity bridge can ask the administrator to approve commands
 and writes in the panel. Keep Antigravity in `request-review`. Management is
 off by default and can be changed while a conversation is open.
 
-1. Create a private state directory for each bridge. Append
-   `--approval-state-dir /absolute/path/to/agy-state` to the existing
-   `koine bridge --target antigravity …` MCP arguments. The bridge and hook
-   must run as the same user. The directory needs mode `0700` and the bridge
-   creates `approvals.sock` with mode `0600`. Use a short path to stay within
-   the OS's Unix socket path limit.
-2. Merge this entry into `.agents/hooks.json` in the project (keep any
-   existing hooks). Use the same absolute state path in both commands.
+1. Each Antigravity bridge opens its own approval socket on start, under the
+   state directory (`$KOINE_STATE_DIR`, `$XDG_STATE_HOME/koine` or
+   `~/.local/state/koine`), in `approvals/<hash of the project>/` (mode
+   `0700`, socket `0600`). Nothing to configure. `--no-approvals` turns it off;
+   `--approval-state-dir <dir>` picks another directory.
+2. Install one global hook, once per host:
 
-   ```json
-   {
-     "koine-tool-approvals": {
-       "PreToolUse": [
-         {
-           "matcher": ".*",
-           "hooks": [
-             {
-               "type": "command",
-               "command": "koine hook antigravity --state-dir /absolute/path/to/agy-state --timeout 120",
-               "timeout": 130
-             }
-           ]
-         }
-       ]
-     }
-   }
+   ```sh
+   koine configure --target antigravity --approvals-hook
    ```
 
+   It adds `koine hook antigravity` as a `PreToolUse` hook to
+   `~/.gemini/config/hooks.json`. The hook finds the socket of the project
+   from the `cwd` Antigravity passes it, so no project needs its own
+   `.agents/hooks.json`. Restart Antigravity to load it.
 3. In the Agents view, open **Tool approvals** for the agent. Leave the
    conversation ID blank to manage all its conversations, or enter a
    `conversationId` to override that one conversation. Setting management
@@ -269,10 +256,14 @@ off by default and can be changed while a conversation is open.
    appear on the agent with the tool, bounded arguments, directory and
    conversation. The administrator can approve or deny with an optional reason.
 
-The default tool list covers `run_command`, file writes and edits, notebook
-edits and execution, and input to running commands. Pass `--tool name` more
-than once or give a comma-separated list to replace it. The hook timeout
-must be longer than the wait passed to `--timeout`. While waiting, the bridge
+The default tool list covers `run_command`, file writes and edits (CLI
+`write_file` and `edit_file`, and the IDE's tools), notebook edits and
+execution, and input to running commands. Pass `--tool name` more than once
+or a comma-separated list to replace it, `--tool '*'` to review every tool,
+and `--exclude-tool name` to leave some out. Koine's own tools
+(`mcp_koine_*`) are never reviewed: they would wait on themselves. The hook
+waits 300 seconds by default (`--timeout`); Antigravity's hook timeout must
+be longer (the installed hook uses 330). While waiting, the bridge
 uses its enrolled API credentials and signs the request. It accepts a
 decision only after verifying the operator's signature. The bridge checks
 management when a hook arrives and caches it for five seconds. koined
@@ -350,8 +341,11 @@ reset time has passed are marked stale. Quota is omitted from the bridge's
 To enable quota capture for Antigravity (`agy`), either run:
 
 ```sh
-koine init --url https://bus.example.com --target antigravity --install-statusline
+koine configure --target antigravity --statusline
 ```
+
+(on a machine not yet connected, `koine init … --target antigravity
+--install-statusline` does the same while connecting it)
 
 or add `statusLine` to `~/.gemini/antigravity-cli/settings.json` (or pass it
 for one session with `agy --settings`):
