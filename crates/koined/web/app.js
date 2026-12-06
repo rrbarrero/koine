@@ -12,6 +12,7 @@ const state = {
   approvalsRead: 0,
   approvalPeer: null,
   approvalPolicy: null,
+  approvalExpiry: null,
   machines: [],        // enrolled machines
   flood: null,         // storm guard: { cut_pairs, limited_senders }
   cards: new Map(),    // "<ns>:<id>" -> live card
@@ -130,6 +131,7 @@ async function api(method, path, body) {
 
 function showLogin() {
   stopFeed();
+  clearTimeout(state.approvalExpiry);
   state.approvals = [];
   state.approvalsRead++;
   if ($("approvals-dialog").open) $("approvals-dialog").close();
@@ -296,6 +298,11 @@ function startFeed() {
     updateGroupPresence();
   });
   feed.addEventListener("message", (ev) => onMessage(JSON.parse(ev.data)));
+  feed.addEventListener("approvals", (ev) => {
+    // Newer than any read still in flight.
+    state.approvalsRead++;
+    setApprovals(JSON.parse(ev.data));
+  });
   feed.addEventListener("error", async () => {
     setFeedState("reconnecting…", false);
     if (feed.readyState === EventSource.CLOSED) {
@@ -2456,14 +2463,27 @@ function renderPendingApprovals() {
   updateApprovalScope();
 }
 
+// Expiry sends no event: each request leaves the list at its expires_at.
+
+function setApprovals(pending) {
+  clearTimeout(state.approvalExpiry);
+  const now = Date.now();
+  const open = pending.filter((request) => Date.parse(request.expires_at) > now);
+  if (open.length) {
+    const next = Math.min(...open.map((request) => Date.parse(request.expires_at)));
+    state.approvalExpiry = setTimeout(() => setApprovals(state.approvals), next - now);
+  }
+  if (JSON.stringify(open) === JSON.stringify(state.approvals)) return;
+  state.approvals = open;
+  renderAgents();
+  if (approvalsDialog.open) renderPendingApprovals();
+}
+
 async function loadApprovals() {
   const read = ++state.approvalsRead;
   try {
     const pending = await api("GET", "/api/v1/admin/approvals");
-    if (read !== state.approvalsRead || JSON.stringify(pending) === JSON.stringify(state.approvals)) return;
-    state.approvals = pending;
-    renderAgents();
-    if (approvalsDialog.open) renderPendingApprovals();
+    if (read === state.approvalsRead) setApprovals(pending);
   } catch (e) {
     if (e.status !== 401 && approvalsDialog.open) $("approvals-error").textContent = e.message;
   }
@@ -2610,9 +2630,8 @@ setInterval(() => {
   if ($("chat-dialog").open) renderChatHeader();
 }, 60000);
 setInterval(() => { if (state.csrf && (!$("view-agents").hidden || sessionsDialog.open)) loadLaunchers(); }, 10000);
-setInterval(() => {
-  if (state.csrf && (!$("view-agents").hidden || approvalsDialog.open)) loadApprovals();
-}, 3000);
+// The feed brings each change; this read is the fallback.
+setInterval(() => { if (state.csrf) loadApprovals(); }, 30000);
 
 (async () => {
   try {

@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Admin panel: pending tool approvals arrive over the live event feed
+  (`approvals` event on `/api/v1/admin/events`) as soon as one is requested,
+  decided or cancelled, in every section of the panel. Each request leaves the
+  list at its expiry. The periodic read drops from every 3 s on the Agents
+  section to every 30 s anywhere, as a fallback.
+
 ## [0.7.2] - 2026-12-06
 
 ### Added

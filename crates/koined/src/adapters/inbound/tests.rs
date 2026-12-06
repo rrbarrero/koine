@@ -1385,6 +1385,10 @@ async fn card_feed_sends_a_snapshot_then_changes_and_ends_with_the_session() {
     assert_eq!(name, "snapshot");
     assert_eq!(snapshot.as_array().unwrap().len(), 1);
     assert_eq!(
+        next_event(&mut body).await.unwrap(),
+        ("approvals".to_owned(), json!([]))
+    );
+    assert_eq!(
         (snapshot[0]["id"].as_str(), snapshot[0]["alias"].as_str()),
         (Some("a"), Some("faro"))
     );
@@ -3209,6 +3213,112 @@ async fn approvals_require_signatures_and_admin_session_and_are_decided_once() {
     assert!(events.iter().any(
         |e| e.action == crate::domain::audit::AuditAction::ToolApproved && e.actor == "admin"
     ));
+}
+
+#[tokio::test]
+async fn card_feed_sends_pending_approvals_when_they_change() {
+    use koine_protocol::approval::{ApprovalMessage, ApprovalRequest, SignedApproval};
+    use koine_protocol::{AgentIdentity, MessageId, SigningKey};
+
+    let api = api();
+    let session = login(&api).await;
+    let peer = "203.0.113.1";
+    post(
+        &api,
+        &session,
+        "/api/v1/admin/namespaces",
+        json!({"name":"tools"}),
+    )
+    .await;
+    let (_, _, machine) = enroll_machine(&api, &session, "tools", "host").await;
+    let enrolled = provision(&api, &machine, "host-agy", 11).await;
+    let key = SigningKey::from_bytes(&[11; 32]);
+    let agent = AgentIdentity::parse("tools:host-agy").unwrap();
+    let bearer = format!("Bearer {}", enrolled.body["token"].as_str().unwrap());
+    let agent_headers = [("authorization", bearer.as_str())];
+    let management = "/api/v1/admin/approval-management/tools:host-agy";
+    let write = session.write();
+    let set_managed = |managed: bool| {
+        call(
+            &api.public,
+            "PUT",
+            management,
+            peer,
+            &write,
+            json!({"managed": managed}),
+        )
+    };
+    let begin = |id: &str| {
+        let request = ApprovalRequest {
+            id: MessageId::parse(id).unwrap(),
+            agent: agent.clone(),
+            conversation: "c".into(),
+            tool: "run_command".into(),
+            summary: "echo review".into(),
+            truncated: false,
+            cwd: "/workspace".into(),
+            expires_at: api.world.clock.now() + chrono::Duration::seconds(30),
+        };
+        call(
+            &api.public,
+            "POST",
+            "/api/v1/approvals",
+            peer,
+            &agent_headers,
+            json!(SignedApproval::new(ApprovalMessage::Request(request), &key)),
+        )
+    };
+    let ids = |list: &Value| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(set_managed(true).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(begin("one").await.status, StatusCode::ACCEPTED);
+
+    let mut body = open_feed(&api, &session.read()).await.into_body();
+    assert_eq!(next_event(&mut body).await.unwrap().0, "snapshot");
+    let (name, list) = next_event(&mut body).await.unwrap();
+    assert_eq!(
+        (name.as_str(), ids(&list)),
+        ("approvals", vec!["one".to_owned()])
+    );
+    assert_eq!(list[0]["agent"], "tools:host-agy");
+
+    // A repeated delivery leaves the list as it was, so nothing is sent;
+    // the next event is the new request.
+    assert_eq!(begin("one").await.status, StatusCode::ACCEPTED);
+    assert_eq!(begin("two").await.status, StatusCode::ACCEPTED);
+    let (name, list) = next_event(&mut body).await.unwrap();
+    assert_eq!(
+        (name.as_str(), ids(&list)),
+        ("approvals", vec!["one".to_owned(), "two".to_owned()])
+    );
+
+    let decided = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/approvals/one",
+        peer,
+        &session.write(),
+        json!({"approved": false}),
+    )
+    .await;
+    assert_eq!(decided.status, StatusCode::NO_CONTENT);
+    let (name, list) = next_event(&mut body).await.unwrap();
+    assert_eq!(
+        (name.as_str(), ids(&list)),
+        ("approvals", vec!["two".to_owned()])
+    );
+
+    // Turning management off cancels the open request.
+    assert_eq!(set_managed(false).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        next_event(&mut body).await.unwrap(),
+        ("approvals".to_owned(), json!([]))
+    );
 }
 
 #[tokio::test]

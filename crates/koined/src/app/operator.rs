@@ -32,6 +32,8 @@ pub const CONVERSATION_LIMIT: u32 = 200;
 pub const MAX_FILES: usize = 10;
 /// New messages kept for slow panel feeds.
 const EVENTS_CAPACITY: usize = 64;
+/// Pending ticks per reader; a lagging reader reads the list again anyway.
+const APPROVAL_TICKS: usize = 16;
 /// How long a send waits for a newly published card to come back.
 const CARD_WAIT: StdDuration = StdDuration::from_secs(3);
 
@@ -129,6 +131,8 @@ pub struct Operator {
     since: DateTime<Utc>,
     version: String,
     events: broadcast::Sender<OperatorMessage>,
+    /// Ticks when the list of pending tool approvals may have changed.
+    approvals: broadcast::Sender<()>,
     /// First messages waiting for sessions opened from the panel.
     first_messages: std::sync::Mutex<Vec<launch::FirstMessage>>,
 }
@@ -159,6 +163,7 @@ impl Operator {
             since,
             version,
             events: broadcast::channel(EVENTS_CAPACITY).0,
+            approvals: broadcast::channel(APPROVAL_TICKS).0,
             first_messages: std::sync::Mutex::default(),
         })
     }
@@ -176,6 +181,17 @@ impl Operator {
     /// Every later message, sent or received.
     pub fn subscribe(&self) -> broadcast::Receiver<OperatorMessage> {
         self.events.subscribe()
+    }
+
+    /// A tick after each change that may alter the pending tool approvals.
+    /// Expiry sends none: readers drop a request at its `expires_at`.
+    pub fn follow_approvals(&self) -> broadcast::Receiver<()> {
+        self.approvals.subscribe()
+    }
+
+    fn approvals_changed(&self) {
+        // No receiver means no open panel.
+        let _ = self.approvals.send(());
     }
 
     /// Publishes the operator's card where it is missing or stale, and

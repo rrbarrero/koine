@@ -60,9 +60,13 @@ impl Operator {
             subject,
             actor: actor.to_owned(),
         };
-        Ok(self
-            .store
-            .set_approval_management(agent, conversation, managed, &audit)?)
+        self.store
+            .set_approval_management(agent, conversation, managed, &audit)?;
+        // Turning management off cancels the scope's open requests.
+        if !managed {
+            self.approvals_changed();
+        }
+        Ok(())
     }
 
     /// Keeps a still-managed request signed by the authenticated agent.
@@ -108,7 +112,11 @@ impl Operator {
             subject: format!("{} {}", agent, request.id),
             actor: agent.to_string(),
         };
-        Ok(self.store.begin_approval(request, &audit)?)
+        let kept = self.store.begin_approval(request, &audit)?;
+        if kept {
+            self.approvals_changed();
+        }
+        Ok(kept)
     }
 
     /// The agent's still-valid decision, scoped to its authenticated identity.
@@ -168,6 +176,10 @@ impl Operator {
             subject: format!("{} {}", request.agent, id),
             actor: actor.to_owned(),
         };
-        Ok(self.store.decide_approval(id, &signed, &audit)?)
+        let decided = self.store.decide_approval(id, &signed, &audit)?;
+        if decided {
+            self.approvals_changed();
+        }
+        Ok(decided)
     }
 }

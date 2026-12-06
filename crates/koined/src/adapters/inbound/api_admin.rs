@@ -25,6 +25,7 @@ use super::api_enroll::too_many;
 use super::rate_limit::Endpoint;
 use crate::app::admin::{Admin, AdminError, AdminSession, LoginStep};
 use crate::app::live::{CardChange, LiveCards};
+use crate::app::operator::Operator;
 use crate::domain::flood::Pair;
 use crate::domain::operator::OperatorMessage;
 use crate::ports::StoreError;
@@ -633,6 +634,10 @@ struct Feed {
     pending: VecDeque<Event>,
     changes: tokio::sync::broadcast::Receiver<CardChange>,
     messages: tokio::sync::broadcast::Receiver<OperatorMessage>,
+    approvals: tokio::sync::broadcast::Receiver<()>,
+    /// Last pending list sent, so an unchanged list is not sent again.
+    sent_approvals: Option<String>,
+    operator: Arc<Operator>,
     live: Arc<LiveCards>,
     admin: Arc<Admin>,
     session_id: String,
@@ -659,6 +664,27 @@ fn change_event(change: &CardChange) -> Event {
     }
 }
 
+impl Feed {
+    /// Queues the pending tool approvals when they differ from the last sent.
+    fn queue_approvals(&mut self) {
+        let pending = match self.operator.pending_approvals() {
+            Ok(pending) => pending,
+            Err(e) => {
+                // The panel's periodic read catches up.
+                tracing::warn!("could not read pending approvals for the feed: {e}");
+                return;
+            }
+        };
+        let data = serde_json::to_string(&pending).expect("approvals serialize");
+        if self.sent_approvals.as_deref() == Some(data.as_str()) {
+            return;
+        }
+        self.pending
+            .push_back(Event::default().event("approvals").data(data.clone()));
+        self.sent_approvals = Some(data);
+    }
+}
+
 fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
     futures_util::stream::unfold(feed, |mut feed| async move {
         loop {
@@ -667,7 +693,13 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
             }
             tokio::select! {
                 change = feed.changes.recv() => match change {
-                    Ok(change) => feed.pending.push_back(change_event(&change)),
+                    Ok(change) => {
+                        feed.pending.push_back(change_event(&change));
+                        // A disabled agent's requests leave the list.
+                        if matches!(change, CardChange::Removed(_)) {
+                            feed.queue_approvals();
+                        }
+                    }
                     // Too slow: start over from a fresh snapshot.
                     Err(RecvError::Lagged(_)) => {
                         let (cards, rx) = feed.live.follow();
@@ -687,6 +719,10 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
                     Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return None,
                 },
+                tick = feed.approvals.recv() => match tick {
+                    Ok(()) | Err(RecvError::Lagged(_)) => feed.queue_approvals(),
+                    Err(RecvError::Closed) => return None,
+                },
                 _ = feed.recheck.tick() => {
                     // Logout or expiry ends the feed.
                     if feed.admin.authorize(Some(&feed.session_id), None, false).await.is_err() {
@@ -700,7 +736,8 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
 
 /// `GET /api/v1/admin/events`: server-sent events with every agent card
 /// (`snapshot`), then each change (`card`, `removed`) and each message the
-/// operator sends or receives (`message`).
+/// operator sends or receives (`message`), and the pending tool approvals
+/// (`approvals`) at the start and whenever they change.
 pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return error(&e);
@@ -711,15 +748,19 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
     let (cards, changes) = state.live.follow();
     let mut recheck = tokio::time::interval(FEED_RECHECK);
     recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let feed = Feed {
+    let mut feed = Feed {
         pending: VecDeque::from([snapshot_event(&cards)]),
         changes,
         messages: state.operator.subscribe(),
+        approvals: state.operator.follow_approvals(),
+        sent_approvals: None,
+        operator: state.operator.clone(),
         live: state.live.clone(),
         admin: state.admin.clone(),
         session_id,
         recheck,
     };
+    feed.queue_approvals();
     Sse::new(card_feed(feed))
         .keep_alive(KeepAlive::default())
         .into_response()
