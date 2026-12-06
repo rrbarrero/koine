@@ -278,6 +278,36 @@ Antigravity CLI 1.5.25 was observed executing a test command under
 approve or deny in headless mode, but an unavailable hook leaves that
 native behavior in effect.
 
+### OpenCode v2 tool approvals
+
+An enrolled OpenCode v2 bridge sends OpenCode's own permission prompts for
+shell commands to the panel. There is no hook to install: the bridge follows
+the local service's event stream (`/api/event`) with the credentials in
+`service.json`, and answers through the service's API.
+
+- OpenCode publishes a request only when its own rules already resolved to
+  `ask` (deny > ask > allow, saved approvals, plugins). What OpenCode allows or
+  denies by itself never reaches the panel. Give the `shell` action (`bash`
+  before OpenCode 2.4) an `ask` rule.
+- The bridge sends a request when it was asked in its directory by its bound
+  session or one of its child sessions; with no session bound, only when the
+  directory has a single root session (or a single running one). The panel
+  shows the root session as the conversation, so management works per
+  session, as in **Tool approvals** above.
+- Approving answers `once`; denying answers `reject` with the reason, which
+  the model receives. The bridge never answers `always`.
+- The native prompt stays open meanwhile, and whoever answers first wins. A
+  request answered in OpenCode within 1.5 seconds (auto-accept) never reaches
+  the panel. One answered later is withdrawn from the panel
+  (`DELETE /api/v1/approvals/{id}`).
+- OpenCode never approves on its own. With no decision within 300 seconds, an
+  error, an unmanaged session or a truncated command, the bridge does not
+  answer and OpenCode keeps asking. Denying in OpenCode also rejects the
+  session's other pending requests.
+- The service's permission API is marked experimental. The bridge checks its
+  OpenAPI document for every operation it uses and stays out otherwise.
+  Measured with OpenCode 2.2.1 and 2.4.1. `--no-approvals` turns it off.
+
 ### Wake a pull client
 
 With a target that pulls its inbox, configure `--on-wake` as a JSON argv array

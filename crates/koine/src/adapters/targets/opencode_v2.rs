@@ -51,7 +51,29 @@ impl Service {
         Ok(())
     }
 
-    async fn latest(&self, http: &Client, cwd: &str) -> anyhow::Result<String> {
+    /// An authenticated request to `/{segments…}?{query}` on the service.
+    /// Each segment is one opaque path segment, never URL syntax.
+    pub(crate) fn authed(
+        &self,
+        http: &Client,
+        method: reqwest::Method,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> anyhow::Result<RequestBuilder> {
+        let mut url = Url::parse(&self.url)?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("invalid service URL"))?
+            .clear()
+            .extend(segments);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        Ok(http
+            .request(method, url)
+            .basic_auth("opencode", Some(&self.password)))
+    }
+
+    pub(crate) async fn latest(&self, http: &Client, cwd: &str) -> anyhow::Result<String> {
         let mut url = Url::parse(&format!("{}/api/session", self.url.trim_end_matches('/')))?;
         url.query_pairs_mut().extend_pairs([
             ("directory", cwd),

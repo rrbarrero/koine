@@ -913,7 +913,8 @@ function renderAgentRow({ id, namespace, agentId, agent, card, kind, client, hos
   const unread = state.unread.get(id) || 0;
   const pendingItems = activeApprovalsForAgent(id);
   const pending = pendingItems.length;
-  if (!pending && kind === "antigravity" && agent?.enabled) {
+  // Clients whose bridge relays tool approvals (OpenCode: v2 services).
+  if (!pending && (kind === "antigravity" || kind === "opencode") && agent?.enabled) {
     buttons.push(button("Tool approvals", () => openApprovals(id)));
   }
   if (agent && agent.enabled) {
@@ -2732,6 +2733,9 @@ function renderPendingApprovals(focusDeny = false) {
       text: "Deny",
     });
     if (!firstDenyButton) firstDenyButton = deny;
+    // OpenCode rejects a session's other pending requests along with this one.
+    const cascades = state.cards.get(request.agent)?.kind === "opencode"
+      && peerPending.filter((r) => r.conversation === request.conversation).length > 1;
 
     async function decide(approved) {
       if (approve) approve.disabled = true;
@@ -2773,7 +2777,9 @@ function renderPendingApprovals(focusDeny = false) {
         el("dt", { text: "Expires" }),
         el("dd", { text: fmtTime(request.expires_at) })),
       reason,
-      el("div", { class: "approval-actions" }, approve, deny));
+      el("div", { class: "approval-actions" }, approve, deny),
+      cascades ? el("p", { class: "text-xs text-muted-foreground",
+        text: "Denying rejects every pending request of this session" }) : null);
   });
 
   const expiredRows = peerExpired.map((request) =>

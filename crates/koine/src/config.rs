@@ -416,7 +416,8 @@ pub struct BridgeArgs {
     #[arg(long, env = "KOINE_APPROVAL_STATE_DIR")]
     pub approval_state_dir: Option<PathBuf>,
 
-    /// Do not open the Antigravity approval socket.
+    /// Do not relay tool approvals to the panel (the Antigravity approval
+    /// socket, OpenCode v2 permission requests).
     #[arg(
         long,
         env = "KOINE_NO_APPROVALS",

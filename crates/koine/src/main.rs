@@ -355,6 +355,53 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
     tokio::spawn(inbox.clone().run(inbox_rx));
 
+    // OpenCode v2 asks through its service: no hook or socket to set up.
+    let _opencode_approvals = match (args.target, &args.opencode_url, &api_url, &token, &signer) {
+        (koine::config::Target::Opencode, None, Some(api), Some(token), Some(signer))
+            if !args.no_approvals =>
+        {
+            let service_file = args.opencode_service_file.clone().or_else(|| {
+                koine::adapters::targets::opencode::service_path(
+                    std::env::var_os("XDG_STATE_HOME")
+                        .as_deref()
+                        .map(std::path::Path::new),
+                    std::env::var_os("HOME")
+                        .as_deref()
+                        .map(std::path::Path::new),
+                )
+            });
+            match service_file {
+                Some(service_file) => {
+                    use koine::adapters::opencode_approvals as oc;
+                    let client = koine::adapters::approval_client::ApprovalClient::new(
+                        tls::http_client(&tls_config, Duration::from_secs(3))?,
+                        api,
+                        token.clone(),
+                        signer.clone(),
+                        bus.clone(),
+                    )?;
+                    let api = oc::ServiceApi::new(
+                        tls::http_client(&tls_config, Duration::from_secs(10))?,
+                        tls::stream_client(&tls_config)?,
+                        service_file,
+                        cwd.clone(),
+                    );
+                    Some(
+                        oc::OpencodeApprovals::new(
+                            Arc::new(api),
+                            Arc::new(client),
+                            Arc::new(inbox.clone()),
+                            oc::Settings::new(cwd.clone()),
+                        )
+                        .spawn(),
+                    )
+                }
+                None => None,
+            }
+        }
+        _ => None,
+    };
+
     let cache = || default_cache_dir().context("no cache directory: set XDG_CACHE_HOME or HOME");
     let blobs: Option<Arc<dyn BlobStore>> = match (&api_url, &token, args.s3()) {
         (_, _, Some(endpoint)) => {

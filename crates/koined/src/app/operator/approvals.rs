@@ -128,6 +128,26 @@ impl Operator {
         Ok(self.store.approval_status(agent, id, self.clock.now())?)
     }
 
+    /// Withdraws the agent's own open request, once the client settled it
+    /// another way. A decided, expired or unknown request is left as it is.
+    pub fn cancel_approval(
+        &self,
+        agent: &AgentIdentity,
+        id: &MessageId,
+    ) -> Result<bool, OperatorError> {
+        let audit = AuditEvent {
+            at: self.clock.now(),
+            action: AuditAction::ToolApprovalCancelled,
+            subject: format!("{agent} {id}"),
+            actor: agent.to_string(),
+        };
+        let cancelled = self.store.cancel_approval(agent, id, &audit)?;
+        if cancelled {
+            self.approvals_changed();
+        }
+        Ok(cancelled)
+    }
+
     /// All active requests for the admin panel.
     pub fn pending_approvals(&self) -> Result<Vec<ApprovalRequest>, OperatorError> {
         Ok(self.store.pending_approvals(self.clock.now())?)

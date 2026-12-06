@@ -112,6 +112,14 @@ impl Store for CountingStore {
     ) -> Result<bool, StoreError> {
         self.inner.decide_approval(id, decision, audit)
     }
+    fn cancel_approval(
+        &self,
+        agent: &koine_protocol::AgentIdentity,
+        id: &koine_protocol::MessageId,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.inner.cancel_approval(agent, id, audit)
+    }
     fn operator_key(&self, fresh: &[u8; 32]) -> Result<[u8; 32], StoreError> {
         self.inner.operator_key(fresh)
     }

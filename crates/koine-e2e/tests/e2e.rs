@@ -1697,6 +1697,312 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
     agent.bus.shutdown().await;
 }
 
+/// A private `opencode serve` with its own home, killed on drop.
+struct OpencodeServer {
+    url: String,
+    password: String,
+    work: tempfile::TempDir,
+    _home: tempfile::TempDir,
+    _child: tokio::process::Child,
+}
+
+impl OpencodeServer {
+    /// `None` when no `opencode` is installed (the test is then skipped).
+    async fn start() -> Option<Self> {
+        install_crypto_provider();
+        let bin = std::env::var("KOINE_E2E_OPENCODE").unwrap_or_else(|_| "opencode".into());
+        let version = tokio::process::Command::new(&bin)
+            .arg("--version")
+            .output()
+            .await
+            .ok()?;
+        eprintln!(
+            "OpenCode {}",
+            String::from_utf8_lossy(&version.stdout).trim()
+        );
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        let child = tokio::process::Command::new(&bin)
+            .args([
+                "serve",
+                "--hostname",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ])
+            .current_dir(work.path())
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env("OPENCODE_SERVER_PASSWORD", &password)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let server = Self {
+            url: format!("http://127.0.0.1:{port}"),
+            password,
+            work,
+            _home: home,
+            _child: child,
+        };
+        for _ in 0..100 {
+            if server
+                .call(reqwest::Method::GET, "/api/info", None)
+                .await
+                .is_ok()
+            {
+                return Some(server);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("opencode serve did not start");
+    }
+
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        reqwest::Client::new()
+            .request(method, format!("{}{path}", self.url))
+            .basic_auth("opencode", Some(&self.password))
+    }
+
+    async fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> anyhow::Result<Value> {
+        let mut request = self.request(method, path);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await?.error_for_status()?;
+        let text = response.text().await?;
+        Ok(if text.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text)?
+        })
+    }
+
+    fn directory(&self) -> String {
+        self.work.path().display().to_string()
+    }
+
+    /// Creates a permission request the way a tool call does; returns its id.
+    async fn ask(&self, session: &str, command: &str) -> String {
+        let created = self
+            .call(
+                reqwest::Method::POST,
+                &format!("/api/session/{session}/permission"),
+                Some(json!({"action": "shell", "resources": [command], "save": [command]})),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created["data"]["effect"], "ask", "{created}");
+        created["data"]["id"].as_str().unwrap().to_owned()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires make dev-up and an opencode binary (skipped without one)"]
+async fn dashboard_answers_opencode_permission_requests() {
+    use koine::adapters::approval_client::ApprovalClient;
+    use koine::adapters::opencode_approvals::{
+        OpencodeApprovals, Permission, ServiceApi, Settings, SseDecoder, parse_event,
+    };
+    use koine::adapters::tls::stream_client;
+    use koine_protocol::approval::ApprovalRequest;
+
+    let Some(opencode) = OpencodeServer::start().await else {
+        eprintln!("skipped: no opencode binary (set KOINE_E2E_OPENCODE)");
+        return;
+    };
+    // Replies OpenCode reports, collected from its own event stream.
+    let replies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let mut events = opencode
+        .request(reqwest::Method::GET, "/api/event?types=permission.replied")
+        .send()
+        .await
+        .unwrap();
+    let seen = replies.clone();
+    let _events = tokio::spawn(async move {
+        let mut decoder = SseDecoder::default();
+        while let Ok(Some(chunk)) = events.chunk().await {
+            for event in decoder.feed(&chunk) {
+                let value: Value = serde_json::from_str(&event.data).unwrap_or_default();
+                if let Some(Permission::Replied { request }) = parse_event(&event.data) {
+                    let reply = value["data"]["reply"].as_str().unwrap_or_default();
+                    seen.lock().unwrap().push(format!("{request} {reply}"));
+                }
+            }
+        }
+    });
+
+    // OpenCode asks before any shell command in this session.
+    let rules = json!([
+        {"action": "shell", "resource": "*", "effect": "ask"},
+        {"action": "bash", "resource": "*", "effect": "ask"},
+    ]);
+    let session = opencode
+        .call(
+            reqwest::Method::POST,
+            "/api/session",
+            Some(json!({"title": "e2e", "location": {"directory": opencode.directory()}, "permissions": rules})),
+        )
+        .await
+        .unwrap()["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let agent = agent(&admin, &ns, "opencode-approval").await;
+    let url = format!("{API}/api/v1/admin/approval-management/{}", agent.identity);
+    let response = admin
+        .http
+        .put(url)
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .json(&json!({"managed": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
+    wait_for_card(&agent.bus, &AgentId::operator()).await;
+
+    let service_dir = tempfile::tempdir().unwrap();
+    let service_file = service_dir.path().join("service.json");
+    std::fs::write(
+        &service_file,
+        json!({"url": opencode.url, "password": opencode.password}).to_string(),
+    )
+    .unwrap();
+    let http = http_client(&tls(), Duration::from_secs(10)).unwrap();
+    let client = ApprovalClient::new(
+        http.clone(),
+        API,
+        Secret::new(agent.token.clone()),
+        agent.key.clone(),
+        agent.bus.clone(),
+    )
+    .unwrap();
+    // The bridge's session is bound, as after its first koine tool call.
+    let inbox = Inbox::new(Arc::new(GenericTarget), None, Some(session.clone()));
+    let watcher = OpencodeApprovals::new(
+        Arc::new(ServiceApi::new(
+            http,
+            stream_client(&tls()).unwrap(),
+            service_file,
+            opencode.directory(),
+        )),
+        Arc::new(client),
+        Arc::new(inbox),
+        Settings {
+            grace: Duration::from_millis(300),
+            ..Settings::new(opencode.directory())
+        },
+    )
+    .spawn();
+
+    let reviewed = |id: Option<String>| {
+        let admin = &admin;
+        let agent = &agent.identity;
+        async move {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    let pending: Vec<ApprovalRequest> = admin
+                        .http
+                        .get(format!("{API}/api/v1/admin/approvals"))
+                        .header("cookie", &admin.cookie)
+                        .send()
+                        .await
+                        .unwrap()
+                        .json()
+                        .await
+                        .unwrap();
+                    let mine: Vec<ApprovalRequest> =
+                        pending.into_iter().filter(|r| &r.agent == agent).collect();
+                    match &id {
+                        // Waiting for one to appear.
+                        None => {
+                            if let Some(request) = mine.into_iter().next() {
+                                return Some(request);
+                            }
+                        }
+                        // Waiting for this one to leave.
+                        Some(id) => {
+                            if !mine.iter().any(|r| r.id.as_str() == id) {
+                                return None;
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("the panel's list changed in time")
+        }
+    };
+    let replied = |expected: String| {
+        let replies = replies.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !replies.lock().unwrap().contains(&expected) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("OpenCode never reported {expected}"));
+        }
+    };
+
+    for (approved, command, reply) in [(true, "echo hola", "once"), (false, "git push", "reject")] {
+        let asked = opencode.ask(&session, command).await;
+        let request = reviewed(None).await.unwrap();
+        assert_eq!(
+            (
+                request.summary.as_str(),
+                request.conversation.as_str(),
+                request.tool.as_str()
+            ),
+            (command, session.as_str(), "shell")
+        );
+        admin
+            .post(
+                &format!("/api/v1/admin/approvals/{}", request.id),
+                json!({"approved": approved, "reason": "not from the e2e"}),
+            )
+            .await;
+        replied(format!("{asked} {reply}")).await;
+    }
+
+    // Answered in OpenCode first: the panel's copy is withdrawn.
+    let asked = opencode.ask(&session, "make deploy").await;
+    let request = reviewed(None).await.unwrap();
+    opencode
+        .call(
+            reqwest::Method::POST,
+            &format!("/api/session/{session}/permission/{asked}/reply"),
+            Some(json!({"decision": "once"})),
+        )
+        .await
+        .unwrap();
+    assert!(reviewed(Some(request.id.to_string())).await.is_none());
+
+    watcher.abort();
+    agent.bus.shutdown().await;
+}
+
 /// Sessions kept in memory: the e2e runner has no tmux.
 #[derive(Default)]
 struct MemorySessions(std::sync::Mutex<Vec<koine::app::launcher::OpenSession>>);

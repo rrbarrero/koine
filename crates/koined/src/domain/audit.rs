@@ -86,9 +86,12 @@ pub enum AuditAction {
     /// An administrator closed a launcher's session (subject:
     /// `<launcher> <session>`).
     SessionClosed,
+    /// A bridge withdrew its open tool review because the client settled it
+    /// (subject: `<agent> <request>`).
+    ToolApprovalCancelled,
 }
 
-const ACTIONS: [(AuditAction, &str); 34] = [
+const ACTIONS: [(AuditAction, &str); 35] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -129,6 +132,10 @@ const ACTIONS: [(AuditAction, &str); 34] = [
     (AuditAction::GroupModeChanged, "group_mode_changed"),
     (AuditAction::SessionLaunched, "session_launched"),
     (AuditAction::SessionClosed, "session_closed"),
+    (
+        AuditAction::ToolApprovalCancelled,
+        "tool_approval_cancelled",
+    ),
 ];
 
 impl AuditAction {

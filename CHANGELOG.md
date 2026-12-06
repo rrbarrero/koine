@@ -6,6 +6,19 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- OpenCode v2 bridges send OpenCode's shell permission prompts to the panel's
+  tool approvals and answer with the operator's verified decision (`once`, or
+  `reject` with the reason). Only requests OpenCode itself would ask about,
+  from the bridge's own session and its child sessions; anything unanswered or
+  unclear leaves the native prompt in charge. The approvals dialog warns under
+  Deny when one OpenCode session has several pending requests, since denying
+  one rejects them all.
+- `DELETE /api/v1/approvals/{id}`: a bridge withdraws its own open request
+  when the client settled it another way (audited as
+  `tool_approval_cancelled`, removed from the panel at once).
+
 ### Changed
 
 - Admin panel: pending tool approvals arrive over the live event feed

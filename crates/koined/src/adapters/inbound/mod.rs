@@ -164,7 +164,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             "/api/v1/approvals/management",
             get(api_approvals::bridge_management),
         )
-        .route("/api/v1/approvals/{id}", get(api_approvals::status))
+        .route(
+            "/api/v1/approvals/{id}",
+            get(api_approvals::status).delete(api_approvals::cancel),
+        )
         .route("/api/v1/admin/approvals", get(api_approvals::pending))
         .route(
             "/api/v1/admin/approvals/{id}",

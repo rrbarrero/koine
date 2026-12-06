@@ -1,0 +1,202 @@
+//! The bridge's signed tool approval client: asks the operator through
+//! koined and verifies the decision before any client acts on it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::bail;
+use chrono::{DateTime, Utc};
+use koine_protocol::approval::{
+    ApprovalDecision, ApprovalManagement, ApprovalMessage, ApprovalRequest, SignedApproval,
+};
+use koine_protocol::{AgentId, MessageId, OPERATOR_ID, PublicKey, SigningKey};
+use tokio::sync::Mutex;
+use tokio::time::{Instant, sleep};
+
+use super::secrets::Secret;
+use crate::ports::BusPort;
+
+const MANAGEMENT_TTL: Duration = Duration::from_secs(5);
+const DECISION_INTERVAL: Duration = Duration::from_secs(1);
+const KEY_WAIT: Duration = Duration::from_secs(2);
+
+/// What the agent asks the operator to review.
+pub struct Review {
+    /// Client conversation (Antigravity conversation, OpenCode root session).
+    pub conversation: String,
+    /// Client tool or permission name.
+    pub tool: String,
+    /// Bounded description of the action.
+    pub summary: String,
+    /// Whether `summary` or `cwd` were cut: such reviews never go remote.
+    pub truncated: bool,
+    /// Working directory of the action.
+    pub cwd: String,
+    /// When the client stops waiting for the panel.
+    pub expires_at: DateTime<Utc>,
+}
+
+/// A request koined keeps for the operator.
+pub struct Submitted {
+    /// Request id, for the decision and for withdrawing it.
+    pub id: MessageId,
+    operator: PublicKey,
+}
+
+/// The operator's verified answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    /// Whether the operator approved the action.
+    pub approved: bool,
+    /// Optional reason, given on denials.
+    pub reason: Option<String>,
+}
+
+/// Approval client using the enrolled bridge's credentials.
+pub struct ApprovalClient {
+    http: reqwest::Client,
+    api: reqwest::Url,
+    token: Secret,
+    signer: SigningKey,
+    bus: Arc<dyn BusPort>,
+    management: Mutex<Option<(Instant, ApprovalManagement)>>,
+}
+
+impl ApprovalClient {
+    /// Client for koined's agent approval API at `api`.
+    pub fn new(
+        http: reqwest::Client,
+        api: &str,
+        token: Secret,
+        signer: SigningKey,
+        bus: Arc<dyn BusPort>,
+    ) -> anyhow::Result<Self> {
+        let api = reqwest::Url::parse(api)?;
+        if api.cannot_be_a_base() {
+            bail!("invalid approval API URL");
+        }
+        Ok(Self {
+            http,
+            api,
+            token,
+            signer,
+            bus,
+            management: Mutex::new(None),
+        })
+    }
+
+    fn request(&self, method: reqwest::Method, segment: Option<&str>) -> reqwest::RequestBuilder {
+        let mut url = self.api.clone();
+        let mut path = url.path_segments_mut().expect("checked API URL");
+        path.pop_if_empty().extend(["api", "v1", "approvals"]);
+        if let Some(segment) = segment {
+            path.push(segment);
+        }
+        drop(path);
+        self.http
+            .request(method, url)
+            .bearer_auth(self.token.expose())
+    }
+
+    /// Whether the operator manages `conversation`. Lookups within a few
+    /// seconds share one request.
+    pub async fn manages(&self, conversation: &str) -> anyhow::Result<bool> {
+        // Keep the lock across refresh so simultaneous reviews share one GET.
+        let mut cache = self.management.lock().await;
+        if let Some((fetched, policy)) = cache.as_ref()
+            && fetched.elapsed() < MANAGEMENT_TTL
+        {
+            return Ok(policy.manages(conversation));
+        }
+        let policy: ApprovalManagement = self
+            .request(reqwest::Method::GET, Some("management"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let managed = policy.manages(conversation);
+        *cache = Some((Instant::now(), policy));
+        Ok(managed)
+    }
+
+    /// Signs and sends `review`. `None` when it stays with the client: not
+    /// managed, truncated, no operator key yet, or not kept by koined.
+    pub async fn submit(&self, review: Review) -> anyhow::Result<Option<Submitted>> {
+        if review.truncated || !self.manages(&review.conversation).await? {
+            return Ok(None);
+        }
+        let operator = AgentId::parse(OPERATOR_ID).expect("reserved operator id");
+        let Some(key) = self
+            .bus
+            .sender_card(&operator, KEY_WAIT)
+            .await
+            .and_then(|c| c.public_key)
+        else {
+            return Ok(None);
+        };
+        let id = MessageId::parse(uuid::Uuid::new_v4().simple().to_string())?;
+        let message = SignedApproval::new(
+            ApprovalMessage::Request(ApprovalRequest {
+                id: id.clone(),
+                agent: self.bus.identity().clone(),
+                conversation: review.conversation,
+                tool: review.tool,
+                summary: review.summary,
+                truncated: review.truncated,
+                cwd: review.cwd,
+                expires_at: review.expires_at,
+            }),
+            &self.signer,
+        );
+        let response = self
+            .request(reqwest::Method::POST, None)
+            .json(&message)
+            .send()
+            .await?;
+        if response.error_for_status()?.status() != reqwest::StatusCode::ACCEPTED {
+            return Ok(None);
+        }
+        Ok(Some(Submitted { id, operator: key }))
+    }
+
+    /// Waits for the operator's decision on `submitted`, verified against the
+    /// operator's key, this request and this agent. Callers bound the wait.
+    pub async fn decision(&self, submitted: &Submitted) -> anyhow::Result<Decision> {
+        loop {
+            let response = self
+                .request(reqwest::Method::GET, Some(submitted.id.as_str()))
+                .send()
+                .await?
+                .error_for_status()?;
+            if response.status() == reqwest::StatusCode::NO_CONTENT {
+                sleep(DECISION_INTERVAL).await;
+                continue;
+            }
+            let signed: SignedApproval = response.json().await?;
+            signed.verify(&submitted.operator)?;
+            let ApprovalMessage::Decision(ApprovalDecision {
+                id: reviewed,
+                agent: recipient,
+                approved,
+                reason,
+            }) = signed.message
+            else {
+                bail!("expected a signed tool approval decision")
+            };
+            if reviewed != submitted.id || &recipient != self.bus.identity() {
+                bail!("operator decision does not match the waiting request");
+            }
+            return Ok(Decision { approved, reason });
+        }
+    }
+
+    /// Withdraws a request the client settled another way.
+    pub async fn cancel(&self, id: &MessageId) -> anyhow::Result<()> {
+        self.request(reqwest::Method::DELETE, Some(id.as_str()))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+}

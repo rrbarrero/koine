@@ -310,6 +310,14 @@ pub trait Store: Send + Sync {
         decision: &SignedApproval,
         audit: &AuditEvent,
     ) -> Result<bool, StoreError>;
+    /// Withdraws the agent's own request while it still awaits a decision,
+    /// atomically with its audit event. `false` if nothing was withdrawn.
+    fn cancel_approval(
+        &self,
+        agent: &AgentIdentity,
+        id: &koine_protocol::MessageId,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError>;
     /// The operator's signing key, storing `fresh` if there is none yet.
     fn operator_key(&self, fresh: &[u8; 32]) -> Result<[u8; 32], StoreError>;
     /// Keeps a message of the operator (old ones may be pruned). `false` if

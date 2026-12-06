@@ -1341,6 +1341,15 @@ impl Store for SqliteStore {
         self.with(|c| sqlite_approvals::decide(c, id, decision, audit))
     }
 
+    fn cancel_approval(
+        &self,
+        agent: &AgentIdentity,
+        id: &koine_protocol::MessageId,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_approvals::cancel(c, agent, id, audit))
+    }
+
     fn recent_events(&self, limit: u32) -> Result<Vec<AuditEvent>, StoreError> {
         self.with(|c| {
             let mut stmt = c

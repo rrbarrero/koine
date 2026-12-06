@@ -55,5 +55,16 @@ pub fn http_client(tls: &ClientConfig, timeout: Duration) -> anyhow::Result<reqw
         .context("failed to build HTTP client")
 }
 
+/// Client for long-lived streams (server-sent events): bounded connect,
+/// no overall deadline.
+pub fn stream_client(tls: &ClientConfig) -> anyhow::Result<reqwest::Client> {
+    install_crypto_provider();
+    reqwest::Client::builder()
+        .use_preconfigured_tls(tls.clone())
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .context("failed to build HTTP client")
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

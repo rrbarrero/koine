@@ -213,3 +213,25 @@ pub(super) fn decide(
     tx.commit().map_err(backend)?;
     Ok(true)
 }
+
+pub(super) fn cancel(
+    c: &mut Connection,
+    agent: &AgentIdentity,
+    id: &MessageId,
+    audit: &AuditEvent,
+) -> Result<bool, StoreError> {
+    let tx = c.transaction().map_err(backend)?;
+    let updated = tx
+        .execute(
+            "UPDATE tool_approvals SET cancelled = 1
+             WHERE id = ?1 AND peer = ?2 AND expires_at > ?3 AND decision IS NULL AND cancelled = 0",
+            params![id.as_str(), agent.to_string(), ts(audit.at)],
+        )
+        .map_err(backend)?;
+    if updated != 1 {
+        return Ok(false);
+    }
+    insert_audit(&tx, audit)?;
+    tx.commit().map_err(backend)?;
+    Ok(true)
+}

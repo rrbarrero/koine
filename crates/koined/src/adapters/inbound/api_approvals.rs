@@ -61,6 +61,28 @@ pub async fn status(
     }
 }
 
+/// Withdraws the bridge's own open request. Always 204 for an authenticated
+/// agent, so it is idempotent and says nothing about other ids.
+pub async fn cancel(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<MessageId>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(agent) = caller(&state, &headers) else {
+        return unauthorized();
+    };
+    if let Err(retry_after) = state.limits.take_approval(&agent) {
+        return no_store((
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            error(StatusCode::TOO_MANY_REQUESTS, "tool approval rate limit"),
+        ));
+    }
+    match state.operator.cancel_approval(&agent, &id) {
+        Ok(_) => no_store(StatusCode::NO_CONTENT),
+        Err(e) => operator_error(&e),
+    }
+}
+
 /// Supplies the authenticated bridge with the current management settings.
 pub async fn bridge_management(
     State(state): State<Arc<PublicState>>,

@@ -9,19 +9,17 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
-use koine_protocol::approval::{
-    ApprovalDecision, ApprovalManagement, ApprovalMessage, ApprovalRequest, MAX_CWD,
-    MAX_IDENTIFIER, MAX_SUMMARY, MAX_WAIT_SECONDS, SignedApproval,
-};
-use koine_protocol::{AgentId, MessageId, OPERATOR_ID, SigningKey};
+use koine_protocol::SigningKey;
+use koine_protocol::approval::{MAX_CWD, MAX_IDENTIFIER, MAX_SUMMARY, MAX_WAIT_SECONDS};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::timeout;
 
+use super::approval_client::{ApprovalClient, Review};
 use super::secrets::Secret;
 use crate::ports::BusPort;
 
@@ -29,8 +27,6 @@ const SOCKET: &str = "approvals.sock";
 const MAX_HOOK_BYTES: u64 = 1024 * 1024;
 const MAX_SOCKET_BYTES: u64 = 64 * 1024;
 const LOCAL_IO_TIMEOUT: Duration = Duration::from_secs(2);
-const MANAGEMENT_TTL: Duration = Duration::from_secs(5);
-const DECISION_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_WAITING: usize = 32;
 
 /// Commands, edits and input to running commands: in the Antigravity IDE
@@ -297,14 +293,9 @@ impl Drop for LocalSocket {
     }
 }
 
-/// Approval client using the same enrolled bridge's credentials.
+/// Serves Antigravity hooks with the bridge's approval client.
 pub struct ApprovalBridge {
-    http: reqwest::Client,
-    api: reqwest::Url,
-    token: Secret,
-    signer: SigningKey,
-    bus: Arc<dyn BusPort>,
-    management: Mutex<Option<(Instant, ApprovalManagement)>>,
+    client: ApprovalClient,
 }
 
 /// Keeps the private approval socket alive for the lifetime of the bridge.
@@ -326,33 +317,10 @@ impl ApprovalBridge {
         bus: Arc<dyn BusPort>,
         state_dir: &Path,
     ) -> anyhow::Result<ApprovalServer> {
-        let api = reqwest::Url::parse(api)?;
-        if api.cannot_be_a_base() {
-            bail!("invalid approval API URL");
-        }
+        let client = ApprovalClient::new(http, api, token, signer, bus)?;
         let socket = LocalSocket::bind(state_dir)?;
-        let bridge = Arc::new(Self {
-            http,
-            api,
-            token,
-            signer,
-            bus,
-            management: Mutex::new(None),
-        });
+        let bridge = Arc::new(Self { client });
         Ok(ApprovalServer(tokio::spawn(bridge.run(socket))))
-    }
-
-    fn request(&self, method: reqwest::Method, segment: Option<&str>) -> reqwest::RequestBuilder {
-        let mut url = self.api.clone();
-        let mut path = url.path_segments_mut().expect("checked API URL");
-        path.pop_if_empty().extend(["api", "v1", "approvals"]);
-        if let Some(segment) = segment {
-            path.push(segment);
-        }
-        drop(path);
-        self.http
-            .request(method, url)
-            .bearer_auth(self.token.expose())
     }
 
     async fn run(self: Arc<Self>, socket: LocalSocket) {
@@ -378,26 +346,6 @@ impl ApprovalBridge {
                 _ = tasks.join_next(), if !tasks.is_empty() => {},
             }
         }
-    }
-
-    async fn manages(&self, conversation: &str) -> anyhow::Result<bool> {
-        // Keep the lock across refresh so simultaneous hooks share one GET.
-        let mut cache = self.management.lock().await;
-        if let Some((fetched, policy)) = cache.as_ref()
-            && fetched.elapsed() < MANAGEMENT_TTL
-        {
-            return Ok(policy.manages(conversation));
-        }
-        let policy: ApprovalManagement = self
-            .request(reqwest::Method::GET, Some("management"))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let managed = policy.manages(conversation);
-        *cache = Some((Instant::now(), policy));
-        Ok(managed)
     }
 
     async fn handle(&self, mut stream: UnixStream) {
@@ -434,73 +382,30 @@ impl ApprovalBridge {
         request: LocalRequest,
         expires_at: DateTime<Utc>,
     ) -> anyhow::Result<Option<HookDecision>> {
-        if !self.manages(&request.conversation).await? {
-            return Ok(None);
-        }
-        let operator = AgentId::parse(OPERATOR_ID).expect("reserved operator id");
-        let Some(key) = self
-            .bus
-            .sender_card(&operator, LOCAL_IO_TIMEOUT)
-            .await
-            .and_then(|c| c.public_key)
-        else {
-            return Ok(None);
-        };
-        let id = MessageId::parse(uuid::Uuid::new_v4().simple().to_string())?;
-        let agent = self.bus.identity().clone();
-        let message = SignedApproval::new(
-            ApprovalMessage::Request(ApprovalRequest {
-                id: id.clone(),
-                agent: agent.clone(),
+        let Some(submitted) = self
+            .client
+            .submit(Review {
                 conversation: request.conversation,
                 tool: request.tool,
                 summary: request.summary,
                 truncated: request.truncated,
                 cwd: request.cwd,
                 expires_at,
-            }),
-            &self.signer,
-        );
-        let response = self
-            .request(reqwest::Method::POST, None)
-            .json(&message)
-            .send()
-            .await?;
-        if response.error_for_status()?.status() != reqwest::StatusCode::ACCEPTED {
+            })
+            .await?
+        else {
             return Ok(None);
-        }
-        loop {
-            let response = self
-                .request(reqwest::Method::GET, Some(id.as_str()))
-                .send()
-                .await?
-                .error_for_status()?;
-            if response.status() == reqwest::StatusCode::NO_CONTENT {
-                sleep(DECISION_INTERVAL).await;
-                continue;
+        };
+        let decision = self.client.decision(&submitted).await?;
+        Ok(Some(if decision.approved {
+            HookDecision::AutoApprove
+        } else {
+            HookDecision::Deny {
+                reason: decision
+                    .reason
+                    .unwrap_or_else(|| "Denied by the Koine operator".into()),
             }
-            let signed: SignedApproval = response.json().await?;
-            signed.verify(&key)?;
-            let ApprovalMessage::Decision(ApprovalDecision {
-                id: reviewed,
-                agent: recipient,
-                approved,
-                reason,
-            }) = signed.message
-            else {
-                bail!("expected a signed tool approval decision")
-            };
-            if reviewed != id || recipient != agent {
-                bail!("operator decision does not match the waiting request");
-            }
-            return Ok(Some(if approved {
-                HookDecision::AutoApprove
-            } else {
-                HookDecision::Deny {
-                    reason: reason.unwrap_or_else(|| "Denied by the Koine operator".into()),
-                }
-            }));
-        }
+        }))
     }
 }
 

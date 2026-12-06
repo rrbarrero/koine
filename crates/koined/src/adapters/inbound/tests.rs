@@ -3313,11 +3313,210 @@ async fn card_feed_sends_pending_approvals_when_they_change() {
         ("approvals", vec!["two".to_owned()])
     );
 
+    // The bridge withdrawing it, too.
+    let withdrawn = call(
+        &api.public,
+        "DELETE",
+        "/api/v1/approvals/two",
+        peer,
+        &agent_headers,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(withdrawn.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        next_event(&mut body).await.unwrap(),
+        ("approvals".to_owned(), json!([]))
+    );
+    assert_eq!(begin("three").await.status, StatusCode::ACCEPTED);
+    let (name, list) = next_event(&mut body).await.unwrap();
+    assert_eq!(
+        (name.as_str(), ids(&list)),
+        ("approvals", vec!["three".to_owned()])
+    );
+
     // Turning management off cancels the open request.
     assert_eq!(set_managed(false).await.status, StatusCode::NO_CONTENT);
     assert_eq!(
         next_event(&mut body).await.unwrap(),
         ("approvals".to_owned(), json!([]))
+    );
+}
+
+#[tokio::test]
+async fn bridges_withdraw_only_their_own_open_requests() {
+    use koine_protocol::approval::{ApprovalMessage, ApprovalRequest, SignedApproval};
+    use koine_protocol::{AgentIdentity, MessageId, SigningKey};
+
+    let api = api();
+    let session = login(&api).await;
+    let peer = "203.0.113.1";
+    post(
+        &api,
+        &session,
+        "/api/v1/admin/namespaces",
+        json!({"name":"tools"}),
+    )
+    .await;
+    let (_, _, machine) = enroll_machine(&api, &session, "tools", "host").await;
+    let mut bearers = Vec::new();
+    for (name, seed) in [("host-oc", 12u8), ("host-other", 13)] {
+        let enrolled = provision(&api, &machine, name, seed).await;
+        bearers.push(format!(
+            "Bearer {}",
+            enrolled.body["token"].as_str().unwrap()
+        ));
+        let managed = call(
+            &api.public,
+            "PUT",
+            &format!("/api/v1/admin/approval-management/tools:{name}"),
+            peer,
+            &session.write(),
+            json!({"managed": true}),
+        )
+        .await;
+        assert_eq!(managed.status, StatusCode::NO_CONTENT);
+    }
+    let owner = [("authorization", bearers[0].as_str())];
+    let other = [("authorization", bearers[1].as_str())];
+    let key = SigningKey::from_bytes(&[12; 32]);
+    let agent = AgentIdentity::parse("tools:host-oc").unwrap();
+    for id in ["one", "two"] {
+        let request = ApprovalRequest {
+            id: MessageId::parse(id).unwrap(),
+            agent: agent.clone(),
+            conversation: "ses_a".into(),
+            tool: "bash".into(),
+            summary: "git push".into(),
+            truncated: false,
+            cwd: "/workspace".into(),
+            expires_at: api.world.clock.now() + chrono::Duration::seconds(30),
+        };
+        let begun = call(
+            &api.public,
+            "POST",
+            "/api/v1/approvals",
+            peer,
+            &owner,
+            json!(SignedApproval::new(ApprovalMessage::Request(request), &key)),
+        )
+        .await;
+        assert_eq!(begun.status, StatusCode::ACCEPTED);
+    }
+    async fn cancel(api: &Api, headers: &[(&str, &str)], id: &str) -> Resp {
+        call(
+            &api.public,
+            "DELETE",
+            &format!("/api/v1/approvals/{id}"),
+            "203.0.113.1",
+            headers,
+            Value::Null,
+        )
+        .await
+    }
+    let read = session.read();
+    let pending = || {
+        call(
+            &api.public,
+            "GET",
+            "/api/v1/admin/approvals",
+            peer,
+            &read,
+            Value::Null,
+        )
+    };
+    let ids = |list: &Value| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        cancel(&api, &[], "one").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // Another agent gets the same answer and changes nothing.
+    assert_eq!(
+        cancel(&api, &other, "one").await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(ids(&pending().await.body), ["one", "two"]);
+
+    assert_eq!(
+        cancel(&api, &owner, "one").await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(ids(&pending().await.body), ["two"]);
+    let status = call(
+        &api.public,
+        "GET",
+        "/api/v1/approvals/one",
+        peer,
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status.status, StatusCode::NOT_FOUND);
+    // A cancelled request takes no decision.
+    let late = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/approvals/one",
+        peer,
+        &session.write(),
+        json!({"approved": true}),
+    )
+    .await;
+    assert_eq!(late.status, StatusCode::CONFLICT, "{:?}", late.body);
+
+    // A decided request keeps its decision.
+    let decided = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/approvals/two",
+        peer,
+        &session.write(),
+        json!({"approved": false}),
+    )
+    .await;
+    assert_eq!(decided.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        cancel(&api, &owner, "two").await.status,
+        StatusCode::NO_CONTENT
+    );
+    let status = call(
+        &api.public,
+        "GET",
+        "/api/v1/approvals/two",
+        peer,
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status.status, StatusCode::OK);
+
+    // Repeating it is harmless and audited once.
+    assert_eq!(
+        cancel(&api, &owner, "one").await.status,
+        StatusCode::NO_CONTENT
+    );
+    let audit = get(&api, &session, "/api/v1/admin/audit").await;
+    let cancelled: Vec<&Value> = audit
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "tool_approval_cancelled")
+        .collect();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(
+        (
+            cancelled[0]["subject"].as_str(),
+            cancelled[0]["actor"].as_str()
+        ),
+        (Some("tools:host-oc one"), Some("tools:host-oc"))
     );
 }
 
