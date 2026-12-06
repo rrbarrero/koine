@@ -33,6 +33,12 @@ uses [semantic versioning](https://semver.org/).
   list at its expiry. The periodic read drops from every 3 s on the Agents
   section to every 30 s anywhere, as a fallback.
 
+### Fixed
+
+- A push that failed before delivery no longer spends the bridge's turn
+  budget. Retries keep running instead of stalling behind `turn limit
+  reached`, and a real delivery error is no longer overwritten by that wait.
+
 ## [0.7.2] - 2026-12-06
 
 ### Added

@@ -92,6 +92,17 @@ pub enum PushError {
     /// This message alone was refused (413): keep it, go on with the rest.
     #[error("{0}")]
     Rejected(String),
+    /// The local push timeout expired: the client may have received it.
+    #[error("{0}")]
+    TimedOut(String),
+}
+
+impl PushError {
+    /// Whether the request may have reached the client before the local
+    /// timeout, so the push may already have started a model turn.
+    pub fn may_have_started(&self) -> bool {
+        matches!(self, Self::TimedOut(_))
+    }
 }
 
 /// A coding-agent client: how messages reach its session and which tools it

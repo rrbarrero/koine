@@ -195,6 +195,28 @@ impl Inbox {
             .take(chrono::Utc::now())
     }
 
+    /// Returns the turn taken for `msg` when the push did not start a turn.
+    fn refund_turn(&self, msg: &Inbound, error: &PushError) {
+        if msg.from_user || error.may_have_started() {
+            return;
+        }
+        self.turns
+            .lock()
+            .expect("turn budget")
+            .refund(chrono::Utc::now());
+    }
+
+    /// Records the wait without hiding a more useful push error already set.
+    fn record_turn_wait(st: &mut InboxState, retry: u64) {
+        let hides_error = st
+            .last_error
+            .as_deref()
+            .is_some_and(|error| !error.starts_with("turn limit reached"));
+        if !hides_error {
+            st.last_error = Some(turn_limit(retry));
+        }
+    }
+
     fn pushes(&self) -> bool {
         self.target.supports_direct_push()
     }
@@ -278,7 +300,7 @@ impl Inbox {
         let _deliver = self.deliver.lock().await;
         if let Err(retry) = self.take_turn(&msg) {
             let mut st = self.state.lock().await;
-            st.last_error = Some(turn_limit(retry));
+            Self::record_turn_wait(&mut st, retry);
             tracing::warn!(id = %msg.envelope.id, retry, "turn limit reached, message kept pending");
             keep_pending(&mut st, msg);
             return;
@@ -294,6 +316,7 @@ impl Inbox {
             }
             Err(e) => {
                 tracing::warn!(id = %msg.envelope.id, "not pushed, kept pending: {e}");
+                self.refund_turn(&msg, &e);
                 self.record_failure(&e).await;
                 self.state.lock().await.pending.push_back(msg);
             }
@@ -305,12 +328,14 @@ impl Inbox {
             // Kept for `inbox`; settled so the broker keeps delivering.
             tracing::warn!(id = %msg.envelope.id, retry, "turn limit reached, kept for inbox without a push");
             msg.ack.settle();
-            self.state.lock().await.last_error = Some(turn_limit(retry));
+            let mut st = self.state.lock().await;
+            Self::record_turn_wait(&mut st, retry);
         } else {
             match self.target.push(&msg, None).await {
                 Ok(_) => msg.ack.settle(),
                 Err(e) => {
                     tracing::warn!(id = %msg.envelope.id, "channel push failed, kept for inbox: {e}");
+                    self.refund_turn(&msg, &e);
                 }
             }
         }
@@ -616,7 +641,8 @@ impl Inbox {
             let msg = &pending[attempted];
             if let Err(retry) = self.take_turn(msg) {
                 // Over the budget: wait, but let the operator's through.
-                self.state.lock().await.last_error = Some(turn_limit(retry));
+                let mut st = self.state.lock().await;
+                Self::record_turn_wait(&mut st, retry);
                 requeue.push(msg.clone());
                 attempted += 1;
                 continue;
@@ -634,6 +660,7 @@ impl Inbox {
                 }
                 Err(e @ PushError::Rejected(_)) => {
                     tracing::warn!(id = %msg.envelope.id, "message rejected, kept pending: {e}");
+                    self.refund_turn(msg, &e);
                     self.record_failure(&e).await;
                     rejected = true;
                     requeue.push(msg.clone());
@@ -641,6 +668,7 @@ impl Inbox {
                 }
                 Err(e) => {
                     tracing::warn!(id = %msg.envelope.id, "flush failed: {e}");
+                    self.refund_turn(msg, &e);
                     self.record_failure(&e).await;
                     failure = true;
                     break;
@@ -683,7 +711,7 @@ fn turn_limit(retry: u64) -> String {
 }
 
 fn timed_out(after: Duration) -> PushError {
-    PushError::Transient(format!("push timed out after {after:?}"))
+    PushError::TimedOut(format!("push timed out after {after:?}"))
 }
 
 #[cfg(test)]
@@ -878,6 +906,56 @@ mod tests {
         let s = inbox.status().await;
         assert_eq!((s.pending, s.last_error), (0, None));
         assert_eq!(s.last_delivery.as_deref(), Some("s1"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_push_does_not_spend_the_turn_budget() {
+        let (inbox, target) = inbox(
+            FakeTarget::push(vec![Script::Fail(PushError::Transient("down".into()))]),
+            Some("s1"),
+        );
+        let inbox = inbox.with_turn_limit(1);
+        inbox.receive(inbound("m1", "peer", None)).await;
+        assert_eq!(target.pushed().len(), 1);
+        assert_eq!(inbox.status().await.pending, 1);
+        // The failure returned its turn, so the retry is not blocked by the
+        // budget (a leaked token would leave the message pending forever).
+        assert_eq!(inbox.retry_pending().await, 1);
+        let status = inbox.status().await;
+        assert_eq!((status.pending, status.last_error), (0, None));
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_push_keeps_its_turn() {
+        let (inbox, target) = inbox(FakeTarget::push(vec![Script::Hang]), Some("s1"));
+        let inbox = inbox.with_turn_limit(1);
+        inbox.receive(inbound("m1", "peer", None)).await;
+        assert_eq!(target.pushed().len(), 1);
+        let status = inbox.status().await;
+        assert_eq!(status.pending, 1);
+        assert!(status.last_error.as_deref().unwrap().contains("timed out"));
+        // The POST may have started a turn: the token stays spent, so the
+        // retry waits for the budget instead of storming the client.
+        assert_eq!(inbox.retry_pending().await, 0);
+        let status = inbox.status().await;
+        assert_eq!(status.pending, 1);
+        assert!(status.last_error.as_deref().unwrap().contains("timed out"));
+    }
+
+    #[test]
+    fn a_turn_wait_does_not_hide_a_push_error() {
+        let mut state = InboxState {
+            last_error: Some("down".into()),
+            ..InboxState::default()
+        };
+        Inbox::record_turn_wait(&mut state, 30);
+        assert_eq!(state.last_error.as_deref(), Some("down"));
+        let mut state = InboxState::default();
+        Inbox::record_turn_wait(&mut state, 30);
+        assert!(
+            state.last_error.as_deref().unwrap().contains("turn limit"),
+            "no other error to preserve"
+        );
     }
 
     #[tokio::test]

@@ -202,6 +202,13 @@ impl TurnBudget {
     pub fn take(&mut self, now: DateTime<Utc>) -> Result<(), u64> {
         self.bucket.take(1.0, now)
     }
+
+    /// Returns a turn taken for a push that did not start a model turn, so a
+    /// failing delivery cannot drain the budget and stall the retries.
+    pub fn refund(&mut self, now: DateTime<Utc>) {
+        self.bucket.refill(now);
+        self.bucket.tokens = (self.bucket.tokens + 1.0).min(self.bucket.burst);
+    }
 }
 
 #[cfg(test)]
@@ -290,5 +297,16 @@ mod tests {
             "at least 10 back to back"
         );
         assert!(low.take(at(0)).is_err());
+    }
+
+    #[test]
+    fn a_failed_push_returns_the_turn_it_took() {
+        let mut t = TurnBudget::new(30);
+        for _ in 0..10 {
+            assert!(t.take(at(0)).is_ok());
+        }
+        assert!(t.take(at(0)).is_err(), "burst exhausted");
+        t.refund(at(0));
+        assert!(t.take(at(0)).is_ok(), "the failed attempt did not count");
     }
 }

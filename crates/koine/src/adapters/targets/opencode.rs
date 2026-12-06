@@ -107,6 +107,7 @@ impl TargetAdapter for OpencodeAutoTarget {
                 PushError::Transient(s) => PushError::Transient(format!("{V2_HINT}: {s}")),
                 PushError::Permanent(s) => PushError::Permanent(format!("{V2_HINT}: {s}")),
                 PushError::Rejected(s) => PushError::Rejected(format!("{V2_HINT}: {s}")),
+                PushError::TimedOut(s) => PushError::TimedOut(format!("{V2_HINT}: {s}")),
             }),
             None => self.v1.push(msg, session).await,
         }
