@@ -1600,6 +1600,7 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
     let ns = admin.namespace().await;
     let agent = agent(&admin, &ns, "approval").await;
     let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let _bridge = ApprovalBridge::start(
         http_client(&tls(), Duration::from_secs(3)).unwrap(),
@@ -1611,10 +1612,11 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
     )
     .unwrap();
 
-    let invoke = |conversation: &str| {
+    let invoke = |conversation: &str, command_line: &str| {
         let mut child = tokio::process::Command::new(common::koine_bin())
             .args(["hook", "antigravity", "--timeout", "20", "--state-dir"])
             .arg(dir.path())
+            .env("HOME", home.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -1622,7 +1624,7 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
             .unwrap();
         let json = json!({
             "hookEventName": "PreToolUse", "conversationId": conversation, "cwd": "/workspace",
-            "toolCall": { "id": "probe", "name": "run_command", "args": {"CommandLine": "echo probe"} },
+            "toolCall": { "id": "probe", "name": "run_command", "args": {"CommandLine": command_line} },
         }).to_string();
         async move {
             child
@@ -1637,7 +1639,7 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
             output.stdout
         }
     };
-    assert!(invoke("local-default").await.is_empty());
+    assert!(invoke("local-default", "echo probe").await.is_empty());
 
     let url = format!("{API}/api/v1/admin/approval-management/{}", agent.identity);
     let response = admin
@@ -1653,7 +1655,47 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
     wait_for_card(&agent.bus, &AgentId::operator()).await;
     // A hook rereads the policy after the existing five-second cache expires.
     tokio::time::sleep(Duration::from_secs(6)).await;
-    assert!(invoke("another-conversation").await.is_empty());
+    assert!(
+        invoke("another-conversation", "echo probe")
+            .await
+            .is_empty()
+    );
+
+    // Pre-approved (`allow`) and blocked (`deny`) commands in Antigravity's
+    // `settings.json` stay silent and never reach the dashboard, even in a
+    // remotely managed conversation, while `ask` still reaches the dashboard.
+    let settings = home.path().join(".gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        serde_json::to_vec(&json!({
+            "permissions": {
+                "allow": ["command(gh pr list)", "command(echo probe)"],
+                "ask": ["command(echo probe)"],
+                "deny": ["command(rm -rf)"]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(invoke("managed", "gh pr list --limit 5").await.is_empty());
+    assert!(invoke("managed", "rm -rf /tmp/never").await.is_empty());
+    let pending: Vec<ApprovalRequest> = admin
+        .http
+        .get(format!("{API}/api/v1/admin/approvals"))
+        .header("cookie", &admin.cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        pending.iter().all(|r| r.agent != agent.identity),
+        "allow/deny commands must never reach the panel: {pending:?}"
+    );
 
     for (approved, expected) in [
         (true, json!({"decision":"auto_approve"})),
@@ -1662,7 +1704,7 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
             json!({"decision":"deny","reason":"operator declined"}),
         ),
     ] {
-        let hook = tokio::spawn(invoke("managed"));
+        let hook = tokio::spawn(invoke("managed", "echo probe"));
         let request = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let pending: Vec<ApprovalRequest> = admin

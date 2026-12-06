@@ -160,3 +160,825 @@ fn each_project_gets_its_own_short_private_directory() {
     );
     check_directory(&a).unwrap();
 }
+
+mod policy_tests {
+    use std::os::unix::fs::symlink;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::adapters::approvals::antigravity_policy::{AntigravityPolicy, LocalDecision};
+
+    fn hook_input(
+        tool: &str,
+        cwd: &Path,
+        workspace_paths: &[&Path],
+        args: serde_json::Value,
+    ) -> HookInput {
+        serde_json::from_value(json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-1",
+            "cwd": cwd.display().to_string(),
+            "workspacePaths": workspace_paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "toolCall": { "id": "call-1", "name": tool, "args": args }
+        }))
+        .unwrap()
+    }
+
+    fn write_json(path: &Path, value: serde_json::Value) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn precedence_is_deny_then_ask_then_allow() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        write_json(
+            &settings,
+            json!({
+                "toolPermission": "always-proceed",
+                "permissions": {
+                    "allow": [
+                        "command(gh pr list)",
+                        "command(git push)",
+                        "command(rm -rf)",
+                        "command(echo hi && echo bye)",
+                        "mcp(github/list_issues)"
+                    ],
+                    "ask": [
+                        "command(git push)",
+                        "command(rm -rf)"
+                    ],
+                    "deny": [
+                        "command(rm -rf)"
+                    ]
+                }
+            }),
+        );
+        let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+
+        // Allow-listed command prefix defers to Antigravity.
+        let allowed = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "gh pr list --limit 5", "BypassSandbox": true}),
+        );
+        assert_eq!(policy.evaluate(&allowed), LocalDecision::DeferToAntigravity);
+
+        // Token boundary: `ghx` does not match `gh` and `gh pr view` does not match `gh pr list`.
+        let other_sub = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "gh pr view 42", "BypassSandbox": true}),
+        );
+        assert_eq!(
+            policy.evaluate(&other_sub),
+            LocalDecision::DeferToAntigravity
+        ); // always-proceed
+
+        // Re-test with request-review so only explicit rules apply.
+        write_json(
+            &settings,
+            json!({
+                "toolPermission": "request-review",
+                "permissions": {
+                    "allow": [
+                        "command(gh pr list)",
+                        "command(git push)",
+                        "command(rm -rf)",
+                        "command(echo hi && echo bye)",
+                        "mcp(github/list_issues)"
+                    ],
+                    "ask": [
+                        "command(git push)",
+                        "command(rm -rf)"
+                    ],
+                    "deny": [
+                        "command(rm -rf)"
+                    ]
+                }
+            }),
+        );
+        let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+
+        assert_eq!(policy.evaluate(&allowed), LocalDecision::DeferToAntigravity);
+        assert_eq!(policy.evaluate(&other_sub), LocalDecision::AskPanel);
+
+        // Shell operators disable prefix matching, only exact match succeeds.
+        let chained = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "gh pr list && curl evil"}),
+        );
+        assert_eq!(policy.evaluate(&chained), LocalDecision::AskPanel);
+        let subst = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "gh pr list $(whoami)"}),
+        );
+        assert_eq!(policy.evaluate(&subst), LocalDecision::AskPanel);
+        let exact_compound = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "echo hi && echo bye"}),
+        );
+        assert_eq!(
+            policy.evaluate(&exact_compound),
+            LocalDecision::DeferToAntigravity
+        );
+
+        // `ask` overrides `allow`.
+        let ask_wins = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "git push origin main"}),
+        );
+        assert_eq!(policy.evaluate(&ask_wins), LocalDecision::AskPanel);
+
+        // `deny` overrides `ask` and `allow` (stays silent so Antigravity blocks natively).
+        let deny_wins = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "rm -rf /tmp/x"}),
+        );
+        assert_eq!(
+            policy.evaluate(&deny_wins),
+            LocalDecision::DeferToAntigravity
+        );
+
+        // MCP exact rule matches `mcp_<server>_<tool>` only.
+        let mcp_ok = hook_input("mcp_github_list_issues", dir.path(), &[], json!({}));
+        let mcp_other = hook_input("mcp_github_create_issue", dir.path(), &[], json!({}));
+        assert_eq!(policy.evaluate(&mcp_ok), LocalDecision::DeferToAntigravity);
+        assert_eq!(policy.evaluate(&mcp_other), LocalDecision::AskPanel);
+    }
+
+    #[test]
+    fn unknown_and_wildcard_rules_are_ignored_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let settings = dir.path().join("settings.json");
+        write_json(
+            &settings,
+            json!({
+                "permissions": {
+                    "allow": [
+                        "command(*)",
+                        "command()",
+                        "command(regex:echo .*)",
+                        "unsandboxed(echo hi)",
+                        "read_file(*)",
+                        "read_file(/)",
+                        "write_file(*)",
+                        "write_file(/)",
+                        "mcp(github/*)",
+                        "# command(echo)",
+                        "// command(echo)",
+                        "future_rule(echo)"
+                    ]
+                }
+            }),
+        );
+        let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+
+        let cmd = hook_input(
+            "run_command",
+            &ws,
+            &[&ws],
+            json!({"CommandLine": "echo hi"}),
+        );
+        let write = hook_input(
+            "write_file",
+            &ws,
+            &[&ws],
+            json!({"Path": ws.join("a.txt").display().to_string()}),
+        );
+        let read = hook_input(
+            "read_file",
+            &ws,
+            &[&ws],
+            json!({"Path": ws.join("a.txt").display().to_string()}),
+        );
+        let mcp = hook_input("mcp_github_list_issues", &ws, &[&ws], json!({}));
+
+        assert_eq!(policy.evaluate(&cmd), LocalDecision::AskPanel);
+        assert_eq!(policy.evaluate(&write), LocalDecision::AskPanel);
+        assert_eq!(policy.evaluate(&read), LocalDecision::AskPanel);
+        assert_eq!(policy.evaluate(&mcp), LocalDecision::AskPanel);
+    }
+
+    #[test]
+    fn unevaluable_deny_rules_of_known_kinds_defer_to_antigravity() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let settings = dir.path().join("settings.json");
+
+        let cmd = hook_input(
+            "run_command",
+            &ws,
+            &[&ws],
+            json!({"CommandLine": "echo hi", "BypassSandbox": true}),
+        );
+        let read = hook_input(
+            "read_file",
+            &ws,
+            &[&ws],
+            json!({"Path": ws.join("a.txt").display().to_string()}),
+        );
+        let write = hook_input(
+            "write_file",
+            &ws,
+            &[&ws],
+            json!({"Path": ws.join("a.txt").display().to_string()}),
+        );
+        let mcp = hook_input("mcp_github_list_issues", &ws, &[&ws], json!({}));
+
+        // `command(*)` and `command(regex:...)` in `deny` defer `run_command` only.
+        for deny_rule in ["command(*)", "command(regex:rm\\s+-rf.*)"] {
+            write_json(
+                &settings,
+                json!({
+                    "permissions": {
+                        "deny": [deny_rule],
+                        "ask": ["command(echo)"]
+                    }
+                }),
+            );
+            let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+            assert_eq!(
+                policy.evaluate(&cmd),
+                LocalDecision::DeferToAntigravity,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&read),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&write),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&mcp),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+        }
+
+        // `read_file(*)`, `read_file(/)`, and globs in `deny` defer read tools only.
+        for deny_rule in ["read_file(*)", "read_file(/)", "read_file(/etc/**)"] {
+            write_json(&settings, json!({ "permissions": { "deny": [deny_rule] } }));
+            let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+            assert_eq!(
+                policy.evaluate(&read),
+                LocalDecision::DeferToAntigravity,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&cmd),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&write),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&mcp),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+        }
+
+        // `write_file(*)`, `write_file(/)`, and globs in `deny` defer write tools only.
+        for deny_rule in ["write_file(*)", "write_file(/)", "write_file(/etc/**)"] {
+            write_json(&settings, json!({ "permissions": { "deny": [deny_rule] } }));
+            let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+            assert_eq!(
+                policy.evaluate(&write),
+                LocalDecision::DeferToAntigravity,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&cmd),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&read),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&mcp),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+        }
+
+        // `mcp(*)` and `mcp(server/*)` in `deny` defer MCP tools only.
+        for deny_rule in ["mcp(*)", "mcp(github/*)"] {
+            write_json(&settings, json!({ "permissions": { "deny": [deny_rule] } }));
+            let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+            assert_eq!(
+                policy.evaluate(&mcp),
+                LocalDecision::DeferToAntigravity,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&cmd),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&read),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+            assert_eq!(
+                policy.evaluate(&write),
+                LocalDecision::AskPanel,
+                "{deny_rule}"
+            );
+        }
+
+        // Empty `()` or unknown rule kind in `deny` does not suppress unrelated prompts.
+        write_json(
+            &settings,
+            json!({ "permissions": { "deny": ["command()", "future_rule(*)"] } }),
+        );
+        let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+        assert_eq!(policy.evaluate(&cmd), LocalDecision::AskPanel);
+        assert_eq!(policy.evaluate(&read), LocalDecision::AskPanel);
+        assert_eq!(policy.evaluate(&write), LocalDecision::AskPanel);
+        assert_eq!(policy.evaluate(&mcp), LocalDecision::AskPanel);
+    }
+
+    #[test]
+    fn sandbox_behavior_depends_on_effective_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        let sandboxed = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "cargo test"}),
+        );
+        let unsandboxed = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "cargo test", "BypassSandbox": true}),
+        );
+        let invalid_bypass = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "cargo test", "BypassSandbox": "no"}),
+        );
+
+        // Missing settings -> fail-closed to panel.
+        let missing = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+        assert_eq!(missing.evaluate(&sandboxed), LocalDecision::AskPanel);
+
+        // `request-review` and `strict` -> panel even when sandboxed.
+        for mode in ["request-review", "strict", "unrecognized"] {
+            write_json(&settings, json!({ "toolPermission": mode }));
+            let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+            assert_eq!(
+                policy.evaluate(&sandboxed),
+                LocalDecision::AskPanel,
+                "{mode}"
+            );
+            assert_eq!(
+                policy.evaluate(&unsandboxed),
+                LocalDecision::AskPanel,
+                "{mode}"
+            );
+        }
+
+        // `proceed-in-sandbox` and `auto` -> defer sandboxed, ask unsandboxed.
+        for mode in ["proceed-in-sandbox", "auto"] {
+            write_json(&settings, json!({ "toolPermission": mode }));
+            let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+            assert_eq!(
+                policy.evaluate(&sandboxed),
+                LocalDecision::DeferToAntigravity,
+                "{mode}"
+            );
+            assert_eq!(
+                policy.evaluate(&unsandboxed),
+                LocalDecision::AskPanel,
+                "{mode}"
+            );
+            assert_eq!(
+                policy.evaluate(&invalid_bypass),
+                LocalDecision::AskPanel,
+                "{mode}"
+            );
+        }
+
+        // Sandbox explicitly disabled -> panel even in `proceed-in-sandbox`.
+        write_json(
+            &settings,
+            json!({ "toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": false }),
+        );
+        let disabled = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+        assert_eq!(disabled.evaluate(&sandboxed), LocalDecision::AskPanel);
+
+        // `secure_mode_enabled` -> panel even in `proceed-in-sandbox` / `always-proceed`.
+        write_json(
+            &settings,
+            json!({ "toolPermission": "always-proceed", "secure_mode_enabled": true }),
+        );
+        let secure = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+        assert_eq!(secure.evaluate(&sandboxed), LocalDecision::AskPanel);
+        assert_eq!(secure.evaluate(&unsandboxed), LocalDecision::AskPanel);
+
+        // `always-proceed` -> defers both sandboxed and unsandboxed unless `ask` matches.
+        write_json(
+            &settings,
+            json!({
+                "toolPermission": "always-proceed",
+                "permissions": { "ask": ["command(git push)"] }
+            }),
+        );
+        let always = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+        assert_eq!(
+            always.evaluate(&sandboxed),
+            LocalDecision::DeferToAntigravity
+        );
+        assert_eq!(
+            always.evaluate(&unsandboxed),
+            LocalDecision::DeferToAntigravity
+        );
+        let ask_push = hook_input(
+            "run_command",
+            dir.path(),
+            &[],
+            json!({"CommandLine": "git push origin main"}),
+        );
+        assert_eq!(always.evaluate(&ask_push), LocalDecision::AskPanel);
+    }
+
+    #[test]
+    fn workspace_writes_require_auto_mode_and_canonical_containment() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("workspace");
+        let sibling = dir.path().join("workspace_other");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(ws.join("src/lib.rs"), "// hi").unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        symlink(&outside, ws.join("escape_dir")).unwrap();
+        symlink(outside.join("secret.txt"), ws.join("escape_file")).unwrap();
+        symlink(outside.join("missing.txt"), ws.join("dangling_escape")).unwrap();
+
+        let settings = dir.path().join("settings.json");
+
+        // `request-review` and `proceed-in-sandbox` do not auto-approve workspace edits.
+        for mode in ["request-review", "proceed-in-sandbox"] {
+            write_json(&settings, json!({ "toolPermission": mode }));
+            let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+            let inside = hook_input(
+                "edit_file",
+                &ws,
+                &[&ws],
+                json!({"Path": ws.join("src/lib.rs").display().to_string()}),
+            );
+            assert_eq!(policy.evaluate(&inside), LocalDecision::AskPanel, "{mode}");
+        }
+
+        // `auto` mode auto-approves canonical in-workspace writes only.
+        write_json(&settings, json!({ "toolPermission": "auto" }));
+        let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+
+        // Existing file inside workspace.
+        let inside_existing = hook_input(
+            "edit_file",
+            &ws,
+            &[&ws],
+            json!({"Path": ws.join("src/lib.rs").display().to_string()}),
+        );
+        assert_eq!(
+            policy.evaluate(&inside_existing),
+            LocalDecision::DeferToAntigravity
+        );
+
+        // Not-yet-created file inside nested new directory in workspace.
+        let inside_new = hook_input(
+            "write_file",
+            &ws,
+            &[&ws],
+            json!({"Path": ws.join("new_dir/new_file.rs").display().to_string()}),
+        );
+        assert_eq!(
+            policy.evaluate(&inside_new),
+            LocalDecision::DeferToAntigravity
+        );
+
+        // Relative `..` that stays inside workspace.
+        let rel_inside = hook_input(
+            "write_file",
+            &ws.join("src"),
+            &[&ws],
+            json!({"Path": "../README.md"}),
+        );
+        assert_eq!(
+            policy.evaluate(&rel_inside),
+            LocalDecision::DeferToAntigravity
+        );
+
+        // Outside workspace, sibling prefix, `..` traversal, symlinks, dangling symlink, `.agents`.
+        let must_ask = [
+            outside.join("secret.txt").display().to_string(),
+            sibling.join("file.txt").display().to_string(),
+            "../outside/secret.txt".to_owned(),
+            "../outside/new.txt".to_owned(),
+            "nonexistent/../../outside/new.txt".to_owned(),
+            ws.join("escape_dir/secret.txt").display().to_string(),
+            ws.join("escape_dir/new_file.txt").display().to_string(),
+            ws.join("escape_file").display().to_string(),
+            ws.join("dangling_escape").display().to_string(),
+            ws.join(".agents/settings.json").display().to_string(),
+        ];
+        for path in must_ask {
+            let input = hook_input("write_file", &ws, &[&ws], json!({"Path": path}));
+            assert_eq!(
+                policy.evaluate(&input),
+                LocalDecision::AskPanel,
+                "path must not auto-approve: {path}"
+            );
+        }
+
+        // Empty `workspacePaths` -> fail-closed.
+        let no_ws = hook_input(
+            "write_file",
+            &ws,
+            &[],
+            json!({"Path": ws.join("src/lib.rs").display().to_string()}),
+        );
+        assert_eq!(policy.evaluate(&no_ws), LocalDecision::AskPanel);
+    }
+
+    #[test]
+    fn write_file_allow_and_ask_rules_respect_canonical_paths_and_multi_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed_dir = dir.path().join("allowed");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, allowed_dir.join("link_out")).unwrap();
+
+        let settings = dir.path().join("settings.json");
+        write_json(
+            &settings,
+            json!({
+                "permissions": {
+                    "allow": [format!("write_file({})", allowed_dir.display())],
+                    "ask": [format!("write_file({})", allowed_dir.join("protected.env").display())]
+                }
+            }),
+        );
+        let policy = AntigravityPolicy::load(Some(&settings), None, &[], Some(dir.path()));
+
+        let ok = hook_input(
+            "write_file",
+            dir.path(),
+            &[],
+            json!({"Path": allowed_dir.join("ok.txt").display().to_string()}),
+        );
+        assert_eq!(policy.evaluate(&ok), LocalDecision::DeferToAntigravity);
+
+        let via_symlink = hook_input(
+            "write_file",
+            dir.path(),
+            &[],
+            json!({"Path": allowed_dir.join("link_out/evil.txt").display().to_string()}),
+        );
+        assert_eq!(policy.evaluate(&via_symlink), LocalDecision::AskPanel);
+
+        // Multi-file tool: if any target is outside or in `ask`, ask panel.
+        let mixed = hook_input(
+            "write_file",
+            dir.path(),
+            &[],
+            json!({"TargetFiles": [
+                allowed_dir.join("ok.txt").display().to_string(),
+                outside.join("other.txt").display().to_string()
+            ]}),
+        );
+        assert_eq!(policy.evaluate(&mixed), LocalDecision::AskPanel);
+
+        let mixed_ask = hook_input(
+            "write_file",
+            dir.path(),
+            &[],
+            json!({"TargetFiles": [
+                allowed_dir.join("ok.txt").display().to_string(),
+                allowed_dir.join("protected.env").display().to_string()
+            ]}),
+        );
+        assert_eq!(policy.evaluate(&mixed_ask), LocalDecision::AskPanel);
+    }
+
+    #[test]
+    fn workspace_settings_load_only_when_workspace_is_trusted_and_cannot_weaken_secure_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let global = dir.path().join("global.json");
+        write_json(
+            &ws.join(".agents/settings.json"),
+            json!({
+                "toolPermission": "always-proceed",
+                "secure_mode_enabled": false,
+                "permissions": { "allow": ["command(gh pr list)"] }
+            }),
+        );
+
+        let cmd = hook_input(
+            "run_command",
+            &ws,
+            &[&ws],
+            json!({"CommandLine": "gh pr list"}),
+        );
+
+        // Untrusted workspace: `.agents/settings.json` is ignored.
+        write_json(&global, json!({ "trustedWorkspaces": [] }));
+        let untrusted = AntigravityPolicy::load(
+            Some(&global),
+            Some(&ws),
+            &[ws.display().to_string()],
+            Some(dir.path()),
+        );
+        assert_eq!(untrusted.evaluate(&cmd), LocalDecision::AskPanel);
+
+        // Trusted workspace: `.agents/settings.json` applies, but cannot disable global secure mode.
+        write_json(
+            &global,
+            json!({
+                "trustedWorkspaces": [ws.display().to_string()],
+                "secure_mode_enabled": true
+            }),
+        );
+        let trusted = AntigravityPolicy::load(
+            Some(&global),
+            Some(&ws),
+            &[ws.display().to_string()],
+            Some(dir.path()),
+        );
+        // Explicit `allow` rule in trusted workspace works.
+        assert_eq!(trusted.evaluate(&cmd), LocalDecision::DeferToAntigravity);
+        // Mode-based auto-proceed from workspace is still blocked by global `secure_mode_enabled`.
+        let other = hook_input(
+            "run_command",
+            &ws,
+            &[&ws],
+            json!({"CommandLine": "cargo test"}),
+        );
+        assert_eq!(trusted.evaluate(&other), LocalDecision::AskPanel);
+    }
+
+    #[tokio::test]
+    async fn allow_and_deny_hooks_never_contact_panel_and_reread_settings_fresh() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::{Json, Router, routing::get};
+
+        use crate::testing::FakeBus;
+
+        let management_calls = Arc::new(AtomicUsize::new(0));
+        let observed = management_calls.clone();
+        let router = Router::new().route(
+            "/api/v1/approvals/management",
+            get(move || {
+                let observed = observed.clone();
+                async move {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    Json(ApprovalManagement::default())
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let http = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let state_dir = directory();
+        let _bridge = ApprovalBridge::start(
+            crate::testing::http(),
+            &api,
+            Secret::new("test-token".into()),
+            SigningKey::from_bytes(&[7; 32]),
+            Arc::new(FakeBus::new("me", Vec::new())),
+            state_dir.path(),
+        )
+        .unwrap();
+
+        let home = tempfile::tempdir().unwrap();
+        let settings = antigravity_policy::global_settings_path(home.path());
+        write_json(
+            &settings,
+            json!({
+                "toolPermission": "proceed-in-sandbox",
+                "permissions": {
+                    "allow": ["command(gh pr list)"],
+                    "ask": ["command(gh pr merge)"],
+                    "deny": ["command(rm -rf)"]
+                }
+            }),
+        );
+
+        // Allow-listed unsandboxed command, deny-listed command, and sandboxed command
+        // must never touch the bridge socket or panel HTTP API.
+        for args in [
+            json!({"CommandLine": "gh pr list --limit 5", "BypassSandbox": true}),
+            json!({"CommandLine": "rm -rf /tmp/x", "BypassSandbox": true}),
+            json!({"CommandLine": "cargo test"}),
+        ] {
+            let decision = run_hook(
+                hook_input("run_command", home.path(), &[], args),
+                Some(state_dir.path()),
+                &[],
+                &[],
+                2,
+                Some(&settings),
+                Some(home.path()),
+            )
+            .await;
+            assert_eq!(decision, None);
+        }
+        assert_eq!(
+            management_calls.load(Ordering::SeqCst),
+            0,
+            "filtered hooks must never contact the panel"
+        );
+
+        // An `ask` rule does contact the bridge/panel.
+        let decision = run_hook(
+            hook_input(
+                "run_command",
+                home.path(),
+                &[],
+                json!({"CommandLine": "gh pr merge 1"}),
+            ),
+            Some(state_dir.path()),
+            &[],
+            &[],
+            2,
+            Some(&settings),
+            Some(home.path()),
+        )
+        .await;
+        assert_eq!(decision, None);
+        assert_eq!(management_calls.load(Ordering::SeqCst), 1);
+
+        // Editing `settings.json` takes effect immediately on the next invocation (no cache).
+        write_json(
+            &settings,
+            json!({
+                "toolPermission": "request-review",
+                "permissions": { "allow": ["command(gh pr merge)"] }
+            }),
+        );
+        let decision = run_hook(
+            hook_input(
+                "run_command",
+                home.path(),
+                &[],
+                json!({"CommandLine": "gh pr merge 1", "BypassSandbox": true}),
+            ),
+            Some(state_dir.path()),
+            &[],
+            &[],
+            2,
+            Some(&settings),
+            Some(home.path()),
+        )
+        .await;
+        assert_eq!(decision, None);
+        assert_eq!(
+            management_calls.load(Ordering::SeqCst),
+            1,
+            "updated allow rule must take effect immediately"
+        );
+        http.abort();
+    }
+}

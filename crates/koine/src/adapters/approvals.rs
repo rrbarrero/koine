@@ -28,6 +28,8 @@ use super::secrets::Secret;
 use crate::config::Target;
 use crate::ports::BusPort;
 
+mod antigravity_policy;
+
 const SOCKET: &str = "approvals.sock";
 const MAX_HOOK_BYTES: u64 = 1024 * 1024;
 const MAX_SOCKET_BYTES: u64 = 64 * 1024;
@@ -56,6 +58,8 @@ struct HookInput {
     hook_event_name: String,
     conversation_id: String,
     cwd: String,
+    #[serde(default)]
+    workspace_paths: Vec<String>,
     tool_call: ToolCall,
 }
 
@@ -203,15 +207,53 @@ pub async fn hook(
         HookInput::deserialize(&mut serde_json::Deserializer::from_reader(stdin)).ok()
     };
     let Some(input) = input else { return };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let global_settings = home
+        .as_deref()
+        .map(antigravity_policy::global_settings_path);
+    if let Some(decision) = run_hook(
+        input,
+        state_dir,
+        tools,
+        exclude,
+        wait_seconds,
+        global_settings.as_deref(),
+        home.as_deref(),
+    )
+    .await
+    {
+        let _ = serde_json::to_writer(io::stdout().lock(), &decision);
+        let _ = io::stdout().write_all(b"\n");
+    }
+}
+
+async fn run_hook(
+    input: HookInput,
+    state_dir: Option<&Path>,
+    tools: &[String],
+    exclude: &[String],
+    wait_seconds: u64,
+    global_settings: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<HookDecision> {
+    if input.hook_event_name != "PreToolUse" || !reviews(tools, exclude, &input.tool_call.name) {
+        return None;
+    }
+    let project = crate::adapters::profiles::project_root(Path::new(&input.cwd)).ok();
+    let policy = antigravity_policy::AntigravityPolicy::load(
+        global_settings,
+        project.as_deref(),
+        &input.workspace_paths,
+        home,
+    );
+    if policy.evaluate(&input) == antigravity_policy::LocalDecision::DeferToAntigravity {
+        return None;
+    }
     let dir = match state_dir {
         Some(dir) => dir.to_owned(),
         None => {
-            let Some(state) = crate::adapters::quota::default_state_dir() else {
-                return;
-            };
-            let Ok(root) = crate::adapters::profiles::project_root(Path::new(&input.cwd)) else {
-                return;
-            };
+            let state = crate::adapters::quota::default_state_dir()?;
+            let root = project?;
             let current = project_dir(&state, &root);
             // A newly installed binary may run the hook before an existing
             // Antigravity session restarts. Use its old socket only if the
@@ -224,12 +266,8 @@ pub async fn hook(
             }
         }
     };
-    if let Some(req) = LocalRequest::from_hook(input, tools, exclude, wait_seconds)
-        && let Some(decision) = ask_socket(&dir, req).await
-    {
-        let _ = serde_json::to_writer(io::stdout().lock(), &decision);
-        let _ = io::stdout().write_all(b"\n");
-    }
+    let req = LocalRequest::from_hook(input, tools, exclude, wait_seconds)?;
+    ask_socket(&dir, req).await
 }
 
 async fn ask_socket(state_dir: &Path, req: LocalRequest) -> Option<HookDecision> {
