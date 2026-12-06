@@ -28,15 +28,40 @@ if [ ! -x "$bin" ]; then
 fi
 
 web=crates/koined/web
+# Tailwind 4.3.5 on Linux x86_64 now and then drops a few declarations
+# (measured: 2 of 15 builds of the same input differed, each in a different
+# place). Write only a stylesheet that two builds in a row agree on, and
+# accept app.css if any of a few builds matches it.
+tries=5
+build() {
+  "$bin" -i "$web/src/app.css" -o "$1" --minify 2>/dev/null
+}
+prev=$(mktemp)
+cur=$(mktemp)
+trap 'rm -f "$prev" "$cur"' EXIT
 if [ "${1:-}" = --check ]; then
-  out=$(mktemp)
-  trap 'rm -f "$out"' EXIT
-  "$bin" -i "$web/src/app.css" -o "$out" --minify 2>/dev/null
-  if ! cmp -s "$out" "$web/app.css"; then
-    echo "$web/app.css is out of date: run make css" >&2
-    exit 1
-  fi
-  echo "app.css is up to date"
-else
-  "$bin" -i "$web/src/app.css" -o "$web/app.css" --minify
+  i=0
+  while [ "$i" -lt "$tries" ]; do
+    build "$cur"
+    if cmp -s "$cur" "$web/app.css"; then
+      echo "app.css is up to date"
+      exit 0
+    fi
+    i=$((i + 1))
+  done
+  echo "$web/app.css is out of date: run make css" >&2
+  exit 1
 fi
+build "$prev"
+i=0
+while [ "$i" -lt "$tries" ]; do
+  build "$cur"
+  if cmp -s "$prev" "$cur"; then
+    cp "$cur" "$web/app.css"
+    exit 0
+  fi
+  cp "$cur" "$prev"
+  i=$((i + 1))
+done
+echo "Tailwind gave a different stylesheet on every build; try again" >&2
+exit 1
