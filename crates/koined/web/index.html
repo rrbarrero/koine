@@ -519,13 +519,21 @@
 </dialog>
 
 <dialog id="quota-dialog" class="dialog" aria-labelledby="quota-title">
-  <div class="w-[min(36rem,calc(100vw-2rem))] max-w-none!">
-    <header>
-      <h2 id="quota-title" class="flex items-center gap-2"><span id="quota-dot" class="dot"></span><span id="quota-name"></span></h2>
-      <p id="quota-meta" class="text-muted-foreground text-xs"></p>
+  <div>
+    <header class="quota-head">
+      <button id="quota-back" type="button" class="btn quota-icon-btn md:hidden" data-variant="ghost" aria-label="Back">
+        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <div class="grid min-w-0 flex-1 gap-0.5">
+        <h2 id="quota-title" class="flex min-w-0 items-center gap-2 outline-none" tabindex="-1"><span id="quota-dot" class="dot shrink-0"></span><span id="quota-name" class="truncate"></span></h2>
+        <p id="quota-meta" class="text-muted-foreground truncate text-xs"></p>
+      </div>
+      <button id="quota-close" type="button" class="btn quota-icon-btn max-md:hidden" data-variant="ghost" aria-label="Close">
+        <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
     </header>
-    <section id="quota-body" class="grid max-h-[60vh] gap-3 overflow-y-auto"></section>
-    <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
+    <div id="quota-summary" class="quota-summary" hidden></div>
+    <section id="quota-body" class="quota-body"></section>
   </div>
 </dialog>
 

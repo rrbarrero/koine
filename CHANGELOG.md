@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Admin panel: redesigned the client quota presentation across the Agents table
+  (aligned label/bar/%/countdown rows with no column overlap), the quota detail
+  dialog (full-screen sheet on phones matching the chat dialog, grouped by model
+  family with stale/offline banners and clear expired/exhausted/disabled states),
+  and the chat quota strip (symmetrical responsive grid with 44 px touch targets).
+
 ## [0.7.1] - 2026-12-06
 
 ### Changed
