@@ -263,7 +263,7 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         None => koine_protocol::alias::choose(&identity, &known),
     };
 
-    let built = targets::build(args, &cwd)?;
+    let built = targets::build(args, &identity.to_string(), &cwd)?;
     let wake = if let Some(command) = &args.on_wake {
         if built.target.supports_direct_push() {
             bail!("--on-wake requires a target without direct push");

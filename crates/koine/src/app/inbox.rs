@@ -217,6 +217,12 @@ impl Inbox {
         }
     }
 
+    /// Tells the target the bound session changed (OpenCode v2 remembers it
+    /// across restarts).
+    fn bound(&self, session: &str) {
+        self.target.session_bound(session);
+    }
+
     fn pushes(&self) -> bool {
         self.target.supports_direct_push()
     }
@@ -380,6 +386,7 @@ impl Inbox {
             let changed = st.set_session(session);
             if changed {
                 tracing::info!(%session, "bound to session");
+                self.bound(session);
             }
             self.pushes() && !st.pending.is_empty() && (changed || !st.hard_fail)
         };
@@ -391,7 +398,9 @@ impl Inbox {
     /// Records the session without pushing (read-only tools).
     pub async fn note_session(&self, session: &str) {
         let _deliver = self.deliver.lock().await;
-        self.state.lock().await.set_session(session);
+        if self.state.lock().await.set_session(session) {
+            self.bound(session);
+        }
     }
 
     /// A received message by id.
@@ -444,8 +453,10 @@ impl Inbox {
     pub async fn take_pending(&self, caller: Option<&str>) -> Vec<Inbound> {
         let _deliver = self.deliver.lock().await;
         let mut st = self.state.lock().await;
-        if let Some(session) = caller.map(str::trim).filter(|s| !s.is_empty()) {
-            st.set_session(session);
+        if let Some(session) = caller.map(str::trim).filter(|s| !s.is_empty())
+            && st.set_session(session)
+        {
+            self.bound(session);
         }
         settled(st.pending.drain(..).collect())
     }
@@ -546,6 +557,9 @@ impl Inbox {
         let _deliver = self.deliver.lock().await;
         {
             let mut st = self.state.lock().await;
+            if st.session.as_deref() != Some(session.as_str()) {
+                self.bound(&session);
+            }
             st.session = Some(session);
             st.last_error = None;
             st.hard_fail = false;
@@ -579,6 +593,9 @@ impl Inbox {
             && let Some(session) = &delivered.session
         {
             tracing::info!(%session, "discovered session");
+            if st.session.as_deref() != Some(session.as_str()) {
+                self.bound(session);
+            }
             st.session = Some(session.clone());
         }
         if delivered.session.is_some() {
@@ -752,6 +769,23 @@ mod tests {
 
     fn acks(count: &std::sync::atomic::AtomicUsize) -> usize {
         count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn the_target_hears_of_each_new_binding_once() {
+        let (bound, target) = inbox(FakeTarget::push(vec![]), None);
+        bound.observe_session("s1").await;
+        bound.observe_session("s1").await;
+        bound.note_session("s2").await;
+        bound.take_pending(Some("s2")).await;
+        bound.bind(Some("s3".into())).await.unwrap();
+        bound.bind(Some("s3".into())).await.unwrap();
+        assert_eq!(*target.bound.lock().unwrap(), ["s1", "s2", "s3"]);
+        // Discovered by a push with no session bound.
+        let (fresh, fresh_target) =
+            inbox(FakeTarget::push(vec![Script::Discover("s4".into())]), None);
+        fresh.receive(inbound("m1", "peer", None)).await;
+        assert_eq!(*fresh_target.bound.lock().unwrap(), ["s4"]);
     }
 
     #[tokio::test]

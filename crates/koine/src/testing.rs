@@ -221,6 +221,8 @@ pub struct FakeTarget {
     pushed: Mutex<Vec<Inbound>>,
     /// Session returned by `infer_session`.
     pub inferred: Mutex<Option<String>>,
+    /// Sessions reported through `session_bound`.
+    pub bound: Mutex<Vec<String>>,
 }
 
 impl FakeTarget {
@@ -232,6 +234,7 @@ impl FakeTarget {
             script: Mutex::new(script.into()),
             pushed: Mutex::new(Vec::new()),
             inferred: Mutex::new(None),
+            bound: Mutex::new(Vec::new()),
         }
     }
 
@@ -292,6 +295,9 @@ impl TargetAdapter for FakeTarget {
             .unwrap()
             .clone()
             .ok_or_else(|| anyhow::anyhow!("nothing to infer"))
+    }
+    fn session_bound(&self, session: &str) {
+        self.bound.lock().unwrap().push(session.to_owned());
     }
     async fn push(&self, msg: &Inbound, session: Option<&str>) -> Result<Delivered, PushError> {
         self.pushed.lock().unwrap().push(msg.clone());

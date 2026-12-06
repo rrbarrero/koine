@@ -110,8 +110,9 @@ pub struct Built {
     pub claude_peer: Option<claude::PeerSlot>,
 }
 
-/// Builds the adapter selected by `args` for an agent working in `cwd`.
-pub fn build(args: &crate::config::BridgeArgs, cwd: &str) -> anyhow::Result<Built> {
+/// Builds the adapter selected by `args` for agent `agent` (`<ns>:<id>`)
+/// working in `cwd`.
+pub fn build(args: &crate::config::BridgeArgs, agent: &str, cwd: &str) -> anyhow::Result<Built> {
     use std::sync::Arc;
 
     use crate::config::Target;
@@ -119,6 +120,11 @@ pub fn build(args: &crate::config::BridgeArgs, cwd: &str) -> anyhow::Result<Buil
     let plain = |target: Arc<dyn crate::ports::TargetAdapter>| Built {
         target,
         claude_peer: None,
+    };
+    // Where an OpenCode v2 agent's bound session survives a restart.
+    let session_memory = || {
+        crate::adapters::quota::default_state_dir()
+            .map(|dir| opencode_v2::SessionMemory::new(&dir, agent, cwd))
     };
     let http = || {
         let tls = crate::adapters::tls::client_config(None)?;
@@ -139,29 +145,31 @@ pub fn build(args: &crate::config::BridgeArgs, cwd: &str) -> anyhow::Result<Buil
             cwd.to_owned(),
         ))),
         Target::Opencode => match (&args.opencode_service_file, &args.opencode_url) {
-            (Some(file), _) => plain(Arc::new(opencode_v2::OpencodeV2Target::new(
-                http()?,
-                file.clone(),
-                cwd.to_owned(),
-            ))),
+            (Some(file), _) => plain(Arc::new(
+                opencode_v2::OpencodeV2Target::new(http()?, file.clone(), cwd.to_owned())
+                    .with_memory(session_memory()),
+            )),
             (None, Some(url)) => plain(Arc::new(opencode_v1::OpencodeV1Target::new(
                 http()?,
                 url,
                 cwd.to_owned(),
             ))),
-            (None, None) => plain(Arc::new(opencode::OpencodeAutoTarget::new(
-                http()?,
-                opencode::service_path(
-                    std::env::var_os("XDG_STATE_HOME")
-                        .as_deref()
-                        .map(std::path::Path::new),
-                    std::env::var_os("HOME")
-                        .as_deref()
-                        .map(std::path::Path::new),
-                ),
-                opencode::DEFAULT_OPENCODE_URL,
-                cwd.to_owned(),
-            ))),
+            (None, None) => plain(Arc::new(
+                opencode::OpencodeAutoTarget::new(
+                    http()?,
+                    opencode::service_path(
+                        std::env::var_os("XDG_STATE_HOME")
+                            .as_deref()
+                            .map(std::path::Path::new),
+                        std::env::var_os("HOME")
+                            .as_deref()
+                            .map(std::path::Path::new),
+                    ),
+                    opencode::DEFAULT_OPENCODE_URL,
+                    cwd.to_owned(),
+                )
+                .with_memory(session_memory()),
+            )),
         },
         Target::Antigravity => plain(Arc::new(antigravity::AntigravityTarget)),
         Target::Generic => plain(Arc::new(generic::GenericTarget)),
@@ -201,7 +209,7 @@ mod tests {
             else {
                 unreachable!()
             };
-            let target = build(&args, "/w").unwrap().target;
+            let target = build(&args, "default:me", "/w").unwrap().target;
             target
                 .push(&inbound("m", "alice", None), Some("s"))
                 .await

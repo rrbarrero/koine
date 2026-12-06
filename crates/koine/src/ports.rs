@@ -136,6 +136,9 @@ pub trait TargetAdapter: Send + Sync {
     }
     /// Pushes `msg` into `session` (or a discovered one).
     async fn push(&self, msg: &Inbound, session: Option<&str>) -> Result<Delivered, PushError>;
+    /// The bridge bound a new session (from the agent's tool calls, a bind
+    /// or a discovery).
+    fn session_bound(&self, _session: &str) {}
     /// Target-specific part of the MCP server instructions.
     fn instructions(&self) -> &'static str;
 }

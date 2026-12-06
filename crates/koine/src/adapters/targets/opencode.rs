@@ -62,6 +62,14 @@ impl OpencodeAutoTarget {
         }
     }
 
+    /// Remembers OpenCode v2 sessions in `memory` (see
+    /// [`OpencodeV2Target::with_memory`]).
+    #[must_use]
+    pub fn with_memory(mut self, memory: Option<super::opencode_v2::SessionMemory>) -> Self {
+        self.v2 = self.v2.map(|v2| v2.with_memory(memory));
+        self
+    }
+
     async fn v2(&self) -> anyhow::Result<Option<&OpencodeV2Target>> {
         match &self.service_file {
             Some(path) if present(tokio::fs::metadata(path).await).context(V2_HINT)? => {
@@ -94,6 +102,12 @@ impl TargetAdapter for OpencodeAutoTarget {
         match self.v2().await? {
             Some(v2) => v2.infer_session().await.context(V2_HINT),
             None => self.v1.infer_session().await,
+        }
+    }
+
+    fn session_bound(&self, session: &str) {
+        if let Some(v2) = &self.v2 {
+            v2.session_bound(session);
         }
     }
 

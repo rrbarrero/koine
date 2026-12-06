@@ -38,6 +38,11 @@ uses [semantic versioning](https://semver.org/).
 - A push that failed before delivery no longer spends the bridge's turn
   budget. Retries keep running instead of stalling behind `turn limit
   reached`, and a real delivery error is no longer overwritten by that wait.
+- OpenCode v2 bridges keep receiving bus messages after a restart. The bound
+  session is remembered per agent and directory in the state directory and
+  reused at start while OpenCode still lists it as a root, unarchived session
+  of that directory; otherwise the bridge still refuses to guess among
+  several idle sessions.
 
 ## [0.7.2] - 2026-12-06
 

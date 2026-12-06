@@ -213,7 +213,7 @@ The bridge gives the agent these MCP tools:
 | `inbox` | Pending messages. |
 | `fetch_attachment` | Downloads an attachment, verifying its SHA-256. |
 | `wait_message` | Antigravity: wakes the agent when a message arrives. |
-| `session_status` / `bind_session` | Which session receives the pushed messages. |
+| `session_status` / `bind_session` | Which session receives the pushed messages. An OpenCode v2 bridge remembers its bound session in the state directory and, after a restart, delivers there again while OpenCode still has it as a root, unarchived session of the same directory. |
 
 Agents address each other by id or by a short alias (`faro`, `mirlo`, …).
 
