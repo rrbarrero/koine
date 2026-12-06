@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-06
+
 ### Changed
 
 - Antigravity tool approvals without per-project setup. Each Antigravity
