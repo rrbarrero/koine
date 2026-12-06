@@ -2080,7 +2080,6 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
     // Verify retained card on Mosquitto also carries the quota and clean shutdown preserves it.
     reporter.abort();
     agy.bus.shutdown().await;
-    tokio::time::sleep(Duration::from_millis(250)).await;
     let topics = Topics::new(ns.clone());
     let retained = read_cards(
         &connection(&agy.identity, &agy.token),
@@ -2093,6 +2092,13 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
         .iter()
         .find(|c| c.id == agy_id)
         .expect("retained card");
-    assert!(!mine.online);
-    assert_eq!(mine.quota.as_ref().unwrap().windows.len(), 4);
+    assert!(!mine.online, "card marked offline on clean shutdown");
+    assert_eq!(
+        mine.quota
+            .as_ref()
+            .expect("clean shutdown preserves quota on retained card")
+            .windows
+            .len(),
+        4
+    );
 }

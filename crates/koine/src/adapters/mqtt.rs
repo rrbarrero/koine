@@ -359,6 +359,8 @@ pub struct MqttBus {
     groups: Mutex<koine_protocol::Groups>,
     /// Whether the groups were received at least once.
     groups_seen: tokio::sync::watch::Sender<bool>,
+    /// Set to `true` once the MQTT event loop has exited (e.g. after sending DISCONNECT).
+    closed: tokio::sync::watch::Sender<bool>,
     acks: std::sync::Mutex<Acks>,
     publish_lock: Mutex<()>,
     error: Mutex<Option<String>>,
@@ -417,6 +419,7 @@ impl MqttBus {
             cards: watch::Sender::new(cards),
             groups: Mutex::default(),
             groups_seen: tokio::sync::watch::Sender::new(false),
+            closed: tokio::sync::watch::Sender::new(false),
             acks: std::sync::Mutex::default(),
             publish_lock: Mutex::default(),
             error: Mutex::default(),
@@ -527,7 +530,7 @@ impl MqttBus {
                         let _ = done.send(());
                     }
                 }
-                Ok(Event::Outgoing(Outgoing::Disconnect)) => return,
+                Ok(Event::Outgoing(Outgoing::Disconnect)) => break,
                 Ok(_) => {}
                 Err(e) => {
                     let lived = connected_at.take().map(|t| t.elapsed());
@@ -539,7 +542,7 @@ impl MqttBus {
                         );
                         tracing::error!("{msg}");
                         *self.error.lock().await = Some(msg);
-                        return;
+                        break;
                     }
                     let wait = backoff(&opts, attempt);
                     attempt = attempt.saturating_add(1);
@@ -548,6 +551,7 @@ impl MqttBus {
                 }
             }
         }
+        let _ = self.closed.send(true);
     }
 
     async fn on_connect(&self) -> anyhow::Result<()> {
@@ -716,12 +720,16 @@ impl BusPort for MqttBus {
             online: false,
             ..self.card()
         };
-        if let Ok(payload) = serde_json::to_vec(&offline) {
-            let _ = self
-                .publish_qos1(self.topics.card(&offline.id), true, payload, false)
-                .await;
+        if let Ok(payload) = serde_json::to_vec(&offline)
+            && let Ok(Some(ack)) = self
+                .publish_qos1(self.topics.card(&offline.id), true, payload, true)
+                .await
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(2), ack).await;
         }
+        let mut closed = self.closed.subscribe();
         let _ = self.client.disconnect().await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), closed.wait_for(|&done| done)).await;
     }
 }
 
