@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-06
+
 ### Added
 
 - Codex bridges publish ChatGPT plan and quota windows in the admin panel.
