@@ -6,6 +6,13 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The bridge no longer exits with "MCP handshake failed" when the client sends
+  a notification before `initialize`, as Antigravity 1.5.25 does with
+  `notifications/roots/list_changed` in trusted workspaces. rmcp 3.12.1 drops
+  such notifications instead of ending the session.
+
 ### Changed
 
 - The admin panel has a new look and fewer controls at first sight. Agents

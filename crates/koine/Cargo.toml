@@ -21,7 +21,7 @@ hyper = { version = "1.13.0", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 koine-protocol = { path = "../koine-protocol" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider", "stream"] }
-rmcp = { version = "3.12.0", features = ["server", "transport-io", "macros", "schemars", "transport-streamable-http-server"] }
+rmcp = { version = "3.12.1", features = ["server", "transport-io", "macros", "schemars", "transport-streamable-http-server"] }
 rpassword = "7.5.5"
 rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider", "websocket"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }

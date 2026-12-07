@@ -51,6 +51,13 @@ impl Setup {
     }
 
     async fn start(self) -> Client {
+        let mut client = self.connect().await;
+        client.handshake().await;
+        client
+    }
+
+    /// The server running, before any MCP message.
+    async fn connect(self) -> Client {
         let bus = Arc::new(FakeBus::new("me", self.cards));
         let blobs = Arc::new(FakeBlobStore::default());
         let inbox = Inbox::new(self.target.clone(), self.wake.clone(), None);
@@ -78,7 +85,7 @@ impl Setup {
             let _ = running.waiting().await;
         });
         let (r, w) = tokio::io::split(client_io);
-        let mut client = Client {
+        Client {
             reader: BufReader::new(r),
             writer: w,
             next_id: 0,
@@ -86,20 +93,26 @@ impl Setup {
             blobs,
             incoming: bus_tx,
             _server: handle,
-        };
-        let init = client
-            .request(
-                "initialize",
-                json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}),
-            )
-            .await;
-        assert_eq!(init["result"]["serverInfo"]["name"], "koine", "{init}");
-        client.notify("notifications/initialized", json!({})).await;
-        client
+        }
     }
 }
 
 impl Client {
+    async fn initialize(&mut self) {
+        let init = self
+            .request(
+                "initialize",
+                json!({"protocolVersion":"2025-06-18","capabilities":{"roots":{"listChanged":true}},"clientInfo":{"name":"t","version":"1"}}),
+            )
+            .await;
+        assert_eq!(init["result"]["serverInfo"]["name"], "koine", "{init}");
+    }
+
+    async fn handshake(&mut self) {
+        self.initialize().await;
+        self.notify("notifications/initialized", json!({})).await;
+    }
+
     async fn send_line(&mut self, v: &Value) {
         self.writer
             .write_all(format!("{v}\n").as_bytes())
@@ -615,4 +628,25 @@ async fn a_signed_panel_request_gets_one_reply_even_when_retried() {
     assert_eq!(published[0].in_reply_to.as_ref(), Some(&request.id));
     let again = c.ok("get_message", json!({"message_id": request.id})).await;
     assert_eq!(again["status"], "already_handled");
+}
+
+// Antigravity (agy 1.5.25) in a trusted workspace announces its roots during
+// the handshake; that must not end the bridge.
+#[tokio::test]
+async fn roots_changed_between_initialize_and_initialized_keeps_the_session() {
+    let mut c = generic().connect().await;
+    c.initialize().await;
+    c.notify("notifications/roots/list_changed", json!({}))
+        .await;
+    c.notify("notifications/initialized", json!({})).await;
+    assert!(!c.tools().await.is_empty());
+}
+
+#[tokio::test]
+async fn roots_changed_before_initialize_keeps_the_session() {
+    let mut c = generic().connect().await;
+    c.notify("notifications/roots/list_changed", json!({}))
+        .await;
+    c.handshake().await;
+    assert!(!c.tools().await.is_empty());
 }
