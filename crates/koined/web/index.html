@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
 </head>
-<body class="min-h-screen bg-muted/40 antialiased">
+<body class="bg-canvas min-h-screen antialiased">
 <template id="unread-message-icon">
   <svg class="size-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
     <rect x="2.5" y="4.5" width="15" height="11" rx="2"/>
@@ -68,271 +68,204 @@
 </main>
 
 <div id="app-view" hidden>
-  <header class="bg-background sticky top-0 z-10 border-b">
-    <div class="mx-auto flex max-w-screen-2xl flex-wrap items-center gap-x-6 gap-y-2 px-4 sm:px-6">
-      <strong class="py-3 text-base font-semibold tracking-tight">koine</strong>
-      <nav id="sections" class="tabs min-w-0 flex-1 basis-full overflow-x-auto sm:basis-auto">
-        <div role="tablist" data-variant="line" aria-label="Sections">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <strong class="wordmark">koine<span id="feed-state" class="feed-state" role="status"><span class="feed-dot" aria-hidden="true"></span><span id="feed-label">connecting…</span></span></strong>
+      <nav id="sections" class="tabs" aria-label="Sections">
+        <div role="tablist" data-variant="line">
           <button type="button" role="tab" data-view="agents" aria-selected="true" class="gap-1.5"><span>Agents</span><span id="nav-approvals-badge" class="nav-approval-badge tabular-nums" hidden></span></button>
           <button type="button" role="tab" data-view="groups" aria-selected="false">Groups</button>
-          <button type="button" role="tab" data-view="connect" aria-selected="false"><span class="max-md:hidden">Connect machine</span><span class="md:hidden">Connect</span></button>
-          <button type="button" role="tab" data-view="namespaces" aria-selected="false"><span class="max-md:hidden">Namespaces &amp; audit</span><span class="md:hidden">Namespaces</span></button>
         </div>
       </nav>
-      <div class="text-muted-foreground flex items-center gap-2 text-sm max-md:ms-auto">
-        <span id="who"></span>
-        <button id="logout" type="button" class="btn" data-variant="ghost" data-size="sm">Sign out</button>
+      <div class="ms-auto flex items-center gap-1.5">
+        <button id="connect-open" type="button" class="btn" data-size="sm" title="Connect a machine">
+          <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          <span class="max-sm:sr-only">Connect machine</span>
+        </button>
+        <button id="user-menu-open" type="button" class="btn user-btn" data-variant="ghost" data-size="sm" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu">
+          <span id="who-initial" class="user-initial" aria-hidden="true"></span>
+          <span id="who" class="max-md:sr-only"></span>
+          <svg class="size-3.5 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
       </div>
     </div>
     <div id="approval-banner" class="approval-banner" role="region" aria-label="Pending tool approvals" hidden></div>
   </header>
 
-  <div id="flash" class="alert fixed right-4 bottom-4 z-50 w-auto max-w-md shadow-lg max-md:bottom-[calc(4.5rem+env(safe-area-inset-bottom))] max-md:left-4" role="status" hidden></div>
+  <div id="user-menu" class="menu" role="menu" aria-label="Account" popover>
+    <button type="button" role="menuitem" class="menu-item" data-view="namespaces">Namespaces and audit</button>
+    <hr role="separator" class="menu-sep">
+    <button id="logout" type="button" role="menuitem" class="menu-item">Sign out</button>
+  </div>
+  <div id="menu" class="menu" role="menu" popover></div>
 
-  <main class="mx-auto max-w-screen-2xl px-4 py-6 sm:px-6 max-md:pb-[calc(6rem+env(safe-area-inset-bottom))]">
-    <section id="view-agents" class="grid gap-6">
-      <div class="flex flex-wrap items-center gap-3">
-        <h1 class="text-2xl font-semibold tracking-tight">Agents</h1>
-        <span id="feed-state" class="badge" data-variant="outline">connecting…</span>
-        <button id="sessions-open" type="button" class="btn" data-variant="outline" data-size="sm" hidden>Sessions</button>
-        <label class="label text-muted-foreground ms-auto gap-2 font-normal">Namespace
-          <select id="agents-ns" class="select w-auto"><option value="">All namespaces</option></select>
-        </label>
-      </div>
+  <div id="flash" class="alert fixed right-4 bottom-4 z-50 w-auto max-w-md shadow-lg max-md:left-4" role="status" hidden></div>
 
+  <main class="mx-auto max-w-6xl px-4 pt-5 pb-28 sm:px-6">
+    <section id="view-agents" class="grid gap-4" aria-labelledby="agents-heading">
+      <h1 id="agents-heading" class="sr-only">Agents</h1>
       <div id="flood" class="alert" data-variant="destructive" role="alert" hidden>
         <h2>Storm guard</h2>
         <section><ul id="flood-list" class="grid gap-2"></ul></section>
       </div>
 
-      <div class="card" data-size="sm">
-        <section id="agents-filters" class="grid grid-cols-2 items-end gap-3 md:grid-cols-3 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr_auto]" role="group" aria-label="Agent filters">
-          <div class="col-span-2 grid gap-1.5 md:col-span-3 xl:col-span-1">
-            <label class="label text-muted-foreground text-xs" for="agents-search">Search</label>
-            <div class="flex gap-2">
-              <input id="agents-search" class="input" type="search" placeholder="Alias, ID, host, or directory" autocomplete="off">
-              <button id="agents-filters-toggle" type="button" class="btn md:hidden" data-variant="outline" aria-expanded="false" aria-controls="agents-filters">Filters</button>
-            </div>
-          </div>
-          <div class="filter-extra grid gap-1.5">
-            <label class="label text-muted-foreground text-xs" for="agents-status">Status</label>
-            <select id="agents-status" class="select w-full">
-              <option value="">All statuses</option>
-              <option value="online">Online</option>
-              <option value="offline">Offline</option>
-              <option value="no-card">No card</option>
-            </select>
-          </div>
-          <div class="filter-extra grid gap-1.5">
-            <label class="label text-muted-foreground text-xs" for="agents-group">Group</label>
-            <select id="agents-group" class="select w-full"><option value="">All groups</option></select>
-          </div>
-          <div class="filter-extra grid gap-1.5">
-            <label class="label text-muted-foreground text-xs" for="agents-client">Client</label>
-            <select id="agents-client" class="select w-full"><option value="">All clients</option></select>
-          </div>
-          <div class="filter-extra grid gap-1.5">
-            <label class="label text-muted-foreground text-xs" for="agents-host">Host</label>
-            <select id="agents-host" class="select w-full"><option value="">All hosts</option></select>
-          </div>
-          <div class="filter-extra grid gap-1.5">
-            <label class="label text-muted-foreground text-xs" for="agents-access">Access</label>
-            <select id="agents-access" class="select w-full">
-              <option value="">Any access</option>
-              <option value="enabled">Enabled</option>
-              <option value="disabled">Disabled</option>
-              <option value="not-enrolled">Not enrolled</option>
-            </select>
-          </div>
-          <button id="agents-clear" type="button" class="filter-extra btn" data-variant="outline" disabled>Clear filters</button>
-        </section>
+      <div class="toolbar" role="group" aria-label="Find agents">
+        <div class="search">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="agents-search" class="input" type="search" placeholder="Search agents, hosts or projects" aria-label="Search agents" autocomplete="off">
+        </div>
+        <label class="toolbar-check"><input id="agents-show-offline" type="checkbox" class="input">Show offline</label>
+        <button id="agents-filters-toggle" type="button" class="btn" data-variant="outline" data-size="sm" aria-haspopup="dialog" aria-expanded="false" aria-controls="agents-filters">
+          <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+          Filters<span id="agents-filters-count" class="count-pill tabular-nums" hidden></span>
+        </button>
+        <div class="toolbar-end">
+          <p id="agents-count" class="text-muted-foreground text-sm tabular-nums empty:hidden" role="status"></p>
+          <button id="agents-select" type="button" class="btn" data-variant="ghost" data-size="sm" aria-pressed="false">Write to several</button>
+        </div>
       </div>
 
-      <div class="grid gap-2">
-        <div class="flex min-h-8 flex-wrap items-center gap-3">
-          <p id="agents-count" class="text-muted-foreground text-sm empty:hidden" role="status"></p>
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-2" role="group" aria-label="Agent view options">
-            <label class="label gap-2 text-sm font-normal"><input id="agents-online-only" type="checkbox" class="input">Online only</label>
-            <label class="label gap-2 text-sm font-normal"><input id="agents-group-by-host" type="checkbox" class="input">Group by host</label>
-            <button id="agents-columns-toggle" type="button" class="btn" data-variant="outline" data-size="sm" aria-expanded="false" aria-controls="agents-columns">Columns</button>
-          </div>
-          <label id="agents-all-phone" class="label text-muted-foreground ms-auto gap-2 text-sm font-normal md:hidden"><input id="agents-all-m" type="checkbox" class="input">Select all</label>
-          <div id="agents-selection" class="ms-auto flex flex-wrap items-center gap-2 max-md:bg-background max-md:fixed max-md:inset-x-3 max-md:bottom-[calc(4.25rem+env(safe-area-inset-bottom))] max-md:z-20 max-md:rounded-xl max-md:border max-md:p-2 max-md:shadow-lg" hidden>
-            <span id="agents-selected" class="text-sm font-medium max-md:me-auto max-md:ps-1"></span>
-            <button id="agents-write" type="button" class="btn" data-size="sm">Write to selected</button>
-            <button id="agents-unselect" type="button" class="btn" data-variant="ghost" data-size="sm"><span class="max-md:hidden">Clear selection</span><span class="md:hidden">Clear</span></button>
-          </div>
+      <div id="agents-filters" class="filters-pop" role="dialog" aria-label="Filters" popover>
+        <div class="grid gap-3">
+          <label class="filter-field">Namespace<select id="agents-ns" class="select w-full"><option value="">All namespaces</option></select></label>
+          <label class="filter-field">Group<select id="agents-group" class="select w-full"><option value="">All groups</option></select></label>
+          <label class="filter-field">Client<select id="agents-client" class="select w-full"><option value="">All clients</option></select></label>
+          <label class="filter-field">Access<select id="agents-access" class="select w-full">
+            <option value="">Any access</option>
+            <option value="enabled">Enabled</option>
+            <option value="disabled">Disabled</option>
+            <option value="not-enrolled">Not enrolled</option>
+          </select></label>
         </div>
-        <fieldset id="agents-columns" class="bg-background flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border p-3" hidden>
-          <legend class="sr-only">Visible columns</legend>
-          <div id="agents-column-options" class="flex flex-wrap items-center gap-x-4 gap-y-3"></div>
-          <button id="agents-columns-reset" type="button" class="btn" data-variant="ghost" data-size="sm">Show all columns</button>
-        </fieldset>
-        <div id="agents-table" class="bg-background table-container rounded-xl border">
-          <table class="table">
-            <thead><tr>
-              <th class="w-8" scope="col"><input id="agents-all" type="checkbox" class="input" aria-label="Select every agent shown"></th>
-              <th scope="col">Agent</th>
-              <th scope="col" data-agent-column="ns">Namespace</th>
-              <th scope="col" data-agent-column="client">Client</th>
-              <th scope="col" data-agent-column="status">Status</th>
-              <th scope="col" data-agent-column="quota">Quota</th>
-              <th scope="col" data-agent-column="host">Host</th>
-              <th scope="col" data-agent-column="dir">Directory</th>
-              <th scope="col" data-agent-column="ver">Version</th>
-              <th scope="col" data-agent-column="sig">Signature</th>
-              <th scope="col" data-agent-column="access">Access</th>
-              <th scope="col" data-agent-column="actions"><span class="sr-only">Actions</span></th>
-            </tr></thead>
-            <tbody></tbody>
-          </table>
+        <div class="mt-4 flex justify-between gap-2 border-t pt-3">
+          <button id="agents-clear" type="button" class="btn" data-variant="ghost" data-size="sm" disabled>Clear filters</button>
+          <button id="agents-filters-done" type="button" class="btn" data-variant="outline" data-size="sm">Done</button>
         </div>
-        <p id="agents-empty" class="text-muted-foreground bg-background rounded-xl border border-dashed p-8 text-center text-sm" hidden>No agents yet. Use <em>Connect machine</em> to add a computer; its agents appear here on their own.</p>
-        <p id="agents-no-matches" class="text-muted-foreground bg-background rounded-xl border border-dashed p-8 text-center text-sm" hidden>No agents match these filters.</p>
       </div>
 
-      <div class="grid gap-2">
-        <h2 class="text-lg font-semibold tracking-tight">Machines</h2>
-        <p class="text-muted-foreground text-sm">An enrolled machine creates one agent per project and client on its own, the first time a client starts there.</p>
-        <div class="stack bg-background table-container rounded-xl border">
-          <table class="table">
-            <thead><tr><th>Machine</th><th>Namespace</th><th>Agents</th><th>Access</th><th>Enrolled</th><th></th></tr></thead>
-            <tbody id="machines-body"></tbody>
-          </table>
-        </div>
-        <p id="machines-empty" class="text-muted-foreground text-sm" hidden>No machines yet.</p>
+      <div id="agents-hosts" class="grid gap-3"></div>
+      <div id="agents-empty" class="empty-note" hidden>
+        <p>No agents yet. Connect a machine: its agents appear here on their own.</p>
+        <button type="button" class="btn" data-size="sm" data-open-connect>Connect machine</button>
+      </div>
+      <div id="agents-no-matches" class="empty-note" hidden>
+        <p id="agents-no-matches-text">No agents match.</p>
+        <button id="agents-no-matches-action" type="button" class="btn" data-variant="outline" data-size="sm"></button>
+      </div>
+
+      <div id="agents-selection" class="selection-bar" role="region" aria-label="Selected agents" hidden>
+        <label class="flex items-center gap-2 text-sm font-medium"><input id="agents-all" type="checkbox" class="input" aria-label="Select every agent shown"><span id="agents-selected">0 selected</span></label>
+        <button id="agents-write" type="button" class="btn" data-size="sm" disabled>Write</button>
+        <button id="agents-unselect" type="button" class="btn" data-variant="ghost" data-size="sm">Cancel</button>
       </div>
     </section>
 
-    <section id="view-groups" class="grid max-w-7xl gap-6" hidden>
-      <header class="flex flex-wrap items-center justify-between gap-3">
-        <h1 class="text-2xl font-semibold tracking-tight">Groups</h1>
-        <a href="#group-create" class="btn lg:hidden" data-variant="outline" data-size="sm">New group</a>
+    <section id="view-groups" class="grid max-w-5xl gap-4" aria-labelledby="groups-heading" hidden>
+      <h1 id="groups-heading" class="sr-only">Groups</h1>
+      <div class="toolbar" role="group" aria-label="Find groups">
+        <div class="search">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="groups-search" class="input" type="search" placeholder="Search groups or members" aria-label="Search groups" autocomplete="off">
+        </div>
+        <select id="groups-namespace" class="select w-auto" aria-label="Namespace" hidden><option value="">All namespaces</option></select>
+        <button id="groups-clear" type="button" class="btn" data-variant="ghost" data-size="sm" hidden>Clear</button>
+        <div class="toolbar-end">
+          <p id="groups-count" class="text-muted-foreground text-sm tabular-nums" role="status">Loading groups…</p>
+          <button id="group-new" type="button" class="btn" data-size="sm">New group</button>
+        </div>
+      </div>
+      <div id="groups-list" class="grid gap-2"></div>
+      <div id="groups-empty" class="empty-note" hidden>
+        <p>No groups yet. A group lets several agents work on one task and talk to each other.</p>
+        <button type="button" class="btn" data-size="sm" data-open-group-new>New group</button>
+      </div>
+      <p id="groups-no-matches" class="empty-note" hidden>No groups match.</p>
+    </section>
+
+    <section id="view-connect" class="grid max-w-3xl gap-6" aria-labelledby="connect-heading" hidden>
+      <header class="grid gap-1">
+        <h1 id="connect-heading" class="page-title">Connect a machine</h1>
+        <p class="text-muted-foreground text-sm">Once a machine is connected, every client on it joins from any project, with an agent of its own.</p>
       </header>
-      <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <section class="grid min-w-0 gap-3" aria-labelledby="groups-heading">
-          <h2 id="groups-heading" class="text-lg font-semibold tracking-tight">Manage groups</h2>
-          <div class="card" data-size="sm">
-            <section class="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(9rem,12rem)]" aria-label="Group filters">
-              <div class="grid min-w-0 gap-1.5">
-                <label class="label" for="groups-search">Search groups</label>
-                <input id="groups-search" class="input" type="search" placeholder="Name, description, or member" autocomplete="off">
-              </div>
-              <div class="grid min-w-0 gap-1.5">
-                <label class="label" for="groups-namespace">Namespace</label>
-                <select id="groups-namespace" class="select w-full"><option value="">All namespaces</option></select>
-              </div>
-            </section>
-          </div>
-          <div class="flex min-h-8 flex-wrap items-center justify-between gap-2">
-            <p id="groups-count" class="text-muted-foreground text-sm" role="status">Loading groups…</p>
-            <button id="groups-clear" type="button" class="btn" data-variant="ghost" data-size="sm" hidden>Clear filters</button>
-          </div>
-          <div id="groups-list" class="grid gap-2"></div>
-          <p id="groups-empty" class="text-muted-foreground bg-background rounded-xl border border-dashed p-6 text-center text-sm" hidden>No groups yet.</p>
-          <p id="groups-no-matches" class="text-muted-foreground bg-background rounded-xl border border-dashed p-6 text-center text-sm" hidden>No groups match these filters.</p>
-        </section>
-
-        <section id="group-create" class="scroll-mt-24 lg:sticky lg:top-18" aria-labelledby="group-create-heading">
-          <form id="group-form" class="card">
-            <header><h2 id="group-create-heading">Create a group</h2></header>
-            <section class="grid gap-4">
-              <div class="grid gap-1.5">
-                <label class="label" for="group-ns">Namespace</label>
-                <select name="namespace" id="group-ns" class="select w-full" required></select>
+      <ol class="steps">
+        <li class="step">
+          <h2 class="step-title">Create an invitation</h2>
+          <form id="invite-form" class="grid gap-4">
+            <div class="grid gap-4 sm:grid-cols-2">
+              <div id="invite-ns-field" class="grid gap-1.5">
+                <label class="label" for="invite-ns">Namespace</label>
+                <select name="namespace" id="invite-ns" class="select w-full" required></select>
               </div>
               <div class="grid gap-1.5">
-                <label class="label" for="group-name">Name</label>
-                <input class="input" id="group-name" name="name" placeholder="payments" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}" title="Lowercase letters, digits, _ and -" autocomplete="off" spellcheck="false">
+                <label class="label" for="invite-target">Client on that machine</label>
+                <select name="target" id="invite-target" class="select w-full">
+                  <option value="claude">Claude Code</option>
+                  <option value="codex">Codex</option>
+                  <option value="opencode">OpenCode</option>
+                  <option value="antigravity">Antigravity</option>
+                  <option value="zeroclaw">ZeroClaw</option>
+                  <option value="generic">Other MCP client</option>
+                </select>
               </div>
-              <div class="grid gap-1.5">
-                <label class="label" for="group-description">Description <span class="text-muted-foreground font-normal">(optional)</span></label>
-                <textarea class="textarea min-h-24" id="group-description" name="description" maxlength="4096" aria-describedby="group-description-hint"></textarea>
-                <p id="group-description-hint" class="text-muted-foreground text-xs">Tell members what the group works on.</p>
+            </div>
+            <details class="more-options">
+              <summary>More options</summary>
+              <div class="grid gap-4 pt-3 sm:grid-cols-2">
+                <div class="grid gap-1.5">
+                  <label class="label" for="invite-name">Machine name <span class="text-muted-foreground font-normal">(its hostname if empty)</span></label>
+                  <input class="input" id="invite-name" name="name" pattern="[a-z0-9][a-z0-9_\-]{0,31}">
+                </div>
+                <div class="grid gap-1.5">
+                  <label class="label" for="invite-ttl">Valid for (minutes)</label>
+                  <input class="input" id="invite-ttl" name="ttl" type="number" min="1" max="1440" value="15" required>
+                </div>
               </div>
-            </section>
-            <footer><button class="btn w-full" type="submit">Create group</button></footer>
+            </details>
+            <div><button id="create-invite" class="btn" type="submit">Create invitation</button></div>
           </form>
-        </section>
-      </div>
-    </section>
-
-    <section id="view-connect" class="grid max-w-4xl gap-6" hidden>
-      <div class="grid gap-1">
-        <h1 class="text-2xl font-semibold tracking-tight">Connect a machine</h1>
-        <p class="text-muted-foreground text-sm">Once a machine is connected, every client on it joins from any project with an agent of its own, created the first time it starts there.</p>
-      </div>
-      <form id="invite-form" class="card">
-        <section class="grid gap-4 sm:grid-cols-2">
-          <div class="grid gap-2">
-            <label class="label" for="invite-ns">Namespace</label>
-            <select name="namespace" id="invite-ns" class="select w-full" required></select>
-          </div>
-          <div class="grid gap-2">
-            <label class="label" for="invite-name">Machine name <span class="text-muted-foreground font-normal">(optional)</span></label>
-            <input class="input" id="invite-name" name="name" placeholder="its hostname" pattern="[a-z0-9][a-z0-9_\-]{0,31}">
-          </div>
-          <div class="grid gap-2">
-            <label class="label" for="invite-target">Show the setup for</label>
-            <select name="target" id="invite-target" class="select w-full">
-              <option value="claude">Claude Code</option>
-              <option value="codex">Codex</option>
-              <option value="opencode">OpenCode</option>
-              <option value="antigravity">Antigravity</option>
-              <option value="zeroclaw">ZeroClaw</option>
-              <option value="generic">Other MCP client</option>
-            </select>
-          </div>
-          <div class="grid gap-2">
-            <label class="label" for="invite-ttl">Invitation valid for (minutes)</label>
-            <input class="input" id="invite-ttl" name="ttl" type="number" min="1" max="1440" value="15" required>
-          </div>
-        </section>
-        <footer class="flex justify-end">
-          <button id="create-invite" class="btn" type="submit">Create invitation</button>
-        </footer>
-      </form>
-
-      <div id="invite-result" class="card" hidden>
-        <header>
-          <h2>Invitation token</h2>
-          <p>Shown only once. It expires at <span id="invite-expires"></span>.</p>
-        </header>
-        <section class="grid gap-4">
-          <div class="secret"><code id="invite-token"></code><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="invite-token">Copy</button></div>
-          <div class="grid gap-2">
-            <h3 class="font-medium">On the machine</h3>
-            <p class="text-muted-foreground">Run this and paste the token when asked (it is never echoed):</p>
+        </li>
+        <li id="invite-result" class="step" hidden>
+          <h2 class="step-title">Run this on the machine</h2>
+          <div class="grid gap-3 text-sm">
+            <p class="text-muted-foreground">It asks for the token, which is never echoed. The token is shown only once and expires at <span id="invite-expires"></span>.</p>
+            <div class="secret"><code id="invite-token"></code><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="invite-token">Copy</button></div>
             <div class="secret"><pre id="init-cmd"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="init-cmd">Copy</button></div>
-            <p class="text-muted-foreground">Without a terminal: save the token in a file only you can read (<code>chmod 600</code>), then</p>
-            <div class="secret"><pre id="init-cmd-file"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="init-cmd-file">Copy</button></div>
+            <details class="more-options">
+              <summary>Without a terminal</summary>
+              <div class="grid gap-2 pt-3">
+                <p class="text-muted-foreground">Save the token in a file only you can read (<code>chmod 600</code>), then run</p>
+                <div class="secret"><pre id="init-cmd-file"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="init-cmd-file">Copy</button></div>
+              </div>
+            </details>
           </div>
-          <div class="grid gap-2">
-            <h3 class="font-medium">Client configuration (once per client)</h3>
-            <p class="text-muted-foreground"><code>koine init</code> prints this for you.</p>
+        </li>
+        <li id="invite-client" class="step" hidden>
+          <h2 class="step-title">Set up the client, once</h2>
+          <div class="grid gap-3 text-sm">
+            <p class="text-muted-foreground"><code>koine init</code> prints this too.</p>
             <div class="secret"><pre id="client-config"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="client-config">Copy</button></div>
           </div>
-        </section>
-      </div>
+        </li>
+      </ol>
 
-      <div class="grid gap-2">
-        <h2 class="text-lg font-semibold tracking-tight">Invitations</h2>
+      <section id="invites-section" class="grid gap-2" aria-labelledby="invites-heading" hidden>
+        <h2 id="invites-heading" class="section-title">Invitations</h2>
         <div class="stack bg-background table-container rounded-xl border">
           <table class="table">
             <thead><tr><th>Id</th><th>Namespace</th><th>Machine</th><th>Expires</th><th>State</th><th></th></tr></thead>
             <tbody id="invites-body"></tbody>
           </table>
         </div>
-      </div>
+      </section>
     </section>
 
-    <section id="view-namespaces" class="grid gap-6" hidden>
-      <div class="grid gap-2">
-        <h1 class="text-2xl font-semibold tracking-tight">Namespaces</h1>
+    <section id="view-namespaces" class="grid max-w-5xl gap-8" aria-labelledby="ns-heading" hidden>
+      <section class="grid gap-3">
+        <h1 id="ns-heading" class="page-title">Namespaces</h1>
         <form id="ns-form" class="flex flex-wrap gap-2">
           <input class="input w-48 max-md:w-full" name="name" placeholder="name" aria-label="Name" required pattern="[a-z0-9][a-z0-9_\-]{0,31}">
-          <input class="input min-w-48 flex-1" name="description" placeholder="description" aria-label="Description">
-          <button class="btn" type="submit">Create</button>
+          <input class="input min-w-48 flex-1" name="description" placeholder="description (optional)" aria-label="Description">
+          <button class="btn" type="submit">Create namespace</button>
         </form>
         <div class="stack bg-background table-container rounded-xl border">
           <table class="table">
@@ -340,19 +273,46 @@
             <tbody id="ns-body"></tbody>
           </table>
         </div>
-      </div>
-      <div class="grid gap-2">
-        <h2 class="text-lg font-semibold tracking-tight">Audit</h2>
+      </section>
+      <section class="grid gap-3">
+        <h2 class="section-title">Audit</h2>
         <div class="stack bg-background table-container rounded-xl border">
           <table class="table">
             <thead><tr><th>When</th><th>Event</th><th>Subject</th><th>By</th></tr></thead>
             <tbody id="audit-body"></tbody>
           </table>
         </div>
-      </div>
+      </section>
     </section>
   </main>
 </div>
+
+<dialog id="group-create-dialog" class="dialog" aria-labelledby="group-create-heading">
+  <div class="w-[min(28rem,calc(100vw-2rem))] max-w-none!">
+    <form id="group-form" class="grid gap-4">
+      <header><h2 id="group-create-heading">New group</h2></header>
+      <section class="grid gap-4">
+        <div id="group-ns-field" class="grid gap-1.5">
+          <label class="label" for="group-ns">Namespace</label>
+          <select name="namespace" id="group-ns" class="select w-full" required></select>
+        </div>
+        <div class="grid gap-1.5">
+          <label class="label" for="group-name">Name</label>
+          <input class="input" id="group-name" name="name" placeholder="payments" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}" title="Lowercase letters, digits, _ and -" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="grid gap-1.5">
+          <label class="label" for="group-description">Description <span class="text-muted-foreground font-normal">(optional)</span></label>
+          <textarea class="textarea min-h-24" id="group-description" name="description" maxlength="4096" aria-describedby="group-description-hint"></textarea>
+          <p id="group-description-hint" class="text-muted-foreground text-xs">Tell members what the group works on.</p>
+        </div>
+      </section>
+      <footer class="flex justify-end gap-2">
+        <button class="btn" data-variant="outline" type="button" data-close-dialog>Cancel</button>
+        <button class="btn" type="submit">Create group</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
 
 <dialog id="token-dialog" class="dialog" aria-labelledby="token-title">
   <div class="sm:max-w-lg!">

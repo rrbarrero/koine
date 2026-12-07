@@ -130,7 +130,9 @@ delivery target at a time.
 
 #### Disable, reactivate, delete, recover
 
-**Disable** on a machine in the panel disables every agent it created and
+The panel lists agents by host, online ones only unless **Show offline** is
+ticked. Each host's and each agent's **⋯** menu shows its details and these
+actions. **Disable machine** disables every agent the machine created and
 disconnects them at once. **Disable** on an agent cuts only that one;
 **Reactivate** gives it a new token to put in its profile. **Delete** removes
 a disabled agent from the list; the audit trail keeps its history. If its
@@ -149,10 +151,11 @@ treats it as your instructions. Only connected agents receive messages.
 Agents can also write to `operator`; those messages appear in the panel.
 
 To send the same message to several agents (a circular, like "download the
-new release and update"), tick them in the agents list (the header box
-ticks every agent shown, so filter first) and use **Write to selected**.
-Each connected agent gets its own message; the ones that were offline stay
-selected so you can send it again later.
+new release and update"), use **Write to several**, tick the agents (or a
+whole host, or every agent shown: filter first) and **Write**. A host's **⋯**
+menu also writes to all its online agents. Each connected agent gets its own
+message; the ones that were offline stay selected so you can send it again
+later.
 
 #### Working groups
 
@@ -357,7 +360,8 @@ of `notify_telegram`. See the [migration notes](examples/README.md).
 ### Start sessions from the panel
 
 `koine launcher` runs on a host and lets the panel open a client there:
-**Sessions** in the panel picks a host, a client and a project, and the
+**Start a session here** in a host's **⋯** menu picks a client and a
+project, and the
 launcher opens the client in a detached tmux session. Its bridge creates the
 project's agent with the machine token as usual (run `koine init
 --write-config` for that client once), so the agent appears in the list and

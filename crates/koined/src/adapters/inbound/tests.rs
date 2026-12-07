@@ -1436,6 +1436,8 @@ async fn the_panel_is_served_with_a_strict_policy() {
         ("/", "text/html"),
         ("/app.js", "text/javascript"),
         ("/app.css", "text/css"),
+        ("/fonts/schibsted-grotesk.woff2", "font/woff2"),
+        ("/fonts/martian-mono.woff2", "font/woff2"),
     ] {
         let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
         let resp = api.public.clone().oneshot(req).await.unwrap();

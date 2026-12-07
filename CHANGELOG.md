@@ -6,6 +6,19 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The admin panel has a new look and fewer controls at first sight. Agents
+  are always grouped by host and only online ones show unless **Show
+  offline** is ticked; namespace, group, client and access filters sit behind
+  **Filters**. Each host and agent has a **⋯** menu with its details (version,
+  key, token generation, machine) and its actions, which replaces the
+  columns, the machines table and the **Sessions** button. **Write to
+  several** turns on choosing agents. **Connect machine** is a button in the
+  top bar and **Namespaces and audit** moved to the account menu. The panel
+  serves its own fonts (Schibsted Grotesk and Martian Mono, SIL Open Font
+  License) from `/fonts/`.
+
 ## [0.8.0] - 2026-12-06
 
 ### Added

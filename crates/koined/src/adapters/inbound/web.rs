@@ -1,5 +1,5 @@
-//! The admin panel: three static files compiled into the binary, served
-//! with a strict Content Security Policy (no inline code, same origin only).
+//! The admin panel: static files compiled into the binary, served with a
+//! strict Content Security Policy (no inline code, same origin only).
 
 use axum::Router;
 use axum::http::header;
@@ -9,13 +9,16 @@ use axum::routing::get;
 const INDEX: &str = include_str!("../../../web/index.html");
 const SCRIPT: &str = include_str!("../../../web/app.js");
 const STYLE: &str = include_str!("../../../web/app.css");
+/// The panel's typefaces (SIL Open Font License, licences next to them).
+const SANS: &[u8] = include_bytes!("../../../web/fonts/schibsted-grotesk.woff2");
+const MONO: &[u8] = include_bytes!("../../../web/fonts/martian-mono.woff2");
 
 /// Content Security Policy of every panel response.
 pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-     connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; \
+     connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'self'; \
      frame-ancestors 'none'";
 
-fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
+fn asset<B: IntoResponse>(content_type: &'static str, body: B) -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, content_type),
@@ -45,6 +48,14 @@ pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
             "/app.css",
             get(|| async { asset("text/css; charset=utf-8", STYLE) }),
         )
+        .route(
+            "/fonts/schibsted-grotesk.woff2",
+            get(|| async { asset("font/woff2", SANS) }),
+        )
+        .route(
+            "/fonts/martian-mono.woff2",
+            get(|| async { asset("font/woff2", MONO) }),
+        )
         // Browsers ask for it; there is none.
         .route(
             "/favicon.ico",
@@ -61,13 +72,13 @@ mod tests {
         // No external resource in the markup or the styles (the script
         // only shows local URLs in snippets and calls same-origin paths).
         assert!(!INDEX.contains("http:") && !INDEX.contains("https:"));
-        // The stylesheet only embeds its icons as data: URLs (whose SVG
-        // carries an xmlns URL) and imports nothing.
+        // The stylesheet embeds its icons as data: URLs (whose SVG carries
+        // an xmlns URL), loads only the panel's own fonts and imports nothing.
         assert!(!STYLE.contains("@import"));
         for (i, _) in STYLE.match_indices("url(") {
             let arg = STYLE[i + 4..].trim_start_matches(['\'', '"']);
             assert!(
-                arg.starts_with("data:"),
+                arg.starts_with("data:") || arg.starts_with("/fonts/"),
                 "app.css loads {}",
                 arg.chars().take(40).collect::<String>()
             );

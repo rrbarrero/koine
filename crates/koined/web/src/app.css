@@ -6,16 +6,426 @@
 @source "../index.html";
 @source "../app.js";
 
+/* Fonts served by koined itself (SIL Open Font License, see web/fonts). */
+@font-face {
+  font-family: "Schibsted Grotesk";
+  src: url("/fonts/schibsted-grotesk.woff2") format("woff2");
+  font-weight: 400 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Martian Mono";
+  src: url("/fonts/martian-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-stretch: 75% 112.5%;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* A cool slate palette; green means online and amber means waiting for you. */
+:root {
+  --radius: 0.5rem;
+  --canvas: #eef1f5;
+  --background: #ffffff;
+  --foreground: #1b2130;
+  --card: #ffffff;
+  --card-foreground: #1b2130;
+  --popover: #ffffff;
+  --popover-foreground: #1b2130;
+  --primary: #22314a;
+  --primary-foreground: #f5f7fa;
+  --secondary: #e7ebf1;
+  --secondary-foreground: #2b3a52;
+  --muted: #eef1f5;
+  --muted-foreground: #5a6475;
+  --accent: #e5eaf2;
+  --accent-foreground: #1b2130;
+  --border: #dce1e9;
+  --input: #d0d7e1;
+  --ring: #7c93bd;
+  --online: #16936a;
+}
+.dark {
+  --canvas: #0f131a;
+  --background: #161b24;
+  --foreground: #e4e9f1;
+  --card: #161b24;
+  --card-foreground: #e4e9f1;
+  --popover: #1b212c;
+  --popover-foreground: #e4e9f1;
+  --primary: #d6deea;
+  --primary-foreground: #141922;
+  --secondary: #232b38;
+  --secondary-foreground: #cbd4e1;
+  --muted: #1d232e;
+  --muted-foreground: #8d97a9;
+  --accent: #263041;
+  --accent-foreground: #e4e9f1;
+  --border: #262e3b;
+  --input: #2f3847;
+  --ring: #5e7499;
+  --online: #34c38a;
+}
+
+@theme inline {
+  --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Martian Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-canvas: var(--canvas);
+  --color-online: var(--online);
+}
+
 @layer base {
   html {
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: var(--font-sans);
   }
   code,
   pre {
-    @apply font-mono text-[0.8125rem];
+    @apply font-mono text-[0.75rem];
+    font-stretch: 87.5%;
   }
   [hidden] {
     display: none !important;
+  }
+}
+
+/* The frame: top bar, menus, toolbars and empty states. */
+@layer components {
+  .topbar {
+    @apply bg-background/90 sticky top-0 z-20 border-b backdrop-blur;
+  }
+  .topbar-inner {
+    @apply mx-auto flex h-14 max-w-6xl items-center gap-x-6 px-4 sm:px-6 max-sm:gap-x-3;
+  }
+  .wordmark {
+    @apply flex items-center gap-2 text-[1.35rem] leading-none font-[800] tracking-[-0.035em];
+  }
+  .feed-state {
+    @apply text-muted-foreground inline-flex items-center gap-1.5 text-xs font-medium tracking-normal;
+  }
+  .feed-dot {
+    @apply bg-muted-foreground/60 size-1.5 rounded-full;
+  }
+  .feed-state[data-live="true"] .feed-dot {
+    @apply bg-online;
+  }
+  .feed-state[data-live="true"] > span:last-child {
+    @apply sr-only;
+  }
+  #sections {
+    @apply h-full self-stretch;
+  }
+  #sections > [role="tablist"] {
+    @apply h-full gap-1 bg-transparent p-0;
+  }
+  #sections [role="tab"] {
+    @apply h-full px-2.5 text-sm font-semibold;
+  }
+  .user-btn {
+    @apply gap-2 ps-1.5;
+  }
+  .user-initial {
+    @apply bg-primary text-primary-foreground grid size-6 place-items-center rounded-full text-[0.6875rem] font-bold;
+  }
+
+  /* Popovers placed by script next to the button that opened them. */
+  .menu,
+  .filters-pop {
+    @apply bg-popover text-popover-foreground fixed m-0 rounded-lg border shadow-lg;
+    inset: auto;
+  }
+  .menu:not(:popover-open),
+  .filters-pop:not(:popover-open) {
+    display: none;
+  }
+  .menu {
+    @apply grid max-w-[min(24rem,calc(100vw-1rem))] min-w-52 p-1;
+  }
+  .menu-item {
+    @apply flex w-full cursor-pointer items-center rounded-md px-2.5 py-1.5 text-start text-sm outline-none hover:bg-accent focus-visible:bg-accent;
+  }
+  .menu-item[data-danger="true"] {
+    @apply text-destructive;
+  }
+  .menu-sep {
+    @apply my-1 border-t;
+  }
+  .menu-head {
+    @apply mb-1 border-b px-2.5 pt-1.5 pb-2.5;
+  }
+  .menu-facts {
+    @apply grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs;
+  }
+  .menu-facts dt {
+    @apply text-muted-foreground;
+  }
+  .menu-facts dd {
+    @apply wrap-anywhere;
+  }
+  .menu-empty {
+    @apply text-muted-foreground px-2.5 py-1.5 text-sm;
+  }
+  .filters-pop {
+    @apply w-72 rounded-xl p-4;
+  }
+  .filter-field {
+    @apply text-muted-foreground grid gap-1.5 text-xs font-medium;
+  }
+
+  .toolbar {
+    @apply flex flex-wrap items-center gap-x-3 gap-y-2;
+  }
+  .search {
+    @apply relative max-w-md min-w-0 flex-1 basis-60;
+  }
+  .search > .input {
+    @apply bg-background ps-9;
+  }
+  .search-icon {
+    @apply text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2;
+  }
+  .toolbar-check {
+    @apply flex cursor-pointer items-center gap-2 text-sm select-none;
+  }
+  .toolbar-end {
+    @apply ms-auto flex items-center gap-3;
+  }
+  .count-pill {
+    @apply bg-primary text-primary-foreground ms-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[0.6875rem] font-bold;
+  }
+  /* Fields stand out from the grey canvas. */
+  .input:not([type="checkbox"], [type="radio"]),
+  .select,
+  .textarea {
+    @apply bg-background dark:bg-input/30;
+  }
+  .icon-btn {
+    @apply text-muted-foreground inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-expanded:bg-muted aria-expanded:text-foreground;
+  }
+  .btn[data-variant="ghost-destructive"] {
+    @apply text-destructive hover:bg-destructive/10 bg-transparent;
+  }
+  .empty-note {
+    @apply text-muted-foreground grid justify-items-center gap-3 rounded-xl border border-dashed p-10 text-center text-sm;
+  }
+  .page-title {
+    @apply text-2xl font-[750] tracking-[-0.02em];
+  }
+  .section-title {
+    @apply text-base font-semibold;
+  }
+  .flag {
+    @apply bg-secondary text-secondary-foreground inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[0.6875rem] leading-4 font-medium;
+  }
+  .flag[data-tone="danger"] {
+    @apply bg-destructive/12 text-destructive;
+  }
+  .chip {
+    @apply text-muted-foreground hover:text-foreground hover:border-foreground/30 inline-flex cursor-pointer items-center rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-medium;
+  }
+
+  .selection-bar {
+    @apply bg-popover fixed inset-x-0 bottom-4 z-30 mx-auto flex w-fit max-w-[calc(100vw-1.5rem)] items-center gap-2 rounded-full border py-1.5 ps-4 pe-1.5 shadow-lg;
+    margin-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+/* Agents, one section per host. The row of dots in each host's heading is
+   its fleet at a glance: green online, hollow offline, amber waiting. */
+@layer components {
+  .host {
+    @apply bg-background overflow-hidden rounded-xl border;
+  }
+  .host[data-dormant="true"] {
+    @apply border-dashed bg-transparent;
+  }
+  .host[data-approval-pending="true"] {
+    @apply border-amber-400/80 dark:border-amber-500/50;
+  }
+  .host-head {
+    @apply flex items-center gap-2 py-1.5 ps-2 pe-2;
+  }
+  .host-head > input {
+    @apply ms-2;
+  }
+  .host-title {
+    @apply min-w-0 flex-1;
+  }
+  .host-toggle {
+    @apply flex w-full min-w-0 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1.5 text-start enabled:hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:cursor-default;
+  }
+  .host-chevron {
+    @apply border-muted-foreground size-2 shrink-0 -rotate-45 border-r-2 border-b-2 transition-transform;
+  }
+  .host-toggle[aria-expanded="true"] .host-chevron {
+    @apply rotate-45;
+  }
+  .host-name {
+    @apply min-w-0 text-base font-bold tracking-[-0.01em] wrap-anywhere;
+  }
+  .host[data-dormant="true"] .host-name {
+    @apply text-muted-foreground font-semibold;
+  }
+  .host-summary {
+    @apply text-muted-foreground ms-auto text-xs font-medium;
+  }
+  .fleet {
+    @apply inline-flex flex-wrap items-center gap-1;
+  }
+  .fleet-dot,
+  .agent-dot {
+    @apply ring-muted-foreground/50 inline-block size-2 shrink-0 rounded-full ring-[1.5px] ring-inset;
+  }
+  .fleet-dot[data-state="online"],
+  .agent[data-state="online"] > .agent-dot {
+    @apply bg-online ring-0;
+  }
+  .fleet-dot[data-state="pending"],
+  .agent[data-approval-pending="true"] > .agent-dot {
+    @apply bg-amber-500 ring-0;
+    animation: approval-pulse 1.8s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fleet-dot[data-state="pending"],
+    .agent[data-approval-pending="true"] > .agent-dot {
+      animation: none;
+    }
+  }
+
+  .agent-list {
+    @apply divide-y border-t;
+  }
+  .agent {
+    @apply flex cursor-pointer items-center gap-x-4 px-4 py-2.5 hover:bg-muted/50;
+  }
+  .agent > .agent-dot {
+    @apply size-2.5;
+  }
+  .agent[data-state="online"] > .agent-dot {
+    @apply ring-online/15 ring-4;
+  }
+  .agent[data-approval-pending="true"] {
+    @apply bg-amber-50/70 hover:bg-amber-100/60 dark:bg-amber-950/30 dark:hover:bg-amber-950/45;
+    box-shadow: inset 3px 0 0 var(--color-amber-500);
+  }
+  .agent[data-picked="true"] {
+    @apply bg-accent;
+  }
+  .agent-name {
+    @apply grid w-52 min-w-0 shrink-0 gap-0.5;
+  }
+  .agent-open {
+    @apply min-w-0 truncate text-start text-[0.9375rem] leading-5 font-semibold;
+  }
+  button.agent-open {
+    @apply cursor-pointer underline-offset-3 hover:underline focus-visible:outline-2 focus-visible:outline-ring;
+  }
+  .agent:not([data-state="online"]) .agent-open {
+    @apply text-muted-foreground;
+  }
+  .agent-sub {
+    @apply text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs;
+  }
+  .agent-sub .client-icon > svg {
+    @apply size-3.5;
+  }
+  .agent-where {
+    @apply flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1;
+  }
+  .agent-project {
+    @apply text-foreground/85 max-w-full truncate font-mono text-[0.75rem];
+    font-stretch: 87.5%;
+  }
+  .agent:not([data-state="online"]) .agent-project {
+    @apply text-muted-foreground;
+  }
+  .agent-ns {
+    @apply bg-secondary text-secondary-foreground rounded px-1.5 text-[0.6875rem] leading-[1.125rem] font-medium;
+  }
+  .agent-quota {
+    @apply w-40 shrink-0;
+  }
+  .agent-flags {
+    @apply flex min-w-0 shrink-0 flex-wrap items-center justify-end gap-1.5 empty:hidden;
+  }
+  .agent-pick {
+    @apply shrink-0;
+  }
+
+  .quota-mini {
+    @apply -mx-1.5 grid w-[calc(100%+0.75rem)] cursor-pointer gap-1 rounded-md px-1.5 py-1 text-start hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring;
+  }
+  .quota-mini-row {
+    @apply grid grid-cols-[2.25rem_minmax(0,1fr)_2.25rem] items-center gap-2 text-[0.6875rem] leading-tight;
+  }
+  .quota-mini-label {
+    @apply text-muted-foreground min-w-0 truncate font-medium;
+  }
+  .quota-mini-more {
+    @apply text-muted-foreground text-[0.6875rem];
+  }
+
+  .group-entry {
+    @apply bg-background rounded-xl border;
+  }
+  .group-summary {
+    @apply grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-4 rounded-xl px-4 py-3 hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring;
+  }
+  .group-summary::-webkit-details-marker {
+    display: none;
+  }
+  .group-summary::after {
+    content: "";
+    @apply border-muted-foreground size-2 rotate-45 border-r-2 border-b-2 transition-transform;
+  }
+  .group-entry[open] > .group-summary {
+    @apply bg-muted/40 rounded-b-none;
+  }
+  .group-entry[open] > .group-summary::after {
+    @apply rotate-225;
+  }
+  .group-name {
+    @apply text-base font-bold tracking-[-0.01em] wrap-anywhere;
+  }
+  .group-meta {
+    @apply text-muted-foreground grid justify-items-end gap-0.5 text-xs;
+  }
+  .group-mode {
+    @apply text-foreground/80 font-medium;
+  }
+
+  /* Connecting a machine is a sequence, so its steps are numbered. */
+  .steps {
+    @apply grid;
+    counter-reset: step;
+  }
+  .step {
+    @apply relative grid scroll-mt-40 gap-3 ps-12 pb-8 last:pb-0;
+    counter-increment: step;
+  }
+  .step::before {
+    content: counter(step);
+    @apply bg-background text-foreground absolute start-0 top-0 grid size-8 place-items-center rounded-full border-2 text-sm font-bold;
+  }
+  .step:has(~ .step:not([hidden]))::after {
+    content: "";
+    @apply bg-border absolute start-[0.9375rem] top-10 bottom-2 w-0.5;
+  }
+  .step-title {
+    @apply text-base leading-8 font-semibold;
+  }
+  .more-options > summary {
+    @apply text-muted-foreground hover:text-foreground inline-flex cursor-pointer list-none items-center gap-2 text-sm font-medium;
+  }
+  .more-options > summary::-webkit-details-marker {
+    display: none;
+  }
+  .more-options > summary::before {
+    content: "";
+    @apply size-1.5 -rotate-45 border-r-2 border-b-2 border-current transition-transform;
+  }
+  .more-options[open] > summary::before {
+    @apply rotate-45;
   }
 }
 
@@ -68,7 +478,7 @@
     @apply border-t border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-100;
   }
   .approval-banner-inner {
-    @apply mx-auto flex max-w-screen-2xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6;
+    @apply mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6;
   }
   .approval-banner-lead {
     @apply flex min-w-0 flex-1 items-center gap-3;
@@ -105,13 +515,6 @@
   }
   .host-approval-badge .approval-pulse {
     @apply size-2 ring-2;
-  }
-  #agents-table tbody tr[data-approval-pending="true"]:not(.agent-host-heading) {
-    @apply bg-amber-50/75 hover:bg-amber-100/75 dark:bg-amber-950/30 dark:hover:bg-amber-950/45;
-    box-shadow: inset 4px 0 0 var(--color-amber-500);
-  }
-  #agents-table tbody tr.agent-host-heading[data-approval-pending="true"] > th {
-    @apply bg-amber-50/60 dark:bg-amber-950/25;
   }
 
   .chat-approval {
@@ -180,48 +583,6 @@
     @apply grid gap-3 rounded-xl border bg-muted/30 p-4;
   }
 
-  .group-summary {
-    @apply grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-xl px-4 py-3 hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:grid-cols-[minmax(0,1fr)_auto_auto];
-  }
-  .group-summary::-webkit-details-marker {
-    display: none;
-  }
-  .group-summary .group-stats {
-    @apply col-start-1 row-start-2 sm:col-start-2 sm:row-start-1;
-  }
-  .group-summary::after {
-    content: "";
-    @apply col-start-2 row-span-2 row-start-1 size-2 rotate-45 border-r-2 border-b-2 border-muted-foreground sm:col-start-3 sm:row-span-1;
-  }
-  .group-entry[open] > .group-summary {
-    @apply rounded-b-none bg-muted/50;
-  }
-  .group-entry[open] > .group-summary::after {
-    @apply rotate-225;
-  }
-
-  .table td.agent {
-    @apply md:max-w-52;
-  }
-  .table td.path {
-    @apply max-w-72 wrap-anywhere whitespace-normal;
-  }
-  .table td.actions > div {
-    @apply flex justify-end gap-1.5;
-  }
-  #agents-table .agent-host-heading > th {
-    @apply bg-muted/50 p-0 text-start font-semibold;
-  }
-  .agent-host-toggle {
-    @apply flex w-full cursor-pointer items-center gap-2 px-2 py-2 text-start hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring;
-  }
-  .agent-host-toggle::before {
-    content: "";
-    @apply size-2 shrink-0 -rotate-45 border-r-2 border-b-2 border-muted-foreground transition-transform;
-  }
-  .agent-host-toggle[aria-expanded="true"]::before {
-    @apply rotate-45;
-  }
   .client-icon {
     @apply inline-flex items-center justify-center align-middle;
   }
@@ -229,31 +590,7 @@
     @apply size-[18px] shrink-0;
   }
 
-  /* Quota meters (native <progress> so dynamic widths need no inline styles). */
-  .table td.c-quota {
-    @apply whitespace-normal;
-  }
-  .quota-trigger {
-    @apply grid w-full min-w-70 max-w-80 cursor-pointer gap-1.5 rounded-lg px-2 py-1.5 -mx-2 -my-1 text-start transition-colors hover:bg-muted/70 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring;
-  }
-  .quota-trigger-collapsed {
-    @apply flex min-w-44 items-center justify-between gap-2 border border-dashed bg-muted/30 px-2.5 py-2 mx-0 my-0;
-  }
-  .quota-collapsed-text {
-    @apply flex min-w-0 flex-wrap items-center gap-1.5;
-  }
-  .quota-mini-list {
-    @apply grid gap-1;
-  }
-  .quota-mini-row {
-    @apply grid grid-cols-[minmax(4.5rem,1fr)_3.5rem_2.5rem_3.75rem] items-center gap-x-2 text-xs leading-tight;
-  }
-  .quota-mini-label {
-    @apply min-w-0 truncate font-medium text-foreground;
-  }
-  .quota-trigger.is-stale .quota-mini-label {
-    @apply text-muted-foreground;
-  }
+
   .quota-mini-pct,
   .quota-win-pct,
   .chat-quota-pct {
@@ -288,9 +625,6 @@
   .quota-mini-reset[data-state="muted"],
   .chat-quota-sub[data-state="muted"] {
     @apply text-muted-foreground/75;
-  }
-  .quota-cell-status {
-    @apply flex min-w-0 items-center gap-1.5 border-t border-border/60 pt-1 text-[0.6875rem] text-muted-foreground;
   }
   .quota-pill {
     @apply inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[0.6875rem] leading-none font-medium;
@@ -446,30 +780,12 @@
   }
 }
 
-/* Phones (below md). Nothing here applies from 48rem up, so the desktop
-   layout stays exactly as it is. */
+/* Phones (below md). */
 @layer components {
   @media (width < 48rem) {
-    /* The sections become a tab bar at the bottom of the screen. */
-    #sections {
-      @apply bg-background fixed inset-x-0 bottom-0 z-30 basis-auto overflow-visible border-t;
-      padding-bottom: env(safe-area-inset-bottom);
+    #sections [role="tab"] {
+      @apply px-1.5;
     }
-    #sections > [role="tablist"] {
-      @apply h-14 w-full gap-0 p-0;
-    }
-    #sections > [role="tablist"] > [role="tab"] {
-      @apply h-full rounded-none px-1 text-[0.8125rem];
-    }
-    #sections > [role="tablist"][data-variant="line"] > [role="tab"]::after {
-      @apply inset-x-4 top-0 bottom-auto;
-    }
-
-    /* Only the search box shows until the filters are opened. */
-    #agents-filters:not([data-open]) .filter-extra {
-      display: none !important;
-    }
-
     /* Bigger targets for fingers. */
     #app-view .btn[data-size="sm"] {
       @apply h-9 px-3;
@@ -477,26 +793,57 @@
     #app-view input[type="checkbox"].input {
       @apply size-5;
     }
+    .icon-btn {
+      @apply size-10;
+    }
+    .menu-item {
+      @apply min-h-11;
+    }
+    .toolbar-end {
+      @apply w-full justify-between;
+    }
 
-    /* One card per agent. */
-    /* The container's own utilities (border, background) would win over
-       this layer: !important drops them. */
-    #agents-table {
-      @apply overflow-visible! rounded-none! border-0! bg-transparent!;
+    /* Each agent: name and flags, then where it works, then its quota. */
+    .agent {
+      @apply grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1.5 py-3 ps-4 pe-2;
     }
-    #agents-table :is(table, tbody) {
-      @apply block;
+    .agent:has(> .agent-pick) > .agent-dot {
+      display: none;
     }
-    #agents-table thead {
-      @apply hidden;
+    .agent > :is(.agent-dot, .agent-pick) {
+      @apply col-start-1 row-start-1;
     }
-    #agents-table tbody tr {
-      @apply bg-background mb-2 grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-xl border p-3.5 last:border;
+    .agent-name {
+      @apply col-start-2 row-start-1 w-auto;
     }
-    #agents-table tbody tr[data-approval-pending="true"]:not(.agent-host-heading) {
-      @apply border-amber-400 bg-amber-50/55 dark:border-amber-500/60 dark:bg-amber-950/25;
-      box-shadow: inset 4px 0 0 var(--color-amber-500);
+    .agent-flags {
+      @apply col-span-3 col-start-2 row-start-3 justify-start;
     }
+    .agent > .icon-btn {
+      @apply col-start-4 row-start-1;
+    }
+    .agent-where {
+      @apply col-span-3 col-start-2 row-start-2 empty:hidden;
+    }
+    .agent-quota {
+      @apply col-span-2 col-start-2 row-start-4 w-auto empty:hidden;
+    }
+    .quota-mini {
+      @apply min-h-11 content-center;
+    }
+    .host-summary {
+      @apply ms-0;
+    }
+    .group-summary {
+      @apply grid-cols-[minmax(0,1fr)_auto] gap-y-1;
+    }
+    .group-meta {
+      @apply col-start-1 row-start-2 justify-items-start;
+    }
+    .group-summary::after {
+      @apply col-start-2 row-span-2 row-start-1;
+    }
+
     .approval-banner-inner {
       @apply flex-col items-stretch gap-2.5 py-2.5;
     }
@@ -531,39 +878,6 @@
     #approvals-dialog input.input {
       @apply min-h-11 text-base;
     }
-    #agents-table tbody tr.agent-host-heading {
-      @apply mt-3 mb-1 block rounded-none border-0 bg-transparent px-1 py-1;
-    }
-    #agents-table .agent-host-heading > th {
-      @apply block bg-transparent p-0 wrap-anywhere whitespace-normal;
-    }
-    #agents-table .agent-host-toggle {
-      @apply rounded-md px-1 py-1;
-    }
-    #agents-table td {
-      @apply block p-0 whitespace-normal;
-    }
-    #agents-table td.c-pick {
-      @apply row-span-2 self-start pt-0.5;
-    }
-    #agents-table td.c-agent {
-      @apply col-start-2 min-w-0 self-start;
-    }
-    #agents-table td.c-status {
-      @apply col-start-3 row-start-1 self-start justify-self-end text-xs;
-    }
-    #agents-table td:is(.c-meta, .c-dir, .c-quota, .actions) {
-      @apply col-span-2 col-start-2;
-    }
-    #agents-table td.c-quota .quota-trigger {
-      @apply mx-0 my-0 min-h-11 min-w-0 max-w-none border bg-muted/30 px-3 py-2.5;
-    }
-    #agents-table td.c-quota .quota-mini-list {
-      @apply gap-1.5;
-    }
-    #agents-table td.c-quota .quota-mini-row {
-      @apply grid-cols-[minmax(0,1fr)_4.5rem_2.5rem_3.75rem];
-    }
     #quota-dialog > div {
       @apply inset-0 h-dvh max-h-none w-full translate-none rounded-none ring-0;
     }
@@ -581,24 +895,6 @@
     #quota-dialog .quota-body {
       @apply px-4;
       padding-bottom: calc(1rem + env(safe-area-inset-bottom));
-    }
-    #agents-table td.c-access {
-      @apply col-start-2 flex flex-wrap items-center gap-x-2 gap-y-1;
-    }
-    #agents-table td.c-access > span:last-child {
-      @apply inline;
-    }
-    #agents-table td.c-sig {
-      @apply col-start-3 justify-self-end;
-    }
-    #agents-table td:is(.c-ns, .c-client, .c-host, .c-ver, .c-quiet) {
-      @apply hidden;
-    }
-    #agents-table td.actions > div {
-      @apply flex-wrap justify-start pt-1;
-    }
-    #agents-table td.actions:not(:has(button)) {
-      @apply hidden;
     }
 
     /* Other tables: one card per row, each value under its column title. */
@@ -637,7 +933,6 @@
     .stack td.actions:not(:has(button)) {
       @apply hidden;
     }
-
   }
 }
 

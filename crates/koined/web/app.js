@@ -30,6 +30,8 @@ const state = {
   groupMsg: null,      // circular being written: { to: [ids], files }
   selected: new Set(), // "<ns>:<id>" of the agents chosen for a circular
   quotaPeer: null,     // "<ns>:<id>" shown in #quota-dialog
+  selecting: false,    // choosing agents to write to several at once
+  launchers: [],       // hosts that run `koine launcher`
 };
 
 const $ = (id) => document.getElementById(id);
@@ -160,6 +162,7 @@ function showApp() {
   $("login-view").hidden = true;
   $("app-view").hidden = false;
   $("who").textContent = state.username;
+  $("who-initial").textContent = (state.username || "?").slice(0, 1).toUpperCase();
   startFeed();
   refreshAll();
 }
@@ -251,18 +254,22 @@ $("logout").addEventListener("click", async () => {
 // ---------- navigation ----------
 
 function showView(name) {
-  for (const tab of document.querySelectorAll("[role=tab]")) {
+  for (const tab of document.querySelectorAll("#sections [role=tab]")) {
     tab.setAttribute("aria-selected", String(tab.dataset.view === name));
   }
+  window.scrollTo({ top: 0 });
   for (const v of ["agents", "groups", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
   if (name === "connect") loadInvites();
   if (name === "groups") loadGroups();
   if (name === "namespaces") { loadNamespaces(); loadAudit(); }
 }
 
-for (const tab of document.querySelectorAll("[role=tab]")) {
+for (const tab of document.querySelectorAll("#sections [role=tab]")) {
   tab.addEventListener("click", () => showView(tab.dataset.view));
 }
+$("connect-open").addEventListener("click", () => showView("connect"));
+for (const b of document.querySelectorAll("[data-open-connect]")) b.addEventListener("click", () => showView("connect"));
+for (const b of document.querySelectorAll("[data-close-dialog]")) b.addEventListener("click", () => b.closest("dialog").close());
 
 document.addEventListener("click", async (ev) => {
   const id = ev.target.dataset?.copy;
@@ -280,9 +287,9 @@ document.addEventListener("click", async (ev) => {
 // ---------- live feed ----------
 
 function setFeedState(text, live) {
-  const p = $("feed-state");
-  p.textContent = text;
-  p.dataset.variant = live ? "secondary" : "outline";
+  $("feed-state").dataset.live = String(live);
+  $("feed-state").title = live ? "Live: changes show as they happen" : text;
+  $("feed-label").textContent = text;
 }
 
 function startFeed() {
@@ -332,58 +339,122 @@ function stopFeed() {
 
 // ---------- agents ----------
 
-const agentFilterIds = ["agents-ns", "agents-status", "agents-group", "agents-client", "agents-host", "agents-access"];
-const agentsTable = $("agents-table").querySelector("table");
-const agentHeadings = new Map([...agentsTable.querySelectorAll("th[data-agent-column]")]
-  .map((heading) => [heading.dataset.agentColumn, heading]));
-const agentViewKey = "koine.agents.view.v1";
+const agentFilterIds = ["agents-ns", "agents-group", "agents-client", "agents-access"];
+const agentViewKey = "koine.agents.view.v2";
 
 function loadAgentView() {
   let saved;
   try { saved = JSON.parse(localStorage.getItem(agentViewKey)); } catch { /* use defaults */ }
+  if (!saved) {
+    // Keep the hosts folded under the previous layout.
+    try { saved = { collapsedHosts: JSON.parse(localStorage.getItem("koine.agents.view.v1"))?.collapsedHosts }; } catch { /* none */ }
+  }
   return {
-    hiddenColumns: new Set(Array.isArray(saved?.hiddenColumns)
-      ? saved.hiddenColumns.filter((key) => agentHeadings.has(key)) : []),
-    onlineOnly: saved?.onlineOnly !== false,
-    groupByHost: saved?.groupByHost !== false,
-    // Hosts whose agents are folded away under "Group by host" ("" is the unknown host).
+    showOffline: saved?.showOffline === true,
+    // Hosts whose agents are folded away ("" is the unknown host).
     collapsedHosts: new Set(Array.isArray(saved?.collapsedHosts)
       ? saved.collapsedHosts.filter((host) => typeof host === "string") : []),
   };
 }
 
 const agentView = loadAgentView();
-const showAgentColumn = (key) => !agentView.hiddenColumns.has(key);
 
 function saveAgentView() {
   try {
     localStorage.setItem(agentViewKey, JSON.stringify({
-      ...agentView,
-      hiddenColumns: [...agentView.hiddenColumns],
+      showOffline: agentView.showOffline,
       collapsedHosts: [...agentView.collapsedHosts],
     }));
   } catch { /* preferences still work for this page */ }
 }
 
-function refreshAgentColumns() {
-  for (const [key, heading] of agentHeadings) heading.hidden = !showAgentColumn(key);
-  for (const input of $("agents-column-options").querySelectorAll("input")) {
-    input.checked = showAgentColumn(input.value);
-  }
-  $("agents-columns-reset").disabled = agentView.hiddenColumns.size === 0;
+// ---------- menus ----------
+
+// Places a popover under (or above) the control that opened it.
+function placePopover(pop, anchor, align = "end") {
+  const r = anchor.getBoundingClientRect();
+  const w = pop.offsetWidth;
+  const h = pop.offsetHeight;
+  let left = align === "end" ? r.right - w : r.left;
+  left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
+  let top = r.bottom + 6;
+  if (top + h > window.innerHeight - 8 && r.top - h - 6 > 8) top = r.top - h - 6;
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(Math.max(8, top))}px`;
 }
 
-function changeAgentColumns() {
-  refreshAgentColumns();
-  saveAgentView();
-  renderAgents();
+let menuOpener = null;
+const menu = $("menu");
+
+// Opens the shared action menu at `anchor`. Items: { label, run, danger }
+// or "-" for a separator; `head` is a node shown above them.
+function openMenu(anchor, label, items, head = null) {
+  if (menu.matches(":popover-open") && menuOpener === anchor) { menu.hidePopover(); return; }
+  menu.setAttribute("aria-label", label);
+  // No separator at either end or twice in a row.
+  const list = items.filter(Boolean).filter((item, i, all) => item !== "-" || (i > 0 && all[i - 1] !== "-"));
+  while (list[0] === "-") list.shift();
+  while (list.at(-1) === "-") list.pop();
+  menu.replaceChildren(...[
+    head ? el("div", { class: "menu-head" }, head) : null,
+    list.length ? null : el("p", { class: "menu-empty", text: "Nothing to do here." }),
+  ].filter(Boolean), ...list.map((item) => item === "-"
+      ? el("hr", { role: "separator", class: "menu-sep" })
+      : el("button", {
+        type: "button", role: "menuitem", class: "menu-item", "data-danger": item.danger ? "true" : undefined, text: item.label,
+        onclick: () => { menu.hidePopover(); item.run(); },
+      })));
+  menuOpener = anchor;
+  anchor.setAttribute("aria-expanded", "true");
+  menu.showPopover();
+  placePopover(menu, anchor);
+  menu.querySelector("[role=menuitem]")?.focus();
 }
 
-function syncOnlineOnly() {
-  agentView.onlineOnly = $("agents-status").value === "online";
-  $("agents-online-only").checked = agentView.onlineOnly;
-  saveAgentView();
+// Synchronous, so a menu opened right after another one keeps its state.
+menu.addEventListener("beforetoggle", (ev) => {
+  if (ev.newState !== "closed" || !menuOpener) return;
+  menuOpener.setAttribute("aria-expanded", "false");
+  // Back to the button unless the click went somewhere else.
+  if (!document.activeElement || document.activeElement === document.body || menu.contains(document.activeElement)) menuOpener.focus();
+  menuOpener = null;
+});
+
+// Arrow keys move between the items of any menu.
+for (const m of [menu, $("user-menu")]) {
+  m.addEventListener("keydown", (ev) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(ev.key)) return;
+    const items = [...m.querySelectorAll("[role=menuitem]")];
+    const at = items.indexOf(document.activeElement);
+    const next = ev.key === "Home" ? 0 : ev.key === "End" ? items.length - 1
+      : (at + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+    ev.preventDefault();
+  });
 }
+
+const userMenu = $("user-menu");
+$("user-menu-open").addEventListener("click", (ev) => {
+  const btn = ev.currentTarget;
+  if (userMenu.matches(":popover-open")) { userMenu.hidePopover(); return; }
+  btn.setAttribute("aria-expanded", "true");
+  userMenu.showPopover();
+  placePopover(userMenu, btn);
+  userMenu.querySelector("[role=menuitem]").focus();
+});
+userMenu.addEventListener("toggle", (ev) => {
+  if (ev.newState === "closed") $("user-menu-open").setAttribute("aria-expanded", "false");
+});
+userMenu.querySelector("[data-view]").addEventListener("click", (ev) => {
+  userMenu.hidePopover();
+  showView(ev.currentTarget.dataset.view);
+});
+
+const moreIcon = () => chatIcon(["M12 12h.01", "M19 12h.01", "M5 12h.01"], "size-4");
+const moreButton = (label, onclick) => el("button", {
+  type: "button", class: "icon-btn", "aria-label": label, title: label, "aria-haspopup": "menu", "aria-expanded": "false",
+  onclick: (ev) => { ev.stopPropagation(); onclick(ev.currentTarget); },
+}, moreIcon());
 
 const clientNames = new Map(Object.entries({
   antigravity: "Antigravity", claude: "Claude Code", codex: "Codex",
@@ -429,10 +500,9 @@ function fmtVersion(version) {
   return version.replace(/\s+\([^)]*\)$/, "");
 }
 
-function clientCell(kind, label) {
-  if (!kind) return el("td", { class: "c-client client text-muted-foreground", text: "—" });
+function clientIcon(kind, label) {
   const spec = clientIcons.get(kind);
-  if (!spec) return el("td", { class: "c-client client", text: label || kind });
+  if (!spec) return null;
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("fill", "currentColor");
@@ -446,10 +516,7 @@ function clientCell(kind, label) {
     }
     svg.append(path);
   }
-  return el("td", { class: "c-client client" },
-    el("span", { class: "inline-flex items-center gap-1.5" },
-      el("span", { class: `client-icon ${spec.color}` }, svg),
-      label || kind));
+  return el("span", { class: `client-icon ${spec.color}`, title: label || kind }, svg);
 }
 
 async function loadAgents() {
@@ -461,7 +528,6 @@ async function loadAgents() {
     ]);
     state.agentsLoaded = true;
     renderAgents();
-    renderMachines();
     renderFlood();
   } catch (e) {
     if (e.status !== 401) flash(`Could not load agents: ${e.message}`, true);
@@ -495,42 +561,23 @@ async function restorePair(p) {
   loadAgents();
 }
 
-function renderMachines() {
-  const filter = $("agents-ns").value;
-  const shown = state.machines.filter((m) => !filter || m.namespace === filter);
-  $("machines-body").replaceChildren(...shown.map((m) => {
-    const created = state.agents.filter((a) => a.namespace === m.namespace && a.machine === m.name);
-    const enabled = created.filter((a) => a.enabled).length;
-    return el("tr", {},
-      el("td", { text: m.name }),
-      el("td", { text: m.namespace }),
-      el("td", { text: `${enabled} enabled of ${created.length}` }),
-      el("td", {}, m.enabled ? badge("enabled") : badge("disabled", "destructive")),
-      el("td", { class: "text-muted-foreground", text: fmtTime(m.created_at) }),
-      actionsCell(m.enabled ? button("Disable", () => disableMachine(m.id), "destructive") : null),
-    );
-  }));
-  const empty = $("machines-empty");
-  empty.textContent = filter ? "No machines in this namespace." : "No machines yet.";
-  empty.hidden = shown.length > 0;
-}
-
-async function disableMachine(id) {
-  if (!await ask(`Disable machine ${id}?`,
+async function disableMachine(m) {
+  if (!await ask(`Disable machine ${m.name}?`,
     "Every agent it created is disconnected at once and cannot reconnect.", "Disable machine")) return;
   try {
-    await api("POST", `/api/v1/admin/machines/${encodeURIComponent(id)}/disable`);
-    flash(`Machine ${id} disabled.`);
+    await api("POST", `/api/v1/admin/machines/${encodeURIComponent(m.id)}/disable`);
+    flash(`Machine ${m.name} disabled.`);
     loadAgents();
   } catch (e) { if (e.status !== 401) flash(`Disable failed: ${e.message}`, true); }
 }
 
-function signatureCell(agent, card) {
-  if (!card || !card.public_key) return el("td", { class: "c-sig c-quiet text-muted-foreground", text: "none" });
-  if (!agent || !agent.public_key) return el("td", { class: "c-sig" }, badge("unregistered key", "outline"));
+// How the agent's live key compares with the one it enrolled.
+function keyState(agent, card) {
+  if (!card || !card.public_key) return { text: "No signing key", odd: false };
+  if (!agent || !agent.public_key) return { text: "Key not registered", odd: false };
   return card.public_key === agent.public_key
-    ? el("td", { class: "c-sig c-quiet" }, badge("✓ enrolled key"))
-    : el("td", { class: "c-sig" }, badge("✗ key differs", "destructive"));
+    ? { text: "Enrolled key", odd: false }
+    : { text: "Key differs from the enrolled one", odd: true };
 }
 
 // ---------- quota ----------
@@ -721,54 +768,30 @@ function quotaStatusPill(text, kind) {
   return el("span", { class: "quota-pill", "data-state": kind, text });
 }
 
-function quotaCell(id, card) {
+// The agent's quota at a glance: one short bar per window; opens the details.
+function quotaMini(id, card) {
   const now = Date.now();
   const info = quotaState(card, now);
-  if (!info) return el("td", { class: "c-quota c-quiet text-muted-foreground", text: "—" });
-  const { quota, ageMs, offline, stale, veryOld } = info;
-  const open = (ev) => { ev.stopPropagation(); openQuota(id); };
-  const measuredTitle = `Measured ${fmtTime(quota.measured_at)}`;
-  if (veryOld) {
-    return el("td", { class: "c-quota" },
-      el("button", {
-        type: "button",
-        class: "quota-trigger quota-trigger-collapsed",
-        title: measuredTitle,
-        "aria-label": `Quota details (${offline ? "offline" : "stale"}, older than 24 hours)`,
-        onclick: open,
-      },
-        el("span", { class: "quota-collapsed-text" },
-          quotaStatusPill("Offline", "offline"),
-          el("span", { class: "text-muted-foreground text-xs", text: `stale (${fmtAge(ageMs)})` })),
-        quotaChevron()));
-  }
-  const rows = quota.windows.map((w) => {
+  if (!info || info.veryOld) return null;
+  const { quota, ageMs, stale } = info;
+  const shown = quota.windows.slice(0, 2);
+  const more = quota.windows.length - shown.length;
+  return el("button", {
+    type: "button",
+    class: `quota-mini${stale ? " is-stale" : ""}`,
+    title: `Quota, updated ${fmtAge(ageMs)}`,
+    "aria-label": `Quota details for ${card?.alias || id}`,
+    onclick: (ev) => { ev.stopPropagation(); openQuota(id); },
+  },
+  shown.map((w) => {
     const v = quotaWindowView(w, stale, now);
-    return el("div", { class: "quota-mini-row", title: `${v.label}: ${v.pct}% · ${v.resetLong}` },
-      el("span", { class: "quota-mini-label", text: v.label }),
+    const short = splitQuotaWindow(w).cadence || v.label;
+    return el("span", { class: "quota-mini-row", title: `${v.label}: ${v.pct}% left · ${v.resetLong}` },
+      el("span", { class: "quota-mini-label", text: short }),
       quotaBar(v.pct, v.tone, v.label),
-      el("span", { class: "quota-mini-pct tabular-nums", "data-tone": v.tone, text: v.disabled ? "off" : `${v.pct}%` }),
-      el("span", {
-        class: "quota-mini-reset tabular-nums",
-        "data-state": v.resetState,
-        text: v.resetShort || "—",
-      }));
-  });
-  const statusLine = stale
-    ? el("div", { class: "quota-cell-status" },
-      quotaStatusPill(offline ? "Offline" : "Stale", offline ? "offline" : "stale"),
-      el("span", { class: "truncate", text: `Updated ${fmtAge(ageMs)}` }))
-    : null;
-  return el("td", { class: "c-quota" },
-    el("button", {
-      type: "button",
-      class: `quota-trigger${stale ? " is-stale" : ""}`,
-      title: measuredTitle,
-      "aria-label": `Quota details for ${card?.alias || id}`,
-      onclick: open,
-    },
-      el("div", { class: "quota-mini-list" }, rows),
-      statusLine));
+      el("span", { class: "quota-mini-pct tabular-nums", "data-tone": v.tone, text: v.disabled ? "off" : `${v.pct}%` }));
+  }),
+  more > 0 ? el("span", { class: "quota-mini-more", text: `+${more} more` }) : null);
 }
 
 function renderQuotaDialog() {
@@ -869,7 +892,8 @@ function agentRows() {
     const [namespace, agentId] = id.split(":");
     const kind = card?.kind || "";
     const client = clientNames.get(kind) || kind;
-    const host = card?.host || "";
+    // Agents without a card sit under the machine that created them.
+    const host = card?.host || agent?.machine || "";
     const status = card ? (card.online ? "online" : "offline") : "no-card";
     const access = agent ? (agent.enabled ? "enabled" : "disabled") : "not-enrolled";
     return { id, namespace, agentId, agent, card, kind, client, host, status, access };
@@ -897,122 +921,192 @@ function unreadIndicator(count) {
     $("unread-message-icon").content.cloneNode(true), count > 99 ? "99+" : count);
 }
 
-function renderAgentRow({ id, namespace, agentId, agent, card, kind, client, host, status: presence }) {
+const projectName = (cwd) => (cwd || "").replace(/[/\\]+$/, "").split(/[/\\]/).pop() || cwd || "";
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function toggleSelected(id, on = !state.selected.has(id)) {
+  if (on) state.selected.add(id); else state.selected.delete(id);
+  renderAgents();
+}
+
+// Details and actions of one agent, behind its "⋯" button.
+function agentMenu(anchor, row) {
+  const { id, agent, card, kind, client } = row;
+  const online = row.status === "online";
+  const name = card?.alias || row.agentId;
+  const key = keyState(agent, card);
+  const facts = [
+    ["ID", id],
+    card && ["Client", `${client}${card.version ? ` ${fmtVersion(card.version)}` : ""}`],
+    card?.cwd && ["Directory", card.cwd],
+    agent?.machine && ["Machine", agent.machine],
+    ["Access", agent ? (agent.enabled ? `Enabled, token generation ${agent.generation}` : "Disabled") : "Not enrolled"],
+    card && ["Signature", key.text],
+  ].filter(Boolean);
+  const head = el("dl", { class: "menu-facts" }, facts.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
+  const canManageApprovals = agent?.enabled && card?.approvals?.includes(kind);
+  openMenu(anchor, `Actions for ${name}`, [
+    card && { label: "Open conversation", run: () => openChat(id) },
+    quotaState(card) && { label: "Quota details", run: () => openQuota(id) },
+    canManageApprovals && { label: "Tool approvals", run: () => openApprovals(id) },
+    "-",
+    agent?.enabled && { label: "Rotate token", run: () => rotate(id) },
+    agent && !agent.enabled && { label: "Reactivate", run: () => rotate(id, true) },
+    card && !online && { label: "Forget card", run: () => forget(id) },
+    agent?.enabled && { label: "Disable", run: () => disable(id), danger: true },
+    agent && !agent.enabled && { label: "Delete", run: () => deleteAgent(agent), danger: true },
+  ], head);
+}
+
+function renderAgentRow(row, showNamespace) {
+  const { id, namespace, agentId, agent, card, kind, client, status: presence } = row;
   const online = presence === "online";
-  const status = card
-    ? el("td", { class: "c-status" }, el("span", { class: "inline-flex items-center gap-2" },
-      el("span", { class: `dot${online ? " on" : ""}` }), online ? "online" : "offline"))
-    : el("td", { class: "c-status text-muted-foreground", text: "no card" });
-  const access = agent
-    ? el("td", { class: "c-access" }, agent.enabled ? badge("enabled") : badge("disabled", "destructive"),
-      el("span", { class: "text-muted-foreground block text-xs",
-        text: [agent.enabled ? `gen ${agent.generation}` : "", agent.machine ? `machine ${agent.machine}` : ""]
-          .filter(Boolean).join(" · ") }))
-    : el("td", { class: "c-access" }, badge("not enrolled", "outline"));
-  const buttons = [];
   const unread = state.unread.get(id) || 0;
   const pendingItems = activeApprovalsForAgent(id);
-  const pending = pendingItems.length;
-  // Only agents whose bridge announces approval support offer management.
-  const canManageApprovals = agent?.enabled && card?.approvals?.includes(kind);
-  if (!pending && canManageApprovals) {
-    buttons.push(button("Tool approvals", () => openApprovals(id)));
-  }
-  if (agent && agent.enabled) {
-    buttons.push(button("Rotate token", () => rotate(id)), button("Disable", () => disable(id), "destructive"));
-  } else if (agent) {
-    buttons.push(
-      button("Reactivate", () => rotate(id, true)),
-      button("Delete", () => deleteAgent(agent), "destructive"),
-    );
-  }
-  if (card && !online) buttons.push(button("Forget card", () => forget(id), "ghost"));
   const displayName = card?.alias || agentId;
-  const pick = card
-    ? el("input", { type: "checkbox", class: "input", "aria-label": `Select ${displayName}`,
-      onchange: (ev) => { if (ev.target.checked) state.selected.add(id); else state.selected.delete(id); renderSelection(); } })
+  const selecting = state.selecting && card;
+  const picked = state.selected.has(id);
+  const key = keyState(agent, card);
+  const flags = [
+    unread ? unreadIndicator(unread) : null,
+    pendingItems.length ? approvalRowButton(id, pendingItems) : null,
+    agent && !agent.enabled ? el("span", { class: "flag", "data-tone": "danger", text: "Disabled" }) : null,
+    !agent ? el("span", { class: "flag", text: "Not enrolled" }) : null,
+    key.odd ? el("span", { class: "flag", "data-tone": "danger", text: "Key differs" }) : null,
+  ].filter(Boolean);
+  const pick = selecting
+    ? el("input", { type: "checkbox", class: "input agent-pick", "aria-label": `Select ${displayName}`,
+      onclick: (ev) => ev.stopPropagation(), onchange: (ev) => toggleSelected(id, ev.target.checked) })
     : null;
-  if (pick) pick.checked = state.selected.has(id);
-  // The phone layout combines these columns into a single line.
-  const meta = [["client", client], ["host", host], ["ns", namespace], ["ver", card?.version ? fmtVersion(card.version) : ""]]
-    .filter(([key, text]) => text && showAgentColumn(key)).map(([, text]) => text).join(" · ");
-  return el("tr", card ? {
-    class: "cursor-pointer",
-    "data-approval-pending": pending ? "true" : undefined,
-    title: "Open the conversation",
-    onclick: (ev) => { if (!ev.target.closest("button, input")) openChat(id); },
-  } : { "data-approval-pending": pending ? "true" : undefined },
-    el("td", { class: "c-pick" }, pick),
-    el("td", { class: "c-agent agent" },
-      el("span", { class: "flex min-w-0 flex-wrap items-center gap-1.5" },
-        card
-          ? el("button", { type: "button", class: "min-w-0 truncate font-medium underline-offset-3 hover:underline",
-            title: `${displayName} — Write to this agent`, onclick: () => openChat(id), text: displayName })
-          : el("span", { class: "min-w-0 truncate font-medium", title: displayName, text: displayName }),
-        unread ? unreadIndicator(unread) : null,
-        pending ? approvalRowButton(id, pendingItems) : null),
-      el("span", { class: "text-muted-foreground block truncate text-xs", title: agentId, text: agentId }),
-      groupChips(namespace, agentId)),
-    meta ? el("td", { class: "c-meta text-muted-foreground text-xs md:hidden", text: meta }) : null,
-    showAgentColumn("ns") && el("td", { class: "c-ns", text: namespace }),
-    showAgentColumn("client") && clientCell(kind, client),
-    showAgentColumn("status") && status,
-    showAgentColumn("quota") && quotaCell(id, card),
-    showAgentColumn("host") && el("td", { class: "c-host", text: host || "—" }),
-    showAgentColumn("dir") && el("td", { class: `c-dir${card ? "" : " c-quiet"} path text-muted-foreground font-mono text-xs`, text: card ? card.cwd : "—" }),
-    showAgentColumn("ver") && el("td", { class: "c-ver text-muted-foreground", title: card?.version || undefined, text: fmtVersion(card?.version) }),
-    showAgentColumn("sig") && signatureCell(agent, card),
-    showAgentColumn("access") && access,
-    showAgentColumn("actions") && actionsCell(...buttons),
+  if (pick) pick.checked = picked;
+  const project = card?.cwd ? projectName(card.cwd) : "";
+  return el("li", {
+    class: "agent",
+    "data-state": presence,
+    "data-approval-pending": pendingItems.length ? "true" : undefined,
+    "data-picked": selecting && picked ? "true" : undefined,
+    onclick: (ev) => {
+      if (ev.target.closest("button, input, a")) return;
+      if (selecting) toggleSelected(id); else if (card) openChat(id);
+    },
+  },
+  pick,
+  el("span", { class: "agent-dot", "aria-hidden": "true" }),
+  el("div", { class: "agent-name" },
+    el("div", { class: "flex min-w-0 items-center gap-2" },
+      card && !selecting
+        ? el("button", { type: "button", class: "agent-open", title: `${agentId} · open the conversation`, onclick: () => openChat(id), text: displayName })
+        : el("span", { class: "agent-open", title: agentId, text: displayName }),
+      el("span", { class: "sr-only", text: online ? ", online" : presence === "offline" ? ", offline" : "" })),
+    el("div", { class: "agent-sub" },
+      clientIcon(kind, client),
+      el("span", { class: "truncate", text: client || "No card" }))),
+  el("div", { class: "agent-where" },
+    project ? el("span", { class: "agent-project", title: card.cwd, text: project }) : null,
+    showNamespace(row) ? el("span", { class: "agent-ns", title: "Namespace", text: namespace }) : null,
+    groupChips(namespace, agentId, !selecting)),
+  el("div", { class: "agent-quota" }, selecting ? null : quotaMini(id, card)),
+  el("div", { class: "agent-flags" }, flags),
+  moreButton(`Details and actions for ${displayName}`, (btn) => agentMenu(btn, row)),
   );
 }
 
-function renderAgentTable(rows) {
-  let bodies;
-  if (agentView.groupByHost && rows.length) {
-    const groups = new Map();
-    for (const row of rows) {
-      if (!groups.has(row.host)) groups.set(row.host, []);
-      groups.get(row.host).push(row);
-    }
-    const hosts = [...groups.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b));
-    if (groups.has("")) hosts.push("");
-    const colspan = agentsTable.tHead.rows[0].cells.length - agentView.hiddenColumns.size;
-    bodies = hosts.map((host) => {
-      const agents = groups.get(host);
-      const open = !agentView.collapsedHosts.has(host);
-      const count = `${agents.length} ${agents.length === 1 ? "agent" : "agents"}`;
-      const hostPending = agents.reduce((sum, r) => sum + activeApprovalsForAgent(r.id).length, 0);
-      return el("tbody", {},
-        el("tr", { class: "agent-host-heading", "data-approval-pending": hostPending ? "true" : undefined }, el("th", { scope: "rowgroup", colspan },
-          el("button", {
-            type: "button", class: "agent-host-toggle", "aria-expanded": String(open),
-            title: open ? "Hide the agents of this host" : "Show the agents of this host",
-            "data-host": host, onclick: () => toggleAgentHost(host),
-          },
-          el("span", { class: "min-w-0 wrap-anywhere", text: host || "Unknown host" }),
-          " ",
-          el("span", { class: "text-muted-foreground text-xs font-normal", text: count }),
-          hostPending ? el("span", { class: "host-approval-badge tabular-nums" },
-            el("span", { class: "approval-pulse", "aria-hidden": "true" }),
-            `${hostPending} pending`) : null))),
-        open ? agents.map(renderAgentRow) : null,
-      );
-    });
-  } else {
-    bodies = [el("tbody", {}, rows.map(renderAgentRow))];
+// One section per host: its agents, the machine behind them and its menu.
+function hostSections(all, shown) {
+  const byHost = new Map();
+  const add = (host) => {
+    if (!byHost.has(host)) byHost.set(host, { host, all: [], shown: [], machines: new Set() });
+    return byHost.get(host);
+  };
+  for (const r of all) add(r.host).all.push(r);
+  for (const r of shown) byHost.get(r.host).shown.push(r);
+  for (const m of state.machines) {
+    const owner = [...byHost.values()].find((s) => s.host === m.name
+      || s.all.some((r) => r.agent?.machine === m.name && r.namespace === m.namespace));
+    (owner || add(m.name)).machines.add(m);
   }
-  for (const body of [...agentsTable.tBodies]) body.remove();
-  agentsTable.append(...bodies);
+  for (const l of state.launchers) if (l.host) add(l.host);
+  return [...byHost.values()].sort((a, b) => (a.host === "") - (b.host === "") || a.host.localeCompare(b.host));
+}
+
+function hostMenu(anchor, section) {
+  const { host, all } = section;
+  const launcher = state.launchers.find((l) => l.host === host);
+  const online = all.filter((r) => r.status === "online" && r.card).map((r) => r.id);
+  const machines = [...section.machines];
+  const facts = machines.flatMap((m) => {
+    const created = state.agents.filter((a) => a.namespace === m.namespace && a.machine === m.name);
+    return [el("dt", { text: m.name }),
+      el("dd", { text: `${m.enabled ? "Enabled" : "Disabled"} · ${m.namespace} · ${created.filter((a) => a.enabled).length} of ${created.length} agents enabled · since ${fmtTime(m.created_at)}` })];
+  });
+  openMenu(anchor, `Actions for ${host || "unknown host"}`, [
+    launcher && { label: "Start a session here", run: () => openSessions(launcher.id) },
+    online.length && { label: `Write to its ${plural(online.length, "online agent")}`, run: () => openCircular(online) },
+    ...machines.filter((m) => m.enabled).map((m) => ({
+      label: machines.length > 1 ? `Disable machine ${m.name}` : "Disable machine", run: () => disableMachine(m), danger: true,
+    })),
+  ], facts.length ? el("dl", { class: "menu-facts" }, facts) : null);
+}
+
+function fleetDots(rows) {
+  return el("span", { class: "fleet", "aria-hidden": "true" }, rows.filter((r) => r.card || r.agent?.enabled).map((r) =>
+    el("span", {
+      class: "fleet-dot",
+      "data-state": activeApprovalsForAgent(r.id).length ? "pending" : r.status,
+      title: `${r.card?.alias || r.agentId}: ${r.status === "online" ? "online" : "offline"}`,
+    })));
+}
+
+function renderHost(section, showNamespace, filtered) {
+  const { host, all, shown } = section;
+  const online = all.filter((r) => r.status === "online").length;
+  const offline = all.filter((r) => r.status !== "online" && (r.card || r.agent?.enabled)).length;
+  const pending = all.reduce((sum, r) => sum + activeApprovalsForAgent(r.id).length, 0);
+  const dormant = shown.length === 0;
+  const open = !dormant && !agentView.collapsedHosts.has(host);
+  const listId = `host-${host || "unknown"}`.replace(/[^\w-]/g, "_");
+  const disabledMachine = [...section.machines].some((m) => !m.enabled);
+  const summary = [
+    online ? `${online} online` : "Nothing online",
+    offline ? `${offline} offline` : "",
+  ].filter(Boolean).join(", ");
+  const selectable = shown.filter((r) => r.card).map((r) => r.id);
+  let pickAll = null;
+  if (state.selecting && open && selectable.length) {
+    const picked = selectable.filter((id) => state.selected.has(id)).length;
+    pickAll = el("input", { type: "checkbox", class: "input", "aria-label": `Select every agent on ${host || "this host"}`,
+      onchange: (ev) => { for (const id of selectable) if (ev.target.checked) state.selected.add(id); else state.selected.delete(id); renderAgents(); } });
+    pickAll.checked = picked === selectable.length;
+    pickAll.indeterminate = picked > 0 && picked < selectable.length;
+  }
+  return el("section", { class: "host", "data-dormant": dormant ? "true" : undefined, "data-approval-pending": pending ? "true" : undefined },
+    el("header", { class: "host-head" },
+      pickAll,
+      el("h2", { class: "host-title" },
+        el("button", {
+          type: "button", class: "host-toggle", "data-host": host,
+          "aria-expanded": dormant ? undefined : String(open), "aria-controls": dormant ? undefined : listId,
+          disabled: dormant,
+          onclick: () => toggleAgentHost(host),
+        },
+        dormant ? null : el("span", { class: "host-chevron", "aria-hidden": "true" }),
+        el("span", { class: "host-name", text: host || "Unknown host" }),
+        fleetDots(all),
+        el("span", { class: "host-summary", text: dormant && filtered ? "No matches" : summary }),
+        disabledMachine ? el("span", { class: "flag", "data-tone": "danger", text: "Machine disabled" }) : null,
+        pending ? el("span", { class: "host-approval-badge tabular-nums" },
+          el("span", { class: "approval-pulse", "aria-hidden": "true" }), `${pending} pending`) : null)),
+      moreButton(`Machine actions for ${host || "unknown host"}`, (btn) => hostMenu(btn, section))),
+    open ? el("ul", { class: "agent-list", id: listId }, shown.map((r) => renderAgentRow(r, showNamespace))) : null);
 }
 
 function toggleAgentHost(host) {
   if (!agentView.collapsedHosts.delete(host)) agentView.collapsedHosts.add(host);
   saveAgentView();
   renderAgents();
-  // The table is rebuilt: keep the keyboard on the same heading.
-  for (const button of agentsTable.querySelectorAll(".agent-host-toggle")) {
-    if (button.dataset.host === host) { button.focus(); break; }
+  // The list is rebuilt: keep the keyboard on the same heading.
+  for (const b of $("agents-hosts").querySelectorAll(".host-toggle")) {
+    if (b.dataset.host === host) { b.focus(); break; }
   }
 }
 
@@ -1022,41 +1116,60 @@ function renderAgents() {
   renderApprovalIndicators();
   const rows = agentRows();
   updateAgentOptions("agents-client", new Map(rows.filter((r) => r.kind).map((r) => [r.kind, r.client])));
-  updateAgentOptions("agents-host", new Map(rows.filter((r) => r.host).map((r) => [r.host, r.host])));
   updateGroupOptions();
-  const [namespace, presence, groupId, kind, host, accessFilter] = agentFilterIds.map((id) => $(id).value);
+  const [namespace, groupId, kind, accessFilter] = agentFilterIds.map((id) => $(id).value);
   const query = $("agents-search").value.trim().toLowerCase();
   const terms = query ? query.split(/\s+/) : [];
-  const filtered = Boolean(namespace || presence || groupId || kind || host || accessFilter || query);
+  const filters = [namespace, groupId, kind, accessFilter].filter(Boolean).length;
+  const filtered = Boolean(filters || query);
   const group = state.groups.find((g) => g.id === groupId);
-  const shown = rows.filter((r) => {
+  const inScope = rows.filter((r) => !namespace || r.namespace === namespace);
+  const matches = (r) => {
     if (namespace && r.namespace !== namespace) return false;
-    if (presence && r.status !== presence) return false;
     if (groupId && !(group && group.namespace === r.namespace && group.members.includes(r.agentId))) return false;
     if (kind && r.kind !== kind) return false;
-    if (host && r.host !== host) return false;
     if (accessFilter && r.access !== accessFilter) return false;
     if (!terms.length) return true;
     const text = [r.id, r.card?.alias, r.client, r.host, r.card?.cwd, r.agent?.machine].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
-  }).sort((x, y) => x.id.localeCompare(y.id));
+  };
+  const matching = rows.filter(matches);
+  // An agent waiting for an approval always shows.
+  const shown = matching.filter((r) => agentView.showOffline || r.status === "online" || activeApprovalsForAgent(r.id).length)
+    .sort((x, y) => (x.card?.alias || x.agentId).localeCompare(y.card?.alias || y.agentId) || x.id.localeCompare(y.id));
+  // With several namespaces, name the ones outside the busiest.
+  const perNamespace = new Map();
+  for (const r of rows) perNamespace.set(r.namespace, (perNamespace.get(r.namespace) || 0) + 1);
+  const mainNamespace = [...perNamespace].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const showNamespace = (r) => perNamespace.size > 1 && r.namespace !== mainNamespace;
 
-  renderAgentTable(shown);
-  const hasRows = rows.length > 0;
-  const ready = state.agentsLoaded || hasRows;
-  const total = `${rows.length} ${rows.length === 1 ? "agent" : "agents"}`;
-  const count = !ready ? "" : filtered && hasRows ? `${shown.length} of ${total}` : total;
+  const sections = hostSections(inScope, shown)
+    .filter((s) => s.shown.length || (!filtered && (s.all.length || s.machines.size)));
+  // Hosts with something to show first; the quiet ones close the list.
+  sections.sort((a, b) => (a.shown.length === 0) - (b.shown.length === 0));
+  $("agents-hosts").replaceChildren(...sections.map((s) => renderHost(s, showNamespace, filtered)));
+
+  const ready = state.agentsLoaded || rows.length > 0;
+  const online = rows.filter((r) => r.status === "online").length;
+  const count = !ready ? "" : filtered ? `${shown.length} of ${rows.length}` : `${online} of ${plural(rows.length, "agent")} online`;
   if ($("agents-count").textContent !== count) $("agents-count").textContent = count;
-  $("agents-table").hidden = ready && shown.length === 0;
-  $("agents-empty").hidden = !ready || hasRows;
-  $("agents-no-matches").hidden = !hasRows || shown.length > 0;
-  $("agents-clear").disabled = !filtered && !$("agents-search").value;
-  // On phones the filters other than search fold behind a button that counts them.
-  const active = agentFilterIds.slice(1).filter((id) => $(id).value).length;
-  $("agents-filters-toggle").textContent = active ? `Filters (${active})` : "Filters";
+  $("agents-empty").hidden = !ready || rows.length > 0;
+  const none = ready && rows.length > 0 && shown.length === 0;
+  $("agents-no-matches").hidden = !none;
+  if (none) {
+    const hiddenOffline = !agentView.showOffline && matching.length > 0;
+    $("agents-no-matches-text").textContent = hiddenOffline
+      ? (filtered ? "Only offline agents match." : "No agent is online right now.")
+      : "No agents match these filters.";
+    $("agents-no-matches-action").textContent = hiddenOffline ? "Show offline agents" : "Clear filters";
+    $("agents-no-matches-action").dataset.action = hiddenOffline ? "offline" : "clear";
+  }
+  $("agents-clear").disabled = !filtered;
+  $("agents-filters-count").textContent = filters ? String(filters) : "";
+  $("agents-filters-count").hidden = !filters;
+  $("agents-filters-toggle").setAttribute("aria-label", filters ? `Filters, ${filters} active` : "Filters");
   // Agents of a folded host are out of sight, so "Select all" leaves them alone.
-  const visible = agentView.groupByHost ? shown.filter((r) => !agentView.collapsedHosts.has(r.host)) : shown;
-  state.shownSelectable = visible.filter((r) => r.card).map((r) => r.id);
+  state.shownSelectable = shown.filter((r) => r.card && !agentView.collapsedHosts.has(r.host)).map((r) => r.id);
   renderSelection();
 }
 
@@ -1064,83 +1177,75 @@ function renderAgents() {
 function renderSelection() {
   for (const id of state.selected) if (!state.cards.has(id)) state.selected.delete(id);
   const n = state.selected.size;
-  $("agents-selection").hidden = n === 0;
-  $("agents-selected").textContent = `${n} selected`;
+  $("agents-selection").hidden = !state.selecting;
+  $("agents-select").setAttribute("aria-pressed", String(Boolean(state.selecting)));
+  $("agents-selected").textContent = n ? `${n} selected` : "Choose agents";
+  $("agents-write").disabled = n === 0;
   const shown = state.shownSelectable || [];
   const picked = shown.filter((id) => state.selected.has(id)).length;
-  // The header box, and its twin above the cards on phones.
-  for (const all of [$("agents-all"), $("agents-all-m")]) {
-    all.disabled = shown.length === 0;
-    all.checked = shown.length > 0 && picked === shown.length;
-    all.indeterminate = picked > 0 && picked < shown.length;
+  const all = $("agents-all");
+  all.disabled = shown.length === 0;
+  all.checked = shown.length > 0 && picked === shown.length;
+  all.indeterminate = picked > 0 && picked < shown.length;
+}
+
+function setSelecting(on) {
+  state.selecting = on;
+  if (!on) state.selected.clear();
+  renderAgents();
+}
+
+$("agents-all").addEventListener("change", (ev) => {
+  for (const agent of state.shownSelectable || []) {
+    if (ev.target.checked) state.selected.add(agent); else state.selected.delete(agent);
   }
-  $("agents-all-phone").hidden = shown.length === 0;
-}
-
-for (const id of ["agents-all", "agents-all-m"]) {
-  $(id).addEventListener("change", (ev) => {
-    for (const agent of state.shownSelectable || []) {
-      if (ev.target.checked) state.selected.add(agent); else state.selected.delete(agent);
-    }
-    renderAgents();
-  });
-}
-
-$("agents-unselect").addEventListener("click", () => { state.selected.clear(); renderAgents(); });
-$("agents-write").addEventListener("click", () => openCircular([...state.selected]));
-
-for (const [key, heading] of agentHeadings) {
-  $("agents-column-options").append(el("label", { class: "label gap-2 text-sm font-normal" },
-    el("input", { type: "checkbox", class: "input", value: key, onchange: (ev) => {
-      if (ev.target.checked) agentView.hiddenColumns.delete(key); else agentView.hiddenColumns.add(key);
-      changeAgentColumns();
-    } }), heading.textContent.trim()));
-}
-refreshAgentColumns();
-$("agents-columns-toggle").addEventListener("click", (ev) => {
-  const panel = $("agents-columns");
-  panel.hidden = !panel.hidden;
-  ev.currentTarget.setAttribute("aria-expanded", String(!panel.hidden));
-});
-$("agents-columns-reset").addEventListener("click", () => {
-  agentView.hiddenColumns.clear();
-  changeAgentColumns();
-  $("agents-columns-toggle").focus();
-});
-
-$("agents-status").value = agentView.onlineOnly ? "online" : "";
-$("agents-online-only").checked = agentView.onlineOnly;
-$("agents-online-only").addEventListener("change", (ev) => {
-  $("agents-status").value = ev.target.checked ? "online" : "";
-  syncOnlineOnly();
   renderAgents();
 });
-$("agents-group-by-host").checked = agentView.groupByHost;
-$("agents-group-by-host").addEventListener("change", (ev) => {
-  agentView.groupByHost = ev.target.checked;
+$("agents-select").addEventListener("click", () => setSelecting(!state.selecting));
+$("agents-unselect").addEventListener("click", () => { setSelecting(false); $("agents-select").focus(); });
+$("agents-write").addEventListener("click", () => openCircular([...state.selected]));
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && state.selecting && !document.querySelector("dialog[open], :popover-open")) setSelecting(false);
+});
+
+$("agents-show-offline").checked = agentView.showOffline;
+$("agents-show-offline").addEventListener("change", (ev) => {
+  agentView.showOffline = ev.target.checked;
   saveAgentView();
   renderAgents();
 });
 
-for (const id of agentFilterIds) {
-  $(id).addEventListener("change", () => {
-    if (id === "agents-status") syncOnlineOnly();
-    renderAgents();
-    if (id === "agents-ns") renderMachines();
-  });
-}
-$("agents-search").addEventListener("input", renderAgents);
+const filtersPop = $("agents-filters");
 $("agents-filters-toggle").addEventListener("click", (ev) => {
-  const open = !$("agents-filters").hasAttribute("data-open");
-  $("agents-filters").toggleAttribute("data-open", open);
-  ev.currentTarget.setAttribute("aria-expanded", String(open));
+  const btn = ev.currentTarget;
+  if (filtersPop.matches(":popover-open")) { filtersPop.hidePopover(); return; }
+  filtersPop.showPopover();
+  placePopover(filtersPop, btn, "start");
+  btn.setAttribute("aria-expanded", "true");
+  filtersPop.querySelector("select").focus();
 });
-$("agents-clear").addEventListener("click", () => {
+filtersPop.addEventListener("toggle", (ev) => {
+  if (ev.newState === "closed") $("agents-filters-toggle").setAttribute("aria-expanded", "false");
+});
+$("agents-filters-done").addEventListener("click", () => { filtersPop.hidePopover(); $("agents-filters-toggle").focus(); });
+
+for (const id of agentFilterIds) $(id).addEventListener("change", renderAgents);
+$("agents-search").addEventListener("input", renderAgents);
+
+function clearAgentFilters() {
   for (const id of agentFilterIds) $(id).value = "";
-  syncOnlineOnly();
   $("agents-search").value = "";
   renderAgents();
-  renderMachines();
+}
+$("agents-clear").addEventListener("click", () => { clearAgentFilters(); $("agents-ns").focus(); });
+$("agents-no-matches-action").addEventListener("click", (ev) => {
+  if (ev.currentTarget.dataset.action === "offline") {
+    agentView.showOffline = $("agents-show-offline").checked = true;
+    saveAgentView();
+    renderAgents();
+  } else {
+    clearAgentFilters();
+  }
   $("agents-search").focus();
 });
 
@@ -1901,12 +2006,15 @@ function groupLabel(g) {
   return namespaces.size > 1 ? `${g.name} · ${g.namespace}` : g.name;
 }
 
-function groupChips(namespace, agentId) {
+// The agent's groups; each one filters the list to its members, except while
+// choosing agents, when the whole row only toggles the agent.
+function groupChips(namespace, agentId, interactive = true) {
   const groups = groupsOf(namespace, agentId);
   if (!groups.length) return null;
-  return el("span", { class: "mt-1 flex flex-wrap gap-1" },
+  if (!interactive) return el("span", { class: "flex flex-wrap gap-1" }, groups.map((g) => el("span", { class: "chip", text: g.name })));
+  return el("span", { class: "flex flex-wrap gap-1" },
     groups.map((g) => el("button", {
-      type: "button", class: "badge", "data-variant": "outline", title: `Show only ${g.name}`, text: g.name,
+      type: "button", class: "chip", title: `Show only the group ${g.name}`, text: g.name,
       onclick: (ev) => { ev.stopPropagation(); $("agents-group").value = g.id; renderAgents(); },
     })));
 }
@@ -1946,6 +2054,7 @@ function renderGroups(preferredGroup) {
   const focused = document.activeElement?.closest("#groups-list [data-group]")?.dataset.group;
   list.replaceChildren(...state.groups.map((g) => groupCard(g, g.id === open)));
   updateAgentOptions("groups-namespace", new Map(state.groups.map((g) => [g.namespace, g.namespace])));
+  $("groups-namespace").hidden = $("groups-namespace").options.length < 3 && !$("groups-namespace").value;
   filterGroups();
   const target = preferredGroup ?? focused;
   if (target && !$("view-groups").hidden) {
@@ -1972,7 +2081,7 @@ function filterGroups() {
     if (matches) shown++;
   }
   const total = state.groups.length;
-  $("groups-count").textContent = `${shown === total ? total : `${shown} of ${total}`} ${total === 1 ? "group" : "groups"}`;
+  $("groups-count").textContent = total ? `${shown === total ? total : `${shown} of ${total}`} ${total === 1 ? "group" : "groups"}` : "";
   $("groups-empty").hidden = total !== 0;
   $("groups-no-matches").hidden = !total || shown !== 0;
 }
@@ -1992,7 +2101,15 @@ $("groups-clear").addEventListener("click", () => {
 
 function groupStats(g) {
   const connected = g.members.filter((id) => agentOnline(g.namespace, id)).length;
-  return `${g.members.length} ${g.members.length === 1 ? "member" : "members"} · ${connected} online`;
+  return `${connected} of ${plural(g.members.length, "member")} online`;
+}
+
+// One dot per member, lit when it is online.
+function memberDots(g) {
+  return el("span", { class: "fleet", "aria-hidden": "true" }, g.members.map((id) => el("span", {
+    class: "fleet-dot", "data-member": id, "data-state": agentOnline(g.namespace, id) ? "online" : "offline",
+    title: agentName(g.namespace, id),
+  })));
 }
 
 function updateGroupPresence(groups = state.groups) {
@@ -2000,6 +2117,7 @@ function updateGroupPresence(groups = state.groups) {
   for (const g of groups) {
     const row = groupEntry(g.id);
     row.querySelector(".group-stats").textContent = groupStats(g);
+    row.querySelector(".group-summary .fleet").replaceWith(memberDots(g));
     for (const chip of row.querySelectorAll("[data-group-member]")) {
       const id = chip.dataset.groupMember;
       const online = agentOnline(g.namespace, id);
@@ -2014,9 +2132,15 @@ function updateGroupPresence(groups = state.groups) {
 function groupCard(g, open) {
   const row = el("details", { id: `group-entry-${g.id}`, name: "working-group", class: "group-entry bg-background rounded-xl border", "data-group": g.id, open },
     el("summary", { class: "group-summary" },
-      el("span", { class: "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" },
-        el("span", { class: "font-semibold wrap-anywhere", text: g.name }), badge(g.namespace, "outline")),
-      el("span", { class: "group-stats text-muted-foreground text-xs tabular-nums", text: groupStats(g) })));
+      el("span", { class: "grid min-w-0 gap-0.5" },
+        el("span", { class: "flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1" },
+          el("span", { class: "group-name", text: g.name }),
+          new Set(state.groups.map((x) => x.namespace)).size > 1 ? el("span", { class: "agent-ns", text: g.namespace }) : null,
+          memberDots(g)),
+        g.description ? el("span", { class: "text-muted-foreground truncate text-sm", text: g.description.split("\n")[0] }) : null),
+      el("span", { class: "group-meta" },
+        el("span", { class: "group-mode", text: modeLabel(g.mode) }),
+        el("span", { class: "group-stats tabular-nums", text: groupStats(g) }))));
   const init = () => { if (!row.lastElementChild.matches(".group-details")) row.append(groupDetails(g)); };
   if (open) init();
   row.addEventListener("toggle", () => { if (row.open) init(); });
@@ -2080,8 +2204,9 @@ function groupDetails(g) {
       el("div", { class: "flex items-center gap-2" }, pick, add)),
     el("footer", { class: "flex flex-wrap items-center gap-2 border-t pt-4" },
       button("Open group chat", () => openGroupChat(g), "primary"),
-      button("Show agents", () => { $("agents-group").value = g.id; showView("agents"); renderAgents(); }),
-      button("Delete group", () => deleteGroup(g), "destructive")));
+      button("Show its agents", () => { $("agents-group").value = g.id; showView("agents"); renderAgents(); }),
+      el("span", { class: "flex-1" }),
+      button("Delete group", () => deleteGroup(g), "ghost-destructive")));
 }
 
 const groupUrl = (g) => `/api/v1/admin/groups/${encodeURIComponent(g.id)}`;
@@ -2170,6 +2295,13 @@ async function deleteGroup(g) {
   } catch (e) { if (e.status !== 401) flash(`Delete failed: ${e.message}`, true); }
 }
 
+function openGroupCreate() {
+  $("group-create-dialog").showModal();
+  $("group-name").focus();
+}
+$("group-new").addEventListener("click", openGroupCreate);
+for (const b of document.querySelectorAll("[data-open-group-new]")) b.addEventListener("click", openGroupCreate);
+
 $("group-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const form = ev.target;
@@ -2181,6 +2313,7 @@ $("group-form").addEventListener("submit", async (ev) => {
   try {
     await api("POST", "/api/v1/admin/groups", group);
     flash(`Group ${group.name} created.`);
+    $("group-create-dialog").close();
     name.value = "";
     description.value = "";
     clearGroupFilters();
@@ -2273,8 +2406,10 @@ async function loadNamespaces() {
     select.replaceChildren(...(withAll ? [el("option", { value: "", text: "All namespaces" })] : []),
       ...state.namespaces.map((n) => el("option", { value: n.name, text: n.name })));
     if ([...select.options].some((o) => o.value === keep)) select.value = keep;
-    if (withAll && select.value !== keep) { renderAgents(); renderMachines(); }
+    if (withAll && select.value !== keep) renderAgents();
   }
+  // With a single namespace there is nothing to choose.
+  for (const id of ["invite-ns-field", "group-ns-field"]) $(id).hidden = state.namespaces.length < 2;
   const body = $("ns-body");
   body.replaceChildren(...state.namespaces.map((n) => el("tr", {},
     el("td", { class: "font-medium", text: n.name }),
@@ -2338,6 +2473,7 @@ async function loadInvites() {
   try {
     const invites = await api("GET", "/api/v1/admin/invites");
     const now = Date.now();
+    $("invites-section").hidden = invites.length === 0;
     $("invites-body").replaceChildren(...invites.map((i) => {
       const expired = new Date(i.expires_at).getTime() <= now;
       const state = i.used_at ? badge(`used ${fmtTime(i.used_at)}`, "outline")
@@ -2418,6 +2554,8 @@ $("invite-form").addEventListener("submit", async (ev) => {
     $("init-cmd-file").textContent = `${init} --invite-token-file ./invite.tok`;
     $("client-config").textContent = clientConfig(target);
     $("invite-result").hidden = false;
+    $("invite-client").hidden = false;
+    $("invite-result").scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "start" });
     loadInvites();
   } catch (e) { if (e.status !== 401) flash(`Invitation failed: ${e.message}`, true); }
 });
@@ -2926,7 +3064,6 @@ approvalManagement.addEventListener("submit", async (event) => {
 
 // Sessions opened through hosts' launchers.
 const sessionsDialog = $("sessions-dialog");
-state.launchers = [];
 
 async function loadLaunchers() {
   try {
@@ -2935,7 +3072,6 @@ async function loadLaunchers() {
     if (e.status !== 401) $("session-error").textContent = e.message;
     return;
   }
-  $("sessions-open").hidden = state.launchers.length === 0;
   if (sessionsDialog.open) renderSessions();
 }
 
@@ -2972,11 +3108,12 @@ async function closeSession(launcher, session) {
   setTimeout(loadLaunchers, 2000);
 }
 
-$("sessions-open").addEventListener("click", () => {
+function openSessions(launcherId) {
   $("session-error").textContent = "";
   renderSessions();
+  if (launcherId) { $("session-host").value = launcherId; renderSessions(); }
   sessionsDialog.showModal();
-});
+}
 $("session-host").addEventListener("change", renderSessions);
 $("session-start").addEventListener("submit", async (ev) => {
   ev.preventDefault();
