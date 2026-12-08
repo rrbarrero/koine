@@ -86,7 +86,10 @@ pub async fn enroll(
         .enroll_machine(&req.invite_token, req.name.as_deref())
         .await
     {
-        Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
+        Ok(created) => {
+            super::api_groups::publish(&state).await;
+            (StatusCode::CREATED, Json(created)).into_response()
+        }
         Err(EnrollError::Invalid(m)) => error(StatusCode::BAD_REQUEST, m),
         Err(EnrollError::Store(StoreError::Invite(e))) => (
             StatusCode::BAD_REQUEST,
@@ -173,7 +176,10 @@ pub async fn provision(
         .provision(bearer(&headers), &req.agent_id, &req.public_key)
         .await
     {
-        Ok(enrolled) => (StatusCode::CREATED, Json(enrolled)).into_response(),
+        Ok(enrolled) => {
+            super::api_groups::publish(&state).await;
+            (StatusCode::CREATED, Json(enrolled)).into_response()
+        }
         Err(e) => provision_error(e),
     }
 }

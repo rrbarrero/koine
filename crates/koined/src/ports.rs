@@ -9,7 +9,7 @@ use futures_util::Stream;
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 use koine_protocol::{
     AgentCard, AgentId, AgentIdentity, AttachmentKey, Envelope, Group, GroupMode, GroupName,
-    Groups, Namespace,
+    Groups, Namespace, Roster,
 };
 
 use crate::domain::agent::Agent;
@@ -38,16 +38,24 @@ pub trait ObjectStore: Send + Sync {
     async fn delete(&self, key: &str) -> anyhow::Result<()>;
 }
 
+/// What [`CardBus::cards`] read.
+#[derive(Debug, Default)]
+pub struct CardRead {
+    /// Every card found.
+    pub cards: Vec<AgentCard>,
+    /// How many of them only the exact reads found: the broker had dropped
+    /// them from the wildcard read.
+    pub missed: usize,
+}
+
 /// Retained cards on the broker, seen with the internal account.
 #[async_trait]
 pub trait CardBus: Send + Sync {
-    /// The retained cards of every namespace, as one wildcard read. Best
-    /// effort: a broker drops the retained messages that do not fit the
-    /// subscriber's queue, so with many cards some are missing.
-    async fn cards(&self) -> anyhow::Result<Vec<AgentCard>>;
-    /// The retained cards of `identities` (none for an agent without one),
-    /// read in batches small enough that the broker drops none.
-    async fn cards_of(&self, identities: &[AgentIdentity]) -> anyhow::Result<Vec<AgentCard>>;
+    /// The retained cards of every namespace: one wildcard read, which the
+    /// broker cuts to what fits the subscriber's queue, then, on the same
+    /// connection, the cards of `expected` it missed, by their exact topics
+    /// in batches small enough that the broker drops none.
+    async fn cards(&self, expected: &[AgentIdentity]) -> anyhow::Result<CardRead>;
     /// The retained card of one agent, read fresh.
     async fn card(&self, identity: &AgentIdentity) -> anyhow::Result<Option<AgentCard>>;
     /// Whether the agent's bridge answers a liveness probe.
@@ -75,6 +83,15 @@ pub trait GroupBus: Send + Sync {
     async fn publish_groups(&self, ns: &Namespace, groups: &Groups) -> anyhow::Result<()>;
     /// Clears the retained groups of `ns` (deleted namespace).
     async fn clear_groups(&self, ns: &Namespace) -> anyhow::Result<()>;
+}
+
+/// Publishes each namespace's roster, retained, for its bridges.
+#[async_trait]
+pub trait RosterBus: Send + Sync {
+    /// Replaces the retained roster of `ns`.
+    async fn publish_roster(&self, ns: &Namespace, roster: &Roster) -> anyhow::Result<()>;
+    /// Clears the retained roster of `ns` (deleted namespace).
+    async fn clear_roster(&self, ns: &Namespace) -> anyhow::Result<()>;
 }
 
 /// Current time.

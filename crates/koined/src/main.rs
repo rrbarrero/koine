@@ -26,6 +26,7 @@ use koined::app::mqtt_access::{AccessControl, InternalAccount};
 use koined::app::operator::Operator;
 use koined::app::passwords::{PasswordPool, PoolConfig};
 use koined::app::reserves::{Reserves, wake_at_resets};
+use koined::app::roster::{CardReads, Rosters};
 use koined::app::telemetry::{BROKER_QUEUE, BrokerEvents, Retention, Telemetry, run_retention};
 use koined::config::{Config, read_secret_file};
 use koined::domain::flood::FloodPolicy;
@@ -167,6 +168,9 @@ async fn main() -> anyhow::Result<()> {
         .collect::<anyhow::Result<Vec<_>>>()
         .context("KOINED_TRUSTED_PROXIES")?;
     let live = Arc::new(LiveCards::default());
+    let rosters = Arc::new(Rosters::new(store.clone(), cards.clone()));
+    let card_reads = Arc::new(CardReads::default());
+    let roster_of = rosters.clone();
     tokio::spawn(
         CardWatch {
             host: cfg.broker_host.clone(),
@@ -174,7 +178,11 @@ async fn main() -> anyhow::Result<()> {
             username: cfg.internal_user.clone(),
             password: internal_password.clone(),
         }
-        .run(live.clone()),
+        .run(
+            live.clone(),
+            Box::new(move || roster_of.expected()),
+            card_reads.clone(),
+        ),
     );
     let attachments = attachments(&cfg, &store, &clock)?.map(Arc::new);
     let operator = Arc::new(Operator::new(
@@ -224,6 +232,7 @@ async fn main() -> anyhow::Result<()> {
         live: live.clone(),
         operator: operator.clone(),
         groups: groups.clone(),
+        rosters: rosters.clone(),
         host_labels: Arc::new(HostLabels::new(store.clone(), clock.clone(), live.clone())),
         public_host: public_host(&cfg.public_api_url),
         telemetry,
@@ -251,6 +260,9 @@ async fn main() -> anyhow::Result<()> {
             if let Err(e) = groups.sync().await {
                 tracing::warn!("could not publish the working groups: {e:#}");
             }
+            if let Err(e) = rosters.sync().await {
+                tracing::warn!("could not publish the rosters: {e:#}");
+            }
             if let Some(att) = &expirer.attachments {
                 match att.sweep_expired().await {
                     Ok(0) => {}
@@ -266,7 +278,8 @@ async fn main() -> anyhow::Result<()> {
         cards,
         clock.clone(),
         chrono::Duration::seconds(cfg.janitor_ttl_secs),
-    );
+    )
+    .reporting_to(card_reads.clone());
     let janitor_every = Duration::from_secs(cfg.janitor_interval_secs.max(1));
     tokio::spawn(async move {
         // First pass after one interval: the broker may still be starting.
@@ -289,7 +302,7 @@ async fn main() -> anyhow::Result<()> {
     let internal_listener = tokio::net::TcpListener::bind(cfg.internal_listen).await?;
     tracing::info!(public = %cfg.public_listen, internal = %cfg.internal_listen, "koined listening");
     let public_app = public_router(public).into_make_service_with_connect_info::<SocketAddr>();
-    let internal_app = mqtt_hook::router(access);
+    let internal_app = mqtt_hook::router(access, card_reads);
     tokio::try_join!(
         async { axum::serve(public_listener, public_app).await },
         async { axum::serve(internal_listener, internal_app).await },

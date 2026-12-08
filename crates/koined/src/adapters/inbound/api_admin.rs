@@ -465,7 +465,10 @@ pub async fn disable_machine(
         Err(e) => return error(&e),
     };
     match state.admin.disable_machine(&by, &id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            super::api_groups::publish(&state).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => error(&e),
     }
 }
@@ -498,7 +501,10 @@ pub async fn disable(
         Err(e) => return error(&e),
     };
     match state.admin.disable(&by, &id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            super::api_groups::publish(&state).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => error(&e),
     }
 }

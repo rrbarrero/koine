@@ -32,6 +32,7 @@ use crate::app::live::LiveCards;
 use crate::app::mqtt_access::AccessControl;
 use crate::app::operator::Operator;
 use crate::app::reserves::Reserves;
+use crate::app::roster::Rosters;
 use crate::app::telemetry::Telemetry;
 use rate_limit::HttpLimits;
 
@@ -55,6 +56,8 @@ pub struct PublicState {
     pub operator: Arc<Operator>,
     /// Working groups.
     pub groups: Arc<WorkingGroups>,
+    /// Rosters of the namespaces.
+    pub rosters: Arc<Rosters>,
     /// Names the panel shows for hosts.
     pub host_labels: Arc<HostLabels>,
     /// Public host name, shown in authenticator apps.

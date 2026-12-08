@@ -13,6 +13,7 @@ pub mod operator;
 pub mod passwords;
 pub mod reserves;
 pub mod revoke;
+pub mod roster;
 pub mod telemetry;
 
 #[cfg(test)]

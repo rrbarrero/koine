@@ -587,6 +587,90 @@ async fn update_quota_publishes_and_republishes_after_reconnect() {
     assert_eq!(retained.quota.as_ref(), Some(&quota));
 }
 
+/// More cards than the test broker hands a new subscription
+/// (`max_inflight_count` 100).
+const MANY_CARDS: usize = 150;
+
+/// Publishes `messages` retained, as other bridges and koined would, and
+/// waits until the broker acknowledged them all.
+async fn retain(addr: SocketAddr, messages: Vec<(String, Vec<u8>)>) {
+    let opts = plain(addr).options(unique("seed"), true);
+    let (client, mut eventloop) = AsyncClient::new(opts, 16);
+    let total = messages.len();
+    tokio::spawn(async move {
+        for (topic, payload) in messages {
+            client
+                .publish(topic, QoS::AtLeastOnce, true, payload)
+                .await
+                .unwrap();
+        }
+    });
+    let mut acked = 0;
+    while acked < total {
+        if let Event::Incoming(Packet::PubAck(_)) = eventloop.poll().await.unwrap() {
+            acked += 1;
+        }
+    }
+}
+
+/// `MANY_CARDS` retained cards in namespace `t`, and the roster koined
+/// would publish for them and the agents in `also`.
+async fn many_cards(addr: SocketAddr, also: &[&str]) -> (String, Vec<u8>) {
+    let topics = Topics::new(Namespace::parse("t").unwrap());
+    let cards: Vec<AgentCard> = (0..MANY_CARDS).map(|i| card(&format!("a{i:03}"))).collect();
+    let messages = cards
+        .iter()
+        .map(|c| (topics.card(&c.id), serde_json::to_vec(c).unwrap()))
+        .collect();
+    retain(addr, messages).await;
+    let roster = Roster::new(
+        cards
+            .iter()
+            .map(|c| c.id.clone())
+            .chain(also.iter().map(|id| AgentId::parse(*id).unwrap())),
+    );
+    (topics.roster(), serde_json::to_vec(&roster).unwrap())
+}
+
+#[tokio::test]
+async fn read_cards_gets_every_card_the_roster_lists_when_the_broker_drops_some() {
+    let addr = broker().await;
+    let roster = many_cards(addr, &[]).await;
+    let topics = Topics::new(Namespace::parse("t").unwrap());
+    let reader = card("reader").identity();
+
+    // Without a roster the wildcard read is all there is: the broker cuts it.
+    let wildcard = read_cards(&plain(addr), &topics, &reader).await.unwrap();
+    assert!(
+        wildcard.len() < MANY_CARDS,
+        "the test broker must drop part of the burst ({} of {MANY_CARDS})",
+        wildcard.len()
+    );
+
+    retain(addr, vec![roster]).await;
+    let cards = read_cards(&plain(addr), &topics, &reader).await.unwrap();
+    assert_eq!(cards.len(), MANY_CARDS);
+}
+
+#[tokio::test]
+async fn a_bridge_fetches_the_cards_its_subscription_missed() {
+    let addr = broker().await;
+    // koined lists every enabled agent, this one included.
+    let roster = many_cards(addr, &["watcher"]).await;
+    retain(addr, vec![roster]).await;
+    let (bus, _rx) = MqttBus::connect(&plain(addr), card("watcher"), fast()).unwrap();
+    let want = MANY_CARDS + 1;
+    let mut seen = 0;
+    for _ in 0..250 {
+        seen = bus.agents().await.len();
+        if seen == want {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(seen, want);
+}
+
 /// Acknowledges a received message, as the inbox does once delivered.
 fn settle((env, ack): crate::ports::Received) -> Envelope {
     ack.settle();

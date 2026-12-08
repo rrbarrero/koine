@@ -63,10 +63,17 @@ dev-down:
 dev-logs:
 	$(COMPOSE_DEV) logs --no-color --tail 300
 
+# The suites' namespaces are deleted afterwards, whatever the result; the
+# volume stays.
 test-e2e: dev-up
 	cargo build --locked -p koine
-	cargo test --locked -p koine-e2e --test wizard -- --ignored --test-threads=1
-	cargo test --locked -p koine-e2e --test e2e -- --ignored --test-threads=1
+	status=0; \
+	cargo test --locked -p koine-e2e --test wizard -- --ignored --test-threads=1 || status=$$?; \
+	if [ $$status -eq 0 ]; then \
+		cargo test --locked -p koine-e2e --test e2e -- --ignored --test-threads=1 || status=$$?; \
+	fi; \
+	cargo test --locked -p koine-e2e --test cleanup -- --ignored --nocapture || [ $$status -ne 0 ] || status=1; \
+	exit $$status
 
 # Production, on the server. First time: make deploy DOMAIN=bus.example.com EMAIL=you@example.com
 # Later runs remember both. update pulls the latest main and redeploys.

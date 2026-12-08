@@ -140,6 +140,10 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         live: live.clone(),
         operator: operator.clone(),
         groups: groups.clone(),
+        rosters: Arc::new(crate::app::roster::Rosters::new(
+            world.store.clone(),
+            group_bus.clone(),
+        )),
         host_labels: Arc::new(crate::app::host_labels::HostLabels::new(
             world.store.clone(),
             world.clock.clone(),
@@ -155,7 +159,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
     });
     Api {
         public: public_router(state),
-        internal: mqtt_hook::router(world.access.clone()),
+        internal: mqtt_hook::router(world.access.clone(), Arc::default()),
         world,
         pool,
         cards,
@@ -1031,6 +1035,8 @@ async fn internal_hook_speaks_mosquitto_go_auth() {
     assert!(
         String::from_utf8_lossy(&text).contains("koined_mqtt_auth_requests_total 3")
             && String::from_utf8_lossy(&text).contains("koined_mqtt_acl_denied_total 1")
+            && String::from_utf8_lossy(&text).contains("koined_card_reads_short_total 0")
+            && String::from_utf8_lossy(&text).contains("koined_cards_missed_total 0")
     );
 }
 

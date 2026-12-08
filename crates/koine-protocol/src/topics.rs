@@ -26,6 +26,9 @@ pub enum Topic {
     /// `groups`: the namespace's working groups, retained by the control
     /// plane.
     Groups,
+    /// `roster`: the ids of the namespace's agents, retained by the control
+    /// plane, so a reader can fetch the cards a wildcard read missed.
+    Roster,
 }
 
 impl Topic {
@@ -39,6 +42,7 @@ impl Topic {
             Self::ProbeAck(id) => format!("{ROOT}/{namespace}/agents/{id}/probe/ack"),
             Self::Broadcast => format!("{ROOT}/{namespace}/broadcast"),
             Self::Groups => format!("{ROOT}/{namespace}/groups"),
+            Self::Roster => format!("{ROOT}/{namespace}/roster"),
         }
     }
 
@@ -54,6 +58,7 @@ impl Topic {
         let parsed = match tail {
             ["broadcast"] => Self::Broadcast,
             ["groups"] => Self::Groups,
+            ["roster"] => Self::Roster,
             ["agents", "+", "card"] => Self::AllCards,
             ["agents", agent, "card"] => Self::Card(id(agent)?),
             ["agents", agent, "inbox"] => Self::Inbox(id(agent)?),
@@ -117,6 +122,11 @@ impl Topics {
         Topic::Groups.render(&self.namespace)
     }
 
+    /// Retained roster of the namespace.
+    pub fn roster(&self) -> String {
+        Topic::Roster.render(&self.namespace)
+    }
+
     /// Parses `topic` if it belongs to this namespace.
     pub fn parse(&self, topic: &str) -> Option<Topic> {
         Topic::parse(topic)
@@ -151,6 +161,7 @@ mod tests {
         );
         assert_eq!(t.broadcast(), "koine/v1/team-a/broadcast");
         assert_eq!(t.groups(), "koine/v1/team-a/groups");
+        assert_eq!(t.roster(), "koine/v1/team-a/roster");
     }
 
     #[test]
@@ -165,6 +176,7 @@ mod tests {
             Topic::ProbeAck(a),
             Topic::Broadcast,
             Topic::Groups,
+            Topic::Roster,
         ] {
             assert_eq!(t.parse(&topic.render(t.namespace())), Some(topic));
         }

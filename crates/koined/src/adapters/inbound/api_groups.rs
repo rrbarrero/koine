@@ -69,10 +69,14 @@ async fn tell(
         .await;
 }
 
-/// Publishes the groups now; the periodic sync retries a failure.
+/// Publishes the groups and the rosters now; the periodic sync retries a
+/// failure.
 pub(super) async fn publish(state: &PublicState) {
     if let Err(e) = state.groups.sync().await {
         tracing::warn!("could not publish the working groups: {e:#}");
+    }
+    if let Err(e) = state.rosters.sync().await {
+        tracing::warn!("could not publish the rosters: {e:#}");
     }
 }
 

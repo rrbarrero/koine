@@ -132,25 +132,25 @@ impl FakeCards {
 
 #[async_trait]
 impl crate::ports::CardBus for FakeCards {
-    async fn cards(&self) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
+    async fn cards(
+        &self,
+        expected: &[koine_protocol::AgentIdentity],
+    ) -> anyhow::Result<crate::ports::CardRead> {
         self.check()?;
         let dropped = self.dropped.lock().unwrap();
-        Ok(self
-            .cards
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|c| !dropped.contains(&c.identity()))
-            .cloned()
-            .collect())
-    }
-    async fn cards_of(
-        &self,
-        ids: &[koine_protocol::AgentIdentity],
-    ) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
-        self.check()?;
         let cards = self.cards.lock().unwrap();
-        Ok(ids.iter().filter_map(|id| cards.get(id).cloned()).collect())
+        let missed = expected
+            .iter()
+            .filter(|id| dropped.contains(*id) && cards.contains_key(*id))
+            .count();
+        Ok(crate::ports::CardRead {
+            cards: cards
+                .values()
+                .filter(|c| !dropped.contains(&c.identity()) || expected.contains(&c.identity()))
+                .cloned()
+                .collect(),
+            missed,
+        })
     }
     async fn card(
         &self,
@@ -228,6 +228,10 @@ pub struct FakeGroupBus {
     pub retained: Mutex<
         std::collections::BTreeMap<koine_protocol::Namespace, Option<koine_protocol::Groups>>,
     >,
+    /// Last roster publish per namespace.
+    pub rosters: Mutex<
+        std::collections::BTreeMap<koine_protocol::Namespace, Option<koine_protocol::Roster>>,
+    >,
     /// Publishes so far.
     pub publishes: std::sync::atomic::AtomicUsize,
     /// Makes every publish fail.
@@ -242,6 +246,12 @@ impl FakeGroupBus {
         self.publishes
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
+    }
+
+    /// The roster retained for `ns`.
+    pub fn roster(&self, ns: &str) -> Option<Option<koine_protocol::Roster>> {
+        let ns = koine_protocol::Namespace::parse(ns).unwrap();
+        self.rosters.lock().unwrap().get(&ns).cloned()
     }
 
     /// What is retained for `ns`.
@@ -270,4 +280,115 @@ impl crate::ports::GroupBus for FakeGroupBus {
         self.retained.lock().unwrap().insert(ns.clone(), None);
         Ok(())
     }
+}
+
+#[async_trait]
+impl crate::ports::RosterBus for FakeGroupBus {
+    async fn publish_roster(
+        &self,
+        ns: &koine_protocol::Namespace,
+        roster: &koine_protocol::Roster,
+    ) -> anyhow::Result<()> {
+        self.check()?;
+        self.rosters
+            .lock()
+            .unwrap()
+            .insert(ns.clone(), Some(roster.clone()));
+        Ok(())
+    }
+    async fn clear_roster(&self, ns: &koine_protocol::Namespace) -> anyhow::Result<()> {
+        self.check()?;
+        self.rosters.lock().unwrap().insert(ns.clone(), None);
+        Ok(())
+    }
+}
+
+/// Starts an in-process `rumqttd` broker on a free loopback port. Like
+/// Mosquitto, it hands a new subscription only the retained messages that
+/// fit its window (`max_inflight_count`, 100 here) and drops the rest.
+pub async fn broker() -> u16 {
+    let port = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config: rumqttd::Config = serde_json::from_value(serde_json::json!({
+        "id": 0,
+        "router": {
+            "max_connections": 1000,
+            "max_outgoing_packet_count": 200,
+            "max_segment_size": 104_857_600,
+            "max_segment_count": 10
+        },
+        "v4": { "1": {
+            "name": "v4-1",
+            "listen": format!("127.0.0.1:{port}"),
+            "next_connection_delay_ms": 1,
+            "connections": {
+                "connection_timeout_ms": 60000,
+                "max_payload_size": 1_048_576,
+                "max_inflight_count": 100,
+                "dynamic_filters": true
+            }
+        }}
+    }))
+    .unwrap();
+    std::thread::spawn(move || {
+        let _ = rumqttd::Broker::new(config).start();
+    });
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            return port;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("broker did not start");
+}
+
+/// More cards than [`broker`] hands a new subscription.
+pub const MANY_CARDS: usize = 150;
+
+/// Retains, on the broker at `port`, an operator card in each of
+/// [`MANY_CARDS`] namespaces, and returns their identities.
+pub async fn retain_many_cards(port: u16) -> Vec<koine_protocol::AgentIdentity> {
+    let key = koine_protocol::SigningKey::from_bytes(&[1; 32]).public_key();
+    let cards: Vec<koine_protocol::AgentCard> = (0..MANY_CARDS)
+        .map(|i| {
+            let ns = koine_protocol::Namespace::parse(format!("ns{i:03}")).unwrap();
+            crate::domain::operator::card(&ns, key, DateTime::UNIX_EPOCH, "0")
+        })
+        .collect();
+    let opts = rumqttc::MqttOptions::new("koined:seed", "127.0.0.1", port);
+    let (client, mut eventloop) = rumqttc::AsyncClient::new(opts, 16);
+    let messages: Vec<(String, Vec<u8>)> = cards
+        .iter()
+        .map(|c| {
+            let topics = koine_protocol::Topics::new(c.namespace.clone());
+            (topics.card(&c.id), serde_json::to_vec(c).unwrap())
+        })
+        .collect();
+    tokio::spawn(async move {
+        for (topic, payload) in messages {
+            client
+                .publish(topic, rumqttc::QoS::AtLeastOnce, true, payload)
+                .await
+                .unwrap();
+        }
+    });
+    let mut acked = 0;
+    while acked < MANY_CARDS {
+        if let rumqttc::Event::Incoming(rumqttc::Packet::PubAck(_)) =
+            eventloop.poll().await.unwrap()
+        {
+            acked += 1;
+        }
+    }
+    cards
+        .iter()
+        .map(koine_protocol::AgentCard::identity)
+        .collect()
 }

@@ -4,7 +4,7 @@
 //! are saved, so an unreachable broker never counts as agents failing their
 //! probes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Duration;
@@ -12,6 +12,7 @@ use futures_util::{StreamExt, TryStreamExt};
 use koine_protocol::{AgentCard, AgentIdentity};
 
 use super::audit::record;
+use super::roster::CardReads;
 use crate::domain::audit::{AuditAction, AuditEvent, JANITOR};
 use crate::domain::janitor::{Observation, Step, observe};
 use crate::ports::{CardBus, Clock, Store};
@@ -28,6 +29,7 @@ pub struct Janitor {
     bus: Arc<dyn CardBus>,
     clock: Arc<dyn Clock>,
     ttl: Duration,
+    reads: Arc<CardReads>,
 }
 
 impl Janitor {
@@ -43,7 +45,15 @@ impl Janitor {
             bus,
             clock,
             ttl,
+            reads: Arc::default(),
         }
+    }
+
+    /// Counts the cards its wildcard reads miss in `reads`.
+    #[must_use]
+    pub fn reporting_to(mut self, reads: Arc<CardReads>) -> Self {
+        self.reads = reads;
+        self
     }
 
     /// Runs one pass. Returns the identities whose cards were forgotten.
@@ -58,19 +68,12 @@ impl Janitor {
             .into_iter()
             .map(|a| a.identity)
             .collect();
-        let mut by_identity: BTreeMap<AgentIdentity, AgentCard> = BTreeMap::new();
-        for card in self
-            .bus
-            .cards()
-            .await?
-            .into_iter()
-            .chain(self.bus.cards_of(&enrolled).await?)
-        {
-            by_identity.insert(card.identity(), card);
-        }
+        let read = self.bus.cards(&enrolled).await?;
+        self.reads.record("janitor", read.missed);
         // koined keeps the operator's cards itself and never answers probes.
-        let cards: Vec<AgentCard> = by_identity
-            .into_values()
+        let cards: Vec<AgentCard> = read
+            .cards
+            .into_iter()
             .filter(|c| !c.id.is_operator())
             .collect();
         let previous: HashMap<AgentIdentity, Observation> = self
@@ -323,9 +326,15 @@ mod tests {
                 w.clock.now(),
             ))
             .unwrap();
-        let j = w.janitor();
+        let reads = Arc::new(CardReads::default());
+        let j = w.janitor().reporting_to(reads.clone());
         assert!(j.pass().await.unwrap().is_empty());
         assert_eq!(w.store.observations().unwrap().len(), 2, "both observed");
+        assert_eq!(
+            (reads.short(), reads.missed()),
+            (1, 1),
+            "the miss is counted"
+        );
         w.clock.advance(Duration::hours(10));
         let mut gone = j.pass().await.unwrap();
         gone.sort();

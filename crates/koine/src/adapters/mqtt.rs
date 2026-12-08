@@ -4,7 +4,7 @@
 //! WebSocket, default port 443, default path `/mqtt`), and the plain
 //! `mqtt://` / `ws://` only towards loopback unless `--allow-insecure`.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,11 +12,12 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use koine_protocol::{
-    AgentCard, AgentId, AgentIdentity, AgentQuota, Alias, Envelope, ProbeClientId, Topic, Topics,
+    AgentCard, AgentId, AgentIdentity, AgentQuota, Alias, Envelope, ProbeClientId, Roster, Topic,
+    Topics,
 };
 use rumqttc::{
     AsyncClient, Event, EventLoop, LastWill, MqttOptions, Outgoing, Packet, Publish, QoS,
-    TlsConfiguration, Transport,
+    SubscribeFilter, TlsConfiguration, Transport,
 };
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
@@ -34,6 +35,9 @@ pub const READ_CARDS_TIMEOUT: Duration = Duration::from_secs(5);
 /// Retained cards arrive after the SUBACK with no end marker: stop after
 /// this long without a new one.
 pub const READ_CARDS_QUIET: Duration = Duration::from_millis(500);
+/// After a (re)connection, the retained cards stop arriving after this
+/// long without one; then the bridge fetches those the broker dropped.
+pub const CARDS_BURST_QUIET: Duration = Duration::from_secs(1);
 /// How long the liveness probe waits for an answer.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Capacity of the channel between the MQTT event loop and the inbox. When
@@ -258,25 +262,28 @@ async fn close(client: &AsyncClient, eventloop: &mut EventLoop) {
     .await;
 }
 
-/// Reads the cards retained in the namespace over a short-lived probe
-/// connection (clean session, no last will).
-pub async fn read_cards(
-    conn: &Connection,
-    topics: &Topics,
-    identity: &AgentIdentity,
-) -> anyhow::Result<Vec<AgentCard>> {
-    let (client, mut eventloop) =
-        AsyncClient::new(conn.options(probe_client_id(identity), true), 16);
+/// Subscribes `filters` in one SUBSCRIBE and hands `on` every message until
+/// none has come for [`READ_CARDS_QUIET`] after the SUBACK. Retained
+/// messages come right after it, with no end marker.
+async fn read_retained(
+    client: &AsyncClient,
+    eventloop: &mut EventLoop,
+    filters: Vec<String>,
+    mut on: impl FnMut(&Publish),
+) -> anyhow::Result<()> {
     client
-        .subscribe(topics.all_cards(), QoS::AtLeastOnce)
+        .subscribe_many(
+            filters
+                .into_iter()
+                .map(|f| SubscribeFilter::new(f, QoS::AtLeastOnce)),
+        )
         .await
         .context("subscribe failed")?;
-    let mut cards = BTreeMap::new();
     let mut wait = READ_CARDS_TIMEOUT;
     let mut subscribed = false;
     loop {
         match tokio::time::timeout(wait, eventloop.poll()).await {
-            Err(_) if subscribed => break,
+            Err(_) if subscribed => return Ok(()),
             Err(_) => bail!(
                 "broker did not answer within {}s",
                 READ_CARDS_TIMEOUT.as_secs()
@@ -286,16 +293,135 @@ pub async fn read_cards(
                 subscribed = true;
                 wait = READ_CARDS_QUIET;
             }
-            Ok(Ok(Event::Incoming(Packet::Publish(p)))) => {
-                if let Some(Topic::Card(owner)) = topics.parse(&p.topic)
-                    && let Ok(card) = serde_json::from_slice::<AgentCard>(&p.payload)
-                    && card.id == owner
-                {
-                    cards.insert(owner, card);
-                }
-            }
+            Ok(Ok(Event::Incoming(Packet::Publish(p)))) => on(&p),
             Ok(Ok(_)) => {}
         }
+    }
+}
+
+/// The card in `p`, if it is a well-formed card on its owner's topic.
+fn retained_card(topics: &Topics, p: &Publish) -> Option<AgentCard> {
+    match topics.parse(&p.topic) {
+        Some(Topic::Card(owner)) => serde_json::from_slice::<AgentCard>(&p.payload)
+            .ok()
+            .filter(|card| card.id == owner),
+        _ => None,
+    }
+}
+
+/// The roster in `p`, if `p` is the namespace's roster.
+fn retained_roster(topics: &Topics, p: &Publish) -> Option<Roster> {
+    match topics.parse(&p.topic) {
+        Some(Topic::Roster) => serde_json::from_slice(&p.payload).ok(),
+        _ => None,
+    }
+}
+
+/// Reads the cards of `ids` by their exact topics,
+/// [`koine_protocol::roster::CARDS_PER_READ`] at a time, so the broker
+/// never has more to queue than fits, into `cards`. Returns how many came
+/// only as retained copies: a card published meanwhile comes live first
+/// through any wildcard subscription still open.
+async fn read_exact_cards(
+    client: &AsyncClient,
+    eventloop: &mut EventLoop,
+    topics: &Topics,
+    ids: &[&AgentId],
+    cards: &mut BTreeMap<AgentId, AgentCard>,
+) -> anyhow::Result<usize> {
+    let mut missed = 0;
+    for batch in ids.chunks(koine_protocol::roster::CARDS_PER_READ) {
+        let filters = batch.iter().map(|id| topics.card(id)).collect();
+        read_retained(client, eventloop, filters, |p| {
+            if let Some(card) = retained_card(topics, p) {
+                if !p.retain {
+                    cards.insert(card.id.clone(), card);
+                } else if let std::collections::btree_map::Entry::Vacant(e) =
+                    cards.entry(card.id.clone())
+                {
+                    e.insert(card);
+                    missed += 1;
+                }
+            }
+        })
+        .await?;
+    }
+    Ok(missed)
+}
+
+fn report_missed(identity: &AgentIdentity, missed: usize) {
+    if missed > 0 {
+        tracing::warn!(
+            id = %identity,
+            missed,
+            "the broker dropped retained cards from the namespace read (its queue was full); \
+             fetched them one by one"
+        );
+    }
+}
+
+/// Reads the cards retained in the namespace over a short-lived probe
+/// connection (clean session, no last will).
+///
+/// A broker hands a new subscription only the retained messages that fit
+/// the subscriber's queue. The namespace's roster, subscribed first so it
+/// fits, says which cards to expect; those the wildcard missed are read by
+/// their exact topics on the same connection.
+pub async fn read_cards(
+    conn: &Connection,
+    topics: &Topics,
+    identity: &AgentIdentity,
+) -> anyhow::Result<Vec<AgentCard>> {
+    let (client, mut eventloop) =
+        AsyncClient::new(conn.options(probe_client_id(identity), true), 16);
+    let mut cards = BTreeMap::new();
+    let mut roster = None;
+    read_retained(
+        &client,
+        &mut eventloop,
+        vec![topics.roster(), topics.all_cards()],
+        |p| {
+            if let Some(card) = retained_card(topics, p) {
+                cards.insert(card.id.clone(), card);
+            } else if let Some(r) = retained_roster(topics, p) {
+                roster = Some(r);
+            }
+        },
+    )
+    .await?;
+    if let Some(roster) = roster {
+        let seen: BTreeSet<&AgentId> = cards.keys().collect();
+        let missing: Vec<AgentId> = roster.missing(&seen).into_iter().cloned().collect();
+        let missing: Vec<&AgentId> = missing.iter().collect();
+        let missed =
+            read_exact_cards(&client, &mut eventloop, topics, &missing, &mut cards).await?;
+        report_missed(identity, missed);
+    }
+    close(&client, &mut eventloop).await;
+    Ok(cards.into_values().collect())
+}
+
+/// Reads, over a short-lived probe connection, the cards the namespace's
+/// roster lists and `have` lacks. Nothing without a roster.
+async fn read_missing_cards(
+    conn: &Connection,
+    topics: &Topics,
+    identity: &AgentIdentity,
+    have: &BTreeSet<AgentId>,
+) -> anyhow::Result<Vec<AgentCard>> {
+    let (client, mut eventloop) =
+        AsyncClient::new(conn.options(probe_client_id(identity), true), 16);
+    let mut roster = None;
+    read_retained(&client, &mut eventloop, vec![topics.roster()], |p| {
+        if let Some(r) = retained_roster(topics, p) {
+            roster = Some(r);
+        }
+    })
+    .await?;
+    let mut cards = BTreeMap::new();
+    if let Some(roster) = roster {
+        let missing = roster.missing(&have.iter().collect());
+        read_exact_cards(&client, &mut eventloop, topics, &missing, &mut cards).await?;
     }
     close(&client, &mut eventloop).await;
     Ok(cards.into_values().collect())
@@ -349,6 +475,16 @@ struct Acks {
 /// Bus connection over MQTT.
 pub struct MqttBus {
     client: AsyncClient,
+    /// For the probe connections that fetch the cards a (re)subscription
+    /// missed.
+    conn: Connection,
+    /// When the last card arrived on the main connection.
+    last_card: std::sync::Mutex<tokio::time::Instant>,
+    /// Cards changed or removed while missing ones are fetched: the fetched
+    /// copy would be older. `None` when no fetch runs.
+    touched: std::sync::Mutex<Option<HashSet<AgentId>>>,
+    /// One fetch at a time.
+    filling: Mutex<()>,
     identity: AgentIdentity,
     topics: Topics,
     /// The card this bridge publishes; a launcher updates it as its
@@ -412,6 +548,10 @@ impl MqttBus {
         let alias = card.effective_alias();
         let bus = Arc::new(Self {
             client,
+            conn: conn.clone(),
+            last_card: std::sync::Mutex::new(tokio::time::Instant::now()),
+            touched: std::sync::Mutex::default(),
+            filling: Mutex::default(),
             identity,
             topics,
             card: std::sync::Mutex::new(card),
@@ -496,9 +636,11 @@ impl MqttBus {
                     tracing::info!(id = %self.identity, "connected to broker");
                     connected_at = Some(tokio::time::Instant::now());
                     attempt = 0;
+                    *self.last_card.lock().expect("last card") = tokio::time::Instant::now();
                     if let Err(e) = self.on_connect().await {
                         tracing::error!("subscribe failed: {e:#}");
                     }
+                    tokio::spawn(self.clone().fill_missing_cards());
                 }
                 Ok(Event::Incoming(Packet::Publish(p))) => {
                     if let Some(env) = self.on_publish(&p.topic, &p.payload).await {
@@ -558,19 +700,64 @@ impl MqttBus {
         let t = &self.topics;
         let card = self.card();
         let me = &card.id;
-        // Idempotent; covers brokers that dropped the session.
+        // Idempotent; covers brokers that dropped the session. The groups
+        // before the cards: the broker drops the retained messages of a new
+        // subscription that do not fit the queue.
         for topic in [
             t.inbox(me),
             t.broadcast(),
-            t.all_cards(),
             t.probe(me),
             t.groups(),
+            t.all_cards(),
         ] {
             self.client.subscribe(topic, QoS::AtLeastOnce).await?;
         }
         self.publish_qos1(t.card(me), true, serde_json::to_vec(&card)?, false)
             .await?;
         Ok(())
+    }
+
+    /// Once the cards a (re)subscription brought stop arriving, fetches
+    /// those the broker dropped (the roster lists them) over a probe
+    /// connection. A card that changed meanwhile keeps its newer copy.
+    async fn fill_missing_cards(self: Arc<Self>) {
+        let _one = self.filling.lock().await;
+        loop {
+            let quiet_at = *self.last_card.lock().expect("last card") + CARDS_BURST_QUIET;
+            if tokio::time::Instant::now() >= quiet_at {
+                break;
+            }
+            tokio::time::sleep_until(quiet_at).await;
+        }
+        *self.touched.lock().expect("touched") = Some(HashSet::new());
+        let have: BTreeSet<AgentId> = self.cards.borrow().keys().cloned().collect();
+        let fetched = read_missing_cards(&self.conn, &self.topics, &self.identity, &have).await;
+        let touched = self
+            .touched
+            .lock()
+            .expect("touched")
+            .take()
+            .unwrap_or_default();
+        match fetched {
+            Ok(fetched) => {
+                let namespace = self.identity.namespace();
+                let mut added = 0;
+                self.cards.send_if_modified(|cards| {
+                    for card in fetched {
+                        if &card.namespace == namespace
+                            && !touched.contains(&card.id)
+                            && !cards.contains_key(&card.id)
+                        {
+                            cards.insert(card.id.clone(), card);
+                            added += 1;
+                        }
+                    }
+                    added > 0
+                });
+                report_missed(&self.identity, added);
+            }
+            Err(e) => tracing::warn!("could not fetch the cards the broker dropped: {e:#}"),
+        }
     }
 
     /// Settlement of the message in `publish`, for later.
@@ -607,6 +794,10 @@ impl MqttBus {
                     .await;
             }
             Some(Topic::Card(owner)) => {
+                *self.last_card.lock().expect("last card") = tokio::time::Instant::now();
+                if let Some(touched) = self.touched.lock().expect("touched").as_mut() {
+                    touched.insert(owner.clone());
+                }
                 if payload.is_empty() {
                     self.cards
                         .send_if_modified(|cards| cards.remove(&owner).is_some());

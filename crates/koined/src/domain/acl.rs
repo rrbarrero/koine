@@ -49,20 +49,22 @@ pub fn allowed(identity: &AgentIdentity, role: Role, topic: &str, access: Access
     let reading = matches!(access, Access::Read | Access::Subscribe);
     match (role, reading) {
         (Role::Probe, true) => match topic {
-            Topic::Card(_) | Topic::AllCards => true,
+            Topic::Card(_) | Topic::AllCards | Topic::Roster => true,
             Topic::ProbeAck(id) => &id == me,
             _ => false,
         },
         (Role::Probe, false) => matches!(topic, Topic::Probe(id) if &id == me),
         (Role::Main, true) => match topic {
-            Topic::Card(_) | Topic::AllCards | Topic::Broadcast | Topic::Groups => true,
+            Topic::Card(_) | Topic::AllCards | Topic::Broadcast | Topic::Groups | Topic::Roster => {
+                true
+            }
             Topic::Inbox(id) | Topic::Probe(id) | Topic::ProbeAck(id) => &id == me,
         },
         (Role::Main, false) => match topic {
             Topic::Inbox(_) | Topic::Broadcast => true,
             Topic::Card(id) | Topic::Probe(id) | Topic::ProbeAck(id) => &id == me,
-            // Only the control plane (a superuser) writes the groups.
-            Topic::AllCards | Topic::Groups => false,
+            // Only the control plane (a superuser) writes groups and roster.
+            Topic::AllCards | Topic::Groups | Topic::Roster => false,
         },
     }
 }
@@ -91,6 +93,7 @@ mod tests {
             "agents/+/card",
             "broadcast",
             "groups",
+            "roster",
         ] {
             assert!(allowed(&a(), Main, &t(topic), Subscribe), "{topic}");
             assert!(
@@ -132,8 +135,10 @@ mod tests {
             "agents/+/card",
             "agents/b/probe/ack",
             "groups",
+            "roster",
         ] {
             assert!(!allowed(&a(), Main, &t(denied), Write), "{denied}");
+            assert!(!allowed(&a(), Probe, &t(denied), Write), "{denied}");
         }
         assert!(!allowed(&a(), Probe, &t("groups"), Subscribe));
     }
@@ -153,7 +158,12 @@ mod tests {
 
     #[test]
     fn probe_session_is_minimal() {
-        for ok in ["agents/b/card", "agents/+/card", "agents/a/probe/ack"] {
+        for ok in [
+            "agents/b/card",
+            "agents/+/card",
+            "agents/a/probe/ack",
+            "roster",
+        ] {
             assert!(allowed(&a(), Probe, &t(ok), Subscribe), "{ok}");
         }
         assert!(allowed(&a(), Probe, &t("agents/a/probe"), Write));

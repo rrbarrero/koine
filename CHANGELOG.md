@@ -17,16 +17,30 @@ uses [semantic versioning](https://semver.org/).
   `GET /api/v1/admin/telemetry/summary` and
   `GET /api/v1/admin/telemetry/export`.
 
+- koined publishes, retained, each namespace's roster
+  (`koine/v1/<namespace>/roster`): the ids of its enabled agents and the
+  operator. Only koined writes it; agents and probe connections read it.
+- Metrics `koined_card_reads_short_total` and `koined_cards_missed_total`
+  count the wildcard card reads the broker cut short and the cards fetched
+  one by one. Bridges log each such fetch as a warning.
+- `make test-e2e` deletes the namespaces the suites create, with their
+  machines and agents, whatever the result. The data volume stays.
+
 ### Fixed
 
-- The janitor stopped forgetting cards once the broker retained more cards
-  than one subscription receives. Mosquitto puts a new subscription's
-  retained messages in the subscriber's queue (20 in flight plus 200
-  queued in the deployed configuration) and drops the rest, so the
-  janitor's single wildcard read saw about 240 cards, which could all be
-  the operator's (one per namespace). It now also reads the card of every
-  enrolled agent in batches of 100 topics; the wildcard read still finds
-  cards of agents koined no longer knows, as far as the broker lets it.
+- No reader of the agents' cards loses cards to the broker's queue
+  anymore. Mosquitto puts a new subscription's retained messages in the
+  subscriber's queue (20 in flight plus 200 queued in the deployed
+  configuration) and drops the rest, so a wildcard read saw about 240
+  cards. The janitor, which saw only the operators' cards (one per
+  namespace), stopped forgetting stale cards; the panel could miss agents;
+  a bridge could miss the cards, and so the keys, of agents in a namespace
+  with more than about 240 of them. After the wildcard read, each reader
+  now fetches the cards it expected and did not get by their exact topics,
+  50 at a time: the janitor and the panel those of every enabled agent and
+  operator, a bridge those its namespace's roster lists. The wildcard read
+  still finds cards of agents koined no longer knows, as far as the broker
+  lets it.
 
 ## [0.11.0] - 2026-12-08
 

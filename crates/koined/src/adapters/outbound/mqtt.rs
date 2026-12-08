@@ -7,7 +7,7 @@ use rumqttc::{AsyncClient, Event, MqttOptions, Outgoing, Packet};
 
 use crate::adapters::card_codec::decode_card;
 use crate::app::live::CardChange;
-use crate::ports::BrokerControl;
+use crate::ports::{BrokerControl, CardRead};
 
 /// How long a kick may take.
 const KICK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -68,13 +68,23 @@ pub struct MqttCards {
 const CARDS_QUIET: Duration = Duration::from_millis(500);
 /// Longest wait for the retained cards to settle.
 const CARDS_DEADLINE: Duration = Duration::from_secs(10);
-/// Card topics read per subscription. Mosquitto queues the retained
-/// messages of a new subscription in the client's queue
-/// (`max_inflight_messages` + `max_queued_messages`, 20 + 200 in the
-/// deployed configuration) and drops the rest, so each read stays below.
-const CARDS_BATCH: usize = 100;
 /// How long a probe waits for its echo.
 const PROBE_WAIT: Duration = Duration::from_secs(3);
+
+/// The card topics of `identities`, [`CARDS_PER_READ`] per batch.
+///
+/// [`CARDS_PER_READ`]: koine_protocol::roster::CARDS_PER_READ
+pub fn card_batches(identities: &[koine_protocol::AgentIdentity]) -> Vec<Vec<String>> {
+    identities
+        .chunks(koine_protocol::roster::CARDS_PER_READ)
+        .map(|batch| {
+            batch
+                .iter()
+                .map(|id| koine_protocol::Topics::new(id.namespace().clone()).card(id.agent_id()))
+                .collect()
+        })
+        .collect()
+}
 
 impl MqttCards {
     /// Janitor access to the broker at `host:port`.
@@ -141,79 +151,96 @@ impl MqttCards {
             .await
     }
 
+    /// Reads the retained cards of `filters`, then, on the same
+    /// connection, those of `expected` that did not come, by their exact
+    /// topics a batch at a time. A batch is subscribed once the previous
+    /// one is quiet, so the broker never holds more than one batch's
+    /// retained cards. Subscriptions stay until the end: a card published
+    /// meanwhile arrives live before any later retained copy, so only a
+    /// card the broker dropped counts as missed.
     async fn read_cards(
         &self,
         filters: Vec<String>,
-    ) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
+        expected: &[koine_protocol::AgentIdentity],
+    ) -> anyhow::Result<CardRead> {
         let (client, mut eventloop) = self.connect().await?;
-        client
-            .subscribe_many(
-                filters
-                    .into_iter()
-                    .map(|f| rumqttc::SubscribeFilter::new(f, rumqttc::QoS::AtLeastOnce)),
-            )
-            .await?;
         let mut cards = std::collections::BTreeMap::new();
-        let deadline = tokio::time::Instant::now() + CARDS_DEADLINE;
-        let mut subscribed = false;
-        loop {
-            anyhow::ensure!(
-                tokio::time::Instant::now() < deadline,
-                "cards never became quiet"
-            );
-            let wait = if subscribed {
-                CARDS_QUIET
-            } else {
-                KICK_TIMEOUT
-            };
-            match tokio::time::timeout(wait, eventloop.poll()).await {
-                Err(_) if subscribed => break,
-                Err(_) => anyhow::bail!("broker did not answer the subscription"),
-                Ok(event) => match event? {
-                    Event::Incoming(Packet::SubAck(_)) => subscribed = true,
-                    Event::Incoming(Packet::Publish(p)) => {
-                        match decode_card(&p.topic, &p.payload) {
-                            Some(CardChange::Updated(card)) => {
-                                cards.insert(card.identity(), *card);
+        let mut seen = std::collections::HashSet::new();
+        let mut missed = 0;
+        let mut batches = vec![filters];
+        let mut first = true;
+        while let Some(filters) = batches.pop() {
+            client
+                .subscribe_many(
+                    filters
+                        .into_iter()
+                        .map(|f| rumqttc::SubscribeFilter::new(f, rumqttc::QoS::AtLeastOnce)),
+                )
+                .await?;
+            let deadline = tokio::time::Instant::now() + CARDS_DEADLINE;
+            let mut subscribed = false;
+            loop {
+                anyhow::ensure!(
+                    tokio::time::Instant::now() < deadline,
+                    "cards never became quiet"
+                );
+                let wait = if subscribed {
+                    CARDS_QUIET
+                } else {
+                    KICK_TIMEOUT
+                };
+                match tokio::time::timeout(wait, eventloop.poll()).await {
+                    Err(_) if subscribed => break,
+                    Err(_) => anyhow::bail!("broker did not answer the subscription"),
+                    Ok(event) => match event? {
+                        Event::Incoming(Packet::SubAck(_)) => subscribed = true,
+                        Event::Incoming(Packet::Publish(p)) => {
+                            match decode_card(&p.topic, &p.payload) {
+                                Some(CardChange::Updated(card)) => {
+                                    let identity = card.identity();
+                                    if seen.insert(identity.clone()) && !first && p.retain {
+                                        missed += 1;
+                                    }
+                                    cards.insert(identity, *card);
+                                }
+                                Some(CardChange::Removed(identity)) => {
+                                    cards.remove(&identity);
+                                    seen.insert(identity);
+                                }
+                                None => {}
                             }
-                            Some(CardChange::Removed(identity)) => {
-                                cards.remove(&identity);
-                            }
-                            None => {}
                         }
-                    }
-                    _ => {}
-                },
+                        _ => {}
+                    },
+                }
+            }
+            if first {
+                first = false;
+                let missing: Vec<koine_protocol::AgentIdentity> = expected
+                    .iter()
+                    .filter(|id| !seen.contains(*id))
+                    .cloned()
+                    .collect();
+                batches = card_batches(&missing);
+                batches.reverse();
             }
         }
         let _ = client.disconnect().await;
-        Ok(cards.into_values().collect())
+        Ok(CardRead {
+            cards: cards.into_values().collect(),
+            missed,
+        })
     }
 }
 
 #[async_trait]
 impl crate::ports::CardBus for MqttCards {
-    async fn cards(&self) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
-        self.read_cards(vec![format!(
-            "{}/+/agents/+/card",
-            koine_protocol::topics::ROOT
-        )])
+    async fn cards(&self, expected: &[koine_protocol::AgentIdentity]) -> anyhow::Result<CardRead> {
+        self.read_cards(
+            vec![format!("{}/+/agents/+/card", koine_protocol::topics::ROOT)],
+            expected,
+        )
         .await
-    }
-
-    async fn cards_of(
-        &self,
-        identities: &[koine_protocol::AgentIdentity],
-    ) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
-        let mut cards = Vec::new();
-        for batch in identities.chunks(CARDS_BATCH) {
-            let topics = batch
-                .iter()
-                .map(|id| koine_protocol::Topics::new(id.namespace().clone()).card(id.agent_id()))
-                .collect();
-            cards.extend(self.read_cards(topics).await?);
-        }
-        Ok(cards)
     }
 
     async fn card(
@@ -222,8 +249,9 @@ impl crate::ports::CardBus for MqttCards {
     ) -> anyhow::Result<Option<koine_protocol::AgentCard>> {
         let topics = koine_protocol::Topics::new(identity.namespace().clone());
         Ok(self
-            .read_cards(vec![topics.card(identity.agent_id())])
+            .read_cards(vec![topics.card(identity.agent_id())], &[])
             .await?
+            .cards
             .into_iter()
             .next())
     }
@@ -298,6 +326,23 @@ impl crate::ports::OperatorBus for MqttCards {
 }
 
 #[async_trait]
+impl crate::ports::RosterBus for MqttCards {
+    async fn publish_roster(
+        &self,
+        ns: &koine_protocol::Namespace,
+        roster: &koine_protocol::Roster,
+    ) -> anyhow::Result<()> {
+        let topic = koine_protocol::Topics::new(ns.clone()).roster();
+        self.publish(topic, serde_json::to_vec(roster)?, true).await
+    }
+
+    async fn clear_roster(&self, ns: &koine_protocol::Namespace) -> anyhow::Result<()> {
+        let topic = koine_protocol::Topics::new(ns.clone()).roster();
+        self.publish(topic, Vec::new(), true).await
+    }
+}
+
+#[async_trait]
 impl crate::ports::GroupBus for MqttCards {
     async fn publish_groups(
         &self,
@@ -311,5 +356,29 @@ impl crate::ports::GroupBus for MqttCards {
     async fn clear_groups(&self, ns: &koine_protocol::Namespace) -> anyhow::Result<()> {
         let topic = koine_protocol::Topics::new(ns.clone()).groups();
         self.publish(topic, Vec::new(), true).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::CardBus;
+    use crate::testing::{MANY_CARDS, broker, retain_many_cards};
+
+    #[tokio::test]
+    async fn exact_batches_read_every_card_a_wildcard_read_misses() {
+        let port = broker().await;
+        let identities = retain_many_cards(port).await;
+        let cards = MqttCards::new("127.0.0.1".into(), port, "koined".into(), "x".into());
+        let wildcard = cards.cards(&[]).await.unwrap();
+        assert!(
+            wildcard.cards.len() < MANY_CARDS,
+            "the test broker must drop part of the burst ({} of {MANY_CARDS})",
+            wildcard.cards.len()
+        );
+        assert_eq!(wildcard.missed, 0, "nothing expected, nothing missed");
+        let read = cards.cards(&identities).await.unwrap();
+        assert_eq!(read.cards.len(), MANY_CARDS);
+        assert_eq!(read.missed, MANY_CARDS - wildcard.cards.len());
     }
 }

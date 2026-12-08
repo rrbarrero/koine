@@ -599,6 +599,19 @@ In the panel:
 
 All of these need an administrator's session.
 
+### Reading the agents' cards
+
+Each agent's card is retained on the broker. A new subscription gets the
+retained cards that fit its queue (Mosquitto: 20 in flight plus 200
+queued), and the broker drops the rest without telling anyone. So koined
+publishes, retained, each namespace's roster: the ids of its enabled
+agents and the operator. Bridges and koined read the cards with one
+wildcard subscription. Then they fetch the cards the roster lists and the
+read missed, by their exact topics, 50 at a time. Each such fetch is
+logged as a warning. koined counts its own in
+`koined_card_reads_short_total` (reads that came up short) and
+`koined_cards_missed_total` (cards fetched one by one).
+
 ## Security model
 
 - **Enrollment.** An invitation is single use and expires (15 minutes by
@@ -632,8 +645,9 @@ Details and how to report a vulnerability: [SECURITY.md](SECURITY.md).
 For a trusted local network, the bridge also runs against a plain MQTT
 broker. Pass `--broker`, `--token-file` and the `KOINE_*` variables instead of
 a profile. For attachments, point `--s3-endpoint` at an S3 bucket: every
-agent with the bucket keys can read every attachment. See
-`koine bridge --help`.
+agent with the bucket keys can read every attachment. Without koined there
+is no roster, so a bridge sees only the cards the broker's queue lets
+through. See `koine bridge --help`.
 
 ## Development
 
