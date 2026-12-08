@@ -582,6 +582,23 @@ whole if any event is invalid. Events are kept 30 days, at most 200,000
 `GET /api/v1/admin/telemetry?agent=<namespace>:<id>&type=&since=&until=&limit=`,
 newest first (at most 1,000; `before=<id>` pages back).
 
+In the panel:
+
+- **Activity** (top bar) adds up the last hour, 24 hours or 7 days by host
+  and by working group: messages sent and received, deliveries, failed
+  deliveries by class, turns refused, quota pauses and lost events. An
+  agent is under the host of its card, or the machine that created it.
+  koined adds the events up in SQL
+  (`GET /api/v1/admin/telemetry/summary?window=1h|24h|7d`).
+- **Activity** in an agent's ⋯ menu lists its events, newest first, by
+  type and time range, 100 at a time. Failures stand out.
+- **Export** downloads the events shown as JSON Lines, oldest first:
+  `GET /api/v1/admin/telemetry/export?agent=&type=&since=&until=`. At most
+  50,000 events, the newest; a cut export answers
+  `x-koine-export-truncated: true`.
+
+All of these need an administrator's session.
+
 ## Security model
 
 - **Enrollment.** An invitation is single use and expires (15 minutes by

@@ -6,7 +6,7 @@ use koine_protocol::AgentIdentity;
 use rusqlite::{Connection, Row, params_from_iter, types::Value as SqlValue};
 
 use super::sqlite::backend;
-use crate::domain::telemetry::{EventQuery, Source, StoredEvent};
+use crate::domain::telemetry::{Counters, EventQuery, Failures, Source, StoredEvent};
 use crate::ports::StoreError;
 
 /// Table and indexes.
@@ -130,4 +130,87 @@ pub(super) fn prune(c: &Connection, before: DateTime<Utc>, keep: u64) -> Result<
         )
         .map_err(backend)?;
     Ok((old + over) as u64)
+}
+
+/// Counters of each agent with events at or after `since`, added up in SQL.
+pub(super) fn counters(
+    c: &Connection,
+    since: DateTime<Utc>,
+) -> Result<std::collections::HashMap<AgentIdentity, Counters>, StoreError> {
+    let mut out: std::collections::HashMap<AgentIdentity, Counters> =
+        std::collections::HashMap::new();
+    let identity = |ns: String, agent: String| AgentIdentity::parse(&format!("{ns}:{agent}")).ok();
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT namespace, agent,
+               SUM(kind = 'publish' AND json_extract(data, '$.allowed') = 1),
+               SUM(kind = 'delivery' AND json_extract(data, '$.outcome') = 'ok'),
+               SUM(kind = 'delivery' AND json_extract(data, '$.reason') = 'transient'),
+               SUM(kind = 'delivery' AND json_extract(data, '$.reason') = 'permanent'),
+               SUM(kind = 'delivery' AND json_extract(data, '$.reason') = 'rejected'),
+               SUM(kind = 'delivery' AND json_extract(data, '$.reason') = 'timeout'),
+               SUM(kind = 'turn' AND json_extract(data, '$.outcome') = 'refused'),
+               SUM(kind = 'pause' AND json_extract(data, '$.outcome') = 'paused'),
+               SUM(CASE WHEN kind = 'lost' THEN json_extract(data, '$.count') ELSE 0 END)
+             FROM telemetry_events WHERE at_ms >= ?1
+             GROUP BY namespace, agent",
+        )
+        .map_err(backend)?;
+    let rows = stmt
+        .query_map([ms(since)], |r| {
+            let n = |i: usize| -> rusqlite::Result<u64> {
+                Ok(u64::try_from(r.get::<_, Option<i64>>(i)?.unwrap_or(0)).unwrap_or(0))
+            };
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                Counters {
+                    sent: n(2)?,
+                    received: 0,
+                    delivered: n(3)?,
+                    failed: Failures {
+                        transient: n(4)?,
+                        permanent: n(5)?,
+                        rejected: n(6)?,
+                        timeout: n(7)?,
+                    },
+                    turns_refused: n(8)?,
+                    quota_pauses: n(9)?,
+                    lost: n(10)?,
+                },
+            ))
+        })
+        .map_err(backend)?;
+    for row in rows {
+        let (ns, agent, counters) = row.map_err(backend)?;
+        if let Some(id) = identity(ns, agent) {
+            out.insert(id, counters);
+        }
+    }
+    // Received: allowed publishes addressed to the agent, in its namespace.
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT namespace, json_extract(data, '$.to.agent') AS recipient, COUNT(*)
+             FROM telemetry_events
+             WHERE at_ms >= ?1 AND kind = 'publish'
+               AND json_extract(data, '$.allowed') = 1 AND recipient IS NOT NULL
+             GROUP BY namespace, recipient",
+        )
+        .map_err(backend)?;
+    let rows = stmt
+        .query_map([ms(since)], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(backend)?;
+    for row in rows {
+        let (ns, agent, count) = row.map_err(backend)?;
+        if let Some(id) = identity(ns, agent) {
+            out.entry(id).or_default().received = u64::try_from(count).unwrap_or(0);
+        }
+    }
+    Ok(out)
 }

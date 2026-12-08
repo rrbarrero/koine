@@ -75,6 +75,7 @@
         <div role="tablist" data-variant="line">
           <button type="button" role="tab" data-view="agents" aria-selected="true" class="gap-1.5"><span>Agents</span><span id="nav-approvals-badge" class="nav-approval-badge tabular-nums" hidden></span></button>
           <button type="button" role="tab" data-view="groups" aria-selected="false">Groups</button>
+          <button type="button" role="tab" data-view="activity" aria-selected="false">Activity</button>
         </div>
       </nav>
       <div class="ms-auto flex items-center gap-1.5">
@@ -85,7 +86,7 @@
         <button id="user-menu-open" type="button" class="btn user-btn" data-variant="ghost" data-size="sm" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu">
           <span id="who-initial" class="user-initial" aria-hidden="true"></span>
           <span id="who" class="max-md:sr-only"></span>
-          <svg class="size-3.5 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
+          <svg class="size-3.5 text-muted-foreground max-sm:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
         </button>
       </div>
     </div>
@@ -257,6 +258,48 @@
             <tbody id="invites-body"></tbody>
           </table>
         </div>
+      </section>
+    </section>
+
+    <section id="view-activity" class="grid gap-5" aria-labelledby="activity-heading" hidden>
+      <header class="activity-intro">
+        <div class="grid max-w-2xl gap-1">
+          <h1 id="activity-heading" class="page-title">Activity</h1>
+          <p class="text-muted-foreground text-sm">What agents did, added up by host and by working group. Counted from the events bridges report and the messages the broker carried. Message text is never recorded. For one agent's events, open its ⋯ menu and choose Activity.</p>
+        </div>
+        <div class="activity-controls">
+          <div class="segmented" role="group" aria-label="Time window">
+            <button type="button" data-window="1h" aria-pressed="false">Last hour</button>
+            <button type="button" data-window="24h" aria-pressed="true">24 hours</button>
+            <button type="button" data-window="7d" aria-pressed="false">7 days</button>
+          </div>
+          <button id="activity-export" type="button" class="btn" data-variant="outline" data-size="sm" title="Every agent's events in this window, as JSON Lines"><svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>Export</button>
+        </div>
+      </header>
+      <p id="activity-span" class="text-muted-foreground -mt-2 text-xs tabular-nums" role="status"></p>
+      <section class="grid gap-2" aria-labelledby="activity-hosts-heading">
+        <h2 id="activity-hosts-heading" class="section-title">By host</h2>
+        <div class="stack bg-background table-container rounded-xl border">
+          <table class="table activity-table"><thead><tr><th>Host</th><th>Agents</th><th>Sent</th><th>Received</th><th>Delivered</th><th>Failed deliveries</th><th>Turns refused</th><th>Quota pauses</th><th>Lost events</th></tr></thead><tbody id="activity-hosts"></tbody></table>
+        </div>
+      </section>
+      <section class="grid gap-2" aria-labelledby="activity-groups-heading">
+        <h2 id="activity-groups-heading" class="section-title">By group</h2>
+        <div class="stack bg-background table-container rounded-xl border">
+          <table class="table activity-table"><thead><tr><th>Group</th><th>Agents</th><th>Sent</th><th>Received</th><th>Delivered</th><th>Failed deliveries</th><th>Turns refused</th><th>Quota pauses</th><th>Lost events</th></tr></thead><tbody id="activity-groups"></tbody></table>
+        </div>
+        <p id="activity-no-groups" class="text-muted-foreground text-sm" hidden>No working groups yet.</p>
+      </section>
+      <section class="grid gap-2" aria-labelledby="activity-legend-heading">
+        <h2 id="activity-legend-heading" class="section-title">What each column counts</h2>
+        <dl class="activity-legend">
+          <dt>Sent, Received</dt><dd>Messages the broker carried from or to the agents. A message to a group counts once for each member it reached.</dd>
+          <dt>Delivered</dt><dd>Messages a bridge put into its agent's session.</dd>
+          <dt>Failed deliveries</dt><dd>Messages a bridge could not put there. They wait in the inbox. Temporary errors are retried; a client error or no answer usually means the agent's session needs a look.</dd>
+          <dt>Turns refused</dt><dd>Messages that waited because the agent had used up its turns for the moment.</dd>
+          <dt>Quota pauses</dt><dd>Times an agent stopped taking turns because a quota window fell below its reserve.</dd>
+          <dt>Lost events</dt><dd>Events a bridge could not send to koined. The other counts may fall short by about this much.</dd>
+        </dl>
       </section>
     </section>
 
@@ -536,6 +579,45 @@
     </header>
     <div id="quota-summary" class="quota-summary" hidden></div>
     <section id="quota-body" class="quota-body"></section>
+  </div>
+</dialog>
+
+<dialog id="activity-dialog" class="dialog" aria-labelledby="activity-title">
+  <div>
+    <header class="activity-head">
+      <button id="activity-back" type="button" class="btn activity-icon-btn md:hidden" data-variant="ghost" aria-label="Back"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6"/></svg></button>
+      <div class="grid min-w-0 flex-1 gap-0.5">
+        <h2 id="activity-title" class="truncate outline-none" tabindex="-1"></h2>
+        <p id="activity-meta" class="text-muted-foreground truncate text-xs"></p>
+      </div>
+      <button id="activity-close" type="button" class="btn activity-icon-btn max-md:hidden" data-variant="ghost" aria-label="Close"><svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+    </header>
+    <div class="activity-filters" role="group" aria-label="Filter events">
+      <label class="filter-field">Show<select id="activity-type" class="select w-full">
+        <option value="">All events</option>
+        <option value="delivery">Deliveries</option>
+        <option value="turn">Turns</option>
+        <option value="start">Bridge starts</option>
+        <option value="stop">Bridge stops</option>
+        <option value="quota">Quota readings</option>
+        <option value="pause">Quota pauses</option>
+        <option value="override">Reserve overrides</option>
+        <option value="approval">Tool approvals</option>
+        <option value="publish">Messages sent</option>
+        <option value="lost">Lost events</option>
+      </select></label>
+      <label class="filter-field">When<select id="activity-range" class="select w-full">
+        <option value="1h">Last hour</option>
+        <option value="24h" selected>Last 24 hours</option>
+        <option value="7d">Last 7 days</option>
+        <option value="30d">Last 30 days</option>
+        <option value="custom">Custom range</option>
+      </select></label>
+      <label id="activity-from-field" class="filter-field" hidden>From<input id="activity-from" type="datetime-local" class="input w-full"></label>
+      <label id="activity-to-field" class="filter-field" hidden>To<input id="activity-to" type="datetime-local" class="input w-full"></label>
+      <button id="activity-export-agent" type="button" class="btn activity-export-btn" data-variant="outline" data-size="sm" title="These events, as JSON Lines"><svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>Export</button>
+    </div>
+    <section id="activity-body" class="activity-body" aria-label="Events, newest first"></section>
   </div>
 </dialog>
 

@@ -95,7 +95,7 @@
     @apply bg-background/90 sticky top-0 z-20 border-b backdrop-blur;
   }
   .topbar-inner {
-    @apply mx-auto flex h-14 max-w-6xl items-center gap-x-6 px-4 sm:px-6 max-sm:gap-x-3;
+    @apply mx-auto flex h-14 max-w-6xl items-center gap-x-6 px-4 sm:px-6 max-sm:gap-x-2 max-sm:px-3;
   }
   .wordmark {
     @apply flex items-center gap-2 text-[1.35rem] leading-none font-[800] tracking-[-0.035em];
@@ -112,8 +112,14 @@
   .feed-state[data-live="true"] > span:last-child {
     @apply sr-only;
   }
+  /* On a narrow screen the tabs scroll rather than push the page wider. */
   #sections {
-    @apply h-full self-stretch;
+    @apply h-full min-w-0 self-stretch overflow-x-auto;
+    scrollbar-width: none;
+  }
+  .wordmark,
+  .topbar-inner > .ms-auto {
+    @apply shrink-0;
   }
   #sections > [role="tablist"] {
     @apply h-full gap-1 bg-transparent p-0;
@@ -741,6 +747,124 @@
     @apply bg-muted-foreground/55;
   }
 
+  /* Activity: counters by host and group, and one agent's events. */
+  .activity-intro {
+    @apply flex flex-wrap items-end justify-between gap-4;
+  }
+  .activity-controls {
+    @apply flex flex-wrap items-center gap-2;
+  }
+  .segmented {
+    @apply bg-background inline-flex rounded-lg border p-0.5;
+  }
+  .segmented > button {
+    @apply text-muted-foreground hover:text-foreground min-h-8 rounded-md px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring;
+  }
+  .segmented > button[aria-pressed="true"] {
+    @apply bg-primary text-primary-foreground hover:text-primary-foreground;
+  }
+  .activity-table th:not(:first-child),
+  .activity-table td.num {
+    @apply text-end;
+  }
+  .activity-table td.num[data-zero] {
+    @apply text-muted-foreground/60;
+  }
+  .activity-table td[data-tone="fail"] {
+    @apply text-destructive font-semibold;
+  }
+  .activity-table td[data-tone="warn"] {
+    @apply font-semibold text-amber-700 dark:text-amber-300;
+  }
+  .activity-table tr[data-total] {
+    @apply bg-muted/40;
+  }
+  .counter-parts,
+  .counter-sub {
+    @apply text-muted-foreground block text-[0.6875rem] leading-4 font-normal;
+  }
+  .activity-legend {
+    @apply grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2 text-sm max-md:grid-cols-1 max-md:gap-y-0.5;
+  }
+  .activity-legend dt {
+    @apply font-medium max-md:pt-2;
+  }
+  .activity-legend dd {
+    @apply text-muted-foreground max-w-prose;
+  }
+  #activity-dialog > div {
+    @apply flex max-h-[min(48rem,calc(100dvh-2rem))] w-[min(42rem,calc(100vw-2rem))] max-w-none! flex-col gap-0 overflow-hidden p-0;
+  }
+  #activity-dialog .activity-head {
+    @apply flex flex-row items-center gap-2 border-b py-3 ps-5 pe-3;
+  }
+  #activity-dialog .activity-head h2 {
+    @apply text-base leading-6 font-semibold;
+  }
+  #activity-dialog .activity-icon-btn {
+    @apply size-10 shrink-0 p-0;
+  }
+  .activity-filters {
+    @apply flex flex-wrap items-end gap-3 border-b bg-muted/35 px-5 py-3;
+  }
+  .activity-filters .filter-field {
+    @apply min-w-36 flex-1;
+  }
+  .activity-filters .filter-field[hidden] {
+    @apply hidden;
+  }
+  .activity-export-btn {
+    @apply ms-auto;
+  }
+  .activity-body {
+    @apply grid min-h-48 flex-1 content-start gap-2 overflow-y-auto overscroll-contain px-5 py-4;
+  }
+  .activity-note {
+    @apply text-muted-foreground grid gap-1 py-10 text-center text-sm;
+  }
+  .activity-note[data-tone="fail"] {
+    @apply text-destructive;
+  }
+  .activity-end {
+    @apply text-muted-foreground py-2 text-center text-xs;
+  }
+  .event-day {
+    @apply text-muted-foreground pt-3 text-xs font-semibold first:pt-0;
+  }
+  .event-list {
+    @apply grid gap-1;
+  }
+  .event {
+    @apply grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-start gap-3 rounded-lg px-2.5 py-2;
+  }
+  .event[data-tone="fail"] {
+    @apply bg-destructive/8 ring-destructive/25 ring-1;
+  }
+  .event-icon {
+    @apply bg-secondary text-secondary-foreground grid size-7 place-items-center rounded-full;
+  }
+  .event[data-tone="ok"] .event-icon {
+    @apply bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300;
+  }
+  .event[data-tone="warn"] .event-icon {
+    @apply bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300;
+  }
+  .event[data-tone="fail"] .event-icon {
+    @apply bg-destructive text-white;
+  }
+  .event-title {
+    @apply text-sm leading-5 font-medium;
+  }
+  .event[data-tone="fail"] .event-title {
+    @apply text-destructive;
+  }
+  .event-detail {
+    @apply text-muted-foreground text-xs leading-5;
+  }
+  .event-time {
+    @apply text-muted-foreground pt-0.5 text-xs;
+  }
+
   /* Quota detail dialog: mirrors #chat-dialog structure and rhythm. */
   #quota-dialog > div {
     @apply flex max-h-[min(46rem,calc(100dvh-2rem))] w-[min(36rem,calc(100vw-2rem))] max-w-none! flex-col gap-0 overflow-hidden p-0;
@@ -861,7 +985,16 @@
 @layer components {
   @media (width < 48rem) {
     #sections [role="tab"] {
+      @apply shrink-0 px-1.5;
+    }
+    .user-btn {
       @apply px-1.5;
+    }
+    #sections > [role="tablist"] {
+      @apply gap-0;
+    }
+    #app-view #connect-open.btn {
+      @apply px-2.5;
     }
     /* Bigger targets for fingers. */
     #app-view .btn[data-size="sm"] {
@@ -955,8 +1088,33 @@
     #approvals-dialog input.input {
       @apply min-h-11 text-base;
     }
-    #quota-dialog > div {
+    #quota-dialog > div,
+    #activity-dialog > div {
       @apply inset-0 h-dvh max-h-none w-full translate-none rounded-none ring-0;
+    }
+    #activity-dialog .activity-head {
+      @apply ps-1 pe-3;
+      padding-top: calc(0.5rem + env(safe-area-inset-top));
+      padding-bottom: 0.5rem;
+    }
+    #activity-dialog .activity-icon-btn {
+      @apply size-11;
+    }
+    .activity-filters {
+      @apply px-4;
+    }
+    .activity-filters :is(select, input) {
+      @apply min-h-11 text-base;
+    }
+    .activity-body {
+      @apply px-3;
+      padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+    }
+    .segmented > button {
+      @apply min-h-10;
+    }
+    .stack .activity-table td.num {
+      @apply text-start;
     }
     #quota-dialog .quota-head {
       @apply ps-1 pe-3;

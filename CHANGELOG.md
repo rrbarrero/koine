@@ -6,6 +6,17 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Activity in the panel. A new Activity tab adds up the last hour, 24 hours
+  or 7 days by host and by working group: messages sent and received,
+  deliveries, failed deliveries by class, turns refused, quota pauses and
+  lost events. Each agent's ⋯ menu lists its events with filters by type
+  and time range, failures highlighted. Both export the events as JSON
+  Lines (at most 50,000). New endpoints:
+  `GET /api/v1/admin/telemetry/summary` and
+  `GET /api/v1/admin/telemetry/export`.
+
 ## [0.11.0] - 2026-12-08
 
 ### Added

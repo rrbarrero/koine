@@ -33,6 +33,8 @@ const state = {
   selecting: false,    // choosing agents to write to several at once
   launchers: [],       // hosts that run `koine launcher`
   hostLabels: new Map(), // detected host name -> name the panel shows instead
+  activity: null,      // agent whose events #activity-dialog shows: { id, events, oldest, more }
+  summaryWindow: "24h", // window of the Activity view: 1h, 24h or 7d
 };
 
 const $ = (id) => document.getElementById(id);
@@ -262,7 +264,8 @@ function showView(name) {
     tab.setAttribute("aria-selected", String(tab.dataset.view === name));
   }
   window.scrollTo({ top: 0 });
-  for (const v of ["agents", "groups", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
+  for (const v of ["agents", "groups", "activity", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
+  if (name === "activity") loadSummary();
   if (name === "connect") loadInvites();
   if (name === "groups") loadGroups();
   if (name === "namespaces") { loadNamespaces(); loadAudit(); }
@@ -1055,6 +1058,7 @@ function agentMenu(anchor, row) {
   openMenu(anchor, `Actions for ${name}`, [
     card && { label: "Open conversation", run: () => openChat(id) },
     quotaState(card) && { label: "Quota details", run: () => openQuota(id) },
+    { label: "Activity", run: () => openActivity(id) },
     canManageApprovals && { label: "Tool approvals", run: () => openApprovals(id) },
     agent && (quotaOverrideUntil(agent)
       ? { label: "Stop ignoring quota reserve", run: () => stopIgnoringReserve(id) }
@@ -1536,6 +1540,290 @@ async function forget(id) {
     flash(`Card of ${id} removed.`);
   } catch (e) { if (e.status !== 401) flash(`Forget failed: ${e.message}`, true); }
 }
+
+// ---------- activity ----------
+
+// What each event says, at a glance: an icon, a tone and a short text.
+// Tones: ok, info, warn, fail. Failures stand out in the list.
+const eventIcons = {
+  delivery: ["M22 12h-6l-2 3h-4l-2-3H2", "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"],
+  turn: ["M21 12a9 9 0 1 1-3-6.7L21 8", "M21 3v5h-5"],
+  start: ["m6 3 14 9-14 9V3z"],
+  stop: ["M6 6h12v12H6z"],
+  quota: ["m12 14 4-4", "M3.34 19a10 10 0 1 1 17.32 0"],
+  pause: ["M8 5v14", "M16 5v14"],
+  override: ["M7 11V7a5 5 0 0 1 9.9-1", "M5 11h14v10H5z"],
+  approval: ["M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10", "m9 12 2 2 4-4"],
+  publish: ["m22 2-7 20-4-9-9-4Z", "M22 2 11 13"],
+  lost: ["m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3", "M12 9v4", "M12 17h.01"],
+};
+
+const failureClasses = {
+  transient: ["temporary error", "It is retried; the message waits in the inbox."],
+  permanent: ["client error", "The client refused the push. The agent's session may need a look."],
+  rejected: ["message refused", "The client refused this message, usually for its size."],
+  timeout: ["no answer", "The client did not answer in time; the message waits in the inbox."],
+};
+
+const pct = (v) => `${Math.round(v * 100)}%`;
+const fmtMs = (ms) => ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10000 ? 0 : 1)} s` : `${ms} ms`;
+
+function eventView(e) {
+  const d = e.data || {};
+  const [ns] = e.agent.split(":");
+  switch (e.type) {
+    case "delivery": {
+      if (d.outcome === "ok") return { tone: "ok", title: "Message delivered", detail: `Pushed into the session in ${fmtMs(d.latency_ms)}.` };
+      const [what, why] = failureClasses[d.reason] || ["unknown error", ""];
+      return { tone: "fail", title: `Delivery failed: ${what}`, detail: `${why} Tried for ${fmtMs(d.latency_ms)}.${d.bound ? "" : " No session was bound."}` };
+    }
+    case "turn":
+      if (d.outcome === "taken") return { tone: "info", title: "Turn started", detail: "A message started a model turn." };
+      if (d.outcome === "refunded") return { tone: "info", title: "Turn given back", detail: "The message did not start a turn, so it does not count." };
+      return { tone: "warn", title: "Turn refused", detail: `The agent used up its turns for now${d.retry_after_secs ? `; next one in ${fmtDurationShort(d.retry_after_secs * 1000)}` : ""}. The message waits.` };
+    case "start":
+      return { tone: "info", title: "Bridge started", detail: [clientNames.get(d.target) || d.target, `koine ${d.version}`, [d.os, d.arch].filter(Boolean).join(" ")].filter(Boolean).join(" · ") };
+    case "stop":
+      return d.clean
+        ? { tone: "info", title: "Bridge stopped", detail: "The session ended cleanly." }
+        : { tone: "fail", title: "Bridge stopped unexpectedly", detail: "The session did not end cleanly. The agent's log on its host has the cause." };
+    case "quota":
+      return { tone: "info", title: `Quota ${d.window}: ${pct(d.remaining)} left`, detail: d.resets_at ? `Resets at ${shortTime(d.resets_at)}.` : "No reset time given." };
+    case "pause":
+      return d.outcome === "paused"
+        ? { tone: "warn", title: "Paused for quota", detail: `${d.window} at ${pct(d.remaining)}, below its reserve (${pct(d.threshold)}). Other agents' messages wait.` }
+        : { tone: "ok", title: "Resumed after a quota pause", detail: `${d.window} back at ${pct(d.remaining)}.` };
+    case "override":
+      if (d.outcome === "applied") return { tone: "warn", title: "Ignoring the quota reserve", detail: d.until ? `Until ${shortTime(d.until)}, as an administrator allowed.` : "As an administrator allowed." };
+      return { tone: "info", title: "Quota reserve back in force", detail: d.outcome === "expired" ? "The override ran out." : "An administrator withdrew the override." };
+    case "approval": {
+      const tool = d.tool || "a tool";
+      const texts = {
+        requested: ["info", `Approval asked: ${tool}`, `The ${clientNames.get(d.client) || d.client} session waits for an answer.`],
+        approved: ["ok", `Approved: ${tool}`, ""],
+        denied: ["warn", `Denied: ${tool}`, ""],
+        expired: ["warn", `Approval expired: ${tool}`, "No answer before the client stopped waiting."],
+        withdrawn: ["info", `Approval withdrawn: ${tool}`, "The client settled it another way."],
+      };
+      const [tone, title, detail] = texts[d.outcome] || ["info", `Approval: ${tool}`, d.outcome || ""];
+      return { tone, title, detail };
+    }
+    case "publish": {
+      const to = d.to === "broadcast" ? "everyone in the namespace" : agentName(ns, d.to?.agent || "?");
+      return d.allowed
+        ? { tone: "info", title: `Message sent to ${to}`, detail: "Carried by the broker." }
+        : { tone: "fail", title: `Message to ${to} blocked`, detail: "The storm guard stopped it: these agents were exchanging too many messages." };
+    }
+    case "lost":
+      return { tone: "fail", title: `${plural(d.count || 0, "event")} lost`, detail: "The bridge could not send them to koined, so this list is missing them." };
+    default:
+      return { tone: "info", title: e.type, detail: "" };
+  }
+}
+
+function eventNode(e) {
+  const v = eventView(e);
+  return el("li", { class: "event", "data-tone": v.tone },
+    el("span", { class: "event-icon" }, chatIcon(eventIcons[e.type] || eventIcons.lost, "size-3.5")),
+    el("div", { class: "event-text" },
+      el("p", { class: "event-title", text: v.title }),
+      v.detail ? el("p", { class: "event-detail", text: v.detail }) : null),
+    el("time", { class: "event-time tabular-nums", datetime: e.at, title: fmtTime(e.at),
+      text: new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) }));
+}
+
+const rangeMs = { "1h": 3600e3, "24h": 86400e3, "7d": 7 * 86400e3, "30d": 30 * 86400e3 };
+
+// The dialog's filters as query parameters, or null when the dates are wrong.
+function activityFilter() {
+  const params = { agent: state.activity.id };
+  const type = $("activity-type").value;
+  if (type) params.type = type;
+  const range = $("activity-range").value;
+  if (range === "custom") {
+    const from = $("activity-from").value;
+    const to = $("activity-to").value;
+    if (from) params.since = new Date(from).toISOString();
+    if (to) params.until = new Date(to).toISOString();
+    if (from && to && new Date(from) >= new Date(to)) return null;
+  } else {
+    params.since = new Date(Date.now() - rangeMs[range]).toISOString();
+  }
+  return params;
+}
+
+const ACTIVITY_PAGE = 100;
+
+async function loadActivity(more = false) {
+  const a = state.activity;
+  if (!a) return;
+  const filter = activityFilter();
+  const body = $("activity-body");
+  if (!filter) {
+    body.replaceChildren(el("p", { class: "activity-note", text: "The start date must be before the end date." }));
+    return;
+  }
+  const params = new URLSearchParams({ ...filter, limit: ACTIVITY_PAGE });
+  if (more && a.oldest) params.set("before", a.oldest);
+  const ticket = (a.ticket = (a.ticket || 0) + 1);
+  if (!more) body.replaceChildren(el("p", { class: "activity-note", text: "Loading…" }));
+  let events;
+  try {
+    events = await api("GET", `/api/v1/admin/telemetry?${params}`);
+  } catch (e) {
+    if (e.status !== 401) body.replaceChildren(el("p", { class: "activity-note", "data-tone": "fail", text: `Could not load events: ${e.message}` }));
+    return;
+  }
+  if (ticket !== a.ticket || state.activity !== a) return;
+  a.events = more ? [...a.events, ...events] : events;
+  a.oldest = events.at(-1)?.id ?? a.oldest;
+  a.more = events.length === ACTIVITY_PAGE;
+  renderActivity();
+}
+
+function renderActivity() {
+  const a = state.activity;
+  const body = $("activity-body");
+  if (!a.events.length) {
+    body.replaceChildren(el("div", { class: "activity-note" },
+      el("p", { class: "font-medium text-foreground", text: "No events for these filters." }),
+      el("p", { text: "Try a longer time range or all events. Bridges older than koine 0.10.0 report no events." })));
+    return;
+  }
+  const nodes = [];
+  let day = "";
+  let list = null;
+  for (const e of a.events) {
+    if (dayKey(e.at) !== day) {
+      day = dayKey(e.at);
+      list = el("ol", { class: "event-list" });
+      nodes.push(el("h3", { class: "event-day", text: fmtDay(e.at) }), list);
+    }
+    list.append(eventNode(e));
+  }
+  if (a.more) nodes.push(el("div", { class: "flex justify-center pt-1" }, button("Show older events", () => loadActivity(true))));
+  else nodes.push(el("p", { class: "activity-end", text: "No older events in this range." }));
+  body.replaceChildren(...nodes);
+}
+
+function openActivity(id) {
+  const card = state.cards.get(id);
+  const agentId = id.slice(id.indexOf(":") + 1);
+  state.activity = { id, events: [], oldest: null, more: false };
+  $("activity-title").textContent = `Activity of ${card?.alias || agentId}`;
+  $("activity-meta").textContent = [id, card?.host ? hostName(card.host) : null, card ? (clientNames.get(card.kind) || card.kind) : null].filter(Boolean).join(" · ");
+  $("activity-dialog").showModal();
+  $("activity-title").focus();
+  loadActivity();
+}
+
+function onRangeChange() {
+  const custom = $("activity-range").value === "custom";
+  $("activity-from-field").hidden = !custom;
+  $("activity-to-field").hidden = !custom;
+  if (custom && !$("activity-from").value) {
+    // Start from the last day, in the browser's time zone.
+    const local = (t) => { const d = new Date(t - new Date(t).getTimezoneOffset() * 60e3); return d.toISOString().slice(0, 16); };
+    $("activity-from").value = local(Date.now() - 86400e3);
+    $("activity-to").value = local(Date.now());
+  }
+  loadActivity();
+}
+
+$("activity-type").addEventListener("change", () => loadActivity());
+$("activity-range").addEventListener("change", onRangeChange);
+$("activity-from").addEventListener("change", () => loadActivity());
+$("activity-to").addEventListener("change", () => loadActivity());
+$("activity-dialog").addEventListener("close", () => { state.activity = null; });
+$("activity-back").addEventListener("click", () => $("activity-dialog").close());
+$("activity-close").addEventListener("click", () => $("activity-dialog").close());
+$("activity-export-agent").addEventListener("click", () => {
+  const filter = activityFilter();
+  if (filter) exportEvents(filter); else flash("The start date must be before the end date.", true);
+});
+
+// Downloads the events matching `filter` as JSON Lines.
+async function exportEvents(filter) {
+  const resp = await fetch(`/api/v1/admin/telemetry/export?${new URLSearchParams(filter)}`, { credentials: "same-origin" });
+  if (resp.status === 401) { showLogin(); return; }
+  if (!resp.ok) {
+    let msg = `${resp.status} ${resp.statusText}`;
+    try { msg = (await resp.json()).error || msg; } catch { /* not JSON */ }
+    flash(`Export failed: ${msg}`, true);
+    return;
+  }
+  const blob = await resp.blob();
+  if (!blob.size) { flash("No events match, so there is nothing to export."); return; }
+  const name = /filename="([^"]+)"/.exec(resp.headers.get("content-disposition") || "")?.[1] || "koine-events.jsonl";
+  const url = URL.createObjectURL(blob);
+  const link = el("a", { href: url, download: name, hidden: true });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  flash(resp.headers.get("x-koine-export-truncated") === "true"
+    ? "Exported the newest 50,000 events. Narrow the time range to get older ones."
+    : `Exported ${name}.`);
+}
+
+// Counters by host and by group.
+function counterCells(c) {
+  const num = (n) => el("td", { class: "num tabular-nums", "data-zero": n ? undefined : "true", text: n.toLocaleString() });
+  const failed = c.failed.transient + c.failed.permanent + c.failed.rejected + c.failed.timeout;
+  const kinds = { transient: ["temporary error"], permanent: ["client error"], rejected: ["message refused", "messages refused"], timeout: ["no answer", "no answer"] };
+  const parts = Object.entries(kinds).filter(([k]) => c.failed[k]).map(([k, [one, many]]) => plural(c.failed[k], one, many));
+  return [
+    num(c.sent), num(c.received), num(c.delivered),
+    el("td", { class: "num tabular-nums", "data-zero": failed ? undefined : "true", "data-tone": failed ? "fail" : undefined },
+      el("span", { text: failed.toLocaleString() }),
+      parts.length ? el("span", { class: "counter-parts", text: parts.join(", ") }) : null),
+    el("td", { class: "num tabular-nums", "data-zero": c.turns_refused ? undefined : "true", "data-tone": c.turns_refused ? "warn" : undefined, text: c.turns_refused.toLocaleString() }),
+    el("td", { class: "num tabular-nums", "data-zero": c.quota_pauses ? undefined : "true", "data-tone": c.quota_pauses ? "warn" : undefined, text: c.quota_pauses.toLocaleString() }),
+    el("td", { class: "num tabular-nums", "data-zero": c.lost ? undefined : "true", "data-tone": c.lost ? "fail" : undefined, text: c.lost.toLocaleString() }),
+  ];
+}
+
+function counterRow(name, sub, agents, counters, total = false) {
+  return el("tr", { "data-total": total ? "true" : undefined },
+    el("td", {}, el("span", { class: "font-medium", text: name }), sub ? el("span", { class: "counter-sub", text: sub }) : null),
+    el("td", { class: "num tabular-nums", text: agents === null ? "—" : String(agents) }),
+    ...counterCells(counters));
+}
+
+async function loadSummary() {
+  const win = state.summaryWindow;
+  let s;
+  try {
+    s = await api("GET", `/api/v1/admin/telemetry/summary?window=${win}`);
+  } catch (e) {
+    if (e.status !== 401) flash(`Could not load activity: ${e.message}`, true);
+    return;
+  }
+  if (win !== state.summaryWindow) return;
+  const span = `${fmtTime(s.since)} to ${fmtTime(s.until)}`;
+  $("activity-span").textContent = `From ${span}.`;
+  $("activity-hosts").replaceChildren(
+    counterRow("All agents", "including ones no longer enrolled", null, s.total, true),
+    ...s.hosts.map((h) => counterRow(h.host ? hostName(h.host) : "No host",
+      h.host && hostName(h.host) !== h.host ? h.host : null, h.agents, h.counters)));
+  $("activity-groups").replaceChildren(...s.groups.map((g) =>
+    counterRow(g.name, showNamespaces() ? g.namespace : null, g.agents, g.counters)));
+  $("activity-no-groups").hidden = s.groups.length > 0;
+  $("activity-groups").closest(".table-container").hidden = s.groups.length === 0;
+}
+
+// Namespaces are worth naming only when there is more than one.
+const showNamespaces = () => new Set(state.agents.map((a) => a.namespace)).size > 1;
+
+for (const b of document.querySelectorAll("#view-activity [data-window]")) {
+  b.addEventListener("click", () => {
+    state.summaryWindow = b.dataset.window;
+    for (const other of document.querySelectorAll("#view-activity [data-window]")) other.setAttribute("aria-pressed", String(other === b));
+    loadSummary();
+  });
+}
+$("activity-export").addEventListener("click", () =>
+  exportEvents({ since: new Date(Date.now() - rangeMs[state.summaryWindow]).toISOString() }));
 
 // ---------- conversations ----------
 

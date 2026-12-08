@@ -17,8 +17,10 @@ use super::PublicState;
 use super::api_admin::{admin_error, session};
 use super::api_attachments::{caller, unauthorized};
 use super::api_operator::error;
-use crate::app::telemetry::IngestError;
-use crate::domain::telemetry::{EventQuery, KINDS};
+use std::collections::BTreeMap;
+
+use crate::app::telemetry::{IngestError, Window};
+use crate::domain::telemetry::{EventQuery, KINDS, StoredEvent};
 
 /// `POST /api/v1/telemetry`: a batch of the calling bridge's own events.
 /// The agent comes from the token; a disabled koined answers 404, which
@@ -85,42 +87,198 @@ pub async fn query(
         Ok(q) => q,
         Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
     };
-    let agent = match q.agent.as_deref().map(AgentIdentity::parse).transpose() {
-        Ok(agent) => agent,
+    let filter = match filter(q) {
+        Ok(filter) => filter,
         Err(e) => return error(StatusCode::BAD_REQUEST, e),
     };
+    match state.telemetry.query(filter) {
+        Ok(events) => Json(events.iter().map(event_json).collect::<Vec<_>>()).into_response(),
+        Err(e) => {
+            tracing::warn!("telemetry query failed: {e}");
+            error(StatusCode::SERVICE_UNAVAILABLE, "could not read events")
+        }
+    }
+}
+
+/// The filters of a query, checked.
+fn filter(q: TelemetryQuery) -> Result<EventQuery, String> {
+    let agent = q
+        .agent
+        .as_deref()
+        .map(AgentIdentity::parse)
+        .transpose()
+        .map_err(|e| e.to_string())?;
     if let Some(kind) = &q.kind
         && !KINDS.contains(&kind.as_str())
     {
-        return error(
-            StatusCode::BAD_REQUEST,
-            format!("unknown event type {kind}"),
-        );
+        return Err(format!("unknown event type {kind}"));
     }
-    let filter = EventQuery {
+    if let (Some(since), Some(until)) = (q.since, q.until)
+        && since >= until
+    {
+        return Err("since must be before until".into());
+    }
+    Ok(EventQuery {
         agent,
         kind: q.kind,
         since: q.since,
         until: q.until,
         before_id: q.before,
         limit: q.limit.unwrap_or(100),
+    })
+}
+
+/// One event as the API shows it.
+fn event_json(e: &StoredEvent) -> serde_json::Value {
+    json!({
+        "id": e.id, "at": e.at, "received_at": e.received_at,
+        "agent": e.agent.to_string(), "source": e.source.as_str(),
+        "type": e.kind, "data": e.data,
+    })
+}
+
+/// Header set on an export that left out older events.
+pub const TRUNCATED_HEADER: &str = "x-koine-export-truncated";
+
+/// `GET /api/v1/admin/telemetry/export?agent=&type=&since=&until=`: the
+/// matching events as JSON Lines, oldest first; the newest [`MAX_EXPORT`]
+/// when more match, with `x-koine-export-truncated: true`.
+pub async fn export(
+    State(state): State<Arc<PublicState>>,
+    query: Result<Query<TelemetryQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    let Query(q) = match query {
+        Ok(q) => q,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
     };
-    match state.telemetry.query(filter) {
-        Ok(events) => Json(
-            events
-                .iter()
-                .map(|e| {
-                    json!({
-                        "id": e.id, "at": e.at, "received_at": e.received_at,
-                        "agent": e.agent.to_string(), "source": e.source.as_str(),
-                        "type": e.kind, "data": e.data,
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
+    if q.before.is_some() || q.limit.is_some() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "an export takes no before or limit",
+        );
+    }
+    let name = format!(
+        "koine-events-{}.jsonl",
+        q.agent.as_deref().unwrap_or("all").replace(':', "-")
+    );
+    let filter = match filter(q) {
+        Ok(filter) => filter,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e),
+    };
+    let telemetry = state.telemetry.clone();
+    let result = tokio::task::spawn_blocking(move || telemetry.export(filter)).await;
+    match result {
+        Ok(Ok((events, truncated))) => {
+            let mut body = String::new();
+            for e in &events {
+                body.push_str(&event_json(e).to_string());
+                body.push('\n');
+            }
+            (
+                [
+                    (header::CONTENT_TYPE, "application/x-ndjson".to_owned()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"{name}\""),
+                    ),
+                    (
+                        header::HeaderName::from_static(TRUNCATED_HEADER),
+                        truncated.to_string(),
+                    ),
+                ],
+                body,
+            )
+                .into_response()
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("telemetry export failed: {e}");
+            error(StatusCode::SERVICE_UNAVAILABLE, "could not read events")
+        }
         Err(e) => {
-            tracing::warn!("telemetry query failed: {e}");
+            tracing::warn!("telemetry export failed: {e}");
+            error(StatusCode::SERVICE_UNAVAILABLE, "could not read events")
+        }
+    }
+}
+
+/// `GET /api/v1/admin/telemetry/summary` query.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SummaryQuery {
+    window: Option<String>,
+}
+
+/// `GET /api/v1/admin/telemetry/summary?window=1h|24h|7d` (default 24h):
+/// counters of the window, in all, by host and by working group.
+pub async fn summary(
+    State(state): State<Arc<PublicState>>,
+    query: Result<Query<SummaryQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    let Query(q) = match query {
+        Ok(q) => q,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
+    };
+    let Some(window) = Window::parse(q.window.as_deref().unwrap_or("24h")) else {
+        return error(StatusCode::BAD_REQUEST, "window is 1h, 24h or 7d");
+    };
+    // Hosts as the panel shows them: the card's, else the machine that
+    // created the agent. The operator is the panel itself.
+    let mut hosts: BTreeMap<AgentIdentity, String> = BTreeMap::new();
+    match state.admin.list_agents() {
+        Ok(agents) => {
+            for a in agents {
+                hosts.insert(
+                    a.identity.clone(),
+                    a.machine.map(|m| m.to_string()).unwrap_or_default(),
+                );
+            }
+        }
+        Err(e) => {
+            tracing::warn!("telemetry summary: {e}");
+            return error(StatusCode::SERVICE_UNAVAILABLE, "could not read agents");
+        }
+    }
+    for card in state.live.snapshot() {
+        if card.id.as_str() == "operator" {
+            continue;
+        }
+        hosts.insert(
+            AgentIdentity::new(card.namespace.clone(), card.id.clone()),
+            card.host.clone(),
+        );
+    }
+    let groups = state.groups.list().unwrap_or_default();
+    let agents: Vec<_> = hosts.into_iter().collect();
+    let telemetry = state.telemetry.clone();
+    let result =
+        tokio::task::spawn_blocking(move || telemetry.summary(window, &agents, &groups)).await;
+    match result {
+        Ok(Ok(s)) => Json(json!({
+            "window": s.window.as_str(), "since": s.since, "until": s.until,
+            "total": s.total,
+            "hosts": s.hosts.iter().map(|h| json!({
+                "host": h.key, "agents": h.agents, "counters": h.counters,
+            })).collect::<Vec<_>>(),
+            "groups": s.groups.iter().map(|g| json!({
+                "id": format!("{}:{}", g.key.0, g.key.1), "namespace": g.key.0.as_str(),
+                "name": g.key.1.as_str(), "agents": g.agents, "counters": g.counters,
+            })).collect::<Vec<_>>(),
+        }))
+        .into_response(),
+        Ok(Err(e)) => {
+            tracing::warn!("telemetry summary failed: {e}");
+            error(StatusCode::SERVICE_UNAVAILABLE, "could not read events")
+        }
+        Err(e) => {
+            tracing::warn!("telemetry summary failed: {e}");
             error(StatusCode::SERVICE_UNAVAILABLE, "could not read events")
         }
     }

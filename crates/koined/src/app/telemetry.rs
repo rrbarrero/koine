@@ -6,13 +6,17 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use chrono::Duration;
-use koine_protocol::AgentIdentity;
+use std::collections::HashMap;
+
+use chrono::{DateTime, Duration, Utc};
 use koine_protocol::telemetry::{Batch, MAX_BATCH};
+use koine_protocol::{AgentIdentity, Group, GroupName, Namespace};
 use tokio::sync::mpsc;
 
 use crate::domain::rate::{Limiter, Rate};
-use crate::domain::telemetry::{EventQuery, Publish, StoredEvent};
+use crate::domain::telemetry::{
+    Counters, EventQuery, MAX_EXPORT, Publish, Rollup, StoredEvent, roll_up,
+};
 use crate::ports::{Clock, EventLog, StoreError};
 
 /// Events one agent may report per minute, after a burst.
@@ -152,6 +156,68 @@ impl Telemetry {
         self.log.query_events(&query)
     }
 
+    /// Events matching `query` (its limit ignored), oldest first: the
+    /// newest [`MAX_EXPORT`] when more match. Also whether more matched.
+    pub fn export(&self, mut query: EventQuery) -> Result<(Vec<StoredEvent>, bool), StoreError> {
+        let mut events = Vec::new();
+        query.limit = MAX_QUERY_LIMIT;
+        loop {
+            let page = self.log.query_events(&query)?;
+            let Some(last) = page.last() else { break };
+            query.before_id = Some(last.id);
+            let full = page.len() == MAX_QUERY_LIMIT as usize;
+            events.extend(page);
+            if events.len() > MAX_EXPORT || !full {
+                break;
+            }
+        }
+        let truncated = events.len() > MAX_EXPORT;
+        events.truncate(MAX_EXPORT);
+        events.reverse();
+        Ok((events, truncated))
+    }
+
+    /// What agents did in the last `window`, added up by host and by group.
+    /// `agents` are the known agents and their host; `groups`, every
+    /// working group.
+    pub fn summary(
+        &self,
+        window: Window,
+        agents: &[(AgentIdentity, String)],
+        groups: &[(Namespace, Group)],
+    ) -> Result<Summary, StoreError> {
+        let until = self.clock.now();
+        let since = until - window.duration();
+        let per_agent = self.log.event_counters(since)?;
+        let mut total = Counters::default();
+        for counters in per_agent.values() {
+            total.add(counters);
+        }
+        let hosts: Vec<(AgentIdentity, Vec<String>)> = agents
+            .iter()
+            .map(|(agent, host)| (agent.clone(), vec![host.clone()]))
+            .collect();
+        let mut in_groups: HashMap<AgentIdentity, Vec<(Namespace, GroupName)>> = HashMap::new();
+        for (ns, group) in groups {
+            for member in &group.members {
+                in_groups
+                    .entry(AgentIdentity::new(ns.clone(), member.clone()))
+                    .or_default()
+                    .push((ns.clone(), group.name.clone()));
+            }
+        }
+        let mut in_groups: Vec<_> = in_groups.into_iter().collect();
+        in_groups.sort_by_key(|(agent, _)| agent.to_string());
+        Ok(Summary {
+            window,
+            since,
+            until,
+            total,
+            hosts: roll_up(&per_agent, &hosts),
+            groups: roll_up(&per_agent, &in_groups),
+        })
+    }
+
     /// Applies the retention. Returns how many events went.
     pub fn prune(&self) -> Result<u64, StoreError> {
         let before = self.clock.now() - self.retention.max_age;
@@ -171,6 +237,64 @@ impl Telemetry {
     pub fn reported_lost(&self) -> u64 {
         self.reported_lost.load(Ordering::Relaxed)
     }
+}
+
+/// Time windows the summary offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    /// The last hour.
+    Hour,
+    /// The last 24 hours.
+    Day,
+    /// The last 7 days.
+    Week,
+}
+
+impl Window {
+    /// From `1h`, `24h` or `7d`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "1h" => Some(Self::Hour),
+            "24h" => Some(Self::Day),
+            "7d" => Some(Self::Week),
+            _ => None,
+        }
+    }
+
+    /// Its name, as parsed.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hour => "1h",
+            Self::Day => "24h",
+            Self::Week => "7d",
+        }
+    }
+
+    /// How long it is.
+    pub fn duration(self) -> Duration {
+        match self {
+            Self::Hour => Duration::hours(1),
+            Self::Day => Duration::hours(24),
+            Self::Week => Duration::days(7),
+        }
+    }
+}
+
+/// Counters of a time window, in all and by host and group.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    /// The window.
+    pub window: Window,
+    /// Its start.
+    pub since: DateTime<Utc>,
+    /// Its end (now).
+    pub until: DateTime<Utc>,
+    /// Every agent with events, including ones no longer enrolled.
+    pub total: Counters,
+    /// By host of the known agents.
+    pub hosts: Vec<Rollup<String>>,
+    /// By working group.
+    pub groups: Vec<Rollup<(Namespace, GroupName)>>,
 }
 
 /// The broker side's queue: [`BrokerEvents::record`] never waits.

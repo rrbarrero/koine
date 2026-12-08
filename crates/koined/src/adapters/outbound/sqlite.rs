@@ -19,7 +19,7 @@ use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
 use crate::domain::operator::{Direction, GroupEntry, OperatorMessage};
-use crate::domain::telemetry::{EventQuery, StoredEvent};
+use crate::domain::telemetry::{Counters, EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
 use crate::ports::{EventLog, NamespaceInfo, ReserveStore, Store, StoreError};
 
@@ -549,6 +549,13 @@ impl EventLog for SqliteStore {
 
     fn prune_events(&self, before: DateTime<Utc>, keep: u64) -> Result<u64, StoreError> {
         self.with(|c| sqlite_events::prune(c, before, keep))
+    }
+
+    fn event_counters(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<std::collections::HashMap<AgentIdentity, Counters>, StoreError> {
+        self.with(|c| sqlite_events::counters(c, since))
     }
 }
 

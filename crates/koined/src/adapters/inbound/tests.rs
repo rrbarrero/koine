@@ -4242,3 +4242,132 @@ async fn hosts_get_labels_that_no_two_hosts_share() {
         ]
     );
 }
+
+#[tokio::test]
+async fn admins_read_counters_by_host_and_group_and_export_the_filtered_events() {
+    let api = api();
+    let s = login(&api).await;
+    assert_eq!(
+        post(&api, &s, "/api/v1/admin/namespaces", json!({"name": "obs"}))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    let (_, _, machine) = enroll_machine(&api, &s, "obs", "host").await;
+    let enrolled = provision(&api, &machine, "host-codex", 23).await;
+    let bearer = format!("Bearer {}", enrolled.body["token"].as_str().unwrap());
+    let r = post(
+        &api,
+        &s,
+        "/api/v1/admin/groups",
+        json!({"namespace": "obs", "name": "docs"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let r = put(
+        &api,
+        &s,
+        "/api/v1/admin/groups/obs:docs/members/host-codex",
+        Value::Null,
+    )
+    .await;
+    assert!(r.status.is_success(), "{}", r.body);
+
+    let at = api.world.clock.now().to_rfc3339();
+    let batch = json!({"events": [
+        {"type": "delivery", "at": at, "outcome": "ok", "latency_ms": 12, "bound": true},
+        {"type": "delivery", "at": at, "outcome": "failed", "reason": "timeout", "latency_ms": 5000, "bound": true},
+        {"type": "turn", "at": at, "outcome": "refused", "retry_after_secs": 30},
+    ], "dropped": 2});
+    let r = call(
+        &api.public,
+        "POST",
+        "/api/v1/telemetry",
+        "198.51.100.2",
+        &[("authorization", bearer.as_str())],
+        batch,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+
+    // Counters: the agent has no card, so it sits under its machine.
+    let r = get(&api, &s, "/api/v1/admin/telemetry/summary?window=1h").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["window"], "1h");
+    assert_eq!(r.body["hosts"][0]["host"], "host");
+    assert_eq!(r.body["hosts"][0]["agents"], 1);
+    let counters = &r.body["hosts"][0]["counters"];
+    assert_eq!(counters["delivered"], 1);
+    assert_eq!(counters["failed"]["timeout"], 1);
+    assert_eq!(counters["turns_refused"], 1);
+    assert_eq!(counters["lost"], 2);
+    assert_eq!(r.body["groups"][0]["id"], "obs:docs");
+    assert_eq!(r.body["groups"][0]["counters"]["delivered"], 1);
+    assert_eq!(r.body["total"]["delivered"], 1);
+    assert_eq!(
+        get(&api, &s, "/api/v1/admin/telemetry/summary").await.body["window"],
+        "24h"
+    );
+    for bad in ["window=30d", "window=1h&agent=x"] {
+        let r = get(&api, &s, &format!("/api/v1/admin/telemetry/summary?{bad}")).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Export: JSON Lines of the filtered query, oldest first.
+    let export = async |query: &str| {
+        call_raw(
+            &api.public,
+            "GET",
+            &format!("/api/v1/admin/telemetry/export?{query}"),
+            &s.read(),
+            "application/json",
+            Vec::new(),
+        )
+        .await
+    };
+    let (status, headers, body) = export("agent=obs:host-codex&type=delivery").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "application/x-ndjson");
+    assert_eq!(
+        headers["content-disposition"],
+        "attachment; filename=\"koine-events-obs-host-codex.jsonl\""
+    );
+    assert_eq!(headers["x-koine-export-truncated"], "false");
+    let lines: Vec<Value> = String::from_utf8(body)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|l| l["type"] == "delivery"));
+    assert_eq!(lines[0]["data"]["outcome"], "ok");
+    assert_eq!(lines[1]["data"]["reason"], "timeout");
+    let (_, _, body) = export("type=lost").await;
+    assert_eq!(String::from_utf8(body).unwrap().lines().count(), 1);
+    let later = (api.world.clock.now() + chrono::Duration::hours(1))
+        .to_rfc3339()
+        .replace('+', "%2B");
+    let (_, _, body) = export(&format!("since={later}")).await;
+    assert!(body.is_empty());
+    for bad in [
+        "type=keystrokes",
+        "agent=nope",
+        "limit=10",
+        "before=3",
+        "since=2026-12-08T10:00:00Z&until=2026-12-08T09:00:00Z",
+    ] {
+        assert_eq!(export(bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Only with an administrator's session: not anonymously, not with an
+    // agent's token.
+    for path in [
+        "/api/v1/admin/telemetry/summary",
+        "/api/v1/admin/telemetry/export",
+    ] {
+        for auth in [vec![], vec![("authorization", bearer.as_str())]] {
+            let r = call(&api.public, "GET", path, PANEL_PEER, &auth, Value::Null).await;
+            assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{path}");
+        }
+    }
+}

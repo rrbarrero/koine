@@ -370,6 +370,14 @@ pub trait EventLog: Send + Sync {
     /// Removes events older than `before`, then all but the newest `keep`.
     /// Returns how many went.
     fn prune_events(&self, before: DateTime<Utc>, keep: u64) -> Result<u64, StoreError>;
+    /// What each agent with events at or after `since` did, added up.
+    fn event_counters(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<
+        std::collections::HashMap<AgentIdentity, crate::domain::telemetry::Counters>,
+        StoreError,
+    >;
 }
 
 /// Storage of the quota reserves, one per client.

@@ -97,6 +97,11 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route("/api/v1/admin/audit", get(api_admin::audit))
         .route("/api/v1/admin/telemetry", get(api_telemetry::query))
         .route(
+            "/api/v1/admin/telemetry/summary",
+            get(api_telemetry::summary),
+        )
+        .route("/api/v1/admin/telemetry/export", get(api_telemetry::export))
+        .route(
             "/api/v1/telemetry",
             post(api_telemetry::ingest).layer(DefaultBodyLimit::max(64 * 1024)),
         )
