@@ -170,6 +170,12 @@ impl MqttCards {
         let mut batches = vec![filters];
         let mut first = true;
         while let Some(filters) = batches.pop() {
+            // Exact topics hold at most one retained card each: once every
+            // one came, the batch is done without waiting for quiet.
+            let mut pending: Option<std::collections::HashSet<String>> = filters
+                .iter()
+                .all(|f| !f.contains(['+', '#']))
+                .then(|| filters.iter().cloned().collect());
             client
                 .subscribe_many(
                     filters
@@ -180,6 +186,9 @@ impl MqttCards {
             let deadline = tokio::time::Instant::now() + CARDS_DEADLINE;
             let mut subscribed = false;
             loop {
+                if subscribed && pending.as_ref().is_some_and(|p| p.is_empty()) {
+                    break;
+                }
                 anyhow::ensure!(
                     tokio::time::Instant::now() < deadline,
                     "cards never became quiet"
@@ -195,6 +204,9 @@ impl MqttCards {
                     Ok(event) => match event? {
                         Event::Incoming(Packet::SubAck(_)) => subscribed = true,
                         Event::Incoming(Packet::Publish(p)) => {
+                            if let Some(pending) = &mut pending {
+                                pending.remove(p.topic.as_str());
+                            }
                             match decode_card(&p.topic, &p.payload) {
                                 Some(CardChange::Updated(card)) => {
                                     let identity = card.identity();
@@ -380,5 +392,24 @@ mod tests {
         let read = cards.cards(&identities).await.unwrap();
         assert_eq!(read.cards.len(), MANY_CARDS);
         assert_eq!(read.missed, MANY_CARDS - wildcard.cards.len());
+    }
+
+    #[tokio::test]
+    async fn an_exact_read_ends_once_every_card_came() {
+        let port = broker().await;
+        let identities = retain_many_cards(port).await;
+        let cards = MqttCards::new("127.0.0.1".into(), port, "koined".into(), "x".into());
+        let started = tokio::time::Instant::now();
+        assert!(cards.card(&identities[0]).await.unwrap().is_some());
+        assert!(
+            started.elapsed() < CARDS_QUIET,
+            "no wait for quiet: {:?}",
+            started.elapsed()
+        );
+        // A card that is not there still takes the quiet wait.
+        let absent = koine_protocol::AgentIdentity::parse("ns000:nobody").unwrap();
+        let started = tokio::time::Instant::now();
+        assert!(cards.card(&absent).await.unwrap().is_none());
+        assert!(started.elapsed() >= CARDS_QUIET);
     }
 }

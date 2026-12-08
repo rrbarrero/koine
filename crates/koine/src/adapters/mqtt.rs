@@ -264,13 +264,19 @@ async fn close(client: &AsyncClient, eventloop: &mut EventLoop) {
 
 /// Subscribes `filters` in one SUBSCRIBE and hands `on` every message until
 /// none has come for [`READ_CARDS_QUIET`] after the SUBACK. Retained
-/// messages come right after it, with no end marker.
+/// messages come right after it, with no end marker; but an exact topic
+/// holds at most one, so when every filter is exact the read ends as soon
+/// as each has sent one.
 async fn read_retained(
     client: &AsyncClient,
     eventloop: &mut EventLoop,
     filters: Vec<String>,
     mut on: impl FnMut(&Publish),
 ) -> anyhow::Result<()> {
+    let mut pending: Option<HashSet<String>> = filters
+        .iter()
+        .all(|f| !f.contains(['+', '#']))
+        .then(|| filters.iter().cloned().collect());
     client
         .subscribe_many(
             filters
@@ -282,6 +288,9 @@ async fn read_retained(
     let mut wait = READ_CARDS_TIMEOUT;
     let mut subscribed = false;
     loop {
+        if subscribed && pending.as_ref().is_some_and(HashSet::is_empty) {
+            return Ok(());
+        }
         match tokio::time::timeout(wait, eventloop.poll()).await {
             Err(_) if subscribed => return Ok(()),
             Err(_) => bail!(
@@ -293,7 +302,12 @@ async fn read_retained(
                 subscribed = true;
                 wait = READ_CARDS_QUIET;
             }
-            Ok(Ok(Event::Incoming(Packet::Publish(p)))) => on(&p),
+            Ok(Ok(Event::Incoming(Packet::Publish(p)))) => {
+                if let Some(pending) = &mut pending {
+                    pending.remove(p.topic.as_str());
+                }
+                on(&p);
+            }
             Ok(Ok(_)) => {}
         }
     }

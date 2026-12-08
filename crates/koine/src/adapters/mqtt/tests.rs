@@ -653,6 +653,30 @@ async fn read_cards_gets_every_card_the_roster_lists_when_the_broker_drops_some(
 }
 
 #[tokio::test]
+async fn exact_reads_end_once_every_card_came() {
+    let addr = broker().await;
+    let roster = many_cards(addr, &[]).await;
+    retain(addr, vec![roster]).await;
+    let topics = Topics::new(Namespace::parse("t").unwrap());
+    let started = tokio::time::Instant::now();
+    let cards = read_missing_cards(
+        &plain(addr),
+        &topics,
+        &card("reader").identity(),
+        &BTreeSet::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cards.len(), MANY_CARDS);
+    // The roster and three batches, none waiting for quiet.
+    assert!(
+        started.elapsed() < READ_CARDS_QUIET,
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
 async fn a_bridge_fetches_the_cards_its_subscription_missed() {
     let addr = broker().await;
     // koined lists every enabled agent, this one included.

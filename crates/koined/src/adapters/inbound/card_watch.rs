@@ -52,8 +52,11 @@ enum Resync {
     /// The wildcard's retained cards are arriving.
     Burst,
     /// Fetching missed cards: `current` is subscribed, `next` waits.
+    /// `pending` are the topics of `current` that sent nothing yet: each
+    /// holds at most one retained card, so none left ends the batch.
     Fill {
         current: Vec<String>,
+        pending: HashSet<String>,
         next: VecDeque<Vec<String>>,
     },
     /// Done: cards not seen are gone.
@@ -106,7 +109,7 @@ impl CardWatch {
                             Resync::Idle
                         }
                     },
-                    Resync::Fill { current, next } => {
+                    Resync::Fill { current, next, .. } => {
                         // One request per topic, more than the client's
                         // queue holds: send them while the loop runs.
                         let unsubscriber = client.clone();
@@ -141,6 +144,9 @@ impl CardWatch {
                 Ok(Event::Incoming(Packet::SubAck(_))) => {
                     quiet_at = match resync {
                         Resync::Burst => Some(Instant::now() + RESYNC_QUIET),
+                        Resync::Fill { ref pending, .. } if pending.is_empty() => {
+                            Some(Instant::now())
+                        }
                         Resync::Fill { .. } => Some(Instant::now() + BATCH_QUIET),
                         Resync::Idle | Resync::Done => None,
                     };
@@ -153,11 +159,19 @@ impl CardWatch {
                                     seen.insert(card.identity());
                                     quiet_at = Some(Instant::now() + RESYNC_QUIET);
                                 }
-                                Resync::Fill { .. } => {
+                                Resync::Fill {
+                                    ref mut pending, ..
+                                } => {
                                     if seen.insert(card.identity()) && p.retain {
                                         missed += 1;
                                     }
-                                    quiet_at = Some(Instant::now() + BATCH_QUIET);
+                                    // The topic's retained card came; the
+                                    // live wildcard sends others too.
+                                    if pending.remove(p.topic.as_str()) && pending.is_empty() {
+                                        quiet_at = Some(Instant::now());
+                                    } else if quiet_at.is_some() {
+                                        quiet_at = Some(Instant::now() + BATCH_QUIET);
+                                    }
                                 }
                                 Resync::Idle | Resync::Done => {}
                             }
@@ -193,6 +207,7 @@ async fn next_batch(client: &AsyncClient, mut batches: VecDeque<Vec<String>>) ->
         return Resync::Idle;
     }
     Resync::Fill {
+        pending: current.iter().cloned().collect(),
         current,
         next: batches,
     }
@@ -215,6 +230,7 @@ mod tests {
             username: "koined".into(),
             password: "x".into(),
         };
+        let started = Instant::now();
         tokio::spawn(watch.run(
             live.clone(),
             Box::new(move || Ok(identities.clone())),
@@ -229,6 +245,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(shown, MANY_CARDS);
+        // The one batch ends when its last card comes, not after a quiet
+        // wait of its own.
+        assert!(
+            started.elapsed() < RESYNC_QUIET + BATCH_QUIET - Duration::from_millis(150),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(reads.short(), 1, "the short read is counted");
         assert!(reads.missed() > 0);
     }

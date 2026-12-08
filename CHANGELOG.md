@@ -40,7 +40,9 @@ uses [semantic versioning](https://semver.org/).
   50 at a time: the janitor and the panel those of every enabled agent and
   operator, a bridge those its namespace's roster lists. The wildcard read
   still finds cards of agents koined no longer knows, as far as the broker
-  lets it.
+  lets it. A batch ends as soon as each of its cards came; only a batch
+  with an agent that has no card waits for the broker to go quiet
+  (500 ms).
 
 ## [0.11.0] - 2026-12-08
 

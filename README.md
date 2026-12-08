@@ -607,7 +607,8 @@ queued), and the broker drops the rest without telling anyone. So koined
 publishes, retained, each namespace's roster: the ids of its enabled
 agents and the operator. Bridges and koined read the cards with one
 wildcard subscription. Then they fetch the cards the roster lists and the
-read missed, by their exact topics, 50 at a time. Each such fetch is
+read missed, by their exact topics, 50 at a time; a batch ends when each
+of its cards came. Each such fetch is
 logged as a warning. koined counts its own in
 `koined_card_reads_short_total` (reads that came up short) and
 `koined_cards_missed_total` (cards fetched one by one).
