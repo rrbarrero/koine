@@ -24,6 +24,18 @@ uses [semantic versioning](https://semver.org/).
   back. While it lasts the bridge starts turns and the hooks let tools
   through. Setting and removing it are audited; bridges report `override`
   events.
+- The panel can rename hosts: **Rename host** in a host's **⋯** menu sets a
+  name the panel shows instead of the one the host detected, which stays in
+  the tooltip and the menu. Only the panel uses it: machines, agent ids,
+  tokens, ACLs, cards and bridges keep the detected name. The host keeps its
+  mark's colour and shape; the two letters follow the name shown. No two
+  hosts can show the same name (case and outer spaces ignored): koined
+  answers `409` with the reason. Labels hold up to 48 letters, digits,
+  spaces and `-_.,:'()&+/#@`; an empty one removes it. Admin API:
+  `GET /api/v1/admin/host-labels`, `PUT` and `DELETE
+  /api/v1/admin/host-labels/{host}`; each change is audited
+  (`host_label_set`, `host_label_cleared`) and reaches open panels through
+  the event feed (`host_labels`).
 
 ## [0.10.0] - 2026-12-08
 

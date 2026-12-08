@@ -96,9 +96,14 @@ pub enum AuditAction {
     QuotaOverrideSet,
     /// An administrator ended an agent's leave to ignore the reserve.
     QuotaOverrideCleared,
+    /// An administrator gave a host a label for the panel (subject:
+    /// `<host> <label>`).
+    HostLabelSet,
+    /// An administrator removed a host's label (subject: `<host>`).
+    HostLabelCleared,
 }
 
-const ACTIONS: [(AuditAction, &str); 38] = [
+const ACTIONS: [(AuditAction, &str); 40] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -146,6 +151,8 @@ const ACTIONS: [(AuditAction, &str); 38] = [
     (AuditAction::QuotaReserveChanged, "quota_reserve_changed"),
     (AuditAction::QuotaOverrideSet, "quota_override_set"),
     (AuditAction::QuotaOverrideCleared, "quota_override_cleared"),
+    (AuditAction::HostLabelSet, "host_label_set"),
+    (AuditAction::HostLabelCleared, "host_label_cleared"),
 ];
 
 impl AuditAction {

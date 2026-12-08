@@ -140,6 +140,11 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         live: live.clone(),
         operator: operator.clone(),
         groups: groups.clone(),
+        host_labels: Arc::new(crate::app::host_labels::HostLabels::new(
+            world.store.clone(),
+            world.clock.clone(),
+            live.clone(),
+        )),
         public_host: "bus.example.com".into(),
         telemetry: telemetry.clone(),
         reserves: Arc::new(crate::app::reserves::Reserves::new(
@@ -1406,6 +1411,10 @@ async fn card_feed_sends_a_snapshot_then_changes_and_ends_with_the_session() {
     assert_eq!(
         next_event(&mut body).await.unwrap(),
         ("approvals".to_owned(), json!([]))
+    );
+    assert_eq!(
+        next_event(&mut body).await.unwrap(),
+        ("host_labels".to_owned(), json!([]))
     );
     assert_eq!(
         (snapshot[0]["id"].as_str(), snapshot[0]["alias"].as_str()),
@@ -3337,6 +3346,7 @@ async fn card_feed_sends_pending_approvals_when_they_change() {
         ("approvals", vec!["one".to_owned()])
     );
     assert_eq!(list[0]["agent"], "tools:host-agy");
+    assert_eq!(next_event(&mut body).await.unwrap().0, "host_labels");
 
     // A repeated delivery leaves the list as it was, so nothing is sent;
     // the next event is the new request.
@@ -4111,4 +4121,124 @@ async fn admins_let_an_agent_ignore_the_reserve_until_its_reset_and_take_it_back
     let audit = get(&api, &s, "/api/v1/admin/audit").await.body.to_string();
     assert!(audit.contains("quota_override_set"), "{audit}");
     assert!(audit.contains("quota_override_cleared"), "{audit}");
+}
+
+fn host_card(id: &str, host: &str) -> koine_protocol::AgentCard {
+    let mut card = panel_card("ns", id, true);
+    card.host = host.into();
+    card
+}
+
+#[tokio::test]
+async fn hosts_get_labels_that_no_two_hosts_share() {
+    use crate::app::live::CardChange;
+    let api = api();
+    for (id, host) in [("a", "cachyos-x8664"), ("b", "vps-aa77eed6")] {
+        api.live
+            .apply(CardChange::Updated(Box::new(host_card(id, host))));
+    }
+    let url = |host: &str| format!("/api/v1/admin/host-labels/{host}");
+
+    // No session, no labels; no CSRF header, no change.
+    let label = json!({"label": "Build box"});
+    for (method, uri) in [
+        ("GET", "/api/v1/admin/host-labels".to_owned()),
+        ("PUT", url("vps-aa77eed6")),
+        ("DELETE", url("vps-aa77eed6")),
+    ] {
+        let r = call(&api.public, method, &uri, PANEL_PEER, &[], label.clone()).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+    let s = login(&api).await;
+    let r = call(
+        &api.public,
+        "PUT",
+        &url("vps-aa77eed6"),
+        PANEL_PEER,
+        &s.read(),
+        label.clone(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    let feed = open_feed(&api, &s.read()).await;
+    let mut feed = feed.into_body();
+    for expected in ["snapshot", "approvals", "host_labels"] {
+        assert_eq!(next_event(&mut feed).await.unwrap().0, expected);
+    }
+
+    let r = put(
+        &api,
+        &s,
+        &url("vps-aa77eed6"),
+        json!({"label": "  Build box "}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        r.body,
+        json!({"host": "vps-aa77eed6", "label": "Build box"})
+    );
+    let (name, pushed) = next_event(&mut feed).await.unwrap();
+    assert_eq!(name, "host_labels");
+    assert_eq!(
+        (pushed[0]["host"].as_str(), pushed[0]["label"].as_str()),
+        (Some("vps-aa77eed6"), Some("Build box"))
+    );
+    let listed = get(&api, &s, "/api/v1/admin/host-labels").await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.body, pushed, "the feed and the listing agree");
+
+    // Taken: another label, or the name of a host without one.
+    for (host, taken, owner) in [
+        ("cachyos-x8664", " build BOX", "vps-aa77eed6"),
+        ("vps-aa77eed6", "CachyOS-X8664", "cachyos-x8664"),
+    ] {
+        let r = put(&api, &s, &url(host), json!({"label": taken})).await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{taken}");
+        let reason = r.body["error"].as_str().unwrap();
+        assert!(reason.contains(owner), "{reason}");
+    }
+    for bad in ["a\tb", "<script>", &"x".repeat(49)] {
+        let r = put(&api, &s, &url("vps-aa77eed6"), json!({"label": bad})).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // A labelled host frees its detected name, and can't take it back
+    // while another host shows it.
+    let r = put(
+        &api,
+        &s,
+        &url("cachyos-x8664"),
+        json!({"label": "VPS-aa77eed6"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let r = delete(&api, &s.write(), &url("vps-aa77eed6")).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let r = put(&api, &s, &url("cachyos-x8664"), json!({"label": ""})).await;
+    assert_eq!(r.body, json!({"host": "cachyos-x8664", "label": null}));
+    let r = delete(&api, &s.write(), &url("vps-aa77eed6")).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let listed = get(&api, &s, "/api/v1/admin/host-labels").await;
+    assert_eq!(listed.body, json!([]));
+
+    let s_ = |v: &str| v.to_owned();
+    assert_eq!(
+        latest_events(&api, &s, 4).await,
+        [
+            (s_("host_label_cleared"), s_("vps-aa77eed6"), s_("admin")),
+            (s_("host_label_cleared"), s_("cachyos-x8664"), s_("admin")),
+            (
+                s_("host_label_set"),
+                s_("cachyos-x8664 VPS-aa77eed6"),
+                s_("admin")
+            ),
+            (
+                s_("host_label_set"),
+                s_("vps-aa77eed6 Build box"),
+                s_("admin")
+            ),
+        ]
+    );
 }

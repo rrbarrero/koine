@@ -284,6 +284,18 @@ impl Store for CountingStore {
     fn groups(&self) -> Result<Vec<(Namespace, koine_protocol::Group)>, StoreError> {
         self.inner.groups()
     }
+    fn host_labels(&self) -> Result<Vec<crate::domain::host_label::HostLabel>, StoreError> {
+        self.inner.host_labels()
+    }
+    fn set_host_label(
+        &self,
+        host: &str,
+        label: Option<&str>,
+        now: chrono::DateTime<chrono::Utc>,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.inner.set_host_label(host, label, now, audit)
+    }
     fn insert_attachment(&self, a: &StoredAttachment) -> Result<(), StoreError> {
         self.inner.insert_attachment(a)
     }

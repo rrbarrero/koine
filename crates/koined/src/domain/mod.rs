@@ -7,6 +7,7 @@ pub mod attachment;
 pub mod audit;
 pub mod credentials;
 pub mod flood;
+pub mod host_label;
 pub mod invite;
 pub mod janitor;
 pub mod machine;

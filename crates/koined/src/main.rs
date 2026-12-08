@@ -19,6 +19,7 @@ use koined::app::admin::{Admin, DEFAULT_LOGIN_FAILURES, reset_totp};
 use koined::app::attachments::Attachments;
 use koined::app::enroll::Enrollment;
 use koined::app::groups::WorkingGroups;
+use koined::app::host_labels::HostLabels;
 use koined::app::janitor::Janitor;
 use koined::app::live::LiveCards;
 use koined::app::mqtt_access::{AccessControl, InternalAccount};
@@ -223,6 +224,7 @@ async fn main() -> anyhow::Result<()> {
         live: live.clone(),
         operator: operator.clone(),
         groups: groups.clone(),
+        host_labels: Arc::new(HostLabels::new(store.clone(), clock.clone(), live.clone())),
         public_host: public_host(&cfg.public_api_url),
         telemetry,
         reserves: Arc::new(Reserves::new(sqlite.clone(), store.clone(), clock.clone())),

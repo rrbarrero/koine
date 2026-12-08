@@ -32,9 +32,13 @@ const state = {
   quotaPeer: null,     // "<ns>:<id>" shown in #quota-dialog
   selecting: false,    // choosing agents to write to several at once
   launchers: [],       // hosts that run `koine launcher`
+  hostLabels: new Map(), // detected host name -> name the panel shows instead
 };
 
 const $ = (id) => document.getElementById(id);
+
+// The name the panel shows for a host: its label, or the name it detected.
+const hostName = (host) => state.hostLabels.get(host) || host;
 
 function el(tag, props, ...children) {
   const node = document.createElement(tag);
@@ -318,6 +322,7 @@ function startFeed() {
     updateGroupPresence();
   });
   feed.addEventListener("message", (ev) => onMessage(JSON.parse(ev.data)));
+  feed.addEventListener("host_labels", (ev) => setHostLabels(JSON.parse(ev.data)));
   feed.addEventListener("approvals", (ev) => {
     // Newer than any read still in flight.
     state.approvalsRead++;
@@ -900,7 +905,7 @@ function renderQuotaDialog() {
   const info = quotaState(card, now);
   const metaParts = [id];
   if (card) {
-    metaParts.push(online ? "online" : "offline", clientNames.get(card.kind) || card.kind, card.host);
+    metaParts.push(online ? "online" : "offline", clientNames.get(card.kind) || card.kind, hostName(card.host));
   }
   $("quota-meta").textContent = metaParts.filter(Boolean).join(" · ");
   const summaryEl = $("quota-summary");
@@ -1131,12 +1136,15 @@ function hostSections(all, shown) {
     (owner || add(m.name)).machines.add(m);
   }
   for (const l of state.launchers) if (l.host) add(l.host);
-  return [...byHost.values()].sort((a, b) => (a.host === "") - (b.host === "") || a.host.localeCompare(b.host));
+  return [...byHost.values()].sort((a, b) => (a.host === "") - (b.host === "")
+    || hostName(a.host).localeCompare(hostName(b.host)) || a.host.localeCompare(b.host));
 }
 
 // Each host gets a mark that is always the same for the same name: a
 // colour, a shape and a two-letter monogram, so hosts stay apart without
 // relying on colour alone. Old bridges need nothing new: it is the name.
+// Colour and shape follow the detected name, so a renamed host still looks
+// the same; the monogram follows the name shown.
 const hostMarkShapes = [
   (svg) => svgNode(svg, "circle", { cx: 12, cy: 12, r: 10.5 }),
   (svg) => svgNode(svg, "rect", { x: 1.5, y: 1.5, width: 21, height: 21, rx: 5 }),
@@ -1170,14 +1178,14 @@ function hostMonogram(name) {
   return (first + (digit || rest[0] || "")).toUpperCase();
 }
 
-function hostMark(host) {
+function hostMark(host, shown = hostName(host)) {
   const h = hostHash(host || "");
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   hostMarkShapes[(h >>> 3) % hostMarkShapes.length](svg).setAttribute("class", "host-mark-shape");
   const text = svgNode(svg, "text", { x: 12, y: 12.5, "text-anchor": "middle", "dominant-baseline": "central" });
-  text.textContent = host ? hostMonogram(host) : "?";
+  text.textContent = host ? hostMonogram(shown) : "?";
   return el("span", { class: "host-mark", "data-hue": host ? String(h % 8) : "none" }, svg);
 }
 
@@ -1230,6 +1238,7 @@ function hostSystem(platform) {
 
 function hostMenu(anchor, section) {
   const { host, all } = section;
+  const name = hostName(host);
   const launcher = state.launchers.find((l) => l.host === host);
   const online = all.filter((r) => r.status === "online" && r.card).map((r) => r.id);
   const machines = [...section.machines];
@@ -1238,7 +1247,10 @@ function hostMenu(anchor, section) {
     return [el("dt", { text: m.name }),
       el("dd", { text: `${m.enabled ? "Enabled" : "Disabled"} · ${m.namespace} · ${created.filter((a) => a.enabled).length} of ${created.length} agents enabled · since ${fmtTime(m.created_at)}` })];
   });
-  openMenu(anchor, `Actions for ${host || "unknown host"}`, [
+  if (host && name !== host) facts.unshift(el("dt", { text: "Detected as" }), el("dd", { text: host }));
+  openMenu(anchor, `Actions for ${name || "unknown host"}`, [
+    host && { label: "Rename host", run: () => openHostRename(host) },
+    host && "-",
     launcher && { label: "Start a session here", run: () => openSessions(launcher.id) },
     online.length && { label: `Write to its ${plural(online.length, "online agent")}`, run: () => openCircular(online) },
     ...machines.filter((m) => m.enabled).map((m) => ({
@@ -1258,6 +1270,7 @@ function fleetDots(rows) {
 
 function renderHost(section, showNamespace, filtered) {
   const { host, all, shown } = section;
+  const name = hostName(host);
   const online = all.filter((r) => r.status === "online").length;
   const offline = all.filter((r) => r.status !== "online" && (r.card || r.agent?.enabled)).length;
   const pending = all.reduce((sum, r) => sum + activeApprovalsForAgent(r.id).length, 0);
@@ -1273,7 +1286,7 @@ function renderHost(section, showNamespace, filtered) {
   let pickAll = null;
   if (state.selecting && open && selectable.length) {
     const picked = selectable.filter((id) => state.selected.has(id)).length;
-    pickAll = el("input", { type: "checkbox", class: "input", "aria-label": `Select every agent on ${host || "this host"}`,
+    pickAll = el("input", { type: "checkbox", class: "input", "aria-label": `Select every agent on ${name || "this host"}`,
       onchange: (ev) => { for (const id of selectable) if (ev.target.checked) state.selected.add(id); else state.selected.delete(id); renderAgents(); } });
     pickAll.checked = picked === selectable.length;
     pickAll.indeterminate = picked > 0 && picked < selectable.length;
@@ -1289,15 +1302,15 @@ function renderHost(section, showNamespace, filtered) {
           onclick: () => toggleAgentHost(host),
         },
         dormant ? null : el("span", { class: "host-chevron", "aria-hidden": "true" }),
-        hostMark(host),
-        el("span", { class: "host-name", text: host || "Unknown host" }),
+        hostMark(host, name),
+        el("span", { class: "host-name", title: name !== host ? `Detected as ${host}` : undefined, text: name || "Unknown host" }),
         hostSystem(hostPlatform(section)),
         fleetDots(all),
         el("span", { class: "host-summary", text: dormant && filtered ? "No matches" : summary }),
         disabledMachine ? el("span", { class: "flag", "data-tone": "danger", text: "Machine disabled" }) : null,
         pending ? el("span", { class: "host-approval-badge tabular-nums" },
           el("span", { class: "approval-pulse", "aria-hidden": "true" }), `${pending} pending`) : null)),
-      moreButton(`Machine actions for ${host || "unknown host"}`, (btn) => hostMenu(btn, section))),
+      moreButton(`Machine actions for ${name || "unknown host"}`, (btn) => hostMenu(btn, section))),
     open ? el("ul", { class: "agent-list", id: listId }, shown.map((r) => renderAgentRow(r, showNamespace))) : null);
 }
 
@@ -1331,7 +1344,7 @@ function renderAgents() {
     if (kind && r.kind !== kind) return false;
     if (accessFilter && r.access !== accessFilter) return false;
     if (!terms.length) return true;
-    const text = [r.id, r.card?.alias, r.client, r.host, r.card?.cwd, r.agent?.machine].join(" ").toLowerCase();
+    const text = [r.id, r.card?.alias, r.client, r.host, hostName(r.host), r.card?.cwd, r.agent?.machine].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
   };
   const matching = rows.filter(matches);
@@ -1764,7 +1777,7 @@ function renderChatHeader() {
   $("chat-dot").className = `dot shrink-0${online ? " on" : ""}`;
   $("chat-id").textContent = id;
   $("chat-where").textContent = card
-    ? [online ? "online" : "offline", clientNames.get(card.kind) || card.kind, card.host].filter(Boolean).join(" · ")
+    ? [online ? "online" : "offline", clientNames.get(card.kind) || card.kind, hostName(card.host)].filter(Boolean).join(" · ")
     : "no card";
   renderChatQuota(id, card);
   renderChatApproval(id);
@@ -1860,7 +1873,7 @@ function renderMembers() {
             el("span", { class: `dot shrink-0${online(id) ? " on" : ""}`, "aria-hidden": "true" }),
             el("span", { class: "truncate", text: name })),
           el("span", { class: "text-muted-foreground truncate text-xs",
-            text: [online(id) ? "online" : "offline", clientNames.get(card?.kind) || card?.kind, card?.host].filter(Boolean).join(" · ") })),
+            text: [online(id) ? "online" : "offline", clientNames.get(card?.kind) || card?.kind, card && hostName(card.host)].filter(Boolean).join(" · ") })),
         answer ? el("span", { class: "chat-answer", "data-state": answer[1], text: answer[0] }) : null,
       ];
       return el("li", {}, choose
@@ -3286,6 +3299,67 @@ approvalManagement.addEventListener("submit", async (event) => {
   }
 });
 
+// ---------- host labels ----------
+
+// Names given to hosts in the panel. The feed brings each change.
+function setHostLabels(list) {
+  state.hostLabels = new Map(list.map((l) => [l.host, l.label]));
+  renderAgents();
+  if (sessionsDialog.open) renderSessions();
+}
+
+async function loadHostLabels() {
+  try {
+    setHostLabels(await api("GET", "/api/v1/admin/host-labels"));
+  } catch (e) {
+    if (e.status !== 401) flash(`Could not load host names: ${e.message}`, true);
+  }
+}
+
+const hostRename = $("host-rename-dialog");
+
+function openHostRename(host) {
+  hostRename.dataset.host = host;
+  const label = state.hostLabels.get(host) || "";
+  $("host-rename-detected").textContent = host;
+  $("host-rename-label").value = label;
+  $("host-rename-label").placeholder = host;
+  $("host-rename-reset").hidden = !label;
+  $("host-rename-error").textContent = "";
+  hostRename.showModal();
+  $("host-rename-label").select();
+}
+
+// An empty name goes back to the detected one.
+async function saveHostLabel(label) {
+  const host = hostRename.dataset.host;
+  const save = $("host-rename-save");
+  if (save.disabled) return;
+  save.disabled = true;
+  $("host-rename-reset").disabled = true;
+  $("host-rename-error").textContent = "";
+  try {
+    const url = `/api/v1/admin/host-labels/${encodeURIComponent(host)}`;
+    const r = label ? await api("PUT", url, { label }) : await api("DELETE", url);
+    state.hostLabels = new Map(state.hostLabels);
+    if (r.label) state.hostLabels.set(host, r.label); else state.hostLabels.delete(host);
+    renderAgents();
+    hostRename.close();
+    flash(r.label ? `${host} now shows as ${r.label}.` : `${host} shows its detected name again.`);
+  } catch (e) {
+    if (e.status !== 401) $("host-rename-error").textContent = e.message;
+  } finally {
+    save.disabled = false;
+    $("host-rename-reset").disabled = false;
+  }
+}
+
+$("host-rename-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  saveHostLabel($("host-rename-label").value.trim());
+});
+$("host-rename-reset").addEventListener("click", () => saveHostLabel(""));
+
 // ---------- start ----------
 
 // Sessions opened through hosts' launchers.
@@ -3309,13 +3383,13 @@ function fillSelect(select, values, label = (v) => v) {
 
 function renderSessions() {
   fillSelect($("session-host"), state.launchers.map((l) => l.id),
-    (id) => state.launchers.find((l) => l.id === id)?.host || id);
+    (id) => hostName(state.launchers.find((l) => l.id === id)?.host) || id);
   const launcher = state.launchers.find((l) => l.id === $("session-host").value);
   fillSelect($("session-client"), launcher ? launcher.clients : [], (c) => clientNames.get(c) || c);
   fillSelect($("session-project"), launcher ? launcher.projects : []);
   $("session-submit").disabled = !launcher || !launcher.clients.length || !launcher.projects.length;
   const items = state.launchers.flatMap((l) => l.sessions.map((s) => el("li", { class: "flex flex-wrap items-center gap-2 text-sm" },
-    el("span", { class: "font-medium", text: `${l.host}: ${clientNames.get(s.client) || s.client}` }),
+    el("span", { class: "font-medium", text: `${hostName(l.host)}: ${clientNames.get(s.client) || s.client}` }),
     el("span", { class: "text-muted-foreground font-mono text-xs wrap-anywhere", text: s.project }),
     el("span", { class: "text-muted-foreground text-xs", text: `tmux ${s.name} · ${fmtTime(s.started_at)}` }),
     button("Close", () => closeSession(l, s), "destructive"))));
@@ -3323,11 +3397,11 @@ function renderSessions() {
 }
 
 async function closeSession(launcher, session) {
-  if (!await ask(`Close ${session.name} on ${launcher.host}?`,
+  if (!await ask(`Close ${session.name} on ${hostName(launcher.host)}?`,
     "The client stops and its agent goes offline. Unsaved work in that session is lost.", "Close session")) return;
   try {
     await api("DELETE", `/api/v1/admin/launchers/${encodeURIComponent(launcher.id)}/sessions/${encodeURIComponent(session.name)}`);
-    flash(`Asked ${launcher.host} to close ${session.name}.`);
+    flash(`Asked ${hostName(launcher.host)} to close ${session.name}.`);
   } catch (e) {
     flash(`Could not close: ${e.message}`, true);
   }
@@ -3344,7 +3418,7 @@ $("session-host").addEventListener("change", renderSessions);
 $("session-start").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const id = $("session-host").value;
-  const host = state.launchers.find((l) => l.id === id)?.host || id;
+  const host = hostName(state.launchers.find((l) => l.id === id)?.host) || id;
   $("session-submit").disabled = true;
   $("session-error").textContent = "";
   try {
@@ -3364,6 +3438,7 @@ $("session-start").addEventListener("submit", async (ev) => {
 });
 
 function refreshAll() {
+  loadHostLabels();
   loadLaunchers();
   loadNamespaces();
   loadAgents();

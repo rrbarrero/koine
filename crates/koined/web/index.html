@@ -315,6 +315,28 @@
   </div>
 </dialog>
 
+<dialog id="host-rename-dialog" class="dialog" aria-labelledby="host-rename-heading">
+  <div class="w-[min(28rem,calc(100vw-2rem))] max-w-none!">
+    <form id="host-rename-form" class="grid gap-4">
+      <header>
+        <h2 id="host-rename-heading">Rename host</h2>
+        <p>Only this panel shows the new name. Everywhere else the host keeps the name it detected, <code id="host-rename-detected" class="wrap-anywhere"></code>.</p>
+      </header>
+      <section class="grid gap-1.5">
+        <label class="label" for="host-rename-label">Name shown</label>
+        <input class="input" id="host-rename-label" name="label" maxlength="48" autocomplete="off" spellcheck="false" aria-describedby="host-rename-hint host-rename-error">
+        <p id="host-rename-hint" class="text-muted-foreground text-xs">Letters, digits, spaces and - _ . , : ' ( ) &amp; + / # @. No two hosts can show the same name.</p>
+        <p id="host-rename-error" class="text-destructive text-sm empty:hidden" role="alert"></p>
+      </section>
+      <footer class="flex flex-wrap justify-end gap-2">
+        <button id="host-rename-reset" class="btn me-auto" data-variant="ghost" type="button">Use detected name</button>
+        <button class="btn" data-variant="outline" type="button" data-close-dialog>Cancel</button>
+        <button id="host-rename-save" class="btn" type="submit">Save</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
 <dialog id="token-dialog" class="dialog" aria-labelledby="token-title">
   <div class="sm:max-w-lg!">
     <header>

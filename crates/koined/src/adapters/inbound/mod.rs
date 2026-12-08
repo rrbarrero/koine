@@ -5,6 +5,7 @@ mod api_approvals;
 pub mod api_attachments;
 pub mod api_enroll;
 pub mod api_groups;
+pub mod api_host_labels;
 pub mod api_launch;
 pub mod api_operator;
 pub mod api_reserves;
@@ -26,6 +27,7 @@ use crate::app::admin::Admin;
 use crate::app::attachments::Attachments;
 use crate::app::enroll::Enrollment;
 use crate::app::groups::WorkingGroups;
+use crate::app::host_labels::HostLabels;
 use crate::app::live::LiveCards;
 use crate::app::mqtt_access::AccessControl;
 use crate::app::operator::Operator;
@@ -53,6 +55,8 @@ pub struct PublicState {
     pub operator: Arc<Operator>,
     /// Working groups.
     pub groups: Arc<WorkingGroups>,
+    /// Names the panel shows for hosts.
+    pub host_labels: Arc<HostLabels>,
     /// Public host name, shown in authenticator apps.
     pub public_host: String,
     /// Operational events.
@@ -104,6 +108,13 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             put(api_reserves::ignore).delete(api_reserves::stop_ignoring),
         )
         .route("/api/v1/admin/machines", get(api_admin::list_machines))
+        .route("/api/v1/admin/host-labels", get(api_host_labels::list))
+        .route(
+            "/api/v1/admin/host-labels/{host}",
+            put(api_host_labels::set)
+                .delete(api_host_labels::clear)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/api/v1/admin/launchers", get(api_launch::list))
         .route(
             "/api/v1/admin/launchers/{id}/sessions",

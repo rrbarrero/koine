@@ -1,7 +1,7 @@
 //! Admin API: login sessions (cookie + CSRF header) and the operations
 //! needed to run the bus: namespaces, invitations, token rotation,
 //! disabling agents and machines, forgetting cards, the audit trail and a live feed of
-//! agent cards (SSE).
+//! agent cards and host labels (SSE).
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -24,6 +24,7 @@ use super::PublicState;
 use super::api_enroll::too_many;
 use super::rate_limit::Endpoint;
 use crate::app::admin::{Admin, AdminError, AdminSession, LoginStep};
+use crate::app::host_labels::HostLabels;
 use crate::app::live::{CardChange, LiveCards};
 use crate::app::operator::Operator;
 use crate::domain::flood::Pair;
@@ -643,6 +644,8 @@ struct Feed {
     changes: tokio::sync::broadcast::Receiver<CardChange>,
     messages: tokio::sync::broadcast::Receiver<OperatorMessage>,
     approvals: tokio::sync::broadcast::Receiver<()>,
+    label_changes: tokio::sync::broadcast::Receiver<()>,
+    host_labels: Arc<HostLabels>,
     /// Last pending list sent, so an unchanged list is not sent again.
     sent_approvals: Option<String>,
     operator: Arc<Operator>,
@@ -691,6 +694,20 @@ impl Feed {
             .push_back(Event::default().event("approvals").data(data.clone()));
         self.sent_approvals = Some(data);
     }
+
+    /// Queues every host label.
+    fn queue_host_labels(&mut self) {
+        match super::api_host_labels::listing(&self.host_labels) {
+            Ok(list) => self.pending.push_back(
+                Event::default()
+                    .event("host_labels")
+                    .json_data(list)
+                    .expect("labels serialize"),
+            ),
+            // The panel's own read catches up.
+            Err(e) => tracing::warn!("could not read host labels for the feed: {e}"),
+        }
+    }
 }
 
 fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
@@ -731,6 +748,10 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
                     Ok(()) | Err(RecvError::Lagged(_)) => feed.queue_approvals(),
                     Err(RecvError::Closed) => return None,
                 },
+                tick = feed.label_changes.recv() => match tick {
+                    Ok(()) | Err(RecvError::Lagged(_)) => feed.queue_host_labels(),
+                    Err(RecvError::Closed) => return None,
+                },
                 _ = feed.recheck.tick() => {
                     // Logout or expiry ends the feed.
                     if feed.admin.authorize(Some(&feed.session_id), None, false).await.is_err() {
@@ -745,7 +766,8 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
 /// `GET /api/v1/admin/events`: server-sent events with every agent card
 /// (`snapshot`), then each change (`card`, `removed`) and each message the
 /// operator sends or receives (`message`), and the pending tool approvals
-/// (`approvals`) at the start and whenever they change.
+/// (`approvals`) and the host labels (`host_labels`) at the start and
+/// whenever they change.
 pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return error(&e);
@@ -761,6 +783,8 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
         changes,
         messages: state.operator.subscribe(),
         approvals: state.operator.follow_approvals(),
+        label_changes: state.host_labels.follow(),
+        host_labels: state.host_labels.clone(),
         sent_approvals: None,
         operator: state.operator.clone(),
         live: state.live.clone(),
@@ -769,6 +793,7 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
         recheck,
     };
     feed.queue_approvals();
+    feed.queue_host_labels();
     Sse::new(card_feed(feed))
         .keep_alive(KeepAlive::default())
         .into_response()

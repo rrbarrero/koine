@@ -2506,3 +2506,76 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
         4
     );
 }
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn the_panel_renames_hosts_without_two_showing_the_same_name() {
+    let admin = Admin::login().await;
+    let (a, b) = (unique("e2e-host"), unique("e2e-host"));
+    let label = unique("Build box");
+    let send = |method: reqwest::Method, host: &str, body: Option<Value>| {
+        let mut req = admin
+            .http
+            .request(method, format!("{API}/api/v1/admin/host-labels/{host}"))
+            .header("cookie", &admin.cookie)
+            .header("x-koine-csrf", &admin.csrf);
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        req.send()
+    };
+
+    let r = send(reqwest::Method::PUT, &a, Some(json!({"label": label})))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let listed = admin.get("/api/v1/admin/host-labels").await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["host"] == a.as_str() && l["label"] == label.as_str()),
+        "{listed}"
+    );
+
+    let r = send(
+        reqwest::Method::PUT,
+        &b,
+        Some(json!({"label": format!(" {} ", label.to_uppercase())})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.status(), 409);
+    let reason: Value = r.json().await.unwrap();
+    assert!(
+        reason["error"].as_str().unwrap().contains(&a),
+        "the panel shows why: {reason}"
+    );
+
+    let r = send(reqwest::Method::DELETE, &a, None).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let listed = admin.get("/api/v1/admin/host-labels").await;
+    assert!(
+        !listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["host"] == a.as_str()),
+        "{listed}"
+    );
+    let audit = admin.get("/api/v1/admin/audit?limit=50").await;
+    for (action, subject) in [
+        ("host_label_set", format!("{a} {label}")),
+        ("host_label_cleared", a.clone()),
+    ] {
+        assert!(
+            audit
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["action"] == action && e["subject"] == subject.as_str()),
+            "{action} {subject}"
+        );
+    }
+}

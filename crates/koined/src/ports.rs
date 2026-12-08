@@ -15,6 +15,7 @@ use koine_protocol::{
 use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::AuditEvent;
+use crate::domain::host_label::HostLabel;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
@@ -256,6 +257,18 @@ pub trait Store: Send + Sync {
     /// Every group, by namespace and name, with sorted members. Deleting an
     /// agent or a namespace removes its memberships and groups.
     fn groups(&self) -> Result<Vec<(Namespace, Group)>, StoreError>;
+    /// Every host label, by host.
+    fn host_labels(&self) -> Result<Vec<HostLabel>, StoreError>;
+    /// Sets (`Some`) or removes (`None`) the label of `host`, recording
+    /// `audit` in the same transaction when something changed. `false`
+    /// if it already was so.
+    fn set_host_label(
+        &self,
+        host: &str,
+        label: Option<&str>,
+        now: DateTime<Utc>,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError>;
     /// Records a verified attachment.
     fn insert_attachment(&self, attachment: &StoredAttachment) -> Result<(), StoreError>;
     /// An attachment by key.

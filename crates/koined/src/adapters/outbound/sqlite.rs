@@ -14,6 +14,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavio
 use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::{AuditAction, AuditEvent};
+use crate::domain::host_label::HostLabel;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
@@ -25,6 +26,7 @@ use crate::ports::{EventLog, NamespaceInfo, ReserveStore, Store, StoreError};
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
 use super::sqlite_approvals;
 use super::sqlite_events;
+use super::sqlite_host_labels;
 use super::sqlite_reserves;
 use crate::domain::approval::ApprovalStatus;
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
@@ -179,6 +181,7 @@ ALTER TABLE attachments ADD COLUMN group_name TEXT;
     sqlite_events::MIGRATION,
     sqlite_reserves::MIGRATION,
     sqlite_reserves::OVERRIDES_MIGRATION,
+    sqlite_host_labels::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -211,7 +214,7 @@ pub(super) fn ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339()
 }
 
-fn parse_ts(s: &str) -> rusqlite::Result<DateTime<Utc>> {
+pub(super) fn parse_ts(s: &str) -> rusqlite::Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s)
         .map(|t| t.with_timezone(&Utc))
         .map_err(|e| {
@@ -1134,6 +1137,20 @@ impl Store for SqliteStore {
             }
             Ok(out)
         })
+    }
+
+    fn host_labels(&self) -> Result<Vec<HostLabel>, StoreError> {
+        self.with(|c| sqlite_host_labels::list(c))
+    }
+
+    fn set_host_label(
+        &self,
+        host: &str,
+        label: Option<&str>,
+        now: DateTime<Utc>,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_host_labels::set(c, host, label, now, audit))
     }
 
     fn insert_attachment(&self, a: &StoredAttachment) -> Result<(), StoreError> {
