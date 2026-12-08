@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-08
+
 ### Added
 
 - Each host in the panel has a mark derived from its name: a colour, a shape
@@ -21,6 +23,7 @@ uses [semantic versioning](https://semver.org/).
   a notification before `initialize`, as Antigravity 1.5.25 does with
   `notifications/roots/list_changed` in trusted workspaces. rmcp 3.12.1 drops
   such notifications instead of ending the session.
+- serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
 
 ### Changed
 
