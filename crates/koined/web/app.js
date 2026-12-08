@@ -820,13 +820,34 @@ function quotaStatusPill(text, kind) {
 }
 
 // When a paused agent's quota comes back, in the viewer's time.
+// "14:05", or "Tue 9 Dec 14:05" when not today.
+function shortTime(iso, now = Date.now()) {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = at.toDateString() === new Date(now).toDateString()
+    ? "" : `${at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} `;
+  return `${day}${time}`;
+}
+
 function quotaPauseText(pause, now = Date.now()) {
-  if (!pause.until) return "Paused for quota";
-  const until = new Date(pause.until);
-  const time = until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const day = until.toDateString() === new Date(now).toDateString()
-    ? "" : `${until.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} `;
-  return `Paused for quota until ${day}${time}`;
+  return pause.until ? `Paused for quota until ${shortTime(pause.until, now)}` : "Paused for quota";
+}
+
+// Until when an administrator lets the agent ignore the reserve, if now.
+function quotaOverrideUntil(agent, now = Date.now()) {
+  const until = agent?.quota_override_until;
+  return until && new Date(until).getTime() > now ? until : null;
+}
+
+// Shown while the agent ignores the reserve.
+function quotaOverridePill(agent) {
+  const until = quotaOverrideUntil(agent);
+  if (!until) return null;
+  return el("span", {
+    class: "quota-override",
+    title: "An administrator lets this agent spend its reserve. Remove it from the agent's ⋯ menu.",
+    text: `Ignoring quota reserve until ${shortTime(until)}`,
+  });
 }
 
 // Shown while the agent's bridge starts no turns because a window is
@@ -1030,6 +1051,9 @@ function agentMenu(anchor, row) {
     card && { label: "Open conversation", run: () => openChat(id) },
     quotaState(card) && { label: "Quota details", run: () => openQuota(id) },
     canManageApprovals && { label: "Tool approvals", run: () => openApprovals(id) },
+    agent && (quotaOverrideUntil(agent)
+      ? { label: "Stop ignoring quota reserve", run: () => stopIgnoringReserve(id) }
+      : (card?.quota_pause || card?.quota) && { label: "Ignore quota reserve until next reset", run: () => ignoreReserve(id, card) }),
     "-",
     agent?.enabled && { label: "Rotate token", run: () => rotate(id) },
     agent && !agent.enabled && { label: "Reactivate", run: () => rotate(id, true) },
@@ -1086,7 +1110,7 @@ function renderAgentRow(row, showNamespace) {
     project ? el("span", { class: "agent-project", title: card.cwd, text: project }) : null,
     showNamespace(row) ? el("span", { class: "agent-ns", title: "Namespace", text: namespace }) : null,
     groupChips(namespace, agentId, !selecting)),
-  el("div", { class: "agent-quota" }, selecting ? null : quotaPausePill(card), selecting ? null : quotaMini(id, card)),
+  el("div", { class: "agent-quota" }, selecting ? null : quotaOverridePill(agent), selecting ? null : quotaPausePill(card), selecting ? null : quotaMini(id, card)),
   el("div", { class: "agent-flags" }, flags),
   moreButton(`Details and actions for ${displayName}`, (btn) => agentMenu(btn, row)),
   );
@@ -1465,6 +1489,31 @@ async function deleteAgent(agent) {
     flash(`${id} deleted.`);
     loadAgents();
   } catch (e) { if (e.status !== 401) flash(`Delete failed: ${e.message}`, true); }
+}
+
+async function ignoreReserve(id, card) {
+  const pause = card?.online ? card.quota_pause : null;
+  const end = pause?.until && new Date(pause.until).getTime() > Date.now()
+    ? `until its quota resets at ${shortTime(pause.until)}` : "for 24 hours";
+  if (!await ask(`Let ${id} ignore the quota reserve?`,
+    `It starts turns and uses tools again, spending the share kept for you, ${end}. You can stop it from this menu.`,
+    "Ignore reserve")) return;
+  try {
+    const { until } = await api("PUT", `/api/v1/admin/agents/${encodeURIComponent(id)}/quota-override`);
+    flash(`${id} ignores the quota reserve until ${shortTime(until)}.`);
+    await loadAgents();
+  } catch (e) { if (e.status !== 401) flash(`Could not change the reserve: ${e.message}`, true); }
+}
+
+async function stopIgnoringReserve(id) {
+  try {
+    await api("DELETE", `/api/v1/admin/agents/${encodeURIComponent(id)}/quota-override`);
+    flash(`${id} keeps the quota reserve again.`);
+  } catch (e) {
+    if (e.status === 401) return;
+    if (e.status !== 404) { flash(`Could not change the reserve: ${e.message}`, true); return; }
+  }
+  await loadAgents();
 }
 
 async function forget(id) {

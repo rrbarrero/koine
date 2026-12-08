@@ -69,6 +69,10 @@ pub fn is_long(window: &QuotaWindow) -> bool {
 pub struct QuotaReserves {
     /// By client name (`codex`, `antigravity`).
     pub reserves: BTreeMap<String, QuotaReserve>,
+    /// Until when the asking agent ignores the reserve, when an
+    /// administrator said so. Only in the answer to a bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_until: Option<DateTime<Utc>>,
 }
 
 impl QuotaReserves {

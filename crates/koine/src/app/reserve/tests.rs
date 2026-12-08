@@ -246,3 +246,136 @@ fn the_description_names_the_windows_and_the_end() {
         "paused for quota: 5h below the reserve"
     );
 }
+
+#[test]
+fn an_override_lifts_the_pause_until_its_time_or_its_withdrawal() {
+    let now = at(NOW);
+    let g = gate();
+    let mut rx = g.subscribe();
+    g.observe(&reading(0.10, 0.50, NOW), now);
+    assert!(rx.borrow_and_update().is_some());
+    assert!(g.watching(now), "paused: an override may come");
+
+    let until = at("2026-12-08T14:00:00Z");
+    g.set_ignore_until(Some(until), now);
+    assert_eq!(g.pause_at(now), None);
+    assert!(rx.has_changed().unwrap());
+    assert!(
+        rx.borrow_and_update().is_none(),
+        "the card and the hooks see no pause"
+    );
+    let status = g.status(now);
+    assert!(status["paused"].is_null());
+    assert_eq!(status["ignoring_reserve_until"], "2026-12-08T14:00:00Z");
+    // Readings keep counting meanwhile, without lifting the override.
+    g.observe(&reading(0.05, 0.50, "2026-12-08T12:01:00Z"), now);
+    assert_eq!(g.pause_at(now), None);
+    assert!(!rx.has_changed().unwrap());
+
+    // Withdrawn: the pause is back at once.
+    g.set_ignore_until(None, now);
+    assert!(g.pause_at(now).is_some());
+    assert!(rx.borrow_and_update().is_some());
+
+    // Expired: back to the normal rule at its time.
+    g.set_ignore_until(Some(until), now);
+    assert_eq!(g.pause_at(now), None);
+    let later = at("2026-12-08T14:00:01Z");
+    assert!(
+        g.pause_at(later).is_some(),
+        "the brake does not wait for the tick"
+    );
+    g.tick(later);
+    assert!(
+        rx.borrow_and_update().is_some(),
+        "the card and the hooks see it again"
+    );
+    assert!(g.status(later)["ignoring_reserve_until"].is_null());
+    // An override already over when it arrives changes nothing.
+    g.set_ignore_until(Some(at("2026-12-08T13:00:00Z")), later);
+    assert!(g.pause_at(later).is_some());
+}
+
+#[tokio::test]
+async fn overrides_are_reported_when_applied_withdrawn_and_expired() {
+    let sink = Arc::new(Batches::default());
+    let (telemetry, task) = Telemetry::spawn(sink.clone());
+    let g = gate().with_telemetry(telemetry);
+    let now = Utc::now();
+    let until = now + Duration::hours(1);
+    g.set_ignore_until(Some(until), now);
+    g.set_ignore_until(None, now);
+    g.set_ignore_until(Some(now + Duration::seconds(1)), now);
+    g.tick(now + Duration::seconds(2));
+    task.finish(std::time::Duration::from_secs(5)).await;
+    let outcomes: Vec<_> = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|b| b.events.clone())
+        .filter_map(|e| match e {
+            Event::Override { outcome, until, .. } => Some((outcome, until.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (OverrideOutcome::Applied, true),
+            (OverrideOutcome::Withdrawn, false),
+            (OverrideOutcome::Applied, true),
+            (OverrideOutcome::Expired, false),
+        ]
+    );
+}
+
+struct Answers(StdMutex<koine_protocol::QuotaReserves>);
+
+#[async_trait]
+impl crate::ports::ReserveSource for Answers {
+    async fn fetch(&self) -> anyhow::Result<koine_protocol::QuotaReserves> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+#[tokio::test]
+async fn a_paused_bridge_asks_often_so_an_override_and_its_withdrawal_apply_soon() {
+    let g = gate();
+    let now = Utc::now();
+    let mut quota = reading(0.10, 0.50, NOW);
+    quota.measured_at = now;
+    for w in &mut quota.windows {
+        w.resets_at = Some(now + Duration::hours(1));
+    }
+    g.observe(&quota, now);
+    let source = Arc::new(Answers(StdMutex::new(Default::default())));
+    let task = tokio::spawn(follow_reserves(
+        g.clone(),
+        source.clone(),
+        "codex".into(),
+        std::time::Duration::from_secs(3600),
+        std::time::Duration::from_millis(20),
+    ));
+    let wait_for = |want_paused: bool| {
+        let g = g.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while g.pause().is_some() != want_paused {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .is_ok()
+        }
+    };
+    assert!(wait_for(true).await);
+    source.0.lock().unwrap().ignore_until = Some(now + Duration::hours(1));
+    assert!(
+        wait_for(false).await,
+        "the override applies without waiting 5 minutes"
+    );
+    source.0.lock().unwrap().ignore_until = None;
+    assert!(wait_for(true).await, "and so does its withdrawal");
+    task.abort();
+}

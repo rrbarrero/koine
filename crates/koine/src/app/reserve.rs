@@ -9,12 +9,14 @@
 //!   value is no longer true.
 //! - Only a fresh reading with every window above its threshold resumes. A
 //!   reading is fresh when it was measured at most `max_age` ago.
+//! - An administrator may let the agent ignore the reserve until a given
+//!   time: meanwhile there is no pause, for turns, hooks or the card.
 
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use koine_protocol::reserve::{QuotaPause, QuotaReserve};
-use koine_protocol::telemetry::{Event, PauseOutcome, field};
+use koine_protocol::telemetry::{Event, OverrideOutcome, PauseOutcome, field};
 use koine_protocol::{AgentQuota, QuotaWindow};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -43,7 +45,21 @@ pub struct GateSettings {
 struct State {
     reserve: QuotaReserve,
     last: Option<AgentQuota>,
+    /// The pause the readings call for, overridden or not.
     pause: Option<QuotaPause>,
+    /// Until when an administrator lets the agent ignore the reserve.
+    ignore_until: Option<DateTime<Utc>>,
+}
+
+impl State {
+    /// The pause in force at `now`: none while the reserve is ignored.
+    fn effective(&self, now: DateTime<Utc>) -> Option<QuotaPause> {
+        if self.ignore_until.is_some_and(|until| now < until) {
+            None
+        } else {
+            self.pause.clone()
+        }
+    }
 }
 
 /// Decides whether the bridge may start turns. Cheap to clone.
@@ -64,6 +80,7 @@ impl QuotaGate {
                 reserve,
                 last: None,
                 pause: None,
+                ignore_until: None,
             })),
             changes: Arc::new(watch::channel(None).0),
             telemetry: Telemetry::disabled(),
@@ -77,9 +94,48 @@ impl QuotaGate {
         self
     }
 
-    /// The current pause, if any.
+    /// The pause in force, if any.
     pub fn pause(&self) -> Option<QuotaPause> {
-        self.lock().pause.clone()
+        self.pause_at(Utc::now())
+    }
+
+    /// The pause in force at `now`.
+    pub fn pause_at(&self, now: DateTime<Utc>) -> Option<QuotaPause> {
+        self.lock().effective(now)
+    }
+
+    /// Whether the bridge should ask koined often: paused (an override may
+    /// come) or overridden (it may be withdrawn).
+    pub fn watching(&self, now: DateTime<Utc>) -> bool {
+        let state = self.lock();
+        state.pause.is_some() || state.ignore_until.is_some_and(|u| now < u)
+    }
+
+    /// Applies koined's word on ignoring the reserve: until when, or not.
+    pub fn set_ignore_until(&self, until: Option<DateTime<Utc>>, now: DateTime<Utc>) {
+        let mut state = self.lock();
+        let until = until.filter(|u| now < *u);
+        if state.ignore_until == until {
+            return;
+        }
+        let was_active = state.ignore_until.is_some_and(|u| now < u);
+        state.ignore_until = until;
+        match until {
+            Some(_) => self.record_override(OverrideOutcome::Applied, until, now),
+            None if was_active => self.record_override(OverrideOutcome::Withdrawn, None, now),
+            None => {}
+        }
+        self.publish(&state, now);
+    }
+
+    /// Ends an override whose time ran out.
+    pub fn tick(&self, now: DateTime<Utc>) {
+        let mut state = self.lock();
+        if state.ignore_until.is_some_and(|u| now >= u) {
+            state.ignore_until = None;
+            self.record_override(OverrideOutcome::Expired, None, now);
+            self.publish(&state, now);
+        }
     }
 
     /// Follows the pause as it starts, changes and ends.
@@ -130,7 +186,8 @@ impl QuotaGate {
             "fresh": fresh,
             "reserve": state.reserve,
             "margin": self.settings.margin,
-            "paused": state.pause,
+            "paused": state.effective(now),
+            "ignoring_reserve_until": state.ignore_until.filter(|u| now < *u),
         })
     }
 
@@ -185,12 +242,28 @@ impl QuotaGate {
                 self.record(PauseOutcome::Resumed, window, threshold, now);
             }
         }
-        let pause = state.pause.clone();
+        self.publish(state, now);
+    }
+
+    /// Tells the subscribers the pause in force, if it changed.
+    fn publish(&self, state: &State, now: DateTime<Utc>) {
+        let pause = state.effective(now);
         self.changes.send_if_modified(|current| {
             let changed = *current != pause;
             *current = pause;
             changed
         });
+    }
+
+    fn record_override(
+        &self,
+        outcome: OverrideOutcome,
+        until: Option<DateTime<Utc>>,
+        at: DateTime<Utc>,
+    ) {
+        tracing::info!(?outcome, ?until, "quota reserve override");
+        self.telemetry
+            .record(Event::Override { at, outcome, until });
     }
 
     fn record(
@@ -219,21 +292,37 @@ impl QuotaGate {
 
 /// How often the bridge asks koined for the reserves.
 pub const RESERVE_REFRESH: std::time::Duration = std::time::Duration::from_secs(300);
+/// How often while paused or overridden, so an override, or its end, takes
+/// effect soon.
+pub const RESERVE_REFRESH_WATCHING: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Keeps `gate`'s reserve in step with koined's for `client`: now and every
-/// `every`. While koined does not answer, the last reserve stays.
+/// Keeps `gate` in step with koined for `client`: the reserve and the
+/// agent's override, asked every `every`, or every `watching` while paused
+/// or overridden. While koined does not answer, the last answer stays; an
+/// override still ends at its time.
 pub async fn follow_reserves(
     gate: QuotaGate,
     source: Arc<dyn ReserveSource>,
     client: String,
     every: std::time::Duration,
+    watching: std::time::Duration,
 ) {
     loop {
         match source.fetch().await {
-            Ok(reserves) => gate.set_reserve(reserves.get(&client), Utc::now()),
+            Ok(reserves) => {
+                let now = Utc::now();
+                gate.set_reserve(reserves.get(&client), now);
+                gate.set_ignore_until(reserves.ignore_until, now);
+            }
             Err(e) => tracing::debug!("quota reserves not refreshed: {e:#}"),
         }
-        tokio::time::sleep(every).await;
+        gate.tick(Utc::now());
+        let wait = if gate.watching(Utc::now()) {
+            watching
+        } else {
+            every
+        };
+        tokio::time::sleep(wait).await;
     }
 }
 

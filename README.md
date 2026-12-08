@@ -494,14 +494,29 @@ caused the pause passes, koined sends the agent a message that starts a
 turn, so the client reports its quota again. Antigravity only reports while
 its status line repaints.
 
-The bridge asks koined for the reserve at start and every 5 minutes. It
+An administrator can let one agent spend its reserve: **Ignore quota
+reserve until next reset** in the agent's ⋯ menu, after a confirmation. It
+lasts until the current pause would end (the latest reset time of the
+windows below the reserve), or 24 hours if the pause gives no end or the
+agent is not paused. While it lasts, the bridge starts turns, the hooks let
+tools through, the card shows no pause, and the row shows "Ignoring quota
+reserve until HH:MM". **Stop ignoring quota reserve** in the same menu takes
+it back. It ends by itself at its time, even with koined down. Setting and
+removing it are audited, and the bridge reports each as an `override`
+event (applied, withdrawn, expired).
+
+The bridge asks koined for the reserve at start and every 5 minutes, and
+every 30 seconds while paused or ignoring the reserve. It
 keeps the last value in `<state>/quota/reserves.json`, so with koined down it
 uses that value, or the defaults if it never got one. `--no-quota-reserve`
 (or `KOINE_NO_QUOTA_RESERVE=1`) turns the pause off. Bridges read the
 reserve at `GET /api/v1/quota/reserves` with their token. Administrators use
 `GET /api/v1/admin/quota-reserves` and
 `PUT /api/v1/admin/quota-reserves/{client}` with
-`{"short": 0.15, "long": 0.05}`. Each change is audited.
+`{"short": 0.15, "long": 0.05}`. Each change is audited. The override is
+`PUT` (answers `{"until": ...}`) and `DELETE`
+`/api/v1/admin/agents/{namespace:id}/quota-override`; a bridge sees its own
+as `ignore_until` in its reserves.
 
 ### Limits against message storms
 

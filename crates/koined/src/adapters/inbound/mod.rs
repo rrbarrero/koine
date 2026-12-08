@@ -99,6 +99,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route("/api/v1/admin/events", get(api_admin::events))
         .route("/api/v1/admin/agents", get(api_admin::list_agents))
         .route("/api/v1/admin/agents/{id}", delete(api_admin::delete_agent))
+        .route(
+            "/api/v1/admin/agents/{id}/quota-override",
+            put(api_reserves::ignore).delete(api_reserves::stop_ignoring),
+        )
         .route("/api/v1/admin/machines", get(api_admin::list_machines))
         .route("/api/v1/admin/launchers", get(api_launch::list))
         .route(

@@ -169,3 +169,88 @@ async fn the_scheduler_sends_the_wake_through_the_operator() {
     assert_eq!(sent[0].0, "team:due");
     assert!(sent[0].1.contains("session_status"));
 }
+
+fn reserves_with_clock() -> (Reserves, Arc<SqliteStore>, Arc<FakeClock>) {
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let clock = Arc::new(FakeClock::new());
+    (
+        Reserves::new(store.clone(), store.clone(), clock.clone()),
+        store,
+        clock,
+    )
+}
+
+fn agent(id: &str) -> AgentIdentity {
+    AgentIdentity::parse(&format!("team:{id}")).unwrap()
+}
+
+#[test]
+fn an_override_lasts_until_the_pause_ends_or_a_day_and_only_its_agent_sees_it() {
+    let (r, store, clock) = reserves_with_clock();
+    let now = clock.now();
+    let (ada, bob) = (agent("ada"), agent("bob"));
+
+    // The pause gives its end: the override lasts until then.
+    let reset = now + Duration::hours(3);
+    assert_eq!(r.ignore("root", &ada, Some(reset)).unwrap(), reset);
+    assert_eq!(r.for_agent(&ada).unwrap().ignore_until, Some(reset));
+    assert_eq!(r.for_agent(&bob).unwrap().ignore_until, None);
+    assert_eq!(r.overrides().unwrap(), vec![(ada.clone(), reset)]);
+
+    // No end, or one already past: a day.
+    for pause_until in [None, Some(now - Duration::minutes(1))] {
+        assert_eq!(
+            r.ignore("root", &bob, pause_until).unwrap(),
+            now + OVERRIDE_CAP
+        );
+    }
+
+    // Each change is audited, with who did it and for whom.
+    let audit = store.recent_events(10).unwrap();
+    assert!(
+        audit
+            .iter()
+            .filter(|e| e.action == AuditAction::QuotaOverrideSet)
+            .all(|e| e.actor == "root")
+    );
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|e| e.action == AuditAction::QuotaOverrideSet)
+            .count(),
+        3
+    );
+
+    // It ends by itself at its time.
+    clock.advance(Duration::hours(3));
+    assert_eq!(r.for_agent(&ada).unwrap().ignore_until, None);
+    assert_eq!(
+        r.overrides().unwrap(),
+        vec![(bob.clone(), now + OVERRIDE_CAP)]
+    );
+    // Removing an expired one changes nothing and is not audited.
+    assert!(!r.stop_ignoring("root", &ada).unwrap());
+    assert!(
+        !store
+            .recent_events(10)
+            .unwrap()
+            .iter()
+            .any(|e| e.action == AuditAction::QuotaOverrideCleared)
+    );
+}
+
+#[test]
+fn an_administrator_withdraws_an_override_and_it_is_audited() {
+    let (r, store, _) = reserves_with_clock();
+    let ada = agent("ada");
+    r.ignore("root", &ada, None).unwrap();
+    assert!(r.stop_ignoring("eve", &ada).unwrap());
+    assert_eq!(r.for_agent(&ada).unwrap().ignore_until, None);
+    let audit = store.recent_events(10).unwrap();
+    assert_eq!(audit[0].action, AuditAction::QuotaOverrideCleared);
+    assert_eq!(
+        (audit[0].subject.as_str(), audit[0].actor.as_str()),
+        ("team:ada", "eve")
+    );
+    assert!(!r.stop_ignoring("eve", &ada).unwrap());
+}

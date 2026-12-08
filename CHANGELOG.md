@@ -19,6 +19,11 @@ uses [semantic versioning](https://semver.org/).
   until HH:MM". Only a fresh reading above the reserve ends a pause. koined
   wakes the agent when its windows reset, and bridges report pauses and
   resumes as events.
+- Ignore the quota reserve per agent, from the agent's ⋯ menu in the panel.
+  It lasts until the agent's pause would end, or 24 hours, and can be taken
+  back. While it lasts the bridge starts turns and the hooks let tools
+  through. Setting and removing it are audited; bridges report `override`
+  events.
 
 ## [0.10.0] - 2026-12-08
 

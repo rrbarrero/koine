@@ -120,6 +120,28 @@ pub enum Event {
         /// The reserve plus the margin that applied to it.
         threshold: f64,
     },
+    /// An administrator let the agent ignore the reserve, or that ended.
+    Override {
+        /// When the bridge applied the change.
+        at: DateTime<Utc>,
+        /// Applied, withdrawn or expired.
+        outcome: OverrideOutcome,
+        /// Until when it applies, when applied.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<DateTime<Utc>>,
+    },
+}
+
+/// What happened to an agent's leave to ignore the quota reserve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverrideOutcome {
+    /// It started, or its end changed.
+    Applied,
+    /// An administrator withdrew it.
+    Withdrawn,
+    /// Its time ran out.
+    Expired,
 }
 
 /// Whether a quota pause started or ended.
@@ -228,6 +250,7 @@ impl Event {
             Self::Quota { .. } => "quota",
             Self::Approval { .. } => "approval",
             Self::Pause { .. } => "pause",
+            Self::Override { .. } => "override",
         }
     }
 
@@ -240,7 +263,8 @@ impl Event {
             | Self::Stop { at, .. }
             | Self::Quota { at, .. }
             | Self::Approval { at, .. }
-            | Self::Pause { at, .. } => *at,
+            | Self::Pause { at, .. }
+            | Self::Override { at, .. } => *at,
         }
     }
 
@@ -292,7 +316,7 @@ impl Event {
                 os.as_deref().map(text).transpose()?;
                 arch.as_deref().map(text).transpose()?;
             }
-            Self::Stop { .. } => {}
+            Self::Stop { .. } | Self::Override { .. } => {}
             Self::Quota {
                 window,
                 remaining,

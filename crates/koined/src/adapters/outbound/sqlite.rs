@@ -178,6 +178,7 @@ ALTER TABLE attachments ADD COLUMN group_name TEXT;
 ",
     sqlite_events::MIGRATION,
     sqlite_reserves::MIGRATION,
+    sqlite_reserves::OVERRIDES_MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -503,6 +504,31 @@ impl ReserveStore for SqliteStore {
         by: &str,
     ) -> Result<(), StoreError> {
         self.with(|c| sqlite_reserves::set(c, client, reserve, at, by))
+    }
+
+    fn quota_overrides(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(AgentIdentity, DateTime<Utc>)>, StoreError> {
+        self.with(|c| sqlite_reserves::overrides(c, now))
+    }
+
+    fn set_quota_override(
+        &self,
+        agent: &AgentIdentity,
+        until: DateTime<Utc>,
+        at: DateTime<Utc>,
+        by: &str,
+    ) -> Result<(), StoreError> {
+        self.with(|c| sqlite_reserves::set_override(c, agent, until, at, by))
+    }
+
+    fn clear_quota_override(
+        &self,
+        agent: &AgentIdentity,
+        now: DateTime<Utc>,
+    ) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_reserves::clear_override(c, agent, now))
     }
 }
 

@@ -536,6 +536,7 @@ async fn bridge(
                         Arc::new(source),
                         client.to_owned(),
                         reserve_app::RESERVE_REFRESH,
+                        reserve_app::RESERVE_REFRESH_WATCHING,
                     ));
                 }
                 Err(e) => tracing::warn!("quota reserves from koined unavailable: {e:#}"),

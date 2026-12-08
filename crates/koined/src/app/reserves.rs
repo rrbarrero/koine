@@ -59,7 +59,61 @@ impl Reserves {
                 .iter()
                 .map(|c| ((*c).to_owned(), stored.get(*c).copied().unwrap_or_default()))
                 .collect(),
+            ignore_until: None,
         })
+    }
+
+    /// What a bridge reads: every reserve and its own agent's override.
+    pub fn for_agent(&self, agent: &AgentIdentity) -> Result<QuotaReserves, StoreError> {
+        let mut reserves = self.all()?;
+        reserves.ignore_until = self
+            .overrides()?
+            .into_iter()
+            .find_map(|(who, until)| (&who == agent).then_some(until));
+        Ok(reserves)
+    }
+
+    /// Agents that ignore the reserve now, and until when.
+    pub fn overrides(&self) -> Result<Vec<(AgentIdentity, DateTime<Utc>)>, StoreError> {
+        self.store.quota_overrides(self.clock.now())
+    }
+
+    /// Lets `agent` ignore the reserve until its pause ends (`pause_until`,
+    /// when still ahead) or for [`OVERRIDE_CAP`]. Returns until when.
+    pub fn ignore(
+        &self,
+        by: &str,
+        agent: &AgentIdentity,
+        pause_until: Option<DateTime<Utc>>,
+    ) -> Result<DateTime<Utc>, StoreError> {
+        let now = self.clock.now();
+        let until = pause_until
+            .filter(|until| *until > now)
+            .unwrap_or(now + OVERRIDE_CAP);
+        self.store.set_quota_override(agent, until, now, by)?;
+        record(
+            &*self.audit,
+            &AuditEvent::new(now, AuditAction::QuotaOverrideSet, agent.to_string(), by),
+        );
+        Ok(until)
+    }
+
+    /// Ends `agent`'s override. Whether one was running.
+    pub fn stop_ignoring(&self, by: &str, agent: &AgentIdentity) -> Result<bool, StoreError> {
+        let now = self.clock.now();
+        let running = self.store.clear_quota_override(agent, now)?;
+        if running {
+            record(
+                &*self.audit,
+                &AuditEvent::new(
+                    now,
+                    AuditAction::QuotaOverrideCleared,
+                    agent.to_string(),
+                    by,
+                ),
+            );
+        }
+        Ok(running)
     }
 
     /// Sets `client`'s reserve on behalf of administrator `by`.
@@ -79,6 +133,9 @@ impl Reserves {
         Ok(())
     }
 }
+
+/// Longest an override lasts when the agent's pause gives no end.
+pub const OVERRIDE_CAP: Duration = Duration::hours(24);
 
 /// Starts a turn on an agent with a message from the operator.
 #[async_trait]

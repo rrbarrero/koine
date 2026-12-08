@@ -337,6 +337,13 @@ pub async fn list_agents(State(state): State<Arc<PublicState>>, headers: HeaderM
     if let Err(e) = session(&state, &headers, false).await {
         return error(&e);
     }
+    // Shown in the agent's row; the list still loads if they cannot be read.
+    let overrides: std::collections::HashMap<_, _> = state
+        .reserves
+        .overrides()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     match state.admin.list_agents() {
         Ok(list) => Json(
             list.iter()
@@ -346,6 +353,7 @@ pub async fn list_agents(State(state): State<Arc<PublicState>>, headers: HeaderM
                         "agent_id": a.identity.agent_id(), "enabled": a.enabled,
                         "generation": a.generation, "public_key": a.public_key,
                         "created_at": a.created_at, "machine": a.machine,
+                        "quota_override_until": overrides.get(&a.identity),
                     })
                 })
                 .collect::<Vec<_>>(),

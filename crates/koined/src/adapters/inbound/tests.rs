@@ -4014,3 +4014,101 @@ async fn admins_set_each_clients_reserve_and_bridges_read_it_with_their_token() 
     .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn admins_let_an_agent_ignore_the_reserve_until_its_reset_and_take_it_back() {
+    let api = api();
+    let s = login(&api).await;
+    assert_eq!(
+        post(&api, &s, "/api/v1/admin/namespaces", json!({"name": "obs"}))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    let (_, _, machine) = enroll_machine(&api, &s, "obs", "host").await;
+    let enrolled = provision(&api, &machine, "host-codex", 22).await;
+    let bearer = format!("Bearer {}", enrolled.body["token"].as_str().unwrap());
+    let reserves = async || {
+        call(
+            &api.public,
+            "GET",
+            "/api/v1/quota/reserves",
+            "198.51.100.2",
+            &[("authorization", bearer.as_str())],
+            Value::Null,
+        )
+        .await
+    };
+    let uri = "/api/v1/admin/agents/obs:host-codex/quota-override";
+
+    // Paused until a reset three hours ahead: the override lasts until then.
+    let now = api.world.clock.now();
+    let reset = now + chrono::Duration::hours(3);
+    let mut card = panel_card("obs", "host-codex", true);
+    card.quota_pause = Some(koine_protocol::QuotaPause {
+        since: now,
+        until: Some(reset),
+        windows: vec!["5h".into()],
+    });
+    api.live
+        .apply(crate::app::live::CardChange::Updated(Box::new(card)));
+    assert_eq!(
+        call(&api.public, "PUT", uri, PANEL_PEER, &s.read(), Value::Null)
+            .await
+            .status,
+        StatusCode::FORBIDDEN,
+        "a change needs the CSRF token"
+    );
+    let r = put(&api, &s, uri, Value::Null).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["until"], json!(reset));
+    assert_eq!(reserves().await.body["ignore_until"], json!(reset));
+    let agents = get(&api, &s, "/api/v1/admin/agents").await;
+    let row = agents
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "obs:host-codex")
+        .unwrap()
+        .clone();
+    assert_eq!(row["quota_override_until"], json!(reset));
+
+    // Taken back: the bridge reads no override, and a second removal finds none.
+    assert_eq!(
+        delete(&api, &s.write(), uri).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert!(reserves().await.body.get("ignore_until").is_none());
+    assert_eq!(
+        delete(&api, &s.write(), uri).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Without a pause with an end, it lasts a day.
+    api.live
+        .apply(crate::app::live::CardChange::Updated(Box::new(panel_card(
+            "obs",
+            "host-codex",
+            true,
+        ))));
+    let r = put(&api, &s, uri, Value::Null).await;
+    assert_eq!(
+        r.body["until"],
+        json!(now + crate::app::reserves::OVERRIDE_CAP)
+    );
+    assert_eq!(
+        put(
+            &api,
+            &s,
+            "/api/v1/admin/agents/not-an-id/quota-override",
+            Value::Null
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    let audit = get(&api, &s, "/api/v1/admin/audit").await.body.to_string();
+    assert!(audit.contains("quota_override_set"), "{audit}");
+    assert!(audit.contains("quota_override_cleared"), "{audit}");
+}

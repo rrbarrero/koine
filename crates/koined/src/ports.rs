@@ -373,4 +373,23 @@ pub trait ReserveStore: Send + Sync {
         at: DateTime<Utc>,
         by: &str,
     ) -> Result<(), StoreError>;
+    /// Agents that ignore the reserve at `now`, and until when.
+    fn quota_overrides(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(AgentIdentity, DateTime<Utc>)>, StoreError>;
+    /// Lets `agent` ignore the reserve until `until`.
+    fn set_quota_override(
+        &self,
+        agent: &AgentIdentity,
+        until: DateTime<Utc>,
+        at: DateTime<Utc>,
+        by: &str,
+    ) -> Result<(), StoreError>;
+    /// Ends `agent`'s override; whether one was running at `now`.
+    fn clear_quota_override(
+        &self,
+        agent: &AgentIdentity,
+        now: DateTime<Utc>,
+    ) -> Result<bool, StoreError>;
 }

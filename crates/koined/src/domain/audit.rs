@@ -91,9 +91,14 @@ pub enum AuditAction {
     ToolApprovalCancelled,
     /// An administrator changed a client's quota reserve (subject: the client).
     QuotaReserveChanged,
+    /// An administrator let an agent ignore the quota reserve for a while
+    /// (subject: the agent).
+    QuotaOverrideSet,
+    /// An administrator ended an agent's leave to ignore the reserve.
+    QuotaOverrideCleared,
 }
 
-const ACTIONS: [(AuditAction, &str); 36] = [
+const ACTIONS: [(AuditAction, &str); 38] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -139,6 +144,8 @@ const ACTIONS: [(AuditAction, &str); 36] = [
         "tool_approval_cancelled",
     ),
     (AuditAction::QuotaReserveChanged, "quota_reserve_changed"),
+    (AuditAction::QuotaOverrideSet, "quota_override_set"),
+    (AuditAction::QuotaOverrideCleared, "quota_override_cleared"),
 ];
 
 impl AuditAction {

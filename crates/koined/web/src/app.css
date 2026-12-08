@@ -411,6 +411,9 @@
   .quota-pause {
     @apply mb-1 inline-flex max-w-full items-center truncate rounded-full bg-amber-100 px-2 py-0.5 text-[0.6875rem] leading-none font-medium text-amber-900 dark:bg-amber-950/70 dark:text-amber-300;
   }
+  .quota-override {
+    @apply mb-1 inline-flex max-w-full items-center truncate rounded-full bg-sky-100 px-2 py-0.5 text-[0.6875rem] leading-none font-medium text-sky-900 dark:bg-sky-950/70 dark:text-sky-300;
+  }
   .quota-mini {
     @apply -mx-1.5 grid w-[calc(100%+0.75rem)] cursor-pointer gap-1 rounded-md px-1.5 py-1 text-start hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring;
   }

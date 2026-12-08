@@ -12,13 +12,26 @@ const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","param
 const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
 
 impl Admin {
-    async fn put(&self, path: &str, body: Value) {
+    async fn put(&self, path: &str, body: Value) -> Value {
         let r = self
             .http
             .put(format!("{API}{path}"))
             .header("cookie", &self.cookie)
             .header("x-koine-csrf", &self.csrf)
             .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{path}: {}", r.status());
+        r.json().await.unwrap_or(Value::Null)
+    }
+
+    async fn delete(&self, path: &str) {
+        let r = self
+            .http
+            .delete(format!("{API}{path}"))
+            .header("cookie", &self.cookie)
+            .header("x-koine-csrf", &self.csrf)
             .send()
             .await
             .unwrap();
@@ -94,26 +107,29 @@ async fn until<T>(what: &str, secs: u64, mut check: impl AsyncFnMut() -> Option<
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
 }
 
-/// The whole cycle with a real Antigravity bridge: a window below the
-/// reserve pauses it, a peer's wake waits, the tool hook refuses tools, koined
-/// wakes it when the window resets, and a fresh reading resumes it.
-#[tokio::test]
-#[ignore = "requires make dev-up"]
-async fn a_window_below_the_reserve_pauses_the_agent_until_koined_wakes_it_and_a_fresh_reading_resumes_it()
- {
+/// A real Antigravity bridge whose quota file starts below the reserve.
+struct Paused {
+    dir: tempfile::TempDir,
+    state: std::path::PathBuf,
+    hooks: std::path::PathBuf,
+    sender: Agent,
+    id: AgentId,
+    identity: AgentIdentity,
+    bridge: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+}
+
+async fn start_paused(
+    admin: &Admin,
+    remaining: f64,
+    resets_at: chrono::DateTime<chrono::Utc>,
+) -> Paused {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     let hooks = dir.path().join("hooks");
     koine::adapters::approvals::create_dir(&hooks).unwrap();
-    let admin = Admin::login().await;
-    admin
-        .put(
-            "/api/v1/admin/quota-reserves/antigravity",
-            json!({"short": 0.2, "long": 0.05}),
-        )
-        .await;
     let ns = admin.namespace().await;
-    let sender = agent(&admin, &ns, "asker").await;
+    let sender = agent(admin, &ns, "asker").await;
     let (token, key) = admin.enroll(&ns, "paused").await;
     let id = AgentId::parse(agent_id("paused")).unwrap();
     let identity = AgentIdentity::new(ns.clone(), id.clone());
@@ -123,9 +139,7 @@ async fn a_window_below_the_reserve_pauses_the_agent_until_koined_wakes_it_and_a
         hex::encode(key.to_bytes()).as_bytes(),
     )
     .unwrap();
-    // 0.18 is below the 0.20 reserve plus the 2-point margin.
-    let resets_at = chrono::Utc::now() + chrono::Duration::seconds(15);
-    write_quota(&state, 0.18, Some(resets_at));
+    write_quota(&state, remaining, Some(resets_at));
 
     let script = wake_script(dir.path());
     let on_wake = serde_json::to_string(&[script.to_str().unwrap(), "{message_id}"]).unwrap();
@@ -162,21 +176,24 @@ async fn a_window_below_the_reserve_pauses_the_agent_until_koined_wakes_it_and_a
             .unwrap();
     }
 
-    // The card says it is paused, and until when.
-    let pause = until("the pause on the card", 30, async || {
-        card_of(&sender.bus, &id).await?.quota_pause
-    })
-    .await;
-    assert_eq!(pause.windows, ["gemini-5h"]);
-    assert_eq!(
-        pause.until.map(|u| u.timestamp()),
-        Some(resets_at.timestamp())
-    );
+    Paused {
+        dir,
+        state,
+        hooks,
+        sender,
+        id,
+        identity,
+        bridge,
+        stdin,
+    }
+}
 
-    // The tool hook refuses tools at once, from the local mark.
+/// What the Antigravity tool hook answers for `tool`; `None` when it lets
+/// the call through without a word.
+async fn hook_answer(hooks: &Path, cwd: &Path, tool: &str) -> Option<Value> {
     let mut hook = Command::new(common::koine_bin())
         .args(["hook", "antigravity", "--state-dir"])
-        .arg(&hooks)
+        .arg(hooks)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -184,8 +201,8 @@ async fn a_window_below_the_reserve_pauses_the_agent_until_koined_wakes_it_and_a
     let payload = json!({
         "hookEventName": "PreToolUse",
         "conversationId": "c1",
-        "cwd": dir.path().display().to_string(),
-        "toolCall": {"id": "t1", "name": "run_command", "args": {"CommandLine": "ls"}}
+        "cwd": cwd.display().to_string(),
+        "toolCall": {"id": "t1", "name": tool, "args": {"CommandLine": "ls", "AbsolutePath": "/dev/null"}}
     });
     let mut hook_in = hook.stdin.take().unwrap();
     hook_in
@@ -197,21 +214,16 @@ async fn a_window_below_the_reserve_pauses_the_agent_until_koined_wakes_it_and_a
         .await
         .expect("the hook answers at once")
         .unwrap();
-    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(answer["decision"], "deny", "{answer}");
-    assert!(
-        answer["reason"]
-            .as_str()
-            .unwrap()
-            .contains("paused for quota until"),
-        "{answer}"
-    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    (!text.trim().is_empty()).then(|| serde_json::from_str(&text).unwrap())
+}
 
-    // A peer's wake waits while paused.
+/// A signed message from `sender` to `to` that asks for a turn.
+async fn peer_wake(sender: &Agent, to: &AgentId) -> Envelope {
     let mut env = Envelope {
         id: MessageId::parse(uuid::Uuid::new_v4().to_string()).unwrap(),
         from: sender.identity.agent_id().clone(),
-        to: Some(id.clone()),
+        to: Some(to.clone()),
         group: None,
         wake: true,
         fyi: false,
@@ -225,6 +237,62 @@ async fn a_window_below_the_reserve_pauses_the_agent_until_koined_wakes_it_and_a
     };
     sender.key.sign(&mut env);
     sender.bus.publish(&env).await.unwrap();
+    env
+}
+
+/// The whole cycle with a real Antigravity bridge: a window below the
+/// reserve pauses it, a peer's wake waits, the tool hook refuses tools, koined
+/// wakes it when the window resets, and a fresh reading resumes it.
+#[tokio::test]
+#[ignore = "requires make dev-up"]
+async fn a_window_below_the_reserve_pauses_the_agent_until_koined_wakes_it_and_a_fresh_reading_resumes_it()
+ {
+    let admin = Admin::login().await;
+    admin
+        .put(
+            "/api/v1/admin/quota-reserves/antigravity",
+            json!({"short": 0.2, "long": 0.05}),
+        )
+        .await;
+    // 0.18 is below the 0.20 reserve plus the 2-point margin.
+    let resets_at = chrono::Utc::now() + chrono::Duration::seconds(15);
+    let Paused {
+        dir,
+        state,
+        hooks,
+        sender,
+        id,
+        identity,
+        mut bridge,
+        stdin,
+    } = start_paused(&admin, 0.18, resets_at).await;
+
+    // The card says it is paused, and until when.
+    let pause = until("the pause on the card", 30, async || {
+        card_of(&sender.bus, &id).await?.quota_pause
+    })
+    .await;
+    assert_eq!(pause.windows, ["gemini-5h"]);
+    assert_eq!(
+        pause.until.map(|u| u.timestamp()),
+        Some(resets_at.timestamp())
+    );
+
+    // The tool hook refuses tools at once, from the local mark.
+    let answer = hook_answer(&hooks, dir.path(), "run_command")
+        .await
+        .expect("a refusal");
+    assert_eq!(answer["decision"], "deny", "{answer}");
+    assert!(
+        answer["reason"]
+            .as_str()
+            .unwrap()
+            .contains("paused for quota until"),
+        "{answer}"
+    );
+
+    // A peer's wake waits while paused.
+    let env = peer_wake(&sender, &id).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(woken(dir.path()).is_empty(), "no turn while paused");
 
@@ -285,4 +353,97 @@ async fn a_window_below_the_reserve_pauses_the_agent_until_koined_wakes_it_and_a
             json!({"short": 0.15, "long": 0.05}),
         )
         .await;
+}
+
+/// An administrator lets a paused agent spend its reserve: tools and peer
+/// wakes go through; taking the override back pauses it again.
+#[tokio::test]
+#[ignore = "requires make dev-up"]
+async fn an_override_lets_a_paused_agent_work_until_an_administrator_takes_it_back() {
+    let admin = Admin::login().await;
+    // 0.05 is below any reserve the other test sets, so this one changes none.
+    let resets_at = chrono::Utc::now() + chrono::Duration::hours(2);
+    let Paused {
+        dir,
+        hooks,
+        sender,
+        id,
+        identity,
+        mut bridge,
+        stdin,
+        ..
+    } = start_paused(&admin, 0.05, resets_at).await;
+    let paused = async |paused: bool| {
+        until(
+            if paused {
+                "the pause on the card"
+            } else {
+                "the pause to leave the card"
+            },
+            45,
+            async || {
+                card_of(&sender.bus, &id)
+                    .await
+                    .is_some_and(|c| c.quota_pause.is_some() == paused)
+                    .then_some(())
+            },
+        )
+        .await;
+    };
+    paused(true).await;
+    let refusal = hook_answer(&hooks, dir.path(), "view_file")
+        .await
+        .expect("a refusal while paused");
+    assert_eq!(refusal["decision"], "deny", "{refusal}");
+    let env = peer_wake(&sender, &id).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(woken(dir.path()).is_empty(), "no turn while paused");
+
+    // The override lasts until the pause would have ended.
+    let uri = format!("/api/v1/admin/agents/{identity}/quota-override");
+    let set = admin.put(&uri, Value::Null).await;
+    let until_at: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(set["until"].clone()).unwrap();
+    assert_eq!(until_at.timestamp(), resets_at.timestamp());
+
+    // A paused bridge asks koined often, so it applies within half a minute:
+    // the card stops announcing the pause, the hook lets tools through and
+    // the waiting peer wake goes out.
+    paused(false).await;
+    assert!(!hooks.join("quota-pause.json").exists());
+    assert_eq!(hook_answer(&hooks, dir.path(), "view_file").await, None);
+    until("the peer's wake under the override", 20, async || {
+        woken(dir.path())
+            .contains(&env.id.as_str().to_owned())
+            .then_some(())
+    })
+    .await;
+
+    // Taken back: the quota is still low, so the pause returns.
+    admin.delete(&uri).await;
+    paused(true).await;
+    let refusal = hook_answer(&hooks, dir.path(), "view_file")
+        .await
+        .expect("a refusal after the withdrawal");
+    assert_eq!(refusal["decision"], "deny", "{refusal}");
+
+    drop(stdin);
+    let _ = tokio::time::timeout(Duration::from_secs(20), bridge.wait()).await;
+
+    let events = admin
+        .get(&format!(
+            "/api/v1/admin/telemetry?agent={identity}&type=override"
+        ))
+        .await;
+    let events = events.as_array().unwrap();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0]["data"]["outcome"], "withdrawn");
+    assert_eq!(events[1]["data"]["outcome"], "applied");
+    assert_eq!(
+        events[1]["data"]["until"]
+            .as_str()
+            .and_then(|u| chrono::DateTime::parse_from_rfc3339(u).ok())
+            .map(|u| u.timestamp()),
+        Some(resets_at.timestamp())
+    );
 }
