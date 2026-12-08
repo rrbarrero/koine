@@ -324,6 +324,15 @@ impl World {
     }
 
     fn with_store(inner: SqliteStore) -> Self {
+        Self::with_store_and_events(inner, super::telemetry::BrokerEvents::disabled())
+    }
+
+    /// A world whose broker checks record publishes in `events`.
+    pub fn with_events(events: super::telemetry::BrokerEvents) -> Self {
+        Self::with_store_and_events(SqliteStore::in_memory().unwrap(), events)
+    }
+
+    fn with_store_and_events(inner: SqliteStore, events: super::telemetry::BrokerEvents) -> Self {
         let store = Arc::new(CountingStore {
             inner,
             lookups: AtomicUsize::new(0),
@@ -347,7 +356,8 @@ impl World {
                 DEFAULT_AUTH_FAILURES,
                 crate::domain::flood::FloodPolicy::default(),
             )
-            .unwrap(),
+            .unwrap()
+            .with_events(events),
         );
         let enrollment = Enrollment::new(
             access.clone(),
@@ -1213,4 +1223,53 @@ async fn nobody_can_connect_as_the_operator() {
     assert_eq!(w.access.authenticate_bearer(&legacy.token), None);
     let other = w.agent("ns", "a").await;
     assert!(w.access.authenticate("ns:a", &other.token, "ns:a").await);
+}
+
+#[tokio::test]
+async fn publishes_are_recorded_without_payload_and_a_full_queue_never_blocks_the_acl() {
+    use crate::domain::telemetry::{Publish, Recipient};
+
+    let (events, mut rx) = super::telemetry::BrokerEvents::channel(2);
+    let w = World::with_events(events.clone());
+    let a = w.agent("ns", "a").await;
+    let acc = &w.access;
+    assert!(acc.authenticate("ns:a", &a.token, "ns:a").await);
+    assert!(
+        acc.acl("ns:a", "ns:a", "koine/v1/ns/agents/b/inbox", 2)
+            .await
+    );
+    assert!(acc.acl("ns:a", "ns:a", "koine/v1/ns/broadcast", 2).await);
+    // Reads, subscriptions and card updates are not publishes to agents.
+    assert!(
+        acc.acl("ns:a", "ns:a", "koine/v1/ns/agents/a/inbox", 1)
+            .await
+    );
+    assert!(
+        acc.acl("ns:a", "ns:a", "koine/v1/ns/agents/a/card", 2)
+            .await
+    );
+    let from = AgentIdentity::parse("ns:a").unwrap();
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Publish {
+            at: w.clock.now(),
+            from: from.clone(),
+            to: Recipient::Agent(AgentId::parse("b").unwrap()),
+            allowed: true,
+        }
+    );
+    assert_eq!(rx.try_recv().unwrap().to, Recipient::Broadcast);
+    assert!(rx.try_recv().is_err());
+
+    // Nobody drains the queue: the checks still answer at once.
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        assert!(
+            acc.acl("ns:a", "ns:a", "koine/v1/ns/agents/c/inbox", 2)
+                .await
+        );
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(acc.events_dropped(), 18);
+    assert_eq!(events.dropped(), 18);
 }

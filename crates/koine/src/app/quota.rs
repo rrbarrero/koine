@@ -9,7 +9,9 @@ use koine_protocol::AgentQuota;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::app::telemetry::Telemetry;
 use crate::ports::{BusPort, QuotaProvider};
+use koine_protocol::telemetry::Event;
 
 /// Shortest interval between two MQTT card publications triggered by quota changes.
 pub const MIN_PUBLISH_INTERVAL: Duration = Duration::from_secs(15);
@@ -101,15 +103,17 @@ impl QuotaTracker {
     }
 }
 
-/// Runs `provider` in the background and publishes throttled quota updates on `bus`.
-pub async fn run(provider: Box<dyn QuotaProvider>, bus: Arc<dyn BusPort>) {
-    run_with_tracker(provider, bus, QuotaTracker::default()).await;
+/// Runs `provider` in the background and publishes throttled quota updates
+/// on `bus`, reporting each published window to `telemetry`.
+pub async fn run(provider: Box<dyn QuotaProvider>, bus: Arc<dyn BusPort>, telemetry: Telemetry) {
+    run_with_tracker(provider, bus, telemetry, QuotaTracker::default()).await;
 }
 
 /// Runs `provider` with a custom [`QuotaTracker`] (useful in tests).
 pub async fn run_with_tracker(
     provider: Box<dyn QuotaProvider>,
     bus: Arc<dyn BusPort>,
+    telemetry: Telemetry,
     mut tracker: QuotaTracker,
 ) {
     let (tx, mut rx) = mpsc::channel(CHANNEL_CAPACITY);
@@ -120,14 +124,14 @@ pub async fn run_with_tracker(
                 maybe = rx.recv() => match maybe {
                     Some(quota) => {
                         if let Some(q) = tracker.observe(quota, Instant::now()) {
-                            publish(&bus, q).await;
+                            publish(&bus, &telemetry, q).await;
                         }
                     }
                     None => break,
                 },
                 () = tokio::time::sleep_until(deadline) => {
                     if let Some(q) = tracker.flush(Instant::now()) {
-                        publish(&bus, q).await;
+                        publish(&bus, &telemetry, q).await;
                     }
                 }
             }
@@ -136,14 +140,24 @@ pub async fn run_with_tracker(
                 break;
             };
             if let Some(q) = tracker.observe(quota, Instant::now()) {
-                publish(&bus, q).await;
+                publish(&bus, &telemetry, q).await;
             }
         }
     }
     feeder.abort();
 }
 
-async fn publish(bus: &Arc<dyn BusPort>, quota: AgentQuota) {
+async fn publish(bus: &Arc<dyn BusPort>, telemetry: &Telemetry, quota: AgentQuota) {
+    let at = chrono::Utc::now();
+    for window in &quota.windows {
+        telemetry.record(Event::Quota {
+            at,
+            window: koine_protocol::telemetry::field(&window.id),
+            remaining: window.remaining,
+            resets_at: window.resets_at,
+            measured_at: quota.measured_at,
+        });
+    }
     if let Err(e) = bus.update_quota(Some(quota)).await {
         tracing::warn!("could not publish quota on agent card: {e:#}");
     }
@@ -247,18 +261,21 @@ mod tests {
         let bus = Arc::new(FakeBus::new("me", vec![card("me")]));
         let (tx, rx) = mpsc::channel(8);
         let tracker = QuotaTracker::new(Duration::from_millis(50), chrono::Duration::seconds(300));
+        let sink = Arc::new(Batches::default());
+        let (telemetry, sender) = Telemetry::spawn(sink.clone());
         let task = tokio::spawn(run_with_tracker(
             Box::new(ChannelProvider(Some(rx))),
             bus.clone(),
+            telemetry,
             tracker,
         ));
 
-        tx.send(snapshot(0.90, "2026-12-06T10:00:00Z"))
-            .await
-            .unwrap();
-        tx.send(snapshot(0.60, "2026-12-06T10:00:01Z"))
-            .await
-            .unwrap();
+        // Readings dated now: koined only takes events from the last day.
+        let read_at = chrono::Utc::now();
+        let first = read_at.to_rfc3339();
+        let second = (read_at + chrono::Duration::seconds(1)).to_rfc3339();
+        tx.send(snapshot(0.90, &first)).await.unwrap();
+        tx.send(snapshot(0.60, &second)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(120)).await;
         drop(tx);
         task.await.unwrap();
@@ -267,5 +284,42 @@ mod tests {
         assert_eq!(updates.len(), 2);
         assert_eq!(updates[0].as_ref().unwrap().windows[0].remaining, 0.90);
         assert_eq!(updates[1].as_ref().unwrap().windows[0].remaining, 0.60);
+
+        // Each published window is one event, with the client's reading time.
+        sender.finish(Duration::from_secs(5)).await;
+        let events: Vec<Event> = sink
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|b| b.events.clone())
+            .collect();
+        let windows = updates[0].as_ref().unwrap().windows.len();
+        assert_eq!(events.len(), 2 * windows);
+        let Event::Quota {
+            window,
+            remaining,
+            measured_at,
+            ..
+        } = &events[windows]
+        else {
+            panic!("quota event: {events:?}");
+        };
+        assert_eq!((window.as_str(), *remaining), ("gemini-5h", 0.60));
+        assert_eq!(*measured_at, ts(&second));
+    }
+
+    #[derive(Default)]
+    struct Batches(std::sync::Mutex<Vec<koine_protocol::telemetry::Batch>>);
+
+    #[async_trait]
+    impl crate::ports::TelemetrySink for Batches {
+        async fn send(
+            &self,
+            batch: &koine_protocol::telemetry::Batch,
+        ) -> Result<(), crate::ports::SinkError> {
+            self.0.lock().unwrap().push(batch.clone());
+            Ok(())
+        }
     }
 }

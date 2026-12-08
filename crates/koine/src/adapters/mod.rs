@@ -15,6 +15,7 @@ pub mod profiles;
 pub mod quota;
 pub mod secrets;
 pub mod targets;
+pub mod telemetry_http;
 pub mod tls;
 pub mod tmux;
 pub mod wake;

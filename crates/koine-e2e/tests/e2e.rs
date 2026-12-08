@@ -11,6 +11,8 @@ mod bridge_failures;
 #[path = "common/codex_approvals.rs"]
 mod codex_approvals;
 mod common;
+#[path = "common/telemetry_events.rs"]
+mod telemetry_events;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -2322,7 +2324,14 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
         Duration::from_millis(100),
     ));
     let bus_port: Arc<dyn BusPort> = agy.bus.clone();
-    let reporter = tokio::spawn(koine::app::quota::run(provider, bus_port));
+    let sink = koine::adapters::telemetry_http::HttpTelemetry::new(
+        http_client(&tls(), Duration::from_secs(10)).unwrap(),
+        API,
+        Secret::new(agy.token.clone()),
+    )
+    .unwrap();
+    let (telemetry, sender) = koine::app::telemetry::Telemetry::spawn(Arc::new(sink));
+    let reporter = tokio::spawn(koine::app::quota::run(provider, bus_port, telemetry));
 
     // Run the real `koine statusline --client antigravity` binary with realistic agy JSON + PII.
     let payload = json!({
@@ -2445,8 +2454,26 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
         assert!(!raw_sse.contains(pii), "PII `{pii}` leaked into SSE event");
     }
 
-    // Verify retained card on Mosquitto also carries the quota and clean shutdown preserves it.
+    // Each window reached koined as a quota event with the reading time.
     reporter.abort();
+    sender.finish(Duration::from_secs(5)).await;
+    let events = admin
+        .get(&format!(
+            "/api/v1/admin/telemetry?agent={}&type=quota",
+            agy.identity
+        ))
+        .await;
+    let events = events.as_array().unwrap();
+    assert_eq!(events.len(), 4, "{events:?}");
+    let first = events
+        .iter()
+        .find(|e| e["data"]["window"] == "gemini-5h")
+        .unwrap();
+    assert_eq!(first["data"]["remaining"], 0.743);
+    assert_eq!(first["source"], "bridge");
+    assert!(first["data"]["measured_at"].is_string());
+
+    // Verify retained card on Mosquitto also carries the quota and clean shutdown preserves it.
     agy.bus.shutdown().await;
     let topics = Topics::new(ns.clone());
     let retained = read_cards(

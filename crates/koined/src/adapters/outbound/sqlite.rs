@@ -16,11 +16,13 @@ use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
 use crate::domain::operator::{Direction, GroupEntry, OperatorMessage};
+use crate::domain::telemetry::{EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
-use crate::ports::{NamespaceInfo, Store, StoreError};
+use crate::ports::{EventLog, NamespaceInfo, Store, StoreError};
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
 use super::sqlite_approvals;
+use super::sqlite_events;
 use crate::domain::approval::ApprovalStatus;
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 
@@ -171,6 +173,7 @@ ALTER TABLE work_groups ADD COLUMN panel_sees_agents INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE operator_messages ADD COLUMN fyi INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE attachments ADD COLUMN group_name TEXT;
 ",
+    sqlite_events::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -480,6 +483,23 @@ impl SqliteStore {
     ) -> Result<T, StoreError> {
         let mut conn = self.conn.lock().map_err(backend)?;
         f(&mut conn)
+    }
+}
+
+impl EventLog for SqliteStore {
+    fn append_events(&self, events: &[StoredEvent]) -> Result<(), StoreError> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        self.with(|c| sqlite_events::append(c, events))
+    }
+
+    fn query_events(&self, query: &EventQuery) -> Result<Vec<StoredEvent>, StoreError> {
+        self.with(|c| sqlite_events::query(c, query))
+    }
+
+    fn prune_events(&self, before: DateTime<Utc>, keep: u64) -> Result<u64, StoreError> {
+        self.with(|c| sqlite_events::prune(c, before, keep))
     }
 }
 

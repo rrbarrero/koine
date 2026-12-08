@@ -18,15 +18,18 @@ use koine::adapters::mcp::McpServer;
 use koine::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
 use koine::adapters::profiles::{ProfileDir, project_root, read_signing_key};
 use koine::adapters::secrets::{Secret, read_secret_file};
+use koine::adapters::telemetry_http::HttpTelemetry;
 use koine::adapters::{quota, targets, targets::codex, tls, wake::CommandTrigger};
 use koine::app::inbox::Inbox;
 use koine::app::intake::Intake;
 use koine::app::quota as quota_app;
 use koine::app::service::BridgeService;
+use koine::app::telemetry::{self, Telemetry, TelemetryTask};
 use koine::app::wake::Wake;
 use koine::cli::{clients, init, launcher, status};
 use koine::config::{BridgeArgs, Cli, Command, HookClient, InitArgs, VERSION, default_id};
 use koine::ports::{BlobStore, BusPort};
+use koine_protocol::telemetry::{Event as TelemetryEvent, field};
 use koine_protocol::{AgentCard, AgentId, AgentIdentity, Alias, Namespace, SigningKey, Topics};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
@@ -122,7 +125,16 @@ async fn async_main(command: Command) -> anyhow::Result<()> {
         Command::Statusline(_) => unreachable!("handled before starting Tokio"),
         Command::Bridge(args) => {
             args.validate()?;
-            let result = bridge(&args, &journal).await;
+            let telemetry = TelemetrySlot::default();
+            let result = bridge(&args, &journal, &telemetry).await;
+            let sender = telemetry.lock().expect("telemetry slot").take();
+            if let Some((events, sender)) = sender {
+                events.record(TelemetryEvent::Stop {
+                    at: chrono::Utc::now(),
+                    clean: result.is_ok(),
+                });
+                sender.finish(TELEMETRY_FINISH).await;
+            }
             finish(&journal, result)
         }
         Command::Hook {
@@ -263,7 +275,18 @@ fn hostname() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-async fn bridge(args: &BridgeArgs, journal: &Journal) -> anyhow::Result<()> {
+/// The bridge's telemetry, kept where `async_main` can report the stop and
+/// send the last events however the bridge ends.
+type TelemetrySlot = std::sync::Mutex<Option<(Telemetry, TelemetryTask)>>;
+
+/// Longest wait for the last telemetry events when the bridge stops.
+const TELEMETRY_FINISH: Duration = Duration::from_secs(3);
+
+async fn bridge(
+    args: &BridgeArgs,
+    journal: &Journal,
+    telemetry_slot: &TelemetrySlot,
+) -> anyhow::Result<()> {
     let cwd = std::env::current_dir().context("cannot read the working directory")?;
     let host = hostname();
     let Settings {
@@ -332,6 +355,29 @@ async fn bridge(args: &BridgeArgs, journal: &Journal) -> anyhow::Result<()> {
     };
 
     let built = targets::build(args, &identity.to_string(), &cwd)?;
+    let telemetry = match (&api_url, &token) {
+        (Some(api), Some(token)) if !args.no_telemetry => {
+            let sink = HttpTelemetry::new(
+                tls::http_client(&tls_config, telemetry::SEND_TIMEOUT)?,
+                api,
+                token.clone(),
+            )?;
+            let (events, sender) = Telemetry::spawn(Arc::new(sink));
+            *telemetry_slot.lock().expect("telemetry slot") = Some((events.clone(), sender));
+            events
+        }
+        _ => Telemetry::disabled(),
+    };
+    {
+        let (os, arch) = koine_protocol::card::local_platform();
+        telemetry.record(TelemetryEvent::Start {
+            at: chrono::Utc::now(),
+            version: field(VERSION),
+            target: field(built.target.kind().as_str()),
+            os: os.as_deref().map(field),
+            arch: arch.as_deref().map(field),
+        });
+    }
     let wake = if let Some(command) = &args.on_wake {
         if built.target.supports_direct_push() {
             bail!("--on-wake requires a target without direct push");
@@ -438,7 +484,8 @@ async fn bridge(args: &BridgeArgs, journal: &Journal) -> anyhow::Result<()> {
                 .clone()
                 .context("approvals require an enrolled signing key")?,
             bus.clone(),
-        )?;
+        )?
+        .with_telemetry(telemetry.clone(), args.target.as_str());
         Some(koine::adapters::approvals::ApprovalBridge::serve(
             client, socket,
         )?)
@@ -451,11 +498,12 @@ async fn bridge(args: &BridgeArgs, journal: &Journal) -> anyhow::Result<()> {
     } else {
         let state_dir = quota::default_state_dir();
         quota::build_provider(args.target, state_dir.as_deref(), &cwd)
-            .map(|provider| tokio::spawn(quota_app::run(provider, bus.clone())))
+            .map(|provider| tokio::spawn(quota_app::run(provider, bus.clone(), telemetry.clone())))
     };
 
     let inbox = Inbox::new(built.target.clone(), wake.clone(), args.session.clone())
-        .with_turn_limit(args.max_turns_per_hour);
+        .with_turn_limit(args.max_turns_per_hour)
+        .with_telemetry(telemetry.clone());
     let (inbox_tx, inbox_rx) = tokio::sync::mpsc::channel(mqtt::INBOUND_CAPACITY);
     let intake = Intake::new(agent_id, args.allow_from.clone(), args.verify_mode());
     tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
@@ -476,7 +524,8 @@ async fn bridge(args: &BridgeArgs, journal: &Journal) -> anyhow::Result<()> {
                     .clone()
                     .context("approvals require an enrolled signing key")?,
                 bus.clone(),
-            )?;
+            )?
+            .with_telemetry(telemetry.clone(), "opencode");
             let api = oc::ServiceApi::new(
                 tls::http_client(&tls_config, Duration::from_secs(10))?,
                 tls::stream_client(&tls_config)?,

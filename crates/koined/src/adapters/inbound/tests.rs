@@ -55,6 +55,7 @@ struct Api {
     objects: Arc<crate::testing::MemoryObjects>,
     group_bus: Arc<crate::testing::FakeGroupBus>,
     groups: Arc<crate::app::groups::WorkingGroups>,
+    telemetry: Arc<crate::app::telemetry::Telemetry>,
 }
 
 fn cheap_pool() -> PoolConfig {
@@ -113,6 +114,12 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         world.clock.clone(),
         group_bus.clone(),
     ));
+    let telemetry = Arc::new(crate::app::telemetry::Telemetry::new(
+        Arc::new(crate::adapters::outbound::sqlite::SqliteStore::in_memory().unwrap()),
+        world.clock.clone(),
+        true,
+        crate::app::telemetry::Retention::default(),
+    ));
     let state = Arc::new(PublicState {
         enrollment: Enrollment::new(
             world.access.clone(),
@@ -134,6 +141,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         operator: operator.clone(),
         groups: groups.clone(),
         public_host: "bus.example.com".into(),
+        telemetry: telemetry.clone(),
     });
     Api {
         public: public_router(state),
@@ -147,6 +155,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         objects,
         group_bus,
         groups,
+        telemetry,
     }
 }
 
@@ -3799,4 +3808,104 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
         .collect();
     assert!(actions.contains(&json!("session_launched")), "{actions:?}");
     assert!(actions.contains(&json!("session_closed")), "{actions:?}");
+}
+
+#[tokio::test]
+async fn bridges_report_only_about_themselves_and_admins_read_the_events() {
+    let api = api();
+    let s = login(&api).await;
+    assert_eq!(
+        post(&api, &s, "/api/v1/admin/namespaces", json!({"name": "obs"}))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    let (_, _, machine) = enroll_machine(&api, &s, "obs", "host").await;
+    let enrolled = provision(&api, &machine, "host-codex", 21).await;
+    assert_eq!(enrolled.status, StatusCode::CREATED);
+    let bearer = format!("Bearer {}", enrolled.body["token"].as_str().unwrap());
+    let auth = [("authorization", bearer.as_str())];
+    let at = api.world.clock.now().to_rfc3339();
+    let event =
+        json!({"type": "delivery", "at": at, "outcome": "ok", "latency_ms": 12, "bound": true});
+    let post_events = |body: Value| {
+        let public = api.public.clone();
+        async move {
+            call(
+                &public,
+                "POST",
+                "/api/v1/telemetry",
+                "198.51.100.2",
+                &auth,
+                body,
+            )
+            .await
+        }
+    };
+
+    let ok = post_events(json!({"events": [event.clone()], "dropped": 2})).await;
+    assert_eq!(ok.status, StatusCode::ACCEPTED, "{}", ok.body);
+    assert_eq!(ok.body["accepted"], 1);
+    for (body, status) in [
+        // The agent comes from the token: a batch cannot name another.
+        (
+            json!({"events": [event.clone()], "agent": "obs:other"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"events": [{"type": "keystrokes", "at": at}]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"events": vec![event.clone(); 101]}),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        (
+            json!({"events": [{"type": "stop", "at": "2000-01-01T00:00:00Z", "clean": true}]}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let r = post_events(body.clone()).await;
+        assert_eq!(r.status, status, "{body}: {}", r.body);
+    }
+    let anonymous = call(
+        &api.public,
+        "POST",
+        "/api/v1/telemetry",
+        "198.51.100.2",
+        &[],
+        json!({"events": [event]}),
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let no_session = call(
+        &api.public,
+        "GET",
+        "/api/v1/admin/telemetry",
+        PANEL_PEER,
+        &[],
+        Value::Null,
+    )
+    .await;
+    assert_eq!(no_session.status, StatusCode::UNAUTHORIZED);
+    let listed = get(
+        &api,
+        &s,
+        "/api/v1/admin/telemetry?agent=obs:host-codex&limit=10",
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK);
+    let rows = listed.body.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{}", listed.body);
+    assert_eq!(rows[0]["type"], "lost");
+    assert_eq!(rows[1]["type"], "delivery");
+    assert_eq!(rows[1]["agent"], "obs:host-codex");
+    assert_eq!(rows[1]["source"], "bridge");
+    assert_eq!(rows[1]["data"]["latency_ms"], 12);
+    for bad in ["type=keystrokes", "agent=not-an-identity", "colour=red"] {
+        let r = get(&api, &s, &format!("/api/v1/admin/telemetry?{bad}")).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(api.telemetry.accepted(), 1);
 }

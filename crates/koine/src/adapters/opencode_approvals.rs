@@ -614,7 +614,7 @@ impl OpencodeApprovals {
         };
         tokio::select! {
             () = settled.cancelled() => {
-                self.client.cancel(&submitted.id).await?;
+                self.client.cancel(&submitted).await?;
             }
             decision = tokio::time::timeout(self.settings.wait, self.client.decision(&submitted)) => {
                 // No decision in time or none verified: OpenCode keeps asking.

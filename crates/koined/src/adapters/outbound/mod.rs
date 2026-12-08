@@ -4,6 +4,7 @@ pub mod mqtt;
 pub mod rustfs;
 pub mod sqlite;
 mod sqlite_approvals;
+mod sqlite_events;
 
 use chrono::{DateTime, Utc};
 

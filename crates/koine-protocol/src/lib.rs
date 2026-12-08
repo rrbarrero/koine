@@ -14,6 +14,7 @@ pub mod ids;
 pub mod launch;
 pub mod quota;
 pub mod signing;
+pub mod telemetry;
 pub mod topics;
 
 pub use card::{AgentCard, AgentKind, LastFailure};

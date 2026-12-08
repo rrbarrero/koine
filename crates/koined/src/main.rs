@@ -24,6 +24,7 @@ use koined::app::live::LiveCards;
 use koined::app::mqtt_access::{AccessControl, InternalAccount};
 use koined::app::operator::Operator;
 use koined::app::passwords::{PasswordPool, PoolConfig};
+use koined::app::telemetry::{BROKER_QUEUE, BrokerEvents, Retention, Telemetry, run_retention};
 use koined::config::{Config, read_secret_file};
 use koined::domain::flood::FloodPolicy;
 use koined::domain::rate::Rate;
@@ -33,6 +34,8 @@ use tracing_subscriber::EnvFilter;
 
 /// How often expired probe sessions are swept.
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
+/// How often old operational events are removed.
+const TELEMETRY_RETENTION_EVERY: Duration = Duration::from_secs(3600);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -41,9 +44,10 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let cfg = Config::parse();
 
-    let store: Arc<dyn Store> = Arc::new(
+    let sqlite = Arc::new(
         SqliteStore::open(&cfg.db).with_context(|| format!("opening {}", cfg.db.display()))?,
     );
+    let store: Arc<dyn Store> = sqlite.clone();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     if let Some(username) = &cfg.reset_totp {
         if reset_totp(&*store, &*clock, username)? {
@@ -54,6 +58,16 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let random: Arc<dyn Random> = Arc::new(OsRandom);
+    let telemetry = Arc::new(Telemetry::new(
+        sqlite.clone(),
+        clock.clone(),
+        cfg.telemetry,
+        Retention {
+            max_age: chrono::Duration::days(cfg.telemetry_retention_days),
+            max_rows: cfg.telemetry_max_events,
+        },
+    ));
+    tokio::spawn(run_retention(telemetry.clone(), TELEMETRY_RETENTION_EVERY));
     let internal_password = read_secret_file(&cfg.internal_password_file)?;
     let broker = Arc::new(MqttBrokerControl::new(
         cfg.broker_host.clone(),
@@ -81,7 +95,12 @@ async fn main() -> anyhow::Result<()> {
                 pair_cooldown: chrono::Duration::seconds(cfg.flood_pair_cooldown_secs.into()),
             },
         )
-        .context("restoring main MQTT sessions")?,
+        .context("restoring main MQTT sessions")?
+        .with_events(if cfg.telemetry {
+            BrokerEvents::spawn(sqlite.clone(), BROKER_QUEUE)
+        } else {
+            BrokerEvents::disabled()
+        }),
     );
 
     let cards = Arc::new(MqttCards::new(
@@ -201,6 +220,7 @@ async fn main() -> anyhow::Result<()> {
         operator: operator.clone(),
         groups: groups.clone(),
         public_host: public_host(&cfg.public_api_url),
+        telemetry,
     });
 
     let sweeper = access.clone();

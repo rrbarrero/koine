@@ -6,13 +6,15 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::app::guard::{DEFAULT_TURNS_PER_HOUR, TurnBudget};
+use crate::app::telemetry::Telemetry;
 use crate::app::wake::{Admission, Wake};
 use crate::ports::{Delivered, Inbound, PushError, TargetAdapter};
+use koine_protocol::telemetry::{DeliveryOutcome, Event, FailureClass, TurnOutcome};
 
 /// How many received messages are kept for `reply` lookups.
 pub const RECEIVED_CAP: usize = 500;
@@ -148,7 +150,15 @@ pub struct Inbox {
     waiting_message: Arc<AtomicBool>,
     /// Model turns pushes may start; messages over it wait in the inbox.
     turns: Arc<std::sync::Mutex<TurnBudget>>,
+    /// Operational events for koined.
+    telemetry: Telemetry,
+    /// When a refused turn was last reported: retries of the same waiting
+    /// messages report at most one refusal per [`REFUSAL_REPORT_EVERY`].
+    last_refusal: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
 }
+
+/// Shortest gap between two reported turn refusals.
+const REFUSAL_REPORT_EVERY: Duration = Duration::from_secs(60);
 
 impl Inbox {
     /// Inbox delivering into `target`, optionally bound to `session`.
@@ -171,7 +181,39 @@ impl Inbox {
             turns: Arc::new(std::sync::Mutex::new(TurnBudget::new(
                 DEFAULT_TURNS_PER_HOUR,
             ))),
+            telemetry: Telemetry::disabled(),
+            last_refusal: Arc::default(),
         }
+    }
+
+    /// Reports deliveries and turns to `telemetry`.
+    #[must_use]
+    pub fn with_telemetry(mut self, telemetry: Telemetry) -> Self {
+        self.telemetry = telemetry;
+        self
+    }
+
+    /// Reports how a push ended.
+    fn report_push<T>(&self, started: Instant, result: &Result<T, PushError>, bound: bool) {
+        let (outcome, reason) = match result {
+            Ok(_) => (DeliveryOutcome::Ok, None),
+            Err(e) => (
+                DeliveryOutcome::Failed,
+                Some(match e {
+                    PushError::Transient(_) => FailureClass::Transient,
+                    PushError::Permanent(_) => FailureClass::Permanent,
+                    PushError::Rejected(_) => FailureClass::Rejected,
+                    PushError::TimedOut(_) => FailureClass::Timeout,
+                }),
+            ),
+        };
+        self.telemetry.record(Event::Delivery {
+            at: chrono::Utc::now(),
+            outcome,
+            reason,
+            latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            bound,
+        });
     }
 
     /// Pushes at most `per_hour` messages per hour (after a short burst):
@@ -189,10 +231,30 @@ impl Inbox {
         if msg.from_user {
             return Ok(());
         }
-        self.turns
+        let taken = self
+            .turns
             .lock()
             .expect("turn budget")
-            .take(chrono::Utc::now())
+            .take(chrono::Utc::now());
+        match taken {
+            Ok(()) => self.telemetry.record(Event::Turn {
+                at: chrono::Utc::now(),
+                outcome: TurnOutcome::Taken,
+                retry_after_secs: None,
+            }),
+            Err(retry) => {
+                let mut last = self.last_refusal.lock().expect("refusal report");
+                if last.is_none_or(|t| t.elapsed() >= REFUSAL_REPORT_EVERY) {
+                    *last = Some(std::time::Instant::now());
+                    self.telemetry.record(Event::Turn {
+                        at: chrono::Utc::now(),
+                        outcome: TurnOutcome::Refused,
+                        retry_after_secs: Some(retry),
+                    });
+                }
+            }
+        }
+        taken
     }
 
     /// Returns the turn taken for `msg` when the push did not start a turn.
@@ -204,6 +266,11 @@ impl Inbox {
             .lock()
             .expect("turn budget")
             .refund(chrono::Utc::now());
+        self.telemetry.record(Event::Turn {
+            at: chrono::Utc::now(),
+            outcome: TurnOutcome::Refunded,
+            retry_after_secs: None,
+        });
     }
 
     /// Records the wait without hiding a more useful push error already set.
@@ -312,9 +379,11 @@ impl Inbox {
             return;
         }
         let session = self.state.lock().await.session.clone();
+        let started = Instant::now();
         let result = tokio::time::timeout(PUSH_TIMEOUT, self.target.push(&msg, session.as_deref()))
             .await
             .unwrap_or_else(|_| Err(timed_out(PUSH_TIMEOUT)));
+        self.report_push(started, &result, session.is_some());
         match result {
             Ok(delivered) => {
                 msg.ack.settle();
@@ -337,7 +406,10 @@ impl Inbox {
             let mut st = self.state.lock().await;
             Self::record_turn_wait(&mut st, retry);
         } else {
-            match self.target.push(&msg, None).await {
+            let started = Instant::now();
+            let result = self.target.push(&msg, None).await;
+            self.report_push(started, &result, true);
+            match result {
                 Ok(_) => msg.ack.settle(),
                 Err(e) => {
                     tracing::warn!(id = %msg.envelope.id, "channel push failed, kept for inbox: {e}");
@@ -631,7 +703,10 @@ impl Inbox {
                 .cloned()
                 .collect();
             for msg in &pending {
-                match self.target.push(msg, None).await {
+                let started = Instant::now();
+                let result = self.target.push(msg, None).await;
+                self.report_push(started, &result, true);
+                match result {
                     Ok(_) => msg.ack.settle(),
                     Err(e) => tracing::warn!(id = %msg.envelope.id, "channel push failed: {e}"),
                 }
@@ -665,9 +740,11 @@ impl Inbox {
                 continue;
             }
             let budget = left.min(PUSH_TIMEOUT);
+            let pushed_at = Instant::now();
             let result = tokio::time::timeout(budget, self.target.push(msg, session.as_deref()))
                 .await
                 .unwrap_or_else(|_| Err(timed_out(budget)));
+            self.report_push(pushed_at, &result, session.is_some());
             match result {
                 Ok(ok) => {
                     msg.ack.settle();
@@ -786,6 +863,40 @@ mod tests {
             inbox(FakeTarget::push(vec![Script::Discover("s4".into())]), None);
         fresh.receive(inbound("m1", "peer", None)).await;
         assert_eq!(*fresh_target.bound.lock().unwrap(), ["s4"]);
+    }
+
+    /// koined never answers.
+    struct HungKoined;
+
+    #[async_trait::async_trait]
+    impl crate::ports::TelemetrySink for HungKoined {
+        async fn send(
+            &self,
+            _: &koine_protocol::telemetry::Batch,
+        ) -> Result<(), crate::ports::SinkError> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn deliveries_go_on_normally_while_koined_does_not_take_events() {
+        let (telemetry, _sender) =
+            Telemetry::spawn_with(Arc::new(HungKoined), 2, 1, Duration::from_secs(3600));
+        let target = Arc::new(FakeTarget::push(Vec::new()));
+        let inbox = Inbox::new(target.clone(), None, Some("s1".into()))
+            .with_turn_limit(u32::MAX)
+            .with_telemetry(telemetry.clone());
+        let started = Instant::now();
+        let mut counts = Vec::new();
+        for i in 0..20 {
+            let (msg, count) = tracked(&format!("m{i}"), "a");
+            inbox.receive(msg).await;
+            counts.push(count);
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(counts.iter().all(|c| acks(c) == 1), "every message pushed");
+        assert_eq!(inbox.status().await.pending, 0);
+        assert!(telemetry.dropped() > 0, "the full queue dropped events");
     }
 
     #[tokio::test]

@@ -81,11 +81,15 @@ async fn metrics(State(access): State<Arc<AccessControl>>) -> impl IntoResponse 
              koined_mqtt_flood_denied_total {}\n\
              # HELP koined_mqtt_pair_cuts_total Agent pairs cut by the storm guard.\n\
              # TYPE koined_mqtt_pair_cuts_total counter\n\
-             koined_mqtt_pair_cuts_total {}\n",
+             koined_mqtt_pair_cuts_total {}\n\
+             # HELP koined_telemetry_broker_dropped_total Publish events dropped because their queue was full.\n\
+             # TYPE koined_telemetry_broker_dropped_total counter\n\
+             koined_telemetry_broker_dropped_total {}\n",
             access.auth_requests(),
             access.acl_denied(),
             access.flood_denied(),
-            access.pair_cuts()
+            access.pair_cuts(),
+            access.events_dropped()
         ),
     )
 }

@@ -6,4 +6,5 @@ pub mod intake;
 pub mod launcher;
 pub mod quota;
 pub mod service;
+pub mod telemetry;
 pub mod wake;

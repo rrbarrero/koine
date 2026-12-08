@@ -14,7 +14,9 @@ use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
 
 use super::secrets::Secret;
+use crate::app::telemetry::Telemetry;
 use crate::ports::BusPort;
+use koine_protocol::telemetry::{ApprovalOutcome, Event, field};
 
 const MANAGEMENT_TTL: Duration = Duration::from_secs(5);
 const DECISION_INTERVAL: Duration = Duration::from_secs(1);
@@ -36,11 +38,43 @@ pub struct Review {
     pub expires_at: DateTime<Utc>,
 }
 
-/// A request koined keeps for the operator.
+/// A request koined keeps for the operator. Dropped without a decision or
+/// a withdrawal, it is reported as expired.
 pub struct Submitted {
     /// Request id, for the decision and for withdrawing it.
     pub id: MessageId,
     operator: PublicKey,
+    report: Report,
+}
+
+/// Reports how one approval ended, once.
+struct Report {
+    telemetry: Telemetry,
+    tool: String,
+    client: String,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl Report {
+    fn record(&self, outcome: ApprovalOutcome) {
+        if outcome != ApprovalOutcome::Requested
+            && self.done.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        self.telemetry.record(Event::Approval {
+            at: Utc::now(),
+            outcome,
+            tool: self.tool.clone(),
+            client: self.client.clone(),
+        });
+    }
+}
+
+impl Drop for Submitted {
+    fn drop(&mut self) {
+        self.report.record(ApprovalOutcome::Expired);
+    }
 }
 
 /// The operator's verified answer.
@@ -60,6 +94,8 @@ pub struct ApprovalClient {
     signer: SigningKey,
     bus: Arc<dyn BusPort>,
     management: Mutex<Option<(Instant, ApprovalManagement)>>,
+    telemetry: Telemetry,
+    client: String,
 }
 
 impl ApprovalClient {
@@ -82,7 +118,18 @@ impl ApprovalClient {
             signer,
             bus,
             management: Mutex::new(None),
+            telemetry: Telemetry::disabled(),
+            client: String::new(),
         })
+    }
+
+    /// Reports each request and how it ended to `telemetry`, as asked by
+    /// `client` (`antigravity`, `codex`, `opencode`). Never the command.
+    #[must_use]
+    pub fn with_telemetry(mut self, telemetry: Telemetry, client: &str) -> Self {
+        self.telemetry = telemetry;
+        self.client = field(client);
+        self
     }
 
     fn request(&self, method: reqwest::Method, segment: Option<&str>) -> reqwest::RequestBuilder {
@@ -136,6 +183,7 @@ impl ApprovalClient {
             return Ok(None);
         };
         let id = MessageId::parse(uuid::Uuid::new_v4().simple().to_string())?;
+        let tool = field(&review.tool);
         let message = SignedApproval::new(
             ApprovalMessage::Request(ApprovalRequest {
                 id: id.clone(),
@@ -157,7 +205,18 @@ impl ApprovalClient {
         if response.error_for_status()?.status() != reqwest::StatusCode::ACCEPTED {
             return Ok(None);
         }
-        Ok(Some(Submitted { id, operator: key }))
+        let report = Report {
+            telemetry: self.telemetry.clone(),
+            tool,
+            client: self.client.clone(),
+            done: std::sync::atomic::AtomicBool::new(false),
+        };
+        report.record(ApprovalOutcome::Requested);
+        Ok(Some(Submitted {
+            id,
+            operator: key,
+            report,
+        }))
     }
 
     /// Waits for the operator's decision on `submitted`, verified against the
@@ -187,13 +246,19 @@ impl ApprovalClient {
             if reviewed != submitted.id || &recipient != self.bus.identity() {
                 bail!("operator decision does not match the waiting request");
             }
+            submitted.report.record(if approved {
+                ApprovalOutcome::Approved
+            } else {
+                ApprovalOutcome::Denied
+            });
             return Ok(Decision { approved, reason });
         }
     }
 
     /// Withdraws a request the client settled another way.
-    pub async fn cancel(&self, id: &MessageId) -> anyhow::Result<()> {
-        self.request(reqwest::Method::DELETE, Some(id.as_str()))
+    pub async fn cancel(&self, submitted: &Submitted) -> anyhow::Result<()> {
+        submitted.report.record(ApprovalOutcome::Withdrawn);
+        self.request(reqwest::Method::DELETE, Some(submitted.id.as_str()))
             .send()
             .await?
             .error_for_status()?;

@@ -7,6 +7,7 @@ pub mod api_enroll;
 pub mod api_groups;
 pub mod api_launch;
 pub mod api_operator;
+pub mod api_telemetry;
 pub mod card_watch;
 pub mod mqtt_hook;
 pub mod operator_link;
@@ -27,6 +28,7 @@ use crate::app::groups::WorkingGroups;
 use crate::app::live::LiveCards;
 use crate::app::mqtt_access::AccessControl;
 use crate::app::operator::Operator;
+use crate::app::telemetry::Telemetry;
 use rate_limit::HttpLimits;
 
 /// State of the public listener.
@@ -51,6 +53,8 @@ pub struct PublicState {
     pub groups: Arc<WorkingGroups>,
     /// Public host name, shown in authenticator apps.
     pub public_host: String,
+    /// Operational events.
+    pub telemetry: Arc<Telemetry>,
 }
 
 /// Router of the public listener (behind the edge proxy).
@@ -83,6 +87,11 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             delete(api_admin::delete_invite),
         )
         .route("/api/v1/admin/audit", get(api_admin::audit))
+        .route("/api/v1/admin/telemetry", get(api_telemetry::query))
+        .route(
+            "/api/v1/telemetry",
+            post(api_telemetry::ingest).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         .route("/api/v1/admin/events", get(api_admin::events))
         .route("/api/v1/admin/agents", get(api_admin::list_agents))
         .route("/api/v1/admin/agents/{id}", delete(api_admin::delete_agent))

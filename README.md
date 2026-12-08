@@ -486,6 +486,38 @@ turns. Three limits stop it; all can be configured.
   time, and `session_status` says so. The operator's messages always go
   through.
 
+## Operational events
+
+koined keeps a record of what happens on the bus, never message content,
+to diagnose without logging in to each machine:
+
+- **From each bridge** (`koine` with an API URL and token): each push into
+  the client (ok or failed, with the class of failure, the latency and
+  whether a session was bound), turns taken, refunded or refused by the
+  turn budget (one refusal per minute at most), start and stop (version,
+  client, system), each published quota window with the client's reading
+  time, and tool approvals (requested, approved, denied, expired or
+  withdrawn) with the tool and client only. Events go in batches every 30
+  seconds or 50 events. Recording never waits: past 512 queued events, or
+  when koined does not answer, events are dropped and the count goes with
+  the next batch. `--no-telemetry` (or `KOINE_NO_TELEMETRY=1`) turns it off;
+  a koined without telemetry makes the bridge stop sending.
+- **From the broker:** each publish to an agent's inbox or to the
+  broadcast topic, with sender, recipient, time and whether the storm guard
+  let it through. The broker's authorization check carries no payload, so
+  there is no size; a group message is one publish per member. Writing
+  never delays the check: past 4096 waiting events they are dropped
+  (`koined_telemetry_broker_dropped_total`).
+
+A bridge reports only about itself: koined takes the agent from the token,
+refuses unknown event types and fields, batches over 100 events and more
+than 120 events per minute per agent (bursts of 300), and refuses a batch
+whole if any event is invalid. Events are kept 30 days, at most 200,000
+(`KOINED_TELEMETRY_RETENTION_DAYS`, `KOINED_TELEMETRY_MAX_EVENTS`);
+`KOINED_TELEMETRY=false` turns recording off. Administrators read them with
+`GET /api/v1/admin/telemetry?agent=<namespace>:<id>&type=&since=&until=&limit=`,
+newest first (at most 1,000; `before=<id>` pages back).
+
 ## Security model
 
 - **Enrollment.** An invitation is single use and expires (15 minutes by

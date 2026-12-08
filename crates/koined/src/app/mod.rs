@@ -11,6 +11,7 @@ pub mod mqtt_access;
 pub mod operator;
 pub mod passwords;
 pub mod revoke;
+pub mod telemetry;
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -175,6 +175,24 @@ pub struct Config {
     #[arg(long, env = "KOINED_JANITOR_INTERVAL_SECS", default_value_t = 3600)]
     pub janitor_interval_secs: u64,
 
+    /// Whether koined stores operational events: bridges' reports and the
+    /// broker's publishes (never message content).
+    #[arg(
+        long,
+        env = "KOINED_TELEMETRY",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    pub telemetry: bool,
+
+    /// Days operational events are kept.
+    #[arg(long, env = "KOINED_TELEMETRY_RETENTION_DAYS", default_value_t = 30)]
+    pub telemetry_retention_days: i64,
+
+    /// Most operational events kept; older ones go first.
+    #[arg(long, env = "KOINED_TELEMETRY_MAX_EVENTS", default_value_t = 200_000)]
+    pub telemetry_max_events: u64,
+
     /// Default invitation lifetime in seconds (at most 86400).
     #[arg(long, env = "KOINED_INVITE_DEFAULT_TTL_SECS", default_value_t = 900)]
     pub invite_default_ttl_secs: i64,

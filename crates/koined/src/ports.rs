@@ -19,6 +19,7 @@ use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
 use crate::domain::operator::{GroupEntry, OperatorMessage};
+use crate::domain::telemetry::{EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
 
 /// A stream of bytes (request or object bodies).
@@ -345,4 +346,15 @@ pub trait Store: Send + Sync {
         group: &GroupName,
         limit: u32,
     ) -> Result<Vec<GroupEntry>, StoreError>;
+}
+
+/// Storage of operational events, with retention.
+pub trait EventLog: Send + Sync {
+    /// Appends `events` in one transaction.
+    fn append_events(&self, events: &[StoredEvent]) -> Result<(), StoreError>;
+    /// Events matching `query`, newest first.
+    fn query_events(&self, query: &EventQuery) -> Result<Vec<StoredEvent>, StoreError>;
+    /// Removes events older than `before`, then all but the newest `keep`.
+    /// Returns how many went.
+    fn prune_events(&self, before: DateTime<Utc>, keep: u64) -> Result<u64, StoreError>;
 }

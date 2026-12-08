@@ -435,6 +435,11 @@ pub struct BridgeArgs {
     #[arg(long, env = "KOINE_NO_QUOTA")]
     pub no_quota: bool,
 
+    /// Do not send operational events (deliveries, turns, quota readings,
+    /// approvals; never message content) to koined.
+    #[arg(long, env = "KOINE_NO_TELEMETRY")]
+    pub no_telemetry: bool,
+
     /// Exact peer IDs allowed to request a wake.
     #[arg(
         long,

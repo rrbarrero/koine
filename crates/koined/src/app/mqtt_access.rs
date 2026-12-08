@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use koine_protocol::{AgentIdentity, Topic};
 use tokio::sync::Mutex;
 
+use crate::app::telemetry::BrokerEvents;
 use crate::domain::acl::{self, Access, Role};
 use crate::domain::credentials::{AgentToken, digest_eq, sha256_hex};
 use crate::domain::flood::{
@@ -15,6 +16,7 @@ use crate::domain::flood::{
 };
 use crate::domain::rate::{Limiter, Rate};
 use crate::domain::sessions::{SessionRegistry, classify};
+use crate::domain::telemetry::{Publish, Recipient};
 use crate::ports::{BrokerControl, Clock, Store, StoreError};
 
 /// Prefix of client ids the internal account may always use.
@@ -71,6 +73,7 @@ pub struct AccessControl {
     acl_denied: AtomicU64,
     flood_denied: AtomicU64,
     pair_cuts: AtomicU64,
+    events: BrokerEvents,
 }
 
 impl AccessControl {
@@ -102,7 +105,16 @@ impl AccessControl {
             acl_denied: AtomicU64::new(0),
             flood_denied: AtomicU64::new(0),
             pair_cuts: AtomicU64::new(0),
+            events: BrokerEvents::disabled(),
         })
+    }
+
+    /// Records every agent publish to an inbox or the broadcast topic in
+    /// `events` (sender, destination, verdict; never the payload).
+    #[must_use]
+    pub fn with_events(mut self, events: BrokerEvents) -> Self {
+        self.events = events;
+        self
     }
 
     /// Value of `koined_mqtt_auth_requests_total`.
@@ -124,6 +136,12 @@ impl AccessControl {
     /// Value of `koined_mqtt_pair_cuts_total`.
     pub fn pair_cuts(&self) -> u64 {
         self.pair_cuts.load(Ordering::Relaxed)
+    }
+
+    /// Value of `koined_telemetry_broker_dropped_total`: publish events
+    /// dropped because their queue was full.
+    pub fn events_dropped(&self) -> u64 {
+        self.events.dropped()
     }
 
     /// Pairs of agents cut by the storm guard right now.
@@ -298,6 +316,10 @@ impl AccessControl {
         let Some((ns, topic)) = Topic::parse(topic) else {
             return true;
         };
+        let recipient = match &topic {
+            Topic::Inbox(to) => Recipient::Agent(to.clone()),
+            _ => Recipient::Broadcast,
+        };
         let destination = match &topic {
             Topic::Inbox(to) => Destination::Agent(to),
             Topic::Broadcast => Destination::Broadcast {
@@ -315,6 +337,12 @@ impl AccessControl {
             .lock()
             .expect("flood guard")
             .check(&identity, destination, now);
+        self.events.record(Publish {
+            at: now,
+            from: identity.clone(),
+            to: recipient,
+            allowed: verdict.is_ok(),
+        });
         match verdict {
             Ok(()) => true,
             Err(refusal) => {

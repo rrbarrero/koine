@@ -245,3 +245,21 @@ pub struct Inbound {
     #[serde(skip)]
     pub ack: Ack,
 }
+
+/// Why a telemetry batch was not taken.
+#[derive(Debug, thiserror::Error)]
+pub enum SinkError {
+    /// koined does not take events: stop sending.
+    #[error("telemetry is not accepted")]
+    Disabled,
+    /// This batch failed; later ones may work.
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Where the bridge's operational events go (koined).
+#[async_trait]
+pub trait TelemetrySink: Send + Sync {
+    /// Sends one batch.
+    async fn send(&self, batch: &koine_protocol::telemetry::Batch) -> Result<(), SinkError>;
+}
