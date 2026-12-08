@@ -41,8 +41,13 @@ pub trait ObjectStore: Send + Sync {
 /// Retained cards on the broker, seen with the internal account.
 #[async_trait]
 pub trait CardBus: Send + Sync {
-    /// Every retained card, in every namespace.
+    /// The retained cards of every namespace, as one wildcard read. Best
+    /// effort: a broker drops the retained messages that do not fit the
+    /// subscriber's queue, so with many cards some are missing.
     async fn cards(&self) -> anyhow::Result<Vec<AgentCard>>;
+    /// The retained cards of `identities` (none for an agent without one),
+    /// read in batches small enough that the broker drops none.
+    async fn cards_of(&self, identities: &[AgentIdentity]) -> anyhow::Result<Vec<AgentCard>>;
     /// The retained card of one agent, read fresh.
     async fn card(&self, identity: &AgentIdentity) -> anyhow::Result<Option<AgentCard>>;
     /// Whether the agent's bridge answers a liveness probe.

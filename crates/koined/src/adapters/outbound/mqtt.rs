@@ -68,6 +68,11 @@ pub struct MqttCards {
 const CARDS_QUIET: Duration = Duration::from_millis(500);
 /// Longest wait for the retained cards to settle.
 const CARDS_DEADLINE: Duration = Duration::from_secs(10);
+/// Card topics read per subscription. Mosquitto queues the retained
+/// messages of a new subscription in the client's queue
+/// (`max_inflight_messages` + `max_queued_messages`, 20 + 200 in the
+/// deployed configuration) and drops the rest, so each read stays below.
+const CARDS_BATCH: usize = 100;
 /// How long a probe waits for its echo.
 const PROBE_WAIT: Duration = Duration::from_secs(3);
 
@@ -136,9 +141,18 @@ impl MqttCards {
             .await
     }
 
-    async fn read_cards(&self, filter: String) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
+    async fn read_cards(
+        &self,
+        filters: Vec<String>,
+    ) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
         let (client, mut eventloop) = self.connect().await?;
-        client.subscribe(filter, rumqttc::QoS::AtLeastOnce).await?;
+        client
+            .subscribe_many(
+                filters
+                    .into_iter()
+                    .map(|f| rumqttc::SubscribeFilter::new(f, rumqttc::QoS::AtLeastOnce)),
+            )
+            .await?;
         let mut cards = std::collections::BTreeMap::new();
         let deadline = tokio::time::Instant::now() + CARDS_DEADLINE;
         let mut subscribed = false;
@@ -180,8 +194,26 @@ impl MqttCards {
 #[async_trait]
 impl crate::ports::CardBus for MqttCards {
     async fn cards(&self) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
-        self.read_cards(format!("{}/+/agents/+/card", koine_protocol::topics::ROOT))
-            .await
+        self.read_cards(vec![format!(
+            "{}/+/agents/+/card",
+            koine_protocol::topics::ROOT
+        )])
+        .await
+    }
+
+    async fn cards_of(
+        &self,
+        identities: &[koine_protocol::AgentIdentity],
+    ) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
+        let mut cards = Vec::new();
+        for batch in identities.chunks(CARDS_BATCH) {
+            let topics = batch
+                .iter()
+                .map(|id| koine_protocol::Topics::new(id.namespace().clone()).card(id.agent_id()))
+                .collect();
+            cards.extend(self.read_cards(topics).await?);
+        }
+        Ok(cards)
     }
 
     async fn card(
@@ -190,7 +222,7 @@ impl crate::ports::CardBus for MqttCards {
     ) -> anyhow::Result<Option<koine_protocol::AgentCard>> {
         let topics = koine_protocol::Topics::new(identity.namespace().clone());
         Ok(self
-            .read_cards(topics.card(identity.agent_id()))
+            .read_cards(vec![topics.card(identity.agent_id())])
             .await?
             .into_iter()
             .next())

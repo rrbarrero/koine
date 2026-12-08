@@ -17,6 +17,17 @@ uses [semantic versioning](https://semver.org/).
   `GET /api/v1/admin/telemetry/summary` and
   `GET /api/v1/admin/telemetry/export`.
 
+### Fixed
+
+- The janitor stopped forgetting cards once the broker retained more cards
+  than one subscription receives. Mosquitto puts a new subscription's
+  retained messages in the subscriber's queue (20 in flight plus 200
+  queued in the deployed configuration) and drops the rest, so the
+  janitor's single wildcard read saw about 240 cards, which could all be
+  the operator's (one per namespace). It now also reads the card of every
+  enrolled agent in batches of 100 topics; the wildcard read still finds
+  cards of agents koined no longer knows, as far as the broker lets it.
+
 ## [0.11.0] - 2026-12-08
 
 ### Added

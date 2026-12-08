@@ -112,6 +112,9 @@ pub struct FakeCards {
         Mutex<std::collections::HashMap<koine_protocol::AgentIdentity, koine_protocol::AgentCard>>,
     /// Agents that answer probes.
     pub alive: Mutex<std::collections::HashSet<koine_protocol::AgentIdentity>>,
+    /// Cards the wildcard read misses, as a broker drops what does not
+    /// fit the subscriber's queue.
+    pub dropped: Mutex<std::collections::HashSet<koine_protocol::AgentIdentity>>,
     /// Every call fails while set.
     pub broken: Mutex<bool>,
     /// Cards deleted, in order.
@@ -131,7 +134,23 @@ impl FakeCards {
 impl crate::ports::CardBus for FakeCards {
     async fn cards(&self) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
         self.check()?;
-        Ok(self.cards.lock().unwrap().values().cloned().collect())
+        let dropped = self.dropped.lock().unwrap();
+        Ok(self
+            .cards
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|c| !dropped.contains(&c.identity()))
+            .cloned()
+            .collect())
+    }
+    async fn cards_of(
+        &self,
+        ids: &[koine_protocol::AgentIdentity],
+    ) -> anyhow::Result<Vec<koine_protocol::AgentCard>> {
+        self.check()?;
+        let cards = self.cards.lock().unwrap();
+        Ok(ids.iter().filter_map(|id| cards.get(id).cloned()).collect())
     }
     async fn card(
         &self,

@@ -4,12 +4,12 @@
 //! are saved, so an unreachable broker never counts as agents failing their
 //! probes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use chrono::Duration;
 use futures_util::{StreamExt, TryStreamExt};
-use koine_protocol::AgentIdentity;
+use koine_protocol::{AgentCard, AgentIdentity};
 
 use super::audit::record;
 use crate::domain::audit::{AuditAction, AuditEvent, JANITOR};
@@ -49,9 +49,30 @@ impl Janitor {
     /// Runs one pass. Returns the identities whose cards were forgotten.
     pub async fn pass(&self) -> anyhow::Result<Vec<AgentIdentity>> {
         let now = self.clock.now();
+        // The wildcard read finds cards of agents koined no longer knows,
+        // but the broker caps it; every enrolled agent's card is read in
+        // batches it does not cap.
+        let enrolled: Vec<AgentIdentity> = self
+            .store
+            .list_agents()?
+            .into_iter()
+            .map(|a| a.identity)
+            .collect();
+        let mut by_identity: BTreeMap<AgentIdentity, AgentCard> = BTreeMap::new();
+        for card in self
+            .bus
+            .cards()
+            .await?
+            .into_iter()
+            .chain(self.bus.cards_of(&enrolled).await?)
+        {
+            by_identity.insert(card.identity(), card);
+        }
         // koined keeps the operator's cards itself and never answers probes.
-        let mut cards = self.bus.cards().await?;
-        cards.retain(|c| !c.id.is_operator());
+        let cards: Vec<AgentCard> = by_identity
+            .into_values()
+            .filter(|c| !c.id.is_operator())
+            .collect();
         let previous: HashMap<AgentIdentity, Observation> = self
             .store
             .observations()?
@@ -282,6 +303,34 @@ mod tests {
         clock.advance(Duration::hours(10));
         // A new process, same database: the first absence is remembered.
         assert_eq!(make().pass().await.unwrap(), vec![id("gone")]);
+    }
+
+    #[tokio::test]
+    async fn an_enrolled_agents_card_the_wildcard_read_misses_is_still_forgotten() {
+        // The broker dropped bob's card from the wildcard read, as it does
+        // past its queue limits; koined still knows bob.
+        let w = World::new(&[card("bob", false), card("orphan", false)]);
+        w.bus.dropped.lock().unwrap().insert(id("bob"));
+        w.store
+            .create_namespace(&Namespace::parse("ns").unwrap(), "", w.clock.now())
+            .unwrap();
+        let token = crate::app::enroll::new_agent_token(&crate::testing::CountingRandom::default());
+        w.store
+            .insert_agent(&crate::domain::agent::Agent::enroll(
+                id("bob"),
+                &token,
+                None,
+                w.clock.now(),
+            ))
+            .unwrap();
+        let j = w.janitor();
+        assert!(j.pass().await.unwrap().is_empty());
+        assert_eq!(w.store.observations().unwrap().len(), 2, "both observed");
+        w.clock.advance(Duration::hours(10));
+        let mut gone = j.pass().await.unwrap();
+        gone.sort();
+        // The orphan, unknown to koined, still comes from the wildcard read.
+        assert_eq!(gone, vec![id("bob"), id("orphan")]);
     }
 
     #[tokio::test]
