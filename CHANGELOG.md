@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-08
+
 ### Added
 
 - koined records operational events, never message content. Bridges send
@@ -18,7 +20,6 @@ uses [semantic versioning](https://semver.org/).
   and count events. Administrators read them at
   `GET /api/v1/admin/telemetry`. Kept 30 days and at most 200,000 events;
   `KOINED_TELEMETRY=false` and `koine bridge --no-telemetry` turn it off.
-
 - Bridges and launchers keep their log in a file per agent,
   `<state>/logs/<namespace>/<agent>.log`, besides stderr, which clients often
   hide. It rotates at 1 MiB, keeps three files, is private to the user and
