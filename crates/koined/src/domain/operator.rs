@@ -46,6 +46,7 @@ pub fn card(
         quota: None,
         os: None,
         arch: None,
+        last_failure: None,
     }
 }
 

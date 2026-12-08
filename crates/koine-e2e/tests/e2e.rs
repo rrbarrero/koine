@@ -6,6 +6,8 @@
 //! ```
 
 #[cfg(unix)]
+#[path = "common/bridge_failures.rs"]
+mod bridge_failures;
 #[path = "common/codex_approvals.rs"]
 mod codex_approvals;
 mod common;
@@ -230,6 +232,7 @@ fn connect_agent_with_wake(
         quota: None,
         os,
         arch,
+        last_failure: None,
     };
     let fast = BusOptions {
         reconnect_base: Duration::from_millis(200),
@@ -2146,6 +2149,7 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
         quota: None,
         os: None,
         arch: None,
+        last_failure: None,
     };
     let (bus, rx) =
         MqttBus::connect(&connection(&identity, &token), card, BusOptions::default()).unwrap();

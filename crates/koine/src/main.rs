@@ -12,6 +12,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use koine::adapters::blob_http::{HttpBlobStore, default_cache_dir};
 use koine::adapters::blob_s3::{S3BlobStore, S3Location};
+use koine::adapters::logs::Journal;
 use koine::adapters::machine;
 use koine::adapters::mcp::McpServer;
 use koine::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
@@ -33,6 +34,7 @@ use rmcp::transport::streamable_http_server::{
 use rmcp::{ServiceExt, transport::stdio};
 use tower_service::Service;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::prelude::*;
 
 fn main() -> anyhow::Result<()> {
     let command = Cli::parse().command;
@@ -51,19 +53,77 @@ fn main() -> anyhow::Result<()> {
         .block_on(async_main(command))
 }
 
-async fn async_main(command: Command) -> anyhow::Result<()> {
-    // stdout carries the MCP protocol: logs go to stderr.
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_env("KOINE_LOG").unwrap_or_else(|_| "info".into()))
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
+/// Target of the line that records how a bridge or launcher ended: the
+/// file gets it, stderr already shows the error once.
+const EXIT_TARGET: &str = "koine::exit";
+
+fn log_filter() -> EnvFilter {
+    EnvFilter::try_from_env("KOINE_LOG").unwrap_or_else(|_| "info".into())
+}
+
+/// Logs go to stderr (stdout carries the MCP protocol) and, once the agent
+/// is known, to its file. The file never gets the transport libraries'
+/// debug output, which can show request headers and login packets.
+fn init_tracing(journal: &Journal) {
+    let quiet = |filter: EnvFilter, directives: &[&str]| {
+        directives.iter().fold(filter, |f, d| {
+            f.add_directive(d.parse().expect("static log directive"))
+        })
+    };
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_ansi(false)
+                .with_filter(quiet(log_filter(), &["koine::exit=off"])),
+        )
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(journal.sink())
+                .with_ansi(false)
+                .with_filter(quiet(
+                    log_filter(),
+                    &[
+                        "h2=info",
+                        "hyper=info",
+                        "hyper_util=info",
+                        "reqwest=info",
+                        "rustls=info",
+                        "rumqttc=info",
+                        "tungstenite=info",
+                        "tokio_tungstenite=info",
+                    ],
+                )),
+        )
         .init();
+    // A panic reaches the file too, not only stderr.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(target: EXIT_TARGET, "panic: {info}");
+        default_hook(info);
+    }));
+}
+
+/// Records how a bridge or launcher run ended, in its log and failure file.
+fn finish(journal: &Journal, result: anyhow::Result<()>) -> anyhow::Result<()> {
+    match &result {
+        Ok(()) => tracing::info!(target: EXIT_TARGET, "stopped"),
+        Err(e) => tracing::error!(target: EXIT_TARGET, "stopped with an error: {e:#}"),
+    }
+    journal.finish(&result, chrono::Utc::now());
+    result
+}
+
+async fn async_main(command: Command) -> anyhow::Result<()> {
+    let journal = Journal::default();
+    init_tracing(&journal);
     tls::install_crypto_provider();
     match command {
         Command::Statusline(_) => unreachable!("handled before starting Tokio"),
         Command::Bridge(args) => {
             args.validate()?;
-            bridge(&args).await
+            let result = bridge(&args, &journal).await;
+            finish(&journal, result)
         }
         Command::Hook {
             client:
@@ -102,7 +162,10 @@ async fn async_main(command: Command) -> anyhow::Result<()> {
                 .context("HOME is not set")?,
             &mut std::io::stdout(),
         ),
-        Command::Launcher(args) => launcher::run(&args).await,
+        Command::Launcher(args) => {
+            let result = launcher::run(&args, &journal).await;
+            finish(&journal, result)
+        }
         Command::Status(args) => {
             let dirs = ProfileDir::from_env()?;
             let only = args.profile.as_deref().map(str::parse).transpose()?;
@@ -200,7 +263,7 @@ fn hostname() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
+async fn bridge(args: &BridgeArgs, journal: &Journal) -> anyhow::Result<()> {
     let cwd = std::env::current_dir().context("cannot read the working directory")?;
     let host = hostname();
     let Settings {
@@ -218,6 +281,11 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         None => default_id(&host, args.target, &cwd),
     };
     let identity = AgentIdentity::new(namespace.clone(), agent_id.clone());
+    let last_failure = quota::default_state_dir().and_then(|dir| journal.attach(&dir, &identity));
+    tracing::info!(%identity, version = VERSION, "bridge starting");
+    if let Some(failure) = &last_failure {
+        tracing::warn!(at = %failure.at, "the previous run failed: {}", failure.error);
+    }
 
     let tls_config = tls::client_config(ca_cert.as_deref())?;
     let conn = Connection {
@@ -350,8 +418,10 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         quota: None,
         os,
         arch,
+        last_failure: last_failure.clone(),
     };
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
+    let mqtt_bus = bus.clone();
     let bus: Arc<dyn BusPort> = bus;
 
     #[cfg(unix)]
@@ -497,6 +567,12 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     }
     if let Some(task) = quota_task {
         task.abort();
+    }
+    // This session ended well: the last card stops showing the old failure.
+    if last_failure.is_some()
+        && let Err(e) = mqtt_bus.update_card(|card| card.last_failure = None).await
+    {
+        tracing::debug!("could not clear the last failure from the card: {e:#}");
     }
     bus.shutdown().await;
     Ok(())

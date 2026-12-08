@@ -6,8 +6,9 @@
 use std::io::Write;
 use std::time::Duration;
 
-use koine_protocol::{AgentCard, Topics};
+use koine_protocol::{AgentCard, LastFailure, Topics};
 
+use crate::adapters::logs;
 use crate::adapters::mqtt::{self, BrokerUrl, Connection};
 use crate::adapters::profiles::{Profile, ProfileDir, ProfileRef};
 use crate::adapters::tls;
@@ -193,7 +194,22 @@ pub async fn check(dirs: &ProfileDir, r: &ProfileRef) -> Vec<Line> {
         .map(|k| k.public_key())
         .map_err(|e| format!("{e:#}"));
     lines.extend(assess(&profile, api, broker, key));
+    let failure = crate::adapters::quota::default_state_dir()
+        .and_then(|dir| logs::read_failure(&logs::failure_file(&dir, &r.identity())));
+    lines.extend(last_exit(failure.as_ref()));
     lines
+}
+
+/// The line for the bridge's last failed run, if one is recorded. It is
+/// informative: a later run may be working, and a clean end clears it.
+pub fn last_exit(failure: Option<&LastFailure>) -> Option<Line> {
+    failure.map(|f| {
+        line(
+            "last exit",
+            Mark::Info,
+            format!("{}: {}", f.at.format("%Y-%m-%d %H:%M UTC"), f.error),
+        )
+    })
 }
 
 /// Runs `koine status`. Returns whether every check passed.
@@ -266,6 +282,7 @@ mod tests {
             quota: None,
             os: None,
             arch: None,
+            last_failure: None,
         }
     }
 
@@ -328,5 +345,20 @@ mod tests {
             Ok(key.public_key()),
         );
         assert_eq!(marks(&lines), [("api", Mark::Ok), ("broker", Mark::Fail)]);
+    }
+
+    #[test]
+    fn last_exit_shows_a_recorded_failure() {
+        assert!(last_exit(None).is_none());
+        let failure = LastFailure {
+            at: "2026-12-07T09:30:00Z".parse().unwrap(),
+            error: "MCP handshake failed: connection closed".into(),
+        };
+        let l = last_exit(Some(&failure)).unwrap();
+        assert_eq!(l.mark, Mark::Info);
+        assert_eq!(
+            l.detail,
+            "2026-12-07 09:30 UTC: MCP handshake failed: connection closed"
+        );
     }
 }

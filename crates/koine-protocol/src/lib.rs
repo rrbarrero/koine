@@ -16,7 +16,7 @@ pub mod quota;
 pub mod signing;
 pub mod topics;
 
-pub use card::{AgentCard, AgentKind};
+pub use card::{AgentCard, AgentKind, LastFailure};
 pub use envelope::{Attachment, AttachmentKey, Envelope, EnvelopeError, FileName};
 pub use group::{Group, GroupMode, Groups};
 pub use ids::{

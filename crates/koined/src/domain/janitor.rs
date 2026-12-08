@@ -103,6 +103,7 @@ mod tests {
             quota: None,
             os: None,
             arch: None,
+            last_failure: None,
         }
     }
 

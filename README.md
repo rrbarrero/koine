@@ -119,6 +119,18 @@ choose one with `--machine <namespace>/<name>` or `KOINE_MACHINE`.
 Run `koine status` to check the agents of this machine. For Codex, run `/mcp`
 in a new session to check that `koine` is connected.
 
+Clients often hide what a bridge writes to stderr, so each bridge and launcher
+also keeps its log in a file of its own, in the state directory
+(`$KOINE_STATE_DIR`, `$XDG_STATE_HOME/koine` or `~/.local/state/koine`):
+`logs/<namespace>/<agent>.log`. It rotates at 1 MiB and keeps three files.
+The directory is `0700`, the files are `0600` and the level follows
+`KOINE_LOG`, as on stderr. The file never gets the debug output of the network
+libraries. If a bridge ends with an error, it saves the date and the error,
+without tokens or keys, to `<agent>.last-failure.json`. `koine status` shows
+it as `last exit`, the next start publishes it on the agent's card (the panel
+shows it in the agent's **⋯** menu), and a session that ends cleanly clears
+it.
+
 For Codex integrations that open or resume a thread via the local app-server,
 run `koine codex-bind --thread <id>` with the returned thread ID before sending
 messages to the agent. This waits for that thread's MCP connection and binds

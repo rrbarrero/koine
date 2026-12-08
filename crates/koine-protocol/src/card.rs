@@ -101,6 +101,36 @@ pub struct AgentCard {
     /// `x86_64`, `aarch64`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch: Option<String>,
+    /// Why this agent's bridge last ended with an error, published by the
+    /// next start and cleared once a session ends cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<LastFailure>,
+}
+
+/// A bridge run that ended with an error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastFailure {
+    /// When it ended.
+    pub at: DateTime<Utc>,
+    /// The error, shortened and with secrets removed.
+    pub error: String,
+}
+
+impl LastFailure {
+    /// Longest `error` a card carries, in characters.
+    pub const MAX_ERROR_CHARS: usize = 400;
+
+    /// Cuts `error` to [`Self::MAX_ERROR_CHARS`], ending it with `…`.
+    pub fn truncate(&mut self) {
+        if self.error.chars().count() > Self::MAX_ERROR_CHARS {
+            self.error = self
+                .error
+                .chars()
+                .take(Self::MAX_ERROR_CHARS - 1)
+                .chain(['…'])
+                .collect();
+        }
+    }
 }
 
 /// `(os, arch)` of the machine this runs on, for a card's `os` and `arch`.
@@ -176,6 +206,7 @@ mod tests {
             "approvals",
             "os",
             "arch",
+            "last_failure",
         ] {
             assert!(out.get(absent).is_none(), "{absent} in {out}");
         }
@@ -197,6 +228,35 @@ mod tests {
         assert_eq!(json["os"], "macos");
         assert_eq!(json["arch"], "aarch64");
         assert_eq!(serde_json::from_value::<AgentCard>(json).unwrap(), card);
+    }
+
+    #[test]
+    fn last_failure_round_trips() {
+        let mut card: AgentCard = serde_json::from_str(&minimal_json("antigravity")).unwrap();
+        assert!(card.last_failure.is_none());
+        card.last_failure = Some(LastFailure {
+            at: "2026-12-07T10:00:00Z".parse().unwrap(),
+            error: "MCP handshake failed".into(),
+        });
+        let json = serde_json::to_value(&card).unwrap();
+        assert_eq!(json["last_failure"]["error"], "MCP handshake failed");
+        assert_eq!(json["last_failure"]["at"], "2026-12-07T10:00:00Z");
+        assert_eq!(serde_json::from_value::<AgentCard>(json).unwrap(), card);
+    }
+
+    #[test]
+    fn last_failure_truncates_long_errors() {
+        let mut failure = LastFailure {
+            at: chrono::DateTime::UNIX_EPOCH,
+            error: "é".repeat(LastFailure::MAX_ERROR_CHARS + 10),
+        };
+        failure.truncate();
+        assert_eq!(failure.error.chars().count(), LastFailure::MAX_ERROR_CHARS);
+        assert!(failure.error.ends_with('…'));
+        let short = "short".to_owned();
+        failure.error.clone_from(&short);
+        failure.truncate();
+        assert_eq!(failure.error, short);
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub fn card(id: &str) -> AgentCard {
         quota: None,
         os: None,
         arch: None,
+        last_failure: None,
     }
 }
 

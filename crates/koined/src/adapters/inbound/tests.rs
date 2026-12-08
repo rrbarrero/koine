@@ -1104,6 +1104,7 @@ fn panel_card(ns: &str, id: &str, online: bool) -> koine_protocol::AgentCard {
         quota: None,
         os: None,
         arch: None,
+        last_failure: None,
     }
 }
 
@@ -1889,6 +1890,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
         quota: None,
         os: None,
         arch: None,
+        last_failure: None,
     };
     api.live.apply(CardChange::Updated(Box::new(card.clone())));
     let uri = "/api/v1/admin/conversations/team:m-bob";
@@ -2373,6 +2375,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             quota: None,
             os: None,
             arch: None,
+            last_failure: None,
         })));
     }
     let (status, _, body) = call_raw(
@@ -2488,6 +2491,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             quota: None,
             os: None,
             arch: None,
+            last_failure: None,
         })));
     }
     let claim = |id: &str, from: &str, signed: bool| {
@@ -2589,6 +2593,7 @@ async fn a_groups_mode_decides_who_a_message_reaches() {
             quota: None,
             os: None,
             arch: None,
+            last_failure: None,
         })));
     }
     let groups = get(&api, &s, "/api/v1/admin/groups").await;
@@ -2756,6 +2761,7 @@ async fn agents_are_told_when_their_groups_change() {
             quota: None,
             os: None,
             arch: None,
+            last_failure: None,
         })));
     }
     let sent = || {
@@ -2896,6 +2902,7 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
             quota: None,
             os: None,
             arch: None,
+            last_failure: None,
         })));
     }
     let uri = "/api/v1/admin/messages";
@@ -3658,6 +3665,7 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
         quota: None,
         os: Some("linux".into()),
         arch: Some("x86_64".into()),
+        last_failure: None,
     };
     let info = LauncherInfo {
         clients: vec!["codex".into()],

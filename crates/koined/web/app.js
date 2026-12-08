@@ -942,6 +942,7 @@ function agentMenu(anchor, row) {
     agent?.machine && ["Machine", agent.machine],
     ["Access", agent ? (agent.enabled ? `Enabled, token generation ${agent.generation}` : "Disabled") : "Not enrolled"],
     card && ["Signature", key.text],
+    card?.last_failure && ["Last failure", `${fmtTime(card.last_failure.at)}: ${card.last_failure.error}`],
   ].filter(Boolean);
   const head = el("dl", { class: "menu-facts" }, facts.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
   const canManageApprovals = agent?.enabled && card?.approvals?.includes(kind);

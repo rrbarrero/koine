@@ -6,6 +6,7 @@ pub mod approval_client;
 pub mod approvals;
 pub mod blob_http;
 pub mod blob_s3;
+pub mod logs;
 pub mod machine;
 pub mod mcp;
 pub mod mqtt;

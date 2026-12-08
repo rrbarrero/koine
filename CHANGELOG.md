@@ -6,6 +6,17 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Bridges and launchers keep their log in a file per agent,
+  `<state>/logs/<namespace>/<agent>.log`, besides stderr, which clients often
+  hide. It rotates at 1 MiB, keeps three files, is private to the user and
+  follows `KOINE_LOG`. When a bridge ends with an error, the date and the
+  error (shortened, without tokens or keys) are saved next to it. `koine
+  status` shows them as `last exit`, the next start publishes them on the
+  card in a new optional `last_failure` field, the panel shows them in the
+  agent's menu, and a session that ends cleanly clears them.
+
 ## [0.9.0] - 2026-12-08
 
 ### Added

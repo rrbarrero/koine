@@ -11,6 +11,7 @@ use koine_protocol::{
     AgentCard, AgentIdentity, AgentKind, Envelope, MessageId, SigningKey, Topics,
 };
 
+use crate::adapters::logs::Journal;
 use crate::adapters::machine;
 use crate::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
 use crate::adapters::profiles::ProfileDir;
@@ -22,7 +23,7 @@ use crate::config::{LauncherArgs, VERSION};
 use crate::ports::BusPort;
 
 /// Runs the launcher until interrupted.
-pub async fn run(args: &LauncherArgs) -> anyhow::Result<()> {
+pub async fn run(args: &LauncherArgs, journal: &Journal) -> anyhow::Result<()> {
     tls::install_crypto_provider();
     let tmux = Arc::new(Tmux::new(args.tmux.clone()).context("koine launcher needs tmux")?);
     let clients = installed_clients(std::env::var_os("PATH").as_deref());
@@ -42,6 +43,10 @@ pub async fn run(args: &LauncherArgs) -> anyhow::Result<()> {
     let profile = machine::launcher_profile(&dirs, args.machine.as_deref()).await?;
     let signer = profile.signing_key()?;
     let identity = AgentIdentity::new(profile.namespace.clone(), profile.agent_id.clone());
+    if let Some(dir) = crate::adapters::quota::default_state_dir() {
+        journal.attach(&dir, &identity);
+    }
+    tracing::info!(%identity, version = VERSION, "launcher starting");
 
     let known = dirs.clone();
     let projects = Arc::new(ProjectFinder::new(
@@ -89,6 +94,7 @@ pub async fn run(args: &LauncherArgs) -> anyhow::Result<()> {
         quota: None,
         os,
         arch,
+        last_failure: None,
     };
     let (bus, rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), cards)?;
     tracing::info!(%identity, "launcher running");

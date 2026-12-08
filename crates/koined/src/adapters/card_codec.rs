@@ -21,6 +21,10 @@ pub fn decode_card(topic: &str, payload: &[u8]) -> Option<CardChange> {
                 tracing::warn!(%topic, "dropping invalid quota from card");
                 card.quota = None;
             }
+            // The panel shows it as text: keep it to the protocol's length.
+            if let Some(failure) = &mut card.last_failure {
+                failure.truncate();
+            }
             Some(CardChange::Updated(Box::new(card)))
         }
         _ => {
@@ -56,6 +60,7 @@ mod tests {
             quota: None,
             os: None,
             arch: None,
+            last_failure: None,
         }
     }
 
@@ -114,5 +119,24 @@ mod tests {
         assert_eq!(decode_card("koine/v1/other/agents/a/card", &body), None);
         assert_eq!(decode_card("koine/v1/ns/agents/a/inbox", &body), None);
         assert_eq!(decode_card("koine/v1/ns/agents/a/card", b"{"), None);
+    }
+
+    #[test]
+    fn long_last_failures_are_cut() {
+        let mut c = card("team", "a");
+        c.last_failure = Some(koine_protocol::LastFailure {
+            at: chrono::DateTime::UNIX_EPOCH,
+            error: "x".repeat(5_000),
+        });
+        let payload = serde_json::to_vec(&c).unwrap();
+        let Some(CardChange::Updated(card)) = decode_card("koine/v1/team/agents/a/card", &payload)
+        else {
+            panic!("decoded");
+        };
+        let error = &card.last_failure.unwrap().error;
+        assert_eq!(
+            error.chars().count(),
+            koine_protocol::LastFailure::MAX_ERROR_CHARS
+        );
     }
 }
