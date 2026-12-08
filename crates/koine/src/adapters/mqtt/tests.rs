@@ -192,6 +192,8 @@ fn card(id: &str) -> AgentCard {
         approvals: Vec::new(),
         launcher: None,
         quota: None,
+        os: None,
+        arch: None,
     }
 }
 

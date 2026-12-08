@@ -6,6 +6,15 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Each host in the panel has a mark derived from its name: a colour, a shape
+  and a two-letter monogram that are always the same for the same host. Next
+  to it is the host's system (Linux, macOS, Windows), with the architecture
+  in the tooltip. Bridges and launchers send it in two new optional card
+  fields, `os` and `arch`; cards without them still parse, and their hosts
+  show a generic icon.
+
 ### Fixed
 
 - The bridge no longer exits with "MCP handshake failed" when the client sends

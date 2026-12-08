@@ -44,6 +44,8 @@ pub fn card(
         approvals: Vec::new(),
         launcher: None,
         quota: None,
+        os: None,
+        arch: None,
     }
 }
 

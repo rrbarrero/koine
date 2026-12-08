@@ -27,6 +27,7 @@ pub async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> 
             let info = c.launcher.clone().unwrap_or_default();
             json!({
                 "id": c.identity().to_string(), "host": c.host, "version": c.version,
+                "os": c.os, "arch": c.arch,
                 "clients": info.clients, "projects": info.projects, "sessions": info.sessions,
             })
         })

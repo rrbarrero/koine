@@ -330,6 +330,7 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
     if opencode_approvals.is_some() {
         approvals.push("opencode".to_owned());
     }
+    let (os, arch) = koine_protocol::card::local_platform();
     let card = AgentCard {
         id: agent_id.clone(),
         alias: Some(alias),
@@ -347,6 +348,8 @@ async fn bridge(args: &BridgeArgs) -> anyhow::Result<()> {
         approvals,
         launcher: None,
         quota: None,
+        os,
+        arch,
     };
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
     let bus: Arc<dyn BusPort> = bus;

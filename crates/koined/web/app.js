@@ -1029,6 +1029,100 @@ function hostSections(all, shown) {
   return [...byHost.values()].sort((a, b) => (a.host === "") - (b.host === "") || a.host.localeCompare(b.host));
 }
 
+// Each host gets a mark that is always the same for the same name: a
+// colour, a shape and a two-letter monogram, so hosts stay apart without
+// relying on colour alone. Old bridges need nothing new: it is the name.
+const hostMarkShapes = [
+  (svg) => svgNode(svg, "circle", { cx: 12, cy: 12, r: 10.5 }),
+  (svg) => svgNode(svg, "rect", { x: 1.5, y: 1.5, width: 21, height: 21, rx: 5 }),
+  (svg) => svgNode(svg, "path", { d: "M12 1.3 21.3 6.65v10.7L12 22.7 2.7 17.35V6.65Z", "stroke-linejoin": "round" }),
+  (svg) => svgNode(svg, "path", { d: "M7.65 1.5h8.7l6.15 6.15v8.7l-6.15 6.15h-8.7L1.5 16.35v-8.7Z", "stroke-linejoin": "round" }),
+];
+
+function svgNode(parent, tag, attrs) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  parent.append(node);
+  return node;
+}
+
+// FNV-1a: small, stable across browsers, and spreads similar names apart.
+function hostHash(name) {
+  let h = 0x811c9dc5;
+  for (const ch of name.toLowerCase()) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+function hostMonogram(name) {
+  const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!words.length) return "?";
+  if (words.length > 1) return (words[0][0] + words[1][0]).toUpperCase();
+  const [first, ...rest] = [...words[0]];
+  const digit = rest.find((c) => /\p{N}/u.test(c));
+  return (first + (digit || rest[0] || "")).toUpperCase();
+}
+
+function hostMark(host) {
+  const h = hostHash(host || "");
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  hostMarkShapes[(h >>> 3) % hostMarkShapes.length](svg).setAttribute("class", "host-mark-shape");
+  const text = svgNode(svg, "text", { x: 12, y: 12.5, "text-anchor": "middle", "dominant-baseline": "central" });
+  text.textContent = host ? hostMonogram(host) : "?";
+  return el("span", { class: "host-mark", "data-hue": host ? String(h % 8) : "none" }, svg);
+}
+
+// The machine's system, from its agents' cards or its launcher. Icons are
+// generic drawings (no vendor logos); the name says which system it is.
+const hostSystems = new Map(Object.entries({
+  macos: { label: "macOS", icon: "laptop" },
+  linux: { label: "Linux", icon: "server" },
+  windows: { label: "Windows", icon: "desktop" },
+  freebsd: { label: "FreeBSD", icon: "server" },
+  openbsd: { label: "OpenBSD", icon: "server" },
+  netbsd: { label: "NetBSD", icon: "server" },
+}));
+const systemIcons = {
+  laptop: [["rect", { x: 4, y: 5, width: 16, height: 11, rx: 1.5 }], ["path", { d: "M2 19.5h20" }]],
+  server: [["rect", { x: 3.5, y: 3.5, width: 17, height: 7, rx: 1.5 }], ["rect", { x: 3.5, y: 13.5, width: 17, height: 7, rx: 1.5 }],
+    ["path", { d: "M7.5 7h.01M7.5 17h.01M11 7h.01M11 17h.01" }]],
+  desktop: [["rect", { x: 2.5, y: 3.5, width: 19, height: 13, rx: 1.5 }], ["path", { d: "M12 16.5v4M8 20.5h8" }]],
+  board: [["rect", { x: 6, y: 6, width: 12, height: 12, rx: 1.5 }], ["rect", { x: 9.5, y: 9.5, width: 5, height: 5, rx: 0.5 }],
+    ["path", { d: "M9.5 2.5V6M14.5 2.5V6M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5" }]],
+};
+
+function hostPlatform(section) {
+  const seen = new Map();
+  const count = (os, arch) => {
+    if (!os) return;
+    const key = `${os}\n${arch || ""}`;
+    seen.set(key, (seen.get(key) || 0) + 1);
+  };
+  for (const r of section.all) count(r.card?.os, r.card?.arch);
+  for (const l of state.launchers) if (l.host === section.host) count(l.os, l.arch);
+  if (!seen.size) return null;
+  const [os, arch] = [...seen].sort((a, b) => b[1] - a[1])[0][0].split("\n");
+  return { os, arch };
+}
+
+function hostSystem(platform) {
+  const known = platform && hostSystems.get(platform.os);
+  const label = known ? known.label : platform?.os || "";
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const [tag, attrs] of systemIcons[known ? known.icon : "board"]) svgNode(svg, tag, attrs);
+  const title = platform
+    ? (platform.arch ? `${label} on ${platform.arch}` : label)
+    : "System unknown: its bridges do not report it yet";
+  return el("span", { class: "host-os", title, "aria-label": title, role: "img", "data-known": platform ? undefined : "false" },
+    svg, label ? el("span", { class: "host-os-name", "aria-hidden": "true", text: label }) : null);
+}
+
 function hostMenu(anchor, section) {
   const { host, all } = section;
   const launcher = state.launchers.find((l) => l.host === host);
@@ -1090,7 +1184,9 @@ function renderHost(section, showNamespace, filtered) {
           onclick: () => toggleAgentHost(host),
         },
         dormant ? null : el("span", { class: "host-chevron", "aria-hidden": "true" }),
+        hostMark(host),
         el("span", { class: "host-name", text: host || "Unknown host" }),
+        hostSystem(hostPlatform(section)),
         fleetDots(all),
         el("span", { class: "host-summary", text: dormant && filtered ? "No matches" : summary }),
         disabledMachine ? el("span", { class: "flag", "data-tone": "danger", text: "Machine disabled" }) : null,

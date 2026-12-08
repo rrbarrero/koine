@@ -69,6 +69,7 @@ pub async fn run(args: &LauncherArgs) -> anyhow::Result<()> {
     {
         bail!("this machine's launcher ({identity}) is already running");
     }
+    let (os, arch) = koine_protocol::card::local_platform();
     let card = AgentCard {
         id: identity.agent_id().clone(),
         alias: None,
@@ -86,6 +87,8 @@ pub async fn run(args: &LauncherArgs) -> anyhow::Result<()> {
         approvals: Vec::new(),
         launcher: Some(info.clone()),
         quota: None,
+        os,
+        arch,
     };
     let (bus, rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), cards)?;
     tracing::info!(%identity, "launcher running");

@@ -269,6 +269,62 @@
   .host-summary {
     @apply text-muted-foreground ms-auto text-xs font-medium;
   }
+
+  /* Host mark: hue and shape come from the host's name. Each hue has a
+     light and a dark set tuned for a 7:1 monogram on its tint. */
+  .host-mark {
+    --mark-h: 255;
+    --mark-c: 0.02;
+    @apply inline-grid size-7 shrink-0 place-items-center;
+  }
+  .host-mark > svg {
+    @apply size-full overflow-visible;
+  }
+  .host-mark-shape {
+    fill: oklch(0.94 calc(var(--mark-c) * 0.45) var(--mark-h));
+    stroke: oklch(0.6 var(--mark-c) var(--mark-h));
+    stroke-width: 1.25;
+  }
+  .host-mark text {
+    fill: oklch(0.38 var(--mark-c) var(--mark-h));
+    font-family: var(--font-sans);
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+  .dark .host-mark-shape {
+    fill: oklch(0.3 calc(var(--mark-c) * 0.55) var(--mark-h));
+    stroke: oklch(0.62 var(--mark-c) var(--mark-h));
+  }
+  .dark .host-mark text {
+    fill: oklch(0.93 calc(var(--mark-c) * 0.6) var(--mark-h));
+  }
+  .host-mark[data-hue="0"] { --mark-h: 28; --mark-c: 0.13; }
+  .host-mark[data-hue="1"] { --mark-h: 75; --mark-c: 0.12; }
+  .host-mark[data-hue="2"] { --mark-h: 128; --mark-c: 0.12; }
+  .host-mark[data-hue="3"] { --mark-h: 178; --mark-c: 0.1; }
+  .host-mark[data-hue="4"] { --mark-h: 225; --mark-c: 0.12; }
+  .host-mark[data-hue="5"] { --mark-h: 268; --mark-c: 0.14; }
+  .host-mark[data-hue="6"] { --mark-h: 310; --mark-c: 0.13; }
+  .host-mark[data-hue="7"] { --mark-h: 355; --mark-c: 0.13; }
+  .host[data-dormant="true"] .host-mark {
+    @apply opacity-60;
+  }
+
+  .host-os {
+    @apply text-muted-foreground bg-muted/70 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium;
+  }
+  .host-os > svg {
+    @apply size-3.5 shrink-0;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .host-os[data-known="false"] {
+    @apply bg-transparent px-0 opacity-70;
+  }
   .fleet {
     @apply inline-flex flex-wrap items-center gap-1;
   }

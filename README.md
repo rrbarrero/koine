@@ -131,7 +131,10 @@ delivery target at a time.
 #### Disable, reactivate, delete, recover
 
 The panel lists agents by host, online ones only unless **Show offline** is
-ticked. Each host's and each agent's **⋯** menu shows its details and these
+ticked. Each host carries a mark made from its name (the same colour, shape
+and two letters every time) and its system: Linux, macOS or Windows, with the
+architecture in the tooltip. Older bridges and launchers do not
+report the system; their hosts show a generic icon. Each host's and each agent's **⋯** menu shows its details and these
 actions. **Disable machine** disables every agent the machine created and
 disconnects them at once. **Disable** on an agent cuts only that one;
 **Reactivate** gives it a new token to put in its profile. **Delete** removes

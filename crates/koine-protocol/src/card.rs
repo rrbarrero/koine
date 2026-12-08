@@ -93,6 +93,20 @@ pub struct AgentCard {
     /// Remaining client quota reported by this agent, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<crate::quota::AgentQuota>,
+    /// Operating system of the machine running the bridge, as Rust names
+    /// it (`std::env::consts::OS`: `linux`, `macos`, `windows`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    /// CPU architecture of that machine (`std::env::consts::ARCH`:
+    /// `x86_64`, `aarch64`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+}
+
+/// `(os, arch)` of the machine this runs on, for a card's `os` and `arch`.
+pub fn local_platform() -> (Option<String>, Option<String>) {
+    let name = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+    (name(std::env::consts::OS), name(std::env::consts::ARCH))
 }
 
 impl AgentCard {
@@ -160,10 +174,36 @@ mod tests {
             "wake",
             "quota",
             "approvals",
+            "os",
+            "arch",
         ] {
             assert!(out.get(absent).is_none(), "{absent} in {out}");
         }
         assert_eq!(card.identity().to_string(), "default:a");
+    }
+
+    #[test]
+    fn card_without_platform_still_parses() {
+        let card: AgentCard = serde_json::from_str(&minimal_json("claude")).unwrap();
+        assert_eq!((card.os.as_deref(), card.arch.as_deref()), (None, None));
+    }
+
+    #[test]
+    fn platform_round_trips() {
+        let mut card: AgentCard = serde_json::from_str(&minimal_json("codex")).unwrap();
+        card.os = Some("macos".into());
+        card.arch = Some("aarch64".into());
+        let json = serde_json::to_value(&card).unwrap();
+        assert_eq!(json["os"], "macos");
+        assert_eq!(json["arch"], "aarch64");
+        assert_eq!(serde_json::from_value::<AgentCard>(json).unwrap(), card);
+    }
+
+    #[test]
+    fn local_platform_names_this_machine() {
+        let (os, arch) = local_platform();
+        assert_eq!(os.as_deref(), Some(std::env::consts::OS));
+        assert_eq!(arch.as_deref(), Some(std::env::consts::ARCH));
     }
 
     #[test]

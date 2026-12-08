@@ -1102,6 +1102,8 @@ fn panel_card(ns: &str, id: &str, online: bool) -> koine_protocol::AgentCard {
         approvals: Vec::new(),
         launcher: None,
         quota: None,
+        os: None,
+        arch: None,
     }
 }
 
@@ -1885,6 +1887,8 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
         approvals: Vec::new(),
         launcher: None,
         quota: None,
+        os: None,
+        arch: None,
     };
     api.live.apply(CardChange::Updated(Box::new(card.clone())));
     let uri = "/api/v1/admin/conversations/team:m-bob";
@@ -2367,6 +2371,8 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             approvals: Vec::new(),
             launcher: None,
             quota: None,
+            os: None,
+            arch: None,
         })));
     }
     let (status, _, body) = call_raw(
@@ -2480,6 +2486,8 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             approvals: Vec::new(),
             launcher: None,
             quota: None,
+            os: None,
+            arch: None,
         })));
     }
     let claim = |id: &str, from: &str, signed: bool| {
@@ -2579,6 +2587,8 @@ async fn a_groups_mode_decides_who_a_message_reaches() {
             approvals: Vec::new(),
             launcher: None,
             quota: None,
+            os: None,
+            arch: None,
         })));
     }
     let groups = get(&api, &s, "/api/v1/admin/groups").await;
@@ -2744,6 +2754,8 @@ async fn agents_are_told_when_their_groups_change() {
             approvals: Vec::new(),
             launcher: None,
             quota: None,
+            os: None,
+            arch: None,
         })));
     }
     let sent = || {
@@ -2882,6 +2894,8 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
             approvals: Vec::new(),
             launcher: None,
             quota: None,
+            os: None,
+            arch: None,
         })));
     }
     let uri = "/api/v1/admin/messages";
@@ -3642,6 +3656,8 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
         approvals: Vec::new(),
         launcher,
         quota: None,
+        os: Some("linux".into()),
+        arch: Some("x86_64".into()),
     };
     let info = LauncherInfo {
         clients: vec!["codex".into()],
@@ -3672,6 +3688,8 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
     let listed = get(&api, &s, "/api/v1/admin/launchers").await;
     assert_eq!(listed.body.as_array().unwrap().len(), 1, "{}", listed.body);
     assert_eq!(listed.body[0]["clients"], json!(["codex"]));
+    assert_eq!(listed.body[0]["os"], "linux");
+    assert_eq!(listed.body[0]["arch"], "x86_64");
 
     let uri = "/api/v1/admin/launchers/default:cachyos-launcher/sessions";
     let refused = [

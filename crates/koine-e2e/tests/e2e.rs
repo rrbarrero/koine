@@ -210,6 +210,7 @@ fn connect_agent_with_wake(
     wake: bool,
     group_modes: bool,
 ) -> Agent {
+    let (os, arch) = koine_protocol::card::local_platform();
     let card = AgentCard {
         id: identity.agent_id().clone(),
         alias: None,
@@ -227,6 +228,8 @@ fn connect_agent_with_wake(
         approvals: Vec::new(),
         launcher: None,
         quota: None,
+        os,
+        arch,
     };
     let fast = BusOptions {
         reconnect_base: Duration::from_millis(200),
@@ -2141,6 +2144,8 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
             sessions: Vec::new(),
         }),
         quota: None,
+        os: None,
+        arch: None,
     };
     let (bus, rx) =
         MqttBus::connect(&connection(&identity, &token), card, BusOptions::default()).unwrap();
@@ -2412,6 +2417,12 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
     .expect("SSE card event with quota arrived");
 
     let (raw_sse, card_json) = card_event;
+    assert_eq!(
+        card_json["os"],
+        std::env::consts::OS,
+        "platform reaches the panel"
+    );
+    assert_eq!(card_json["arch"], std::env::consts::ARCH);
     assert_eq!(card_json["quota"]["source"], "antigravity");
     assert_eq!(card_json["quota"]["plan"], "Google AI Pro");
     let windows = card_json["quota"]["windows"].as_array().unwrap();
@@ -2446,6 +2457,11 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
         .find(|c| c.id == agy_id)
         .expect("retained card");
     assert!(!mine.online, "card marked offline on clean shutdown");
+    assert_eq!(
+        mine.os.as_deref(),
+        Some(std::env::consts::OS),
+        "last card keeps the platform"
+    );
     assert_eq!(
         mine.quota
             .as_ref()
