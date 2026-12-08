@@ -260,7 +260,10 @@ pub fn install_antigravity_approvals_hook(home: &Path) -> anyhow::Result<Option<
     Ok(Some(file))
 }
 
-/// Appends the Codex hook without reordering other entries or marking it trusted.
+/// Appends the Codex hooks without reordering other entries or marking
+/// them trusted: `PermissionRequest` for Bash approvals and `PreToolUse` on
+/// every tool, which refuses tools while the agent is paused for quota.
+/// Each is added once. Returns `Ok(None)` if both were installed.
 pub fn install_codex_approvals_hook(codex_home: &Path) -> anyhow::Result<Option<PathBuf>> {
     const COMMAND: &str = "koine hook codex";
     let file = codex_home.join("hooks.json");
@@ -272,24 +275,35 @@ pub fn install_codex_approvals_hook(codex_home: &Path) -> anyhow::Result<Option<
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .context("Codex hooks.json `hooks` must be an object")?;
-    let handlers = hooks
-        .entry("PermissionRequest")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .context("Codex hooks.json `PermissionRequest` must be an array")?;
-    if handlers.iter().any(|group| {
-        group["hooks"].as_array().is_some_and(|hooks| {
-            hooks
-                .iter()
-                .any(|hook| hook["type"] == "command" && hook["command"] == COMMAND)
-        })
-    }) {
+    let mut added = false;
+    // The quota check reads one local file: it answers at once.
+    for (event, matcher, timeout) in [
+        ("PermissionRequest", "^Bash$", 330),
+        ("PreToolUse", ".*", 10),
+    ] {
+        let handlers = hooks
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .with_context(|| format!("Codex hooks.json `{event}` must be an array"))?;
+        if handlers.iter().any(|group| {
+            group["hooks"].as_array().is_some_and(|hooks| {
+                hooks
+                    .iter()
+                    .any(|hook| hook["type"] == "command" && hook["command"] == COMMAND)
+            })
+        }) {
+            continue;
+        }
+        handlers.push(json!({
+            "matcher": matcher,
+            "hooks": [{ "type": "command", "command": COMMAND, "timeout": timeout }],
+        }));
+        added = true;
+    }
+    if !added {
         return Ok(None);
     }
-    handlers.push(json!({
-        "matcher": "^Bash$",
-        "hooks": [{ "type": "command", "command": COMMAND, "timeout": 330 }],
-    }));
     let mut text = pretty(&root).into_bytes();
     text.push(b'\n');
     write_private(&file, &text)?;
@@ -487,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_approval_hook_appends_once_without_replacing_other_hooks() {
+    fn codex_hooks_append_once_without_replacing_other_hooks() {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join("hooks.json");
         let existing = json!({
@@ -515,6 +529,9 @@ mod tests {
         assert_eq!(new["matcher"], "^Bash$");
         assert_eq!(new["hooks"][0]["command"], "koine hook codex");
         assert_eq!(new["hooks"][0]["timeout"], 330);
+        let quota = &actual["hooks"]["PreToolUse"][0];
+        assert_eq!(quota["matcher"], ".*");
+        assert_eq!(quota["hooks"][0]["command"], "koine hook codex");
         assert_eq!(install_codex_approvals_hook(home.path()).unwrap(), None);
         assert_eq!(std::fs::read(file).unwrap(), bytes);
     }
@@ -638,5 +655,36 @@ mod examples {
         assert!(unit.contains(&format!(
             "koine bridge --target zeroclaw --project --http-listen 127.0.0.1:{ZEROCLAW_PORT}"
         )));
+    }
+}
+
+#[cfg(test)]
+mod codex_upgrade_tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[test]
+    fn an_earlier_install_gets_only_the_missing_quota_hook() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("hooks.json");
+        let earlier = json!({"hooks": {"PermissionRequest": [{
+            "matcher": "^Bash$",
+            "hooks": [{"type": "command", "command": "koine hook codex", "timeout": 330}]
+        }]}});
+        std::fs::write(&file, earlier.to_string()).unwrap();
+        assert_eq!(
+            install_codex_approvals_hook(home.path()).unwrap(),
+            Some(file.clone())
+        );
+        let actual: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            actual["hooks"]["PermissionRequest"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(actual["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
     }
 }

@@ -13,6 +13,7 @@ pub mod group;
 pub mod ids;
 pub mod launch;
 pub mod quota;
+pub mod reserve;
 pub mod signing;
 pub mod telemetry;
 pub mod topics;
@@ -25,5 +26,6 @@ pub use ids::{
     ProbeClientId, Sha256,
 };
 pub use quota::{AgentQuota, QuotaWindow};
+pub use reserve::{QuotaPause, QuotaReserve, QuotaReserves};
 pub use signing::{PublicKey, SigningKey, VerifyError};
 pub use topics::{Topic, Topics};

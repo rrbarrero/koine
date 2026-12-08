@@ -1,11 +1,13 @@
 //! SQLite storage with embedded migrations.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 use koine_protocol::{
-    AgentId, AgentIdentity, AttachmentKey, Group, GroupName, Namespace, PublicKey, Sha256,
+    AgentId, AgentIdentity, AttachmentKey, Group, GroupName, Namespace, PublicKey, QuotaReserve,
+    Sha256,
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -18,11 +20,12 @@ use crate::domain::machine::Machine;
 use crate::domain::operator::{Direction, GroupEntry, OperatorMessage};
 use crate::domain::telemetry::{EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
-use crate::ports::{EventLog, NamespaceInfo, Store, StoreError};
+use crate::ports::{EventLog, NamespaceInfo, ReserveStore, Store, StoreError};
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
 use super::sqlite_approvals;
 use super::sqlite_events;
+use super::sqlite_reserves;
 use crate::domain::approval::ApprovalStatus;
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 
@@ -174,6 +177,7 @@ ALTER TABLE operator_messages ADD COLUMN fyi INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE attachments ADD COLUMN group_name TEXT;
 ",
     sqlite_events::MIGRATION,
+    sqlite_reserves::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -483,6 +487,22 @@ impl SqliteStore {
     ) -> Result<T, StoreError> {
         let mut conn = self.conn.lock().map_err(backend)?;
         f(&mut conn)
+    }
+}
+
+impl ReserveStore for SqliteStore {
+    fn quota_reserves(&self) -> Result<BTreeMap<String, QuotaReserve>, StoreError> {
+        self.with(sqlite_reserves::all)
+    }
+
+    fn set_quota_reserve(
+        &self,
+        client: &str,
+        reserve: QuotaReserve,
+        at: DateTime<Utc>,
+        by: &str,
+    ) -> Result<(), StoreError> {
+        self.with(|c| sqlite_reserves::set(c, client, reserve, at, by))
     }
 }
 

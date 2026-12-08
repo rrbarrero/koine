@@ -7,6 +7,7 @@ pub mod api_enroll;
 pub mod api_groups;
 pub mod api_launch;
 pub mod api_operator;
+pub mod api_reserves;
 pub mod api_telemetry;
 pub mod card_watch;
 pub mod mqtt_hook;
@@ -28,6 +29,7 @@ use crate::app::groups::WorkingGroups;
 use crate::app::live::LiveCards;
 use crate::app::mqtt_access::AccessControl;
 use crate::app::operator::Operator;
+use crate::app::reserves::Reserves;
 use crate::app::telemetry::Telemetry;
 use rate_limit::HttpLimits;
 
@@ -55,6 +57,8 @@ pub struct PublicState {
     pub public_host: String,
     /// Operational events.
     pub telemetry: Arc<Telemetry>,
+    /// Quota reserves.
+    pub reserves: Arc<Reserves>,
 }
 
 /// Router of the public listener (behind the edge proxy).
@@ -104,6 +108,12 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route(
             "/api/v1/admin/launchers/{id}/sessions/{name}",
             delete(api_launch::stop),
+        )
+        .route("/api/v1/quota/reserves", get(api_reserves::for_agent))
+        .route("/api/v1/admin/quota-reserves", get(api_reserves::list))
+        .route(
+            "/api/v1/admin/quota-reserves/{client}",
+            put(api_reserves::set),
         )
         .route("/api/v1/admin/flood", get(api_admin::flood))
         .route("/api/v1/admin/flood/restore", post(api_admin::restore_pair))

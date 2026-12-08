@@ -711,6 +711,10 @@ impl BusPort for MqttBus {
         self.update_card(|card| card.quota = quota).await
     }
 
+    async fn update_pause(&self, pause: Option<koine_protocol::QuotaPause>) -> anyhow::Result<()> {
+        self.update_card(|card| card.quota_pause = pause).await
+    }
+
     async fn error(&self) -> Option<String> {
         self.error.lock().await.clone()
     }

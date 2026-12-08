@@ -492,7 +492,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Show the session incoming messages are delivered into, how many are pending, the last push error and any bus error. Use it to check delivery when messages seem missing."
+        description = "Show the session incoming messages are delivered into, how many are pending, the last push error and any bus error, and your own client quota: each window's remaining share and reset time, the reserve kept for the user and whether you are paused for quota. Use it to check delivery when messages seem missing. While paused, messages from other agents wait in the inbox and tools may be refused; finish or hand off your work."
     )]
     async fn session_status(
         &self,

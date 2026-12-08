@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::app::guard::{DEFAULT_SENDS_PER_MIN, OutboundGuard, Outgoing};
 use crate::app::inbox::{Inbox, InboxStatus, TimeoutOutOfRange, WaitMessageOutcome};
+use crate::app::reserve::QuotaGate;
 use crate::app::wake::{Claim, Wake};
 use crate::ports::{BlobStore, BusPort, Inbound, TargetAdapter};
 
@@ -135,6 +136,8 @@ pub struct BridgeService {
     my_groups: Arc<std::sync::OnceLock<String>>,
     /// Storm guard on what this bridge sends.
     outbound: Arc<std::sync::Mutex<OutboundGuard>>,
+    /// The quota reserve brake, shown in `session_status`.
+    quota: Option<QuotaGate>,
 }
 
 impl BridgeService {
@@ -158,7 +161,15 @@ impl BridgeService {
             outbound: Arc::new(std::sync::Mutex::new(OutboundGuard::new(
                 DEFAULT_SENDS_PER_MIN,
             ))),
+            quota: None,
         }
+    }
+
+    /// Shows the agent its own quota and pause in `session_status`.
+    #[must_use]
+    pub fn with_quota_gate(mut self, gate: Option<QuotaGate>) -> Self {
+        self.quota = gate;
+        self
     }
 
     /// Allows at most `per_minute` outgoing messages per minute, counting
@@ -837,6 +848,7 @@ impl BridgeService {
             "last_error": last_error,
             "hard_failed": hard_failed,
             "bus_error": self.bus.error().await,
+            "quota": self.quota.as_ref().map(|g| g.status(chrono::Utc::now())),
         })
     }
 
@@ -1396,5 +1408,50 @@ mod tests {
         for agent in listed {
             assert!(agent.get("quota").is_none(), "quota exposed in {agent}");
         }
+    }
+
+    #[tokio::test]
+    async fn session_status_shows_the_agents_own_quota_and_pause() {
+        use crate::app::reserve::{GateSettings, QuotaGate};
+        let bus = Arc::new(FakeBus::new("me", vec![card("me")]));
+        let target: Arc<dyn TargetAdapter> = Arc::new(FakeTarget::pull());
+        let inbox = Inbox::new(target.clone(), None, None);
+        let gate = QuotaGate::new(
+            koine_protocol::QuotaReserve::default(),
+            GateSettings {
+                margin: 0.02,
+                max_age: chrono::Duration::minutes(5),
+            },
+        );
+        let svc = BridgeService::new(bus, inbox, target, None, None, None)
+            .with_quota_gate(Some(gate.clone()));
+        let now = chrono::Utc::now();
+        let window = koine_protocol::QuotaWindow::normalized(
+            "5h",
+            None,
+            0.12,
+            Some(now + chrono::Duration::hours(2)),
+            Some(5 * 3600),
+            false,
+        )
+        .unwrap();
+        gate.observe(
+            &koine_protocol::AgentQuota {
+                source: koine_protocol::AgentKind::Codex,
+                plan: None,
+                measured_at: now,
+                windows: vec![window],
+            },
+            now,
+        );
+        let status = svc.session_status(None).await;
+        let quota = &status["quota"];
+        assert_eq!(quota["reading"]["windows"][0]["id"], "5h");
+        assert_eq!(quota["reading"]["windows"][0]["remaining"], 0.12);
+        assert!(quota["reading"]["windows"][0]["resets_at"].is_string());
+        assert!(quota["reading"]["measured_at"].is_string());
+        assert_eq!(quota["fresh"], true);
+        assert_eq!(quota["paused"]["windows"], json!(["5h"]));
+        assert_eq!(quota["reserve"], json!({"short": 0.15, "long": 0.05}));
     }
 }

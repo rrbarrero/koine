@@ -169,7 +169,7 @@ mod policy_tests {
     use super::*;
     use crate::adapters::approvals::antigravity_policy::{AntigravityPolicy, LocalDecision};
 
-    fn hook_input(
+    pub(super) fn hook_input(
         tool: &str,
         cwd: &Path,
         workspace_paths: &[&Path],
@@ -981,4 +981,52 @@ mod policy_tests {
         );
         http.abort();
     }
+}
+
+#[tokio::test]
+async fn a_quota_pause_refuses_every_tool_but_koines_own_without_asking_anyone() {
+    use policy_tests::hook_input;
+    use serde_json::json;
+
+    use crate::adapters::quota_reserve::PauseFile;
+    use crate::ports::PauseMarker;
+    let state_dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let pause = koine_protocol::QuotaPause {
+        since: chrono::Utc::now(),
+        until: Some(chrono::Utc::now() + chrono::Duration::hours(1)),
+        windows: vec!["gemini-5h".into()],
+    };
+    PauseFile::new(state_dir.path()).mark(Some(&pause)).unwrap();
+    let ask = |tool: &'static str| {
+        let state = state_dir.path().to_owned();
+        let home = home.path().to_owned();
+        async move {
+            run_hook(
+                hook_input(tool, &home, &[], json!({})),
+                Some(&state),
+                &[],
+                &[],
+                2,
+                None,
+                Some(&home),
+            )
+            .await
+        }
+    };
+    // A tool the approvals never review is refused too: there is no socket,
+    // so nothing was asked of the bridge or the operator.
+    for tool in ["view_file", "run_command"] {
+        match ask(tool).await {
+            Some(HookDecision::Deny { reason }) => {
+                assert!(reason.contains("paused for quota until "), "{reason}");
+                assert!(reason.contains("gemini-5h"), "{reason}");
+            }
+            other => panic!("{tool}: {other:?}"),
+        }
+    }
+    assert_eq!(ask("mcp_koine_session_status").await, None);
+    // Once the bridge clears it, tools go back to the usual policy.
+    PauseFile::new(state_dir.path()).mark(None).unwrap();
+    assert_eq!(ask("view_file").await, None);
 }

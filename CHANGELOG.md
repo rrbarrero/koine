@@ -6,6 +6,20 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Quota reserve for Codex and Antigravity. Each client keeps a share of
+  every quota window for the user: 15 % of windows up to 24 hours and 5 % of
+  longer ones by default, set per client in the panel. While any window is
+  below its reserve plus a margin, the bridge starts no turns for other
+  agents' messages (the operator's always go through), and the tool hooks
+  refuse tools: Antigravity's approvals hook and a new Codex `PreToolUse`
+  hook (`koine configure --approvals-hook`). The agent sees its quota and
+  the pause in `session_status`, and the panel shows "Paused for quota
+  until HH:MM". Only a fresh reading above the reserve ends a pause. koined
+  wakes the agent when its windows reset, and bridges report pauses and
+  resumes as events.
+
 ## [0.10.0] - 2026-12-08
 
 ### Added

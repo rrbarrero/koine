@@ -41,7 +41,7 @@ pub const PUBLISH: &str = "publish";
 
 /// Every event type that can be stored, for query filters.
 pub const KINDS: &[&str] = &[
-    "delivery", "turn", "start", "stop", "quota", "approval", LOST, PUBLISH,
+    "delivery", "turn", "start", "stop", "quota", "approval", "pause", LOST, PUBLISH,
 ];
 
 /// One stored event.

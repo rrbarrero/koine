@@ -37,6 +37,10 @@ pub trait BusPort: Send + Sync {
     async fn update_quota(&self, _quota: Option<AgentQuota>) -> anyhow::Result<()> {
         Ok(())
     }
+    /// Updates this bridge's card with its quota pause and republishes it.
+    async fn update_pause(&self, _pause: Option<koine_protocol::QuotaPause>) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// Last connection error that stopped the bus, if any (e.g. id taken over).
     async fn error(&self) -> Option<String>;
     /// Marks the agent offline and disconnects.
@@ -262,4 +266,19 @@ pub enum SinkError {
 pub trait TelemetrySink: Send + Sync {
     /// Sends one batch.
     async fn send(&self, batch: &koine_protocol::telemetry::Batch) -> Result<(), SinkError>;
+}
+
+/// Where the bridge learns the quota reserves koined keeps.
+#[async_trait]
+pub trait ReserveSource: Send + Sync {
+    /// The reserves now.
+    async fn fetch(&self) -> anyhow::Result<koine_protocol::QuotaReserves>;
+}
+
+/// Tells the client's tool hooks, on this machine, that the agent is
+/// paused for quota.
+pub trait PauseMarker: Send + Sync {
+    /// Marks `pause`, or clears the mark. Called again while paused, so a
+    /// mark nobody refreshes stops counting.
+    fn mark(&self, pause: Option<&koine_protocol::QuotaPause>) -> anyhow::Result<()>;
 }

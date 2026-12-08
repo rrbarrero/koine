@@ -89,9 +89,11 @@ pub enum AuditAction {
     /// A bridge withdrew its open tool review because the client settled it
     /// (subject: `<agent> <request>`).
     ToolApprovalCancelled,
+    /// An administrator changed a client's quota reserve (subject: the client).
+    QuotaReserveChanged,
 }
 
-const ACTIONS: [(AuditAction, &str); 35] = [
+const ACTIONS: [(AuditAction, &str); 36] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -136,6 +138,7 @@ const ACTIONS: [(AuditAction, &str); 35] = [
         AuditAction::ToolApprovalCancelled,
         "tool_approval_cancelled",
     ),
+    (AuditAction::QuotaReserveChanged, "quota_reserve_changed"),
 ];
 
 impl AuditAction {

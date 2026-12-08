@@ -24,6 +24,7 @@ use koined::app::live::LiveCards;
 use koined::app::mqtt_access::{AccessControl, InternalAccount};
 use koined::app::operator::Operator;
 use koined::app::passwords::{PasswordPool, PoolConfig};
+use koined::app::reserves::{Reserves, wake_at_resets};
 use koined::app::telemetry::{BROKER_QUEUE, BrokerEvents, Retention, Telemetry, run_retention};
 use koined::config::{Config, read_secret_file};
 use koined::domain::flood::FloodPolicy;
@@ -36,6 +37,9 @@ use tracing_subscriber::EnvFilter;
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
 /// How often old operational events are removed.
 const TELEMETRY_RETENTION_EVERY: Duration = Duration::from_secs(3600);
+
+/// How often koined looks for paused agents whose quota reset.
+const QUOTA_WAKE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -221,7 +225,14 @@ async fn main() -> anyhow::Result<()> {
         groups: groups.clone(),
         public_host: public_host(&cfg.public_api_url),
         telemetry,
+        reserves: Arc::new(Reserves::new(sqlite.clone(), store.clone(), clock.clone())),
     });
+    tokio::spawn(wake_at_resets(
+        live.clone(),
+        operator.clone(),
+        clock.clone(),
+        QUOTA_WAKE_EVERY,
+    ));
 
     let sweeper = access.clone();
     let expirer = public.clone();

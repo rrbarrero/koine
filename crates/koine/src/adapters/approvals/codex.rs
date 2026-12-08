@@ -148,7 +148,30 @@ fn response(decision: HookDecision) -> Value {
     json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
 }
 
-/// Handles one Codex PermissionRequest. Empty stdout delegates to Codex.
+/// koine's own MCP tools, as Codex names them: never refused for quota.
+const OWN_TOOLS_PREFIX: &str = "mcp__koine__";
+
+/// The `PreToolUse` answer while the bridge of `dir` marks a quota pause:
+/// every tool but koine's own is refused.
+fn quota_refusal(
+    input: &HookInput,
+    dir: &Path,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<Value> {
+    if input.hook_event_name != "PreToolUse" || input.tool_name.starts_with(OWN_TOOLS_PREFIX) {
+        return None;
+    }
+    let pause = active_pause(dir, now)?;
+    Some(json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": tool_refusal(&pause, now),
+    }}))
+}
+
+/// Handles one Codex hook: `PermissionRequest` asks the operator about a
+/// Bash command, `PreToolUse` refuses tools while the agent is paused for
+/// quota. Empty stdout delegates to Codex.
 pub async fn hook(wait_seconds: u64) {
     let input = {
         let stdin = io::stdin().lock().take(MAX_HOOK_BYTES);
@@ -160,6 +183,18 @@ pub async fn hook(wait_seconds: u64) {
     let Ok(session_cwd) = std::env::current_dir().and_then(|cwd| cwd.canonicalize()) else {
         return;
     };
+    if input.hook_event_name == "PreToolUse" {
+        let dir = (|| {
+            let state = crate::adapters::quota::default_state_dir()?;
+            let scope = Scope::new(codex_home()?, project_root(&session_cwd).ok()?).ok()?;
+            Some(scope.socket_dir(&state))
+        })();
+        if let Some(answer) = dir.and_then(|dir| quota_refusal(&input, &dir, chrono::Utc::now())) {
+            let _ = serde_json::to_writer(io::stdout().lock(), &answer);
+            let _ = io::stdout().write_all(b"\n");
+        }
+        return;
+    }
     let Some(request) = input.into_request(session_cwd, wait_seconds) else {
         return;
     };
@@ -185,6 +220,53 @@ pub async fn hook(wait_seconds: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_tool_use_refuses_tools_but_koines_own_while_paused() {
+        use crate::adapters::quota_reserve::PauseFile;
+        use crate::ports::PauseMarker;
+        let dir = tempfile::tempdir().unwrap();
+        let input = |tool: &str| -> HookInput {
+            serde_json::from_value(json!({
+                "hook_event_name": "PreToolUse",
+                "session_id": "thread-1",
+                "turn_id": "turn-1",
+                "cwd": "/workspace/action",
+                "permission_mode": "bypassPermissions",
+                "model": "gpt-5",
+                "tool_name": tool,
+                "tool_use_id": "call-1",
+                "transcript_path": null,
+                "tool_input": {"command": "cargo test"}
+            }))
+            .unwrap()
+        };
+        let now = chrono::Utc::now();
+        assert_eq!(quota_refusal(&input("Bash"), dir.path(), now), None);
+        PauseFile::new(dir.path())
+            .mark(Some(&koine_protocol::QuotaPause {
+                since: now,
+                until: None,
+                windows: vec!["7d".into()],
+            }))
+            .unwrap();
+        for tool in ["Bash", "apply_patch", "mcp__github__create_issue"] {
+            let answer = quota_refusal(&input(tool), dir.path(), now).expect(tool);
+            let output = &answer["hookSpecificOutput"];
+            assert_eq!(output["hookEventName"], "PreToolUse");
+            assert_eq!(output["permissionDecision"], "deny");
+            assert!(
+                output["permissionDecisionReason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("paused for quota: 7d below the reserve")
+            );
+        }
+        assert_eq!(
+            quota_refusal(&input("mcp__koine__send"), dir.path(), now),
+            None
+        );
+    }
 
     fn input() -> Value {
         // Codex 0.174 sends the effective tool directory as cwd.

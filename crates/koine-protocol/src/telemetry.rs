@@ -106,6 +106,30 @@ pub enum Event {
         /// Client that asked (`antigravity`, `codex`, `opencode`).
         client: String,
     },
+    /// The bridge stopped starting turns because a quota window fell below
+    /// its reserve, or started again.
+    Pause {
+        /// When.
+        at: DateTime<Utc>,
+        /// Paused or resumed.
+        outcome: PauseOutcome,
+        /// The window that paused the agent (on resume, the one that did).
+        window: String,
+        /// Its remaining fraction in the reading that decided.
+        remaining: f64,
+        /// The reserve plus the margin that applied to it.
+        threshold: f64,
+    },
+}
+
+/// Whether a quota pause started or ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseOutcome {
+    /// A window fell below its reserve.
+    Paused,
+    /// A fresh reading put every window above its reserve.
+    Resumed,
 }
 
 /// Whether a push reached the client.
@@ -203,6 +227,7 @@ impl Event {
             Self::Stop { .. } => "stop",
             Self::Quota { .. } => "quota",
             Self::Approval { .. } => "approval",
+            Self::Pause { .. } => "pause",
         }
     }
 
@@ -214,7 +239,8 @@ impl Event {
             | Self::Start { at, .. }
             | Self::Stop { at, .. }
             | Self::Quota { at, .. }
-            | Self::Approval { at, .. } => *at,
+            | Self::Approval { at, .. }
+            | Self::Pause { at, .. } => *at,
         }
     }
 
@@ -288,6 +314,20 @@ impl Event {
             Self::Approval { tool, client, .. } => {
                 text(tool)?;
                 text(client)?;
+            }
+            Self::Pause {
+                window,
+                remaining,
+                threshold,
+                ..
+            } => {
+                text(window)?;
+                if ![remaining, threshold]
+                    .iter()
+                    .all(|v| (0.0..=1.0).contains(*v))
+                {
+                    return Err(InvalidEvent::Value);
+                }
             }
         }
         Ok(())

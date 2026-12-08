@@ -9,6 +9,7 @@ use koine_protocol::AgentQuota;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::app::reserve::QuotaGate;
 use crate::app::telemetry::Telemetry;
 use crate::ports::{BusPort, QuotaProvider};
 use koine_protocol::telemetry::Event;
@@ -104,9 +105,15 @@ impl QuotaTracker {
 }
 
 /// Runs `provider` in the background and publishes throttled quota updates
-/// on `bus`, reporting each published window to `telemetry`.
-pub async fn run(provider: Box<dyn QuotaProvider>, bus: Arc<dyn BusPort>, telemetry: Telemetry) {
-    run_with_tracker(provider, bus, telemetry, QuotaTracker::default()).await;
+/// on `bus`, reporting each published window to `telemetry`. Every reading
+/// goes to `gate` at once, unthrottled.
+pub async fn run(
+    provider: Box<dyn QuotaProvider>,
+    bus: Arc<dyn BusPort>,
+    telemetry: Telemetry,
+    gate: Option<QuotaGate>,
+) {
+    run_with_tracker(provider, bus, telemetry, gate, QuotaTracker::default()).await;
 }
 
 /// Runs `provider` with a custom [`QuotaTracker`] (useful in tests).
@@ -114,8 +121,14 @@ pub async fn run_with_tracker(
     provider: Box<dyn QuotaProvider>,
     bus: Arc<dyn BusPort>,
     telemetry: Telemetry,
+    gate: Option<QuotaGate>,
     mut tracker: QuotaTracker,
 ) {
+    let observe = |quota: &AgentQuota| {
+        if let (Some(gate), Some(norm)) = (&gate, quota.clone().normalized()) {
+            gate.observe(&norm, chrono::Utc::now());
+        }
+    };
     let (tx, mut rx) = mpsc::channel(CHANNEL_CAPACITY);
     let feeder = tokio::spawn(provider.run(tx));
     loop {
@@ -123,6 +136,7 @@ pub async fn run_with_tracker(
             tokio::select! {
                 maybe = rx.recv() => match maybe {
                     Some(quota) => {
+                        observe(&quota);
                         if let Some(q) = tracker.observe(quota, Instant::now()) {
                             publish(&bus, &telemetry, q).await;
                         }
@@ -139,6 +153,7 @@ pub async fn run_with_tracker(
             let Some(quota) = rx.recv().await else {
                 break;
             };
+            observe(&quota);
             if let Some(q) = tracker.observe(quota, Instant::now()) {
                 publish(&bus, &telemetry, q).await;
             }
@@ -267,6 +282,7 @@ mod tests {
             Box::new(ChannelProvider(Some(rx))),
             bus.clone(),
             telemetry,
+            None,
             tracker,
         ));
 

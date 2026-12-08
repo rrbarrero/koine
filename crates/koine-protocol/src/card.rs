@@ -105,6 +105,10 @@ pub struct AgentCard {
     /// next start and cleared once a session ends cleanly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_failure: Option<LastFailure>,
+    /// Set while the bridge starts no turns because a quota window is
+    /// below its reserve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_pause: Option<crate::reserve::QuotaPause>,
 }
 
 /// A bridge run that ended with an error.

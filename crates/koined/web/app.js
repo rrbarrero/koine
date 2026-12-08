@@ -445,6 +445,57 @@ $("user-menu-open").addEventListener("click", (ev) => {
 userMenu.addEventListener("toggle", (ev) => {
   if (ev.newState === "closed") $("user-menu-open").setAttribute("aria-expanded", "false");
 });
+// ---------- quota reserve ----------
+
+function reserveField(client, key, label, value) {
+  const id = `reserve-${client}-${key}`;
+  return el("div", { class: "grid gap-1.5" },
+    el("label", { class: "label", for: id, text: label }),
+    el("div", { class: "reserve-input" },
+      el("input", {
+        class: "input tabular-nums", id, name: `${client}.${key}`, type: "number",
+        min: "0", max: "90", step: "1", required: true, value: String(Math.round(value * 100)),
+      }),
+      el("span", { class: "text-muted-foreground text-sm", "aria-hidden": "true", text: "%" })));
+}
+
+async function openReserves() {
+  userMenu.hidePopover();
+  let data;
+  try { data = await api("GET", "/api/v1/admin/quota-reserves"); } catch (e) {
+    if (e.status !== 401) flash(`Could not load the quota reserve: ${e.message}`, true);
+    return;
+  }
+  $("reserves-body").replaceChildren(...Object.entries(data.reserves).map(([client, r]) =>
+    el("fieldset", { class: "reserve-client", "data-client": client },
+      el("legend", { class: "reserve-legend", text: clientNames.get(client) || client }),
+      el("div", { class: "reserve-fields" },
+        reserveField(client, "short", "Short windows", r.short),
+        reserveField(client, "long", "Long windows", r.long)))));
+  $("reserves-dialog").showModal();
+  $("reserves-body").querySelector("input")?.focus();
+}
+$("reserves-open").addEventListener("click", openReserves);
+
+$("reserves-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  const submit = ev.submitter ?? form.querySelector("[type=submit]");
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    for (const set of form.querySelectorAll("[data-client]")) {
+      const client = set.dataset.client;
+      const value = (key) => Number(form.elements[`${client}.${key}`].value) / 100;
+      await api("PUT", `/api/v1/admin/quota-reserves/${encodeURIComponent(client)}`,
+        { short: value("short"), long: value("long") });
+    }
+    flash("Quota reserve saved. Bridges apply it within five minutes.");
+    $("reserves-dialog").close();
+  } catch (e) { if (e.status !== 401) flash(`Save failed: ${e.message}`, true); }
+  finally { submit.disabled = false; }
+});
+
 userMenu.querySelector("[data-view]").addEventListener("click", (ev) => {
   userMenu.hidePopover();
   showView(ev.currentTarget.dataset.view);
@@ -768,6 +819,28 @@ function quotaStatusPill(text, kind) {
   return el("span", { class: "quota-pill", "data-state": kind, text });
 }
 
+// When a paused agent's quota comes back, in the viewer's time.
+function quotaPauseText(pause, now = Date.now()) {
+  if (!pause.until) return "Paused for quota";
+  const until = new Date(pause.until);
+  const time = until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = until.toDateString() === new Date(now).toDateString()
+    ? "" : `${until.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} `;
+  return `Paused for quota until ${day}${time}`;
+}
+
+// Shown while the agent's bridge starts no turns because a window is
+// below the reserve.
+function quotaPausePill(card) {
+  const pause = card?.online ? card.quota_pause : null;
+  if (!pause) return null;
+  return el("span", {
+    class: "quota-pause",
+    title: `Below the reserve: ${pause.windows.join(", ")}. Messages from other agents wait in its inbox; yours still go through.`,
+    text: quotaPauseText(pause),
+  });
+}
+
 // The agent's quota at a glance: one short bar per window; opens the details.
 function quotaMini(id, card) {
   const now = Date.now();
@@ -833,6 +906,13 @@ function renderQuotaDialog() {
   summaryEl.hidden = false;
 
   const nodes = [];
+  const pause = online ? card.quota_pause : null;
+  if (pause) {
+    nodes.push(el("div", { class: "quota-banner", "data-state": "paused", role: "status" },
+      el("strong", { text: `${quotaPauseText(pause, now)}.` }),
+      " ",
+      `Below the reserve: ${pause.windows.join(", ")}. It starts no turns for other agents' messages; yours still go through.`));
+  }
   if (offline || stale) {
     nodes.push(el("div", { class: "quota-banner", "data-state": offline ? "offline" : "stale", role: "status" },
       el("strong", { text: offline ? "Agent offline." : "Reading is stale." }),
@@ -1006,7 +1086,7 @@ function renderAgentRow(row, showNamespace) {
     project ? el("span", { class: "agent-project", title: card.cwd, text: project }) : null,
     showNamespace(row) ? el("span", { class: "agent-ns", title: "Namespace", text: namespace }) : null,
     groupChips(namespace, agentId, !selecting)),
-  el("div", { class: "agent-quota" }, selecting ? null : quotaMini(id, card)),
+  el("div", { class: "agent-quota" }, selecting ? null : quotaPausePill(card), selecting ? null : quotaMini(id, card)),
   el("div", { class: "agent-flags" }, flags),
   moreButton(`Details and actions for ${displayName}`, (btn) => agentMenu(btn, row)),
   );

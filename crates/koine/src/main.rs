@@ -10,6 +10,7 @@ use clap::Parser;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use koine::adapters::approvals;
 use koine::adapters::blob_http::{HttpBlobStore, default_cache_dir};
 use koine::adapters::blob_s3::{S3BlobStore, S3Location};
 use koine::adapters::logs::Journal;
@@ -17,12 +18,14 @@ use koine::adapters::machine;
 use koine::adapters::mcp::McpServer;
 use koine::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
 use koine::adapters::profiles::{ProfileDir, project_root, read_signing_key};
+use koine::adapters::quota_reserve::{self, HttpReserves, PauseFile};
 use koine::adapters::secrets::{Secret, read_secret_file};
 use koine::adapters::telemetry_http::HttpTelemetry;
 use koine::adapters::{quota, targets, targets::codex, tls, wake::CommandTrigger};
 use koine::app::inbox::Inbox;
 use koine::app::intake::Intake;
 use koine::app::quota as quota_app;
+use koine::app::reserve::{self as reserve_app, GateSettings, QuotaGate};
 use koine::app::service::BridgeService;
 use koine::app::telemetry::{self, Telemetry, TelemetryTask};
 use koine::app::wake::Wake;
@@ -465,6 +468,7 @@ async fn bridge(
         os,
         arch,
         last_failure: last_failure.clone(),
+        quota_pause: None,
     };
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
     let mqtt_bus = bus.clone();
@@ -493,17 +497,94 @@ async fn bridge(
         None
     };
 
-    let quota_task = if args.no_quota {
+    let state_dir = quota::default_state_dir();
+    let provider = if args.no_quota {
         None
     } else {
-        let state_dir = quota::default_state_dir();
         quota::build_provider(args.target, state_dir.as_deref(), &cwd)
-            .map(|provider| tokio::spawn(quota_app::run(provider, bus.clone(), telemetry.clone())))
     };
+    let gate = (provider.is_some() && !args.no_quota_reserve).then(|| {
+        let client = args.target.as_str();
+        let cache = state_dir.as_deref().map(quota_reserve::cache_file);
+        let reserve = cache
+            .as_deref()
+            .and_then(quota_reserve::cached)
+            .map(|r| r.get(client))
+            .unwrap_or_default();
+        let max_age = args.quota_max_age.map_or(
+            match args.target {
+                koine::config::Target::Codex => reserve_app::CODEX_MAX_AGE,
+                _ => reserve_app::ANTIGRAVITY_MAX_AGE,
+            },
+            |secs| chrono::Duration::seconds(secs as i64),
+        );
+        let gate = QuotaGate::new(
+            reserve,
+            GateSettings {
+                margin: args.quota_margin / 100.0,
+                max_age,
+            },
+        )
+        .with_telemetry(telemetry.clone());
+        if let (Some(api), Some(token)) = (&api_url, &token) {
+            match tls::http_client(&tls_config, Duration::from_secs(10))
+                .and_then(|http| HttpReserves::new(http, api, token.clone(), cache))
+            {
+                Ok(source) => {
+                    tokio::spawn(reserve_app::follow_reserves(
+                        gate.clone(),
+                        Arc::new(source),
+                        client.to_owned(),
+                        reserve_app::RESERVE_REFRESH,
+                    ));
+                }
+                Err(e) => tracing::warn!("quota reserves from koined unavailable: {e:#}"),
+            }
+        }
+        gate
+    });
+    let pause_marker: Option<Arc<PauseFile>> = match &gate {
+        Some(_) => match approvals::client_dir(
+            args.target,
+            args.approval_state_dir.as_deref(),
+            Path::new(&cwd),
+        ) {
+            Ok(dir) => dir.map(|dir| Arc::new(PauseFile::new(&dir))),
+            Err(e) => {
+                tracing::warn!("the tool hooks will not see quota pauses: {e:#}");
+                None
+            }
+        },
+        None => None,
+    };
+    if let Some(gate) = &gate {
+        tokio::spawn(reserve_app::publish_pauses(
+            gate.clone(),
+            bus.clone(),
+            pause_marker
+                .clone()
+                .map(|m| m as Arc<dyn koine::ports::PauseMarker>),
+            quota_reserve::PAUSE_REFRESH,
+        ));
+        if let Some(wake) = &wake {
+            wake.set_quota_gate(gate.clone());
+        }
+    }
+    let quota_task = provider.map(|provider| {
+        tokio::spawn(quota_app::run(
+            provider,
+            bus.clone(),
+            telemetry.clone(),
+            gate.clone(),
+        ))
+    });
 
-    let inbox = Inbox::new(built.target.clone(), wake.clone(), args.session.clone())
+    let mut inbox = Inbox::new(built.target.clone(), wake.clone(), args.session.clone())
         .with_turn_limit(args.max_turns_per_hour)
         .with_telemetry(telemetry.clone());
+    if let Some(gate) = &gate {
+        inbox = inbox.with_quota_gate(gate.clone());
+    }
     let (inbox_tx, inbox_rx) = tokio::sync::mpsc::channel(mqtt::INBOUND_CAPACITY);
     let intake = Intake::new(agent_id, args.allow_from.clone(), args.verify_mode());
     tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
@@ -590,7 +671,8 @@ async fn bridge(
         wake.clone(),
         signer,
     )
-    .with_send_limit(args.max_sends_per_min);
+    .with_send_limit(args.max_sends_per_min)
+    .with_quota_gate(gate.clone());
     // The instructions name the agent's groups: wait briefly for them.
     service.load_my_groups(GROUPS_WAIT).await;
     let server = McpServer::new(service);
@@ -616,6 +698,11 @@ async fn bridge(
     }
     if let Some(task) = quota_task {
         task.abort();
+    }
+    // The hooks must not keep refusing tools once the bridge is gone.
+    if let Some(marker) = &pause_marker {
+        use koine::ports::PauseMarker as _;
+        let _ = marker.mark(None);
     }
     // This session ended well: the last card stops showing the old failure.
     if last_failure.is_some()

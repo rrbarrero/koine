@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::app::guard::{DEFAULT_TURNS_PER_HOUR, TurnBudget};
+use crate::app::reserve::{QuotaGate, describe};
 use crate::app::telemetry::Telemetry;
 use crate::app::wake::{Admission, Wake};
 use crate::ports::{Delivered, Inbound, PushError, TargetAdapter};
+use koine_protocol::reserve::QuotaPause;
 use koine_protocol::telemetry::{DeliveryOutcome, Event, FailureClass, TurnOutcome};
 
 /// How many received messages are kept for `reply` lookups.
@@ -155,6 +157,30 @@ pub struct Inbox {
     /// When a refused turn was last reported: retries of the same waiting
     /// messages report at most one refusal per [`REFUSAL_REPORT_EVERY`].
     last_refusal: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// The quota reserve brake, for clients whose quota the bridge reads.
+    quota: Option<QuotaGate>,
+}
+
+/// Why a message waits instead of starting a turn.
+#[derive(Debug, Clone)]
+enum TurnWait {
+    /// Over the turn budget; seconds until the next turn.
+    Budget(u64),
+    /// A quota window is below its reserve.
+    Quota(QuotaPause),
+}
+
+impl std::fmt::Display for TurnWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Budget(retry) => f.write_str(&turn_limit(*retry)),
+            Self::Quota(pause) => write!(
+                f,
+                "{}: messages wait in the inbox until a fresh reading shows the quota above it",
+                describe(pause, chrono::Utc::now())
+            ),
+        }
+    }
 }
 
 /// Shortest gap between two reported turn refusals.
@@ -183,7 +209,15 @@ impl Inbox {
             ))),
             telemetry: Telemetry::disabled(),
             last_refusal: Arc::default(),
+            quota: None,
         }
+    }
+
+    /// Starts no turns for agents' messages while `gate` is paused.
+    #[must_use]
+    pub fn with_quota_gate(mut self, gate: QuotaGate) -> Self {
+        self.quota = Some(gate);
+        self
     }
 
     /// Reports deliveries and turns to `telemetry`.
@@ -226,10 +260,13 @@ impl Inbox {
         self
     }
 
-    /// Takes one turn for `msg`, or `Err(retry_after_secs)`.
-    fn take_turn(&self, msg: &Inbound) -> Result<(), u64> {
+    /// Takes one turn for `msg`, or says why it waits.
+    fn take_turn(&self, msg: &Inbound) -> Result<(), TurnWait> {
         if msg.from_user {
             return Ok(());
+        }
+        if let Some(pause) = self.quota.as_ref().and_then(QuotaGate::pause) {
+            return Err(TurnWait::Quota(pause));
         }
         let taken = self
             .turns
@@ -254,7 +291,7 @@ impl Inbox {
                 }
             }
         }
-        taken
+        taken.map_err(TurnWait::Budget)
     }
 
     /// Returns the turn taken for `msg` when the push did not start a turn.
@@ -274,13 +311,12 @@ impl Inbox {
     }
 
     /// Records the wait without hiding a more useful push error already set.
-    fn record_turn_wait(st: &mut InboxState, retry: u64) {
-        let hides_error = st
-            .last_error
-            .as_deref()
-            .is_some_and(|error| !error.starts_with("turn limit reached"));
+    fn record_turn_wait(st: &mut InboxState, wait: &TurnWait) {
+        let hides_error = st.last_error.as_deref().is_some_and(|error| {
+            !error.starts_with("turn limit reached") && !error.starts_with("paused for quota")
+        });
         if !hides_error {
-            st.last_error = Some(turn_limit(retry));
+            st.last_error = Some(wait.to_string());
         }
     }
 
@@ -303,13 +339,32 @@ impl Inbox {
     pub async fn run(self, mut rx: mpsc::Receiver<Inbound>) {
         let mut retry = tokio::time::interval(RETRY_EVERY);
         retry.tick().await;
+        let mut pause = self.quota.as_ref().map(QuotaGate::subscribe);
         loop {
+            let resumed = async {
+                match pause.as_mut() {
+                    Some(rx) => {
+                        if rx.changed().await.is_err() {
+                            std::future::pending::<()>().await;
+                        }
+                        rx.borrow_and_update().is_none()
+                    }
+                    None => std::future::pending().await,
+                }
+            };
             let msg = tokio::select! {
                 msg = rx.recv() => match msg {
                     Some(msg) => msg,
                     None => return,
                 },
                 _ = retry.tick() => {
+                    if self.pushes() && !self.keeps_copy() {
+                        self.retry_pending().await;
+                    }
+                    continue;
+                }
+                // The waiting messages go as soon as the pause ends.
+                true = resumed => {
                     if self.pushes() && !self.keeps_copy() {
                         self.retry_pending().await;
                     }
@@ -371,10 +426,10 @@ impl Inbox {
             return;
         }
         let _deliver = self.deliver.lock().await;
-        if let Err(retry) = self.take_turn(&msg) {
+        if let Err(wait) = self.take_turn(&msg) {
             let mut st = self.state.lock().await;
-            Self::record_turn_wait(&mut st, retry);
-            tracing::warn!(id = %msg.envelope.id, retry, "turn limit reached, message kept pending");
+            Self::record_turn_wait(&mut st, &wait);
+            tracing::warn!(id = %msg.envelope.id, "{wait}; message kept pending");
             keep_pending(&mut st, msg);
             return;
         }
@@ -399,12 +454,12 @@ impl Inbox {
     }
 
     async fn push_keeping_copy(&self, msg: Inbound) {
-        if let Err(retry) = self.take_turn(&msg) {
+        if let Err(wait) = self.take_turn(&msg) {
             // Kept for `inbox`; settled so the broker keeps delivering.
-            tracing::warn!(id = %msg.envelope.id, retry, "turn limit reached, kept for inbox without a push");
+            tracing::warn!(id = %msg.envelope.id, "{wait}; kept for inbox without a push");
             msg.ack.settle();
             let mut st = self.state.lock().await;
-            Self::record_turn_wait(&mut st, retry);
+            Self::record_turn_wait(&mut st, &wait);
         } else {
             let started = Instant::now();
             let result = self.target.push(&msg, None).await;
@@ -731,10 +786,10 @@ impl Inbox {
                 break;
             }
             let msg = &pending[attempted];
-            if let Err(retry) = self.take_turn(msg) {
-                // Over the budget: wait, but let the operator's through.
+            if let Err(wait) = self.take_turn(msg) {
+                // Over the budget or paused: wait, but let the operator's through.
                 let mut st = self.state.lock().await;
-                Self::record_turn_wait(&mut st, retry);
+                Self::record_turn_wait(&mut st, &wait);
                 requeue.push(msg.clone());
                 attempted += 1;
                 continue;
@@ -960,6 +1015,84 @@ mod tests {
         );
     }
 
+    fn quota(
+        remaining: f64,
+        measured_at: chrono::DateTime<chrono::Utc>,
+    ) -> koine_protocol::AgentQuota {
+        koine_protocol::AgentQuota {
+            source: koine_protocol::AgentKind::Codex,
+            plan: None,
+            measured_at,
+            windows: vec![
+                koine_protocol::QuotaWindow::normalized(
+                    "5h",
+                    None,
+                    remaining,
+                    Some(measured_at + chrono::Duration::hours(1)),
+                    Some(5 * 3600),
+                    false,
+                )
+                .unwrap(),
+            ],
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quota_pause_holds_agents_messages_but_not_the_operators_and_the_resume_delivers_them()
+     {
+        use crate::app::reserve::{GateSettings, QuotaGate};
+        let gate = QuotaGate::new(
+            koine_protocol::QuotaReserve::default(),
+            GateSettings {
+                margin: 0.02,
+                max_age: chrono::Duration::minutes(5),
+            },
+        );
+        let target = Arc::new(FakeTarget::push(vec![]));
+        let inbox =
+            Inbox::new(target.clone(), None, Some("s1".into())).with_quota_gate(gate.clone());
+        let (tx, rx) = mpsc::channel(8);
+        tokio::spawn(inbox.clone().run(rx));
+        let now = chrono::Utc::now();
+        gate.observe(&quota(0.10, now), now);
+
+        let mut from_user = inbound("op", "operator", None);
+        from_user.from_user = true;
+        tx.send(from_user).await.unwrap();
+        tx.send(inbound("m1", "peer", None)).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while target.pushed().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            target.pushed().len(),
+            1,
+            "only the operator's starts a turn"
+        );
+        let status = inbox.status().await;
+        assert_eq!(status.pending, 1);
+        assert!(
+            status
+                .last_error
+                .unwrap()
+                .starts_with("paused for quota until "),
+            "the agent sees why"
+        );
+        assert!(!status.hard_failed);
+
+        // A fresh reading above the reserve ends the pause, and the waiting
+        // message goes at once, without waiting for the periodic retry.
+        let later = now + chrono::Duration::seconds(5);
+        gate.observe(&quota(0.60, later), later);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while target.pushed().len() < 2 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(target.pushed().len(), 2);
+        assert_eq!(inbox.status().await.pending, 0);
+    }
+
     #[tokio::test]
     async fn a_pulled_message_is_acknowledged_when_the_agent_reads_it() {
         let (inbox, _) = inbox(FakeTarget::pull(), None);
@@ -1093,10 +1226,10 @@ mod tests {
             last_error: Some("down".into()),
             ..InboxState::default()
         };
-        Inbox::record_turn_wait(&mut state, 30);
+        Inbox::record_turn_wait(&mut state, &TurnWait::Budget(30));
         assert_eq!(state.last_error.as_deref(), Some("down"));
         let mut state = InboxState::default();
-        Inbox::record_turn_wait(&mut state, 30);
+        Inbox::record_turn_wait(&mut state, &TurnWait::Budget(30));
         assert!(
             state.last_error.as_deref().unwrap().contains("turn limit"),
             "no other error to preserve"

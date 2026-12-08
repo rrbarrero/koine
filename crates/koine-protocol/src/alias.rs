@@ -190,6 +190,7 @@ mod tests {
             os: None,
             arch: None,
             last_failure: None,
+            quota_pause: None,
         }
     }
 

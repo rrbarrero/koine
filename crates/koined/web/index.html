@@ -94,6 +94,7 @@
 
   <div id="user-menu" class="menu" role="menu" aria-label="Account" popover>
     <button type="button" role="menuitem" class="menu-item" data-view="namespaces">Namespaces and audit</button>
+    <button id="reserves-open" type="button" role="menuitem" class="menu-item">Quota reserve</button>
     <hr role="separator" class="menu-sep">
     <button id="logout" type="button" role="menuitem" class="menu-item">Sign out</button>
   </div>
@@ -513,6 +514,23 @@
     </header>
     <div id="quota-summary" class="quota-summary" hidden></div>
     <section id="quota-body" class="quota-body"></section>
+  </div>
+</dialog>
+
+<dialog id="reserves-dialog" class="dialog" aria-labelledby="reserves-heading">
+  <div class="w-[min(30rem,calc(100vw-2rem))] max-w-none!">
+    <form id="reserves-form" class="grid gap-4">
+      <header class="grid gap-1.5">
+        <h2 id="reserves-heading">Quota reserve</h2>
+        <p class="text-muted-foreground text-sm">The share of each quota window that agents leave for you. When any window of a client falls below its reserve, its agents stop starting turns: messages from other agents wait, yours still go through.</p>
+      </header>
+      <section id="reserves-body" class="grid gap-4"></section>
+      <p class="text-muted-foreground text-xs">Windows up to 24 hours, such as the 5-hour one, use the short reserve; longer ones, such as the weekly one, the long reserve. Agents of the same client share the setting.</p>
+      <footer class="flex justify-end gap-2">
+        <button class="btn" data-variant="outline" type="button" data-close-dialog>Cancel</button>
+        <button class="btn" type="submit">Save reserve</button>
+      </footer>
+    </form>
   </div>
 </dialog>
 

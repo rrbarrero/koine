@@ -24,7 +24,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use super::approval_client::{ApprovalClient, Review};
+use super::quota_reserve::active_pause;
 use super::secrets::Secret;
+use crate::app::reserve::tool_refusal;
 use crate::config::Target;
 use crate::ports::BusPort;
 
@@ -236,10 +238,28 @@ async fn run_hook(
     global_settings: Option<&Path>,
     home: Option<&Path>,
 ) -> Option<HookDecision> {
-    if input.hook_event_name != "PreToolUse" || !reviews(tools, exclude, &input.tool_call.name) {
+    if input.hook_event_name != "PreToolUse" {
         return None;
     }
     let project = crate::adapters::profiles::project_root(Path::new(&input.cwd)).ok();
+    // Paused for quota: no tool but koine's own, without asking anyone.
+    if !input.tool_call.name.starts_with(OWN_TOOLS_PREFIX) {
+        let dir = match state_dir {
+            Some(dir) => Some(dir.to_owned()),
+            None => crate::adapters::quota::default_state_dir()
+                .zip(project.as_deref())
+                .map(|(state, root)| project_dir(&state, root)),
+        };
+        let now = chrono::Utc::now();
+        if let Some(pause) = dir.and_then(|dir| active_pause(&dir, now)) {
+            return Some(HookDecision::Deny {
+                reason: tool_refusal(&pause, now),
+            });
+        }
+    }
+    if !reviews(tools, exclude, &input.tool_call.name) {
+        return None;
+    }
     let policy = antigravity_policy::AntigravityPolicy::load(
         global_settings,
         project.as_deref(),
@@ -311,6 +331,38 @@ pub struct ApprovalSocket {
     path: PathBuf,
     _lease: File,
     codex: Option<codex::Scope>,
+}
+
+/// The private directory the bridge of `target` in `cwd` shares with the
+/// client's hooks (where the approval socket and the quota pause mark live),
+/// created if missing. `state_dir` overrides it. `None` for other clients.
+pub fn client_dir(
+    target: Target,
+    state_dir: Option<&Path>,
+    cwd: &Path,
+) -> anyhow::Result<Option<PathBuf>> {
+    if !matches!(target, Target::Antigravity | Target::Codex) {
+        return Ok(None);
+    }
+    if let Some(dir) = state_dir {
+        return Ok(Some(dir.to_owned()));
+    }
+    let Some(state) = crate::adapters::quota::default_state_dir() else {
+        return Ok(None);
+    };
+    let root = crate::adapters::profiles::project_root(cwd)?;
+    let dir = match target {
+        Target::Antigravity => project_dir(&state, &root),
+        Target::Codex => {
+            let Some(home) = crate::adapters::targets::codex::codex_home() else {
+                return Ok(None);
+            };
+            codex::Scope::new(home, root)?.socket_dir(&state)
+        }
+        _ => unreachable!("checked target"),
+    };
+    create_dir(&dir)?;
+    Ok(Some(dir))
 }
 
 impl ApprovalSocket {

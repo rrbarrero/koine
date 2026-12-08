@@ -5,6 +5,7 @@ pub mod rustfs;
 pub mod sqlite;
 mod sqlite_approvals;
 mod sqlite_events;
+mod sqlite_reserves;
 
 use chrono::{DateTime, Utc};
 

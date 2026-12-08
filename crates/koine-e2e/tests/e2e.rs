@@ -11,6 +11,8 @@ mod bridge_failures;
 #[path = "common/codex_approvals.rs"]
 mod codex_approvals;
 mod common;
+#[path = "common/quota_reserve.rs"]
+mod quota_reserve;
 #[path = "common/telemetry_events.rs"]
 mod telemetry_events;
 
@@ -235,6 +237,7 @@ fn connect_agent_with_wake(
         os,
         arch,
         last_failure: None,
+        quota_pause: None,
     };
     let fast = BusOptions {
         reconnect_base: Duration::from_millis(200),
@@ -2152,6 +2155,7 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
         os: None,
         arch: None,
         last_failure: None,
+        quota_pause: None,
     };
     let (bus, rx) =
         MqttBus::connect(&connection(&identity, &token), card, BusOptions::default()).unwrap();
@@ -2331,7 +2335,7 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
     )
     .unwrap();
     let (telemetry, sender) = koine::app::telemetry::Telemetry::spawn(Arc::new(sink));
-    let reporter = tokio::spawn(koine::app::quota::run(provider, bus_port, telemetry));
+    let reporter = tokio::spawn(koine::app::quota::run(provider, bus_port, telemetry, None));
 
     // Run the real `koine statusline --client antigravity` binary with realistic agy JSON + PII.
     let payload = json!({

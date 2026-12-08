@@ -435,6 +435,21 @@ pub struct BridgeArgs {
     #[arg(long, env = "KOINE_NO_QUOTA")]
     pub no_quota: bool,
 
+    /// Start turns whatever the quota: no pause when a window falls below
+    /// the reserve koined keeps for the client.
+    #[arg(long, env = "KOINE_NO_QUOTA_RESERVE")]
+    pub no_quota_reserve: bool,
+
+    /// Points above the reserve where the bridge stops starting turns: what
+    /// a turn already running may still spend.
+    #[arg(long, env = "KOINE_QUOTA_MARGIN", default_value_t = 2.0, value_parser = margin)]
+    pub quota_margin: f64,
+
+    /// Seconds after which a quota reading is too old to end a pause
+    /// (default: 300 for Codex, 600 for Antigravity).
+    #[arg(long, env = "KOINE_QUOTA_MAX_AGE", value_parser = clap::value_parser!(u64).range(30..=86_400))]
+    pub quota_max_age: Option<u64>,
+
     /// Do not send operational events (deliveries, turns, quota readings,
     /// approvals; never message content) to koined.
     #[arg(long, env = "KOINE_NO_TELEMETRY")]
@@ -523,6 +538,16 @@ pub fn default_id(host: &str, target: Target, cwd: &str) -> AgentId {
     AgentId::parse(trimmed).unwrap_or_else(|_| {
         AgentId::parse(format!("agent-{}", target.as_str())).expect("valid fallback id")
     })
+}
+
+/// A margin in percentage points, `0..=50`.
+fn margin(s: &str) -> Result<f64, String> {
+    let value: f64 = s.parse().map_err(|e| format!("{e}"))?;
+    if (0.0..=50.0).contains(&value) {
+        Ok(value)
+    } else {
+        Err("the margin is in points, from 0 to 50".into())
+    }
 }
 
 #[cfg(test)]

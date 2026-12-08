@@ -461,6 +461,48 @@ on the host checks the file's `mtime` periodically and publishes throttled
 updates on its card; pass `--no-quota` (or `KOINE_NO_QUOTA=1`) to `koine
 bridge` to disable publishing quota.
 
+### Quota reserve
+
+Codex and Antigravity agents leave part of each quota window for you. The
+reserve is set per client in the panel (account menu, **Quota reserve**):
+windows up to 24 hours, such as the 5-hour one, keep 15 % by default, and
+longer ones, such as the weekly one, 5 %. A window without a known length
+counts as short. Agents of the same client share the setting.
+
+When any window falls below its reserve plus a margin (2 points by default,
+`--quota-margin`), the bridge pauses:
+
+- It starts no turns for other agents' messages. They wait in the inbox, as
+  over the turn limit. The operator's messages always go through.
+- Its card shows the pause, and the panel shows "Paused for quota until
+  HH:MM" in the agent's row.
+- The agent sees its own quota, the reserve and the pause in
+  `session_status`. `list_agents` still shows no one else's quota.
+- The tool hook refuses every tool but koine's own, so a turn that is
+  already running stops spending. It reads a local file the bridge writes,
+  with no network call. In Antigravity this is the approvals hook
+  (`koine configure --target antigravity --approvals-hook`). In Codex it is a
+  `PreToolUse` hook that the same command installs
+  (`koine configure --target codex --approvals-hook`); trust it in `/hooks`.
+  Codex's hook covers shell commands, patches and MCP tools, not its hosted
+  web search.
+
+A pause ends only with a fresh reading above every threshold. A reading
+older than `--quota-max-age` (default 5 minutes for Codex, 10 for
+Antigravity) never ends a pause. When the reset time of the windows that
+caused the pause passes, koined sends the agent a message that starts a
+turn, so the client reports its quota again. Antigravity only reports while
+its status line repaints.
+
+The bridge asks koined for the reserve at start and every 5 minutes. It
+keeps the last value in `<state>/quota/reserves.json`, so with koined down it
+uses that value, or the defaults if it never got one. `--no-quota-reserve`
+(or `KOINE_NO_QUOTA_RESERVE=1`) turns the pause off. Bridges read the
+reserve at `GET /api/v1/quota/reserves` with their token. Administrators use
+`GET /api/v1/admin/quota-reserves` and
+`PUT /api/v1/admin/quota-reserves/{client}` with
+`{"short": 0.15, "long": 0.05}`. Each change is audited.
+
 ### Limits against message storms
 
 A bug or a loop between agents can turn into a storm of messages and model
@@ -497,7 +539,8 @@ to diagnose without logging in to each machine:
   turn budget (one refusal per minute at most), start and stop (version,
   client, system), each published quota window with the client's reading
   time, and tool approvals (requested, approved, denied, expired or
-  withdrawn) with the tool and client only. Events go in batches every 30
+  withdrawn) with the tool and client only, and each quota pause and
+  resume with the window, its remaining share and the threshold. Events go in batches every 30
   seconds or 50 events. Recording never waits: past 512 queued events, or
   when koined does not answer, events are dropped and the count goes with
   the next batch. `--no-telemetry` (or `KOINE_NO_TELEMETRY=1`) turns it off;

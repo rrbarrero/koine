@@ -358,3 +358,19 @@ pub trait EventLog: Send + Sync {
     /// Returns how many went.
     fn prune_events(&self, before: DateTime<Utc>, keep: u64) -> Result<u64, StoreError>;
 }
+
+/// Storage of the quota reserves, one per client.
+pub trait ReserveStore: Send + Sync {
+    /// Every reserve set so far, by client.
+    fn quota_reserves(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, koine_protocol::QuotaReserve>, StoreError>;
+    /// Sets `client`'s reserve.
+    fn set_quota_reserve(
+        &self,
+        client: &str,
+        reserve: koine_protocol::QuotaReserve,
+        at: DateTime<Utc>,
+        by: &str,
+    ) -> Result<(), StoreError>;
+}

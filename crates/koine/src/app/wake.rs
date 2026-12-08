@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard, watch};
 
 use crate::app::guard::{DEFAULT_TURNS_PER_HOUR, TurnBudget};
+use crate::app::reserve::QuotaGate;
+
+/// How often a wake postponed by a quota pause looks again.
+const QUOTA_RECHECK: Duration = Duration::from_secs(30);
 use crate::ports::{Ack, Inbound, Verification, WakeTrigger};
 
 const GRACE: chrono::Duration = chrono::Duration::seconds(150);
@@ -123,6 +127,8 @@ struct Inner {
     reply: Mutex<()>,
     /// Turns the trigger may start; past it, wakes wait for the budget.
     turns: std::sync::Mutex<TurnBudget>,
+    /// The quota reserve brake: while paused, only the operator wakes.
+    quota: std::sync::OnceLock<QuotaGate>,
 }
 
 impl Wake {
@@ -199,6 +205,7 @@ impl Wake {
                 changed: watch::Sender::new(()),
                 reply: Mutex::new(()),
                 turns: std::sync::Mutex::new(TurnBudget::new(DEFAULT_TURNS_PER_HOUR)),
+                quota: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -302,6 +309,12 @@ impl Wake {
         *self.inner.turns.lock().expect("turn budget") = TurnBudget::new(per_hour);
     }
 
+    /// Wakes for agents' messages wait while `gate` is paused; the
+    /// operator's go through. Set once, before [`Self::start`].
+    pub fn set_quota_gate(&self, gate: QuotaGate) {
+        let _ = self.inner.quota.set(gate);
+    }
+
     /// Starts the single dispatcher after MCP is ready. The owner aborts this
     /// task on shutdown so durable state is only held while the bridge runs.
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
@@ -311,6 +324,7 @@ impl Wake {
 
     async fn run(&self) {
         let mut changed = self.inner.changed.subscribe();
+        let mut pause = self.inner.quota.get().map(QuotaGate::subscribe);
         loop {
             changed.borrow_and_update();
             let next = {
@@ -338,8 +352,11 @@ impl Wake {
                 }
                 continue;
             }
+            let paused = self.inner.quota.get().is_some_and(|g| g.pause().is_some());
             let budget = if from_operator {
                 Ok(())
+            } else if paused {
+                Err(QUOTA_RECHECK.as_secs())
             } else {
                 self.inner
                     .turns
@@ -371,10 +388,26 @@ impl Wake {
                     }
                     continue;
                 }
-                tracing::warn!(%id, retry, "turn limit reached, wake postponed");
+                if paused {
+                    tracing::info!(%id, "paused for quota, wake postponed");
+                } else {
+                    tracing::warn!(%id, retry, "turn limit reached, wake postponed");
+                }
+                // The end of a pause dispatches at once.
+                let resumed = async {
+                    match pause.as_mut() {
+                        Some(rx) if paused => {
+                            if rx.changed().await.is_err() {
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                        _ => std::future::pending().await,
+                    }
+                };
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(retry)) => {},
                     _ = changed.changed() => {},
+                    () = resumed => {},
                 }
                 continue;
             }
@@ -753,6 +786,84 @@ mod tests {
             1,
             "one peer wake waits for the budget"
         );
+    }
+
+    #[tokio::test]
+    async fn a_quota_pause_postpones_peer_wakes_but_not_the_operators() {
+        use crate::app::reserve::{GateSettings, QuotaGate};
+        let dir = tempfile::tempdir().unwrap();
+        let trigger = Arc::new(RecordingTrigger::default());
+        let wake = open(dir.path(), trigger.clone());
+        let gate = QuotaGate::new(
+            koine_protocol::QuotaReserve::default(),
+            GateSettings {
+                margin: 0.02,
+                max_age: chrono::Duration::minutes(5),
+            },
+        );
+        let now = Utc::now();
+        gate.observe(
+            &koine_protocol::AgentQuota {
+                source: koine_protocol::AgentKind::Antigravity,
+                plan: None,
+                measured_at: now,
+                windows: vec![
+                    koine_protocol::QuotaWindow::normalized(
+                        "gemini-weekly",
+                        None,
+                        0.04,
+                        None,
+                        Some(7 * 86_400),
+                        false,
+                    )
+                    .unwrap(),
+                ],
+            },
+            now,
+        );
+        wake.set_quota_gate(gate.clone());
+        for (id, from) in [("peer", "allowed"), ("op", "operator")] {
+            assert_eq!(
+                wake.offer(&message(id, from, true)).await.unwrap(),
+                Admission::Stored
+            );
+        }
+        let worker = wake.start();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let fired = || -> Vec<String> {
+            trigger
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(fired(), ["op"], "only the operator wakes a paused agent");
+        // A fresh reading above the reserve: the peer's wake goes at once.
+        let later = Utc::now();
+        gate.observe(
+            &koine_protocol::AgentQuota {
+                source: koine_protocol::AgentKind::Antigravity,
+                plan: None,
+                measured_at: later,
+                windows: vec![
+                    koine_protocol::QuotaWindow::normalized(
+                        "gemini-weekly",
+                        None,
+                        0.9,
+                        None,
+                        Some(7 * 86_400),
+                        false,
+                    )
+                    .unwrap(),
+                ],
+            },
+            later,
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        worker.abort();
+        assert_eq!(fired(), ["op", "peer"]);
     }
 
     #[tokio::test]

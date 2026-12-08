@@ -307,7 +307,8 @@ pub fn configure(
         if !antigravity {
             writeln!(
                 out,
-                "Review and trust the approval hook in Codex with /hooks."
+                "Review and trust both koine hooks in Codex with /hooks: Bash approvals \
+                 (PermissionRequest) and the quota pause (PreToolUse)."
             )?;
         }
     }

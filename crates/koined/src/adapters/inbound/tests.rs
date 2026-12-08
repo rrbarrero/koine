@@ -142,6 +142,11 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         groups: groups.clone(),
         public_host: "bus.example.com".into(),
         telemetry: telemetry.clone(),
+        reserves: Arc::new(crate::app::reserves::Reserves::new(
+            Arc::new(crate::adapters::outbound::sqlite::SqliteStore::in_memory().unwrap()),
+            world.store.clone(),
+            world.clock.clone(),
+        )),
     });
     Api {
         public: public_router(state),
@@ -1114,6 +1119,7 @@ fn panel_card(ns: &str, id: &str, online: bool) -> koine_protocol::AgentCard {
         os: None,
         arch: None,
         last_failure: None,
+        quota_pause: None,
     }
 }
 
@@ -1900,6 +1906,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
         os: None,
         arch: None,
         last_failure: None,
+        quota_pause: None,
     };
     api.live.apply(CardChange::Updated(Box::new(card.clone())));
     let uri = "/api/v1/admin/conversations/team:m-bob";
@@ -2385,6 +2392,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             os: None,
             arch: None,
             last_failure: None,
+            quota_pause: None,
         })));
     }
     let (status, _, body) = call_raw(
@@ -2501,6 +2509,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             os: None,
             arch: None,
             last_failure: None,
+            quota_pause: None,
         })));
     }
     let claim = |id: &str, from: &str, signed: bool| {
@@ -2603,6 +2612,7 @@ async fn a_groups_mode_decides_who_a_message_reaches() {
             os: None,
             arch: None,
             last_failure: None,
+            quota_pause: None,
         })));
     }
     let groups = get(&api, &s, "/api/v1/admin/groups").await;
@@ -2771,6 +2781,7 @@ async fn agents_are_told_when_their_groups_change() {
             os: None,
             arch: None,
             last_failure: None,
+            quota_pause: None,
         })));
     }
     let sent = || {
@@ -2912,6 +2923,7 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
             os: None,
             arch: None,
             last_failure: None,
+            quota_pause: None,
         })));
     }
     let uri = "/api/v1/admin/messages";
@@ -3675,6 +3687,7 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
         os: Some("linux".into()),
         arch: Some("x86_64".into()),
         last_failure: None,
+        quota_pause: None,
     };
     let info = LauncherInfo {
         clients: vec!["codex".into()],
@@ -3908,4 +3921,96 @@ async fn bridges_report_only_about_themselves_and_admins_read_the_events() {
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
     }
     assert_eq!(api.telemetry.accepted(), 1);
+}
+
+#[tokio::test]
+async fn admins_set_each_clients_reserve_and_bridges_read_it_with_their_token() {
+    let api = api();
+    let s = login(&api).await;
+    let r = get(&api, &s, "/api/v1/admin/quota-reserves").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        r.body,
+        json!({"reserves": {
+            "antigravity": {"short": 0.15, "long": 0.05},
+            "codex": {"short": 0.15, "long": 0.05},
+        }})
+    );
+    let r = put(
+        &api,
+        &s,
+        "/api/v1/admin/quota-reserves/codex",
+        json!({"short": 0.2, "long": 0.08}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    for (uri, body, status) in [
+        (
+            "/api/v1/admin/quota-reserves/claude",
+            json!({"short": 0.2, "long": 0.08}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/v1/admin/quota-reserves/codex",
+            json!({"short": 0.95, "long": 0.08}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/v1/admin/quota-reserves/codex",
+            json!({"short": 0.2}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/v1/admin/quota-reserves/codex",
+            json!({"short": 0.2, "long": 0.1, "x": 1}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        assert_eq!(put(&api, &s, uri, body).await.status, status, "{uri}");
+    }
+    let audit = get(&api, &s, "/api/v1/admin/audit").await;
+    assert!(
+        audit.body.to_string().contains("quota_reserve_changed"),
+        "{}",
+        audit.body
+    );
+
+    // A bridge reads them with its token, and only with one.
+    assert_eq!(
+        post(&api, &s, "/api/v1/admin/namespaces", json!({"name": "obs"}))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    let (_, _, machine) = enroll_machine(&api, &s, "obs", "host").await;
+    let enrolled = provision(&api, &machine, "host-codex", 21).await;
+    let bearer = format!("Bearer {}", enrolled.body["token"].as_str().unwrap());
+    let r = call(
+        &api.public,
+        "GET",
+        "/api/v1/quota/reserves",
+        "198.51.100.2",
+        &[("authorization", bearer.as_str())],
+        Value::Null,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        r.body["reserves"]["codex"],
+        json!({"short": 0.2, "long": 0.08})
+    );
+    assert_eq!(
+        r.body["reserves"]["antigravity"],
+        json!({"short": 0.15, "long": 0.05})
+    );
+    let r = call(
+        &api.public,
+        "GET",
+        "/api/v1/quota/reserves",
+        "198.51.100.2",
+        &[("authorization", "Bearer nope")],
+        Value::Null,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }

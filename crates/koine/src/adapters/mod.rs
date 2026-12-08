@@ -13,6 +13,7 @@ pub mod mqtt;
 pub mod opencode_approvals;
 pub mod profiles;
 pub mod quota;
+pub mod quota_reserve;
 pub mod secrets;
 pub mod targets;
 pub mod telemetry_http;
