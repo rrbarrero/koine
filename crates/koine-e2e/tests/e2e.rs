@@ -264,6 +264,30 @@ async fn wait_for_card(bus: &MqttBus, id: &AgentId) {
     panic!("card of {id} never arrived");
 }
 
+/// Waits until koined names `name` the current coordinator of `group`,
+/// which takes its card online in koined's view. An agent's own bus lists
+/// its card at once, so waiting there says nothing about koined.
+async fn wait_for_coordinator(admin: &Admin, group: &str, name: &str) {
+    let id = json!(agent_id(name));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let overview = admin.get("/api/v1/admin/tasks").await;
+            let current = overview["coordinators"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["group"] == group)
+                .map(|c| c["current"].clone());
+            if current.as_ref() == Some(&id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("koined never named {name} the coordinator of {group}"));
+}
+
 fn message(from: &Agent, to: Option<&Agent>, text: &str) -> Envelope {
     let mut env = Envelope {
         id: MessageId::parse(uuid::Uuid::new_v4().to_string()).unwrap(),
@@ -2638,26 +2662,7 @@ async fn a_group_task_is_split_assigned_done_reviewed_and_closed() {
         json!({"coordinator": agent_id("lead"), "substitute": null}),
     )
     .await;
-    // The lead coordinates once koined sees its card online. Its own bus
-    // lists that card at once, so koined's view is what to wait for.
-    let lead_id = agent_id("lead");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let overview = admin.get("/api/v1/admin/tasks").await;
-            let current = overview["coordinators"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|c| c["group"] == group.as_str())
-                .map(|c| c["current"].clone());
-            if current == Some(json!(lead_id)) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    })
-    .await
-    .expect("koined sees the lead as the group's coordinator");
+    wait_for_coordinator(&admin, &group, "lead").await;
     send(
         reqwest::Method::PUT,
         format!(
@@ -2898,7 +2903,6 @@ async fn work_moves_between_agents_as_a_checked_bundle() {
             .unwrap(),
         ));
         tokens.push(a.token.clone());
-        wait_for_card(&a.bus, a.identity.agent_id()).await;
         agents.push(a);
     }
     let lead = apis[0].clone();
@@ -2908,6 +2912,7 @@ async fn work_moves_between_agents_as_a_checked_bundle() {
         json!({"coordinator": agent_id("lead"), "substitute": null}),
     )
     .await;
+    wait_for_coordinator(&admin, &group, "lead").await;
     let task = admin
         .post(
             "/api/v1/admin/tasks",
