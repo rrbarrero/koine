@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-09
+
 ### Changed
 
 - Panel: a single switch turns panel approval of an agent's tool calls on
