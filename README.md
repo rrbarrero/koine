@@ -286,8 +286,10 @@ execution, and input to running commands. Pass `--tool name` more than once
 or a comma-separated list to replace it, `--tool '*'` to review every tool,
 and `--exclude-tool name` to leave some out. Koine's own tools
 (`mcp_koine_*`) are never reviewed: they would wait on themselves. The hook
-waits 300 seconds by default (`--timeout`); Antigravity's hook timeout must
-be longer (the installed hook uses 330). While waiting, the bridge
+waits 590 seconds by default (`--timeout`, at most 590); Antigravity's hook
+timeout must be longer (the installed hook uses 620). Hooks installed by
+koine 0.13.0 or earlier have a 330-second timeout: run
+`koine configure --target antigravity --approvals-hook` again to raise it. While waiting, the bridge
 uses its enrolled API credentials and signs the request. It accepts a
 decision only after verifying the operator's signature. The bridge checks
 management when a hook arrives and caches it for five seconds. koined
@@ -342,7 +344,11 @@ Install the hook once per Codex home:
 koine configure --target codex --approvals-hook
 ```
 
-In Codex, open `/hooks` and review and trust the new hook. Leave the session's
+In Codex, open `/hooks` and review and trust the new hook. The hook waits
+590 seconds by default (`--timeout`) and is installed with a 620-second
+timeout. Hooks installed by koine 0.13.0 or earlier have a 330-second
+timeout: run the command again to raise it, then trust the hook again in
+`/hooks`, since Codex treats a changed hook as untrusted until reviewed. Leave the session's
 native approval policy and sandbox enabled. Enable dashboard management for
 the agent or the individual conversation when you want to review requests
 remotely. Each decision applies to one request. When there is no verified

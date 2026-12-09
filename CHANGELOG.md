@@ -19,6 +19,13 @@ uses [semantic versioning](https://semver.org/).
   agent's last failure says how long ago it happened.
 - Panel: on phones the header fits every tab, and the quota reserve dialog
   has a close button like the others.
+- The Antigravity and Codex approval hooks wait 590 seconds for a decision
+  in the panel by default (was 300) before the client falls back to its own
+  approval, and are installed with a 620-second timeout (was 330).
+  Existing installs keep the old timeout until the hook is installed again:
+  `koine configure --target antigravity --approvals-hook` and
+  `koine configure --target codex --approvals-hook` now raise it. In Codex,
+  trust the changed hook again in `/hooks`.
 
 ### Fixed
 

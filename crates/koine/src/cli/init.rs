@@ -257,7 +257,7 @@ pub async fn run(args: &InitArgs, mut m: Host<'_>) -> anyhow::Result<ProfileRef>
     }
     if args.install_approvals_hook {
         match clients::install_antigravity_approvals_hook(&m.home)? {
-            Some(file) => writeln!(out, "Added the tool approval hook to {}", file.display())?,
+            Some(file) => writeln!(out, "Wrote the tool approval hook to {}", file.display())?,
             None => writeln!(out, "The tool approval hook is already installed")?,
         }
     }
@@ -301,7 +301,7 @@ pub fn configure(
             clients::install_codex_approvals_hook(&codex_home)?
         };
         match installed {
-            Some(file) => writeln!(out, "Added the tool approval hook to {}", file.display())?,
+            Some(file) => writeln!(out, "Wrote the tool approval hook to {}", file.display())?,
             None => writeln!(out, "The tool approval hook is already installed")?,
         }
         if !antigravity {

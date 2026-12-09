@@ -115,7 +115,7 @@ pub enum HookClient {
         #[arg(long)]
         state_dir: Option<PathBuf>,
         /// Seconds to wait for the operator. Set the Antigravity hook timeout higher.
-        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=koine_protocol::approval::MAX_WAIT_SECONDS))]
+        #[arg(long, default_value_t = koine_protocol::approval::MAX_WAIT_SECONDS, value_parser = clap::value_parser!(u64).range(1..=koine_protocol::approval::MAX_WAIT_SECONDS))]
         timeout: u64,
         /// Tool names to review, replacing the default command and write
         /// tools; `*` reviews every tool except Koine's own.
@@ -128,7 +128,7 @@ pub enum HookClient {
     /// Codex PermissionRequest hook for interactive Bash approvals.
     Codex {
         /// Seconds to wait for the operator. Set the Codex hook timeout higher.
-        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=koine_protocol::approval::MAX_WAIT_SECONDS))]
+        #[arg(long, default_value_t = koine_protocol::approval::MAX_WAIT_SECONDS, value_parser = clap::value_parser!(u64).range(1..=koine_protocol::approval::MAX_WAIT_SECONDS))]
         timeout: u64,
     },
 }
