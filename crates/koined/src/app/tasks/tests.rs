@@ -1111,3 +1111,144 @@ async fn paused_work_respects_the_reassignment_limit_notes_and_membership() {
         "{s}"
     );
 }
+
+impl Fixture {
+    /// The notes of subtask `id`, as text.
+    fn notes(&self, id: &str) -> Vec<String> {
+        self.sub(id)["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["text"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Lets the minutes pass and runs the quota pass.
+    async fn pass_after(&self, minutes: i64) {
+        self.world.clock.advance(chrono::Duration::minutes(minutes));
+        self.tasks.quota_check().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn without_a_coordinator_for_a_while_koined_gives_pending_work_by_fixed_rules() {
+    let mut f = Fixture::new().await;
+    f.member("docs").await;
+    let task = f.task().await;
+    let subs = [
+        f.subtask(&task, &[]).await,
+        f.subtask(&task, &[]).await,
+        f.subtask(&task, &[]).await,
+    ];
+    let needs_e2e = f.subtask(&task, &["e2e"]).await;
+    f.set_card(quota_card("api", 0.9, None));
+    f.set_card(quota_card("docs", 0.6, None));
+    f.set_card(card("web", false));
+    let pending = |f: &Fixture, id: &str| f.sub(id)["state"] == "pending";
+
+    // With the coordinator there, koined leaves the pending work alone.
+    f.pass_after(5).await;
+    assert!(subs.iter().all(|s| pending(&f, s)));
+
+    // Coordinator and substitute go: not at once, not under 2 minutes.
+    f.set_card(card("lead", false));
+    f.set_card(card("backup", false));
+    f.pass_after(0).await;
+    f.pass_after(1).await;
+    assert!(subs.iter().all(|s| pending(&f, s)));
+    f.told();
+
+    // After 2 minutes: by number, the most quota first, one each.
+    f.pass_after(1).await;
+    let owners: Vec<Value> = subs.iter().map(|s| f.sub(s)["owner"].clone()).collect();
+    assert_eq!(owners, [json!("api"), json!("docs"), Value::Null]);
+    assert!(pending(&f, &subs[2]) && pending(&f, &needs_e2e));
+    assert!(
+        f.notes(&subs[0]).contains(
+            &"assigned to api by koined's fixed rules: no coordinator was available".into()
+        ),
+        "{:?}",
+        f.notes(&subs[0])
+    );
+    // Nobody could take the others: no note, nothing told about them.
+    assert!(f.notes(&subs[2]).is_empty() && f.notes(&needs_e2e).is_empty());
+    let told = f.told();
+    for (to, sub) in [("api", &subs[0]), ("docs", &subs[1])] {
+        assert!(
+            told.iter()
+                .any(|(t, _, l)| t == to && l.contains(&format!("You were given subtask {sub}"))),
+            "{told:?}"
+        );
+    }
+    assert_eq!(told.len(), 2, "{told:?}");
+    let by_koined = f
+        .world
+        .store
+        .recent_events(50)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == AuditAction::SubtaskAssigned && e.actor == "koined")
+        .count();
+    assert_eq!(by_koined, 2);
+
+    // The coordinator comes back with web free: it decides, koined waits.
+    f.set_card(card("lead", true));
+    f.set_card(card("web", true));
+    f.pass_after(10).await;
+    assert!(pending(&f, &subs[2]));
+    // It leaves again: the 2 minutes start over.
+    f.set_card(card("lead", false));
+    f.pass_after(0).await;
+    f.pass_after(1).await;
+    assert!(pending(&f, &subs[2]));
+    f.pass_after(1).await;
+    assert_eq!(f.sub(&subs[2])["owner"], "web");
+}
+
+#[tokio::test]
+async fn after_a_restart_koined_waits_the_whole_absence_before_giving_pending_work() {
+    let mut f = Fixture::new().await;
+    let task = f.task().await;
+    let sub = f.subtask(&task, &[]).await;
+    f.set_card(card("lead", false));
+    f.set_card(card("backup", false));
+    // Absence counts from the first pass koined saw: a restart (cards still
+    // arriving) starts it over.
+    f.pass_after(0).await;
+    f.pass_after(1).await;
+    assert_eq!(f.sub(&sub)["state"], "pending");
+    f.pass_after(1).await;
+    assert_eq!(f.sub(&sub)["state"], "in_progress");
+    assert!(f.told().iter().any(|(_, coordinator, _)| !coordinator));
+}
+
+#[tokio::test]
+async fn pending_work_handed_back_is_given_even_with_the_reassignments_used() {
+    let f = Fixture::new().await;
+    let task = f.task().await;
+    let sub = f.subtask(&task, &[]).await;
+    f.tasks.assign(&who("lead"), &sub, "web").await.unwrap();
+    for to in ["api", "web"].repeat(5) {
+        f.tasks.assign(&who("lead"), &sub, to).await.unwrap();
+    }
+    f.tasks
+        .hand_off(&who("web"), &sub, "over to you", None)
+        .await
+        .unwrap();
+    assert_eq!(f.sub(&sub)["state"], "pending");
+    // A task the operator paused keeps its pending work.
+    let other = f.task().await;
+    let held = f.subtask(&other, &[]).await;
+    f.tasks
+        .act("admin", &other.id, OperatorAction::Pause, "later")
+        .await
+        .unwrap();
+    f.set_card(card("lead", false));
+    f.set_card(card("backup", false));
+    f.pass_after(3).await;
+    f.pass_after(2).await;
+    // Nobody has it: giving it is an assignment, not a reassignment.
+    let s = f.sub(&sub);
+    assert_eq!(s["state"], "in_progress", "{s}");
+    assert_eq!(f.sub(&held)["state"], "pending");
+}

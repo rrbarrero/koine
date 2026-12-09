@@ -8,6 +8,9 @@
 //! creates or cancels. With nobody eligible the subtask waits
 //! (`no_one_available`). When the owner has quota again and still has the
 //! subtask, it goes on.
+//!
+//! A group that has had no acting coordinator for [`COORDINATOR_ABSENCE`]
+//! also gets its pending subtasks given by the same rules.
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,8 +25,15 @@ use crate::domain::task::{PauseReason, SubtaskState, TaskState};
 /// the retained cards arrive meanwhile.
 const STARTUP_GRACE: chrono::Duration = chrono::Duration::minutes(2);
 
+/// How long a group must go without an acting coordinator before koined
+/// gives its pending subtasks: a coordinator reconnecting keeps them.
+const COORDINATOR_ABSENCE: chrono::Duration = chrono::Duration::minutes(2);
+
 /// Each group's acting coordinator.
 pub type Acting = HashMap<(Namespace, GroupName), Option<AgentId>>;
+
+/// Since when each group has had no acting coordinator.
+pub type Leaderless = HashMap<(Namespace, GroupName), DateTime<Utc>>;
 
 /// What the pass knows about accounts and who it gave work to.
 struct Pass {
@@ -94,6 +104,7 @@ impl Tasks {
     /// wakes a group's new acting coordinator. Holds the writing lock.
     pub(super) fn quota_pass(&self, world: &World, now: DateTime<Utc>) -> Result<()> {
         self.wake_new_coordinators(world);
+        let leaderless = self.leaderless_groups(world, now);
         let mut pass = Pass {
             accounts: self
                 .accounts
@@ -116,6 +127,17 @@ impl Tasks {
             for number in numbers {
                 changed |=
                     self.quota_step(world, &mut task, number, coordinator.as_ref(), &mut pass)?;
+            }
+            if leaderless.contains(&(task.namespace.clone(), task.group.clone())) {
+                let pending: Vec<u32> = task
+                    .subtasks
+                    .iter()
+                    .filter(|s| s.state == SubtaskState::Pending)
+                    .map(|s| s.number)
+                    .collect();
+                for number in pending {
+                    changed |= self.give_pending(world, &mut task, number, &mut pass)?;
+                }
             }
             if changed {
                 self.save(&task)?;
@@ -207,7 +229,7 @@ impl Tasks {
                         .is_some_and(|p| p.reason == PauseReason::NoOneAvailable && !p.told)
                         && task.can_reassign(&self.limits, pass.now);
                     let Some(who) = waiting
-                        .then(|| self.pick(world, task, number, &owner, pass))
+                        .then(|| self.pick(world, task, number, Some(&owner), pass))
                         .flatten()
                     else {
                         return Ok(false);
@@ -229,17 +251,16 @@ impl Tasks {
         }
     }
 
-    /// The eligible member for subtask `number` (whose owner `owner` is out
-    /// of quota) with the most quota left in its shortest window, on
-    /// another account than `owner`; by id on a tie. An account koined
-    /// does not know (no quota telemetry in the last day) does not rule a
-    /// member out.
+    /// The eligible member for subtask `number` with the most quota left
+    /// in its shortest window, by id on a tie; when `owner` (out of quota)
+    /// has it, on another account than `owner`. An account koined does not
+    /// know (no quota telemetry in the last day) does not rule a member out.
     fn pick(
         &self,
         world: &World,
         task: &Task,
         number: u32,
-        owner: &AgentId,
+        owner: Option<&AgentId>,
         pass: &Pass,
     ) -> Option<AgentId> {
         let ns = &task.namespace;
@@ -247,11 +268,11 @@ impl Tasks {
         let sub = task.subtask(number).ok()?;
         let id = task.subtask_id(number);
         let who = |m: &AgentId| AgentIdentity::new(ns.clone(), m.clone());
-        let owner_account = pass.accounts.get(&who(owner));
+        let owner_account = owner.and_then(|o| pass.accounts.get(&who(o)));
         group
             .members
             .iter()
-            .filter(|m| *m != owner && !pass.taken.contains(&who(m)))
+            .filter(|m| Some(*m) != owner && !pass.taken.contains(&who(m)))
             .filter(|m| {
                 world
                     .candidate(task, m)
@@ -284,9 +305,9 @@ impl Tasks {
         if !task.can_reassign(&self.limits, pass.now) {
             return Ok(task.waits(number, PauseReason::ReassignmentLimit, pass.now)?);
         }
-        if let Some(to) = self.pick(world, task, number, owner, pass) {
+        if let Some(to) = self.pick(world, task, number, Some(owner), pass) {
             let candidate = world.candidate(task, &to);
-            match task.assign(number, &to, &candidate, &self.limits, pass.now) {
+            match task.assign_by_rules(number, &to, &candidate, &self.limits, pass.now) {
                 Ok(previous) => {
                     pass.taken
                         .insert(AgentIdentity::new(task.namespace.clone(), to.clone()));
@@ -298,6 +319,62 @@ impl Tasks {
             }
         }
         Ok(task.waits(number, PauseReason::NoOneAvailable, pass.now)?)
+    }
+
+    /// With no acting coordinator for a while: gives pending subtask
+    /// `number` to the member [`Self::pick`] finds; with nobody, it stays
+    /// pending as it was.
+    fn give_pending(
+        &self,
+        world: &World,
+        task: &mut Task,
+        number: u32,
+        pass: &mut Pass,
+    ) -> Result<bool> {
+        let Some(to) = self.pick(world, task, number, None, pass) else {
+            return Ok(false);
+        };
+        let id = task.subtask_id(number);
+        let candidate = world.candidate(task, &to);
+        match task.assign_by_rules(number, &to, &candidate, &self.limits, pass.now) {
+            Ok(previous) => {
+                pass.taken
+                    .insert(AgentIdentity::new(task.namespace.clone(), to.clone()));
+                self.audit("koined", AuditAction::SubtaskAssigned, format!("{id} {to}"));
+                self.tell_given(task, &id, &to, previous.as_ref());
+                Ok(true)
+            }
+            Err(e) => {
+                tracing::info!("subtask {id} stays pending: {e}");
+                Ok(false)
+            }
+        }
+    }
+
+    /// The groups with no acting coordinator for [`COORDINATOR_ABSENCE`],
+    /// once koined has been up for [`STARTUP_GRACE`]. Records since when
+    /// each group has none; one with a coordinator starts over.
+    fn leaderless_groups(
+        &self,
+        world: &World,
+        now: DateTime<Utc>,
+    ) -> HashSet<(Namespace, GroupName)> {
+        let settled = now - self.started >= STARTUP_GRACE;
+        let mut since = self.leaderless.lock().expect("leaderless");
+        let mut seen = Leaderless::new();
+        for (ns, g) in &world.groups {
+            if world.current(ns, &g.name).is_none() {
+                let key = (ns.clone(), g.name.clone());
+                let from = since.get(&key).copied().unwrap_or(now);
+                seen.insert(key, from);
+            }
+        }
+        *since = seen;
+        since
+            .iter()
+            .filter(|(_, from)| settled && now - **from >= COORDINATOR_ABSENCE)
+            .map(|(key, _)| key.clone())
+            .collect()
     }
 
     /// Wakes each group's acting coordinator when it changed since the

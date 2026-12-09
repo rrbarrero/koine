@@ -584,6 +584,21 @@ names the subtask and asks the owner to note where it left the work
   it goes on (`in_progress`). The owner and the coordinator are told. The
   wake at the quota reset also names the subtask.
 
+#### Pending work with no coordinator
+
+When a group has had no acting coordinator for 2 minutes (the
+coordinator and the substitute offline or out of quota), koined also
+gives its pending subtasks by the same fixed rules: an eligible member
+(enabled, connected, not paused, free, with the capabilities the
+subtask requires), the most quota left in its shortest window first,
+ties by agent id, one subtask per member. The 2 minutes start over
+whenever a coordinator is back, and after koined restarts. The member is
+told as with any assignment. The subtask's note says koined gave it by
+its fixed rules, and the audit log records koined as the actor. A
+subtask nobody can take stays pending. The usual limits apply: giving a
+subtask nobody has is an assignment, and koined never creates or cancels
+subtasks.
+
 #### Work that moves between agents
 
 Work on a task goes on git branches under `koine/<task id>/`, each agent

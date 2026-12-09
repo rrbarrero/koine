@@ -15,6 +15,13 @@ uses [semantic versioning](https://semver.org/).
   read, with its field names only. The bridge logs each approval request
   it gets and where it went (sent, not managed, no operator key yet, not
   kept by koined). Before, every one of these ended in silence.
+- Group tasks: when a group has had no acting coordinator for 2 minutes,
+  koined gives its pending subtasks by the fixed rules it already uses
+  for paused ones (eligible member with the most quota left in its
+  shortest window, ties by id, one each). The member is told as with any
+  assignment; the note says koined gave it by its fixed rules, and the
+  audit log records koined. Paused subtasks given by those rules carry
+  the same note.
 
 ### Changed
 

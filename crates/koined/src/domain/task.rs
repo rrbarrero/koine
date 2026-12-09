@@ -626,6 +626,24 @@ impl Task {
         Ok(previous)
     }
 
+    /// koined gives subtask `number` to `to` by its fixed rules, with no
+    /// acting coordinator: [`Self::assign`], and the note says so.
+    pub fn assign_by_rules(
+        &mut self,
+        number: u32,
+        to: &AgentId,
+        candidate: &Candidate,
+        limits: &TaskLimits,
+        now: DateTime<Utc>,
+    ) -> Result<Option<AgentId>, TaskError> {
+        let previous = self.assign(number, to, candidate, limits, now)?;
+        if let Some(note) = self.subtask_mut(number)?.notes.last_mut() {
+            note.text
+                .push_str(" by koined's fixed rules: no coordinator was available");
+        }
+        Ok(previous)
+    }
+
     fn owned_by(&mut self, number: u32, owner: &AgentId) -> Result<&mut Subtask, TaskError> {
         if self.state.is_final() {
             return Err(conflict(format!(

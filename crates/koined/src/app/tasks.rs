@@ -69,6 +69,9 @@ pub struct Tasks {
     /// Each group's acting coordinator at the last pass, to wake a new one;
     /// `None` until the first pass.
     acting: std::sync::Mutex<Option<quota::Acting>>,
+    /// Since when each group has had no acting coordinator, as the passes
+    /// saw it.
+    leaderless: std::sync::Mutex<quota::Leaderless>,
     /// When this koined started.
     started: chrono::DateTime<chrono::Utc>,
 }
@@ -201,6 +204,7 @@ impl Tasks {
             writing: Mutex::default(),
             accounts: None,
             acting: std::sync::Mutex::default(),
+            leaderless: std::sync::Mutex::default(),
         }
     }
 
