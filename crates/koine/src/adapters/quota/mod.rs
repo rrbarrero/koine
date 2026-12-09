@@ -52,6 +52,29 @@ pub fn quota_file(state_dir: &Path, client: &str) -> PathBuf {
     state_dir.join("quota").join(format!("{client}.json"))
 }
 
+/// Key of a client account, from what identifies it (`parts`: an id, a
+/// workspace...): a SHA-256 over them, so koined can tell which agents share
+/// an account's quota without learning the account. `None` when no part is
+/// given.
+pub fn account_key(client: &str, parts: &[&str]) -> Option<String> {
+    use sha2::Digest;
+    let parts: Vec<String> = parts
+        .iter()
+        .map(|p| p.trim().to_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut hash = sha2::Sha256::new();
+    hash.update(b"koine-account-v1");
+    for part in [client.to_owned()].iter().chain(&parts) {
+        hash.update([0]);
+        hash.update(part.as_bytes());
+    }
+    Some(hex::encode(hash.finalize()))
+}
+
 /// Builds the quota provider for `target`, if supported.
 pub fn build_provider(
     target: Target,
@@ -95,6 +118,20 @@ mod tests {
             Some(PathBuf::from("/u/.local/state/koine"))
         );
         assert_eq!(state_dir_from(None, None, None), None);
+    }
+
+    #[test]
+    fn account_keys_are_hashes_that_tell_accounts_and_clients_apart() {
+        let key = account_key("codex", &["user-1", "Team"]).unwrap();
+        assert!(koine_protocol::quota::is_account_key(&key));
+        assert!(!key.contains("user-1"));
+        assert_eq!(
+            account_key("codex", &[" USER-1 ", "team"]),
+            Some(key.clone())
+        );
+        assert_ne!(account_key("codex", &["user-1"]), Some(key.clone()));
+        assert_ne!(account_key("antigravity", &["user-1", "team"]), Some(key));
+        assert_eq!(account_key("codex", &["", " "]), None);
     }
 
     #[test]

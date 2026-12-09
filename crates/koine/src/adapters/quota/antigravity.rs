@@ -16,10 +16,13 @@ const KNOWN_BUCKETS: [(&str, &str, u64); 4] = [
 ];
 
 /// Allowlisted top-level fields from `agy`'s `statusLine` JSON.
-/// Fields like `email`, `cwd`, `workspace`, `conversation_id`, `session_id`,
-/// `model`, and `context_window` are intentionally absent and never deserialized.
+/// Fields like `cwd`, `workspace`, `conversation_id`, `session_id`, `model`,
+/// and `context_window` are intentionally absent and never deserialized.
+/// `email` is read only to hash it into the account key.
 #[derive(Debug, Deserialize)]
 struct AgyStatusline {
+    #[serde(default)]
+    email: Option<String>,
     #[serde(default)]
     plan_tier: Option<String>,
     #[serde(default)]
@@ -73,6 +76,10 @@ pub fn parse_statusline(bytes: &[u8], now: DateTime<Utc>) -> Option<AgentQuota> 
         plan: input.plan_tier,
         measured_at: now,
         windows,
+        account: input
+            .email
+            .as_deref()
+            .and_then(|email| super::account_key("antigravity", &[email])),
     }
     .normalized()
 }
@@ -198,6 +205,12 @@ mod tests {
         assert_eq!(quota.windows[4].label, None);
         assert_eq!(quota.windows[4].window_secs, Some(18_000));
         assert_eq!(quota.windows[4].resets_at, Some(ts("2026-12-06T11:30:00Z")));
+
+        // The account is a hash of the email, not the email.
+        assert_eq!(
+            quota.account,
+            super::super::account_key("antigravity", &["alice@example.com"])
+        );
 
         // Privacy check: none of the sensitive fields survive serialization.
         let serialized = serde_json::to_string(&quota).unwrap();

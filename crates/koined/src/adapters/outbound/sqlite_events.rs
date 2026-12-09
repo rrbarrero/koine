@@ -214,3 +214,259 @@ pub(super) fn counters(
     }
     Ok(out)
 }
+
+/// The rows usage is worked out from: the events at or after `since` by
+/// type, oldest first, plus each agent's last pause event before `since`.
+/// Publishes are counted here, by sender and recipient.
+pub(super) fn usage_rows(
+    c: &Connection,
+    since: DateTime<Utc>,
+) -> Result<crate::domain::usage::Rows, StoreError> {
+    use crate::domain::usage::{
+        DeliveryRow, LifeRow, Pair, PauseRow, Reading, Rows, TurnKind, TurnRow,
+    };
+    let range = [ms(since)];
+    let identity = |ns: &str, agent: &str| AgentIdentity::parse(&format!("{ns}:{agent}")).ok();
+    let time = |s: Option<String>| s.and_then(|s| s.parse::<DateTime<Utc>>().ok());
+    let mut rows = Rows::default();
+
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT namespace, agent, at_ms, json_extract(data, '$.window'),
+               json_extract(data, '$.remaining'), json_extract(data, '$.resets_at'),
+               json_extract(data, '$.account')
+             FROM telemetry_events
+             WHERE kind = 'quota' AND at_ms >= ?1 ORDER BY at_ms, id",
+        )
+        .map_err(backend)?;
+    let found = stmt
+        .query_map(range, |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                from_ms(r.get(2)?)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<f64>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+            ))
+        })
+        .map_err(backend)?;
+    for row in found {
+        let (ns, agent, at, window, remaining, resets_at, account) = row.map_err(backend)?;
+        if let (Some(agent), Some(window), Some(remaining)) =
+            (identity(&ns, &agent), window, remaining)
+        {
+            rows.readings.push(Reading {
+                agent,
+                at,
+                window,
+                remaining,
+                resets_at: time(resets_at),
+                account,
+            });
+        }
+    }
+
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT namespace, agent, at_ms, json_extract(data, '$.outcome')
+             FROM telemetry_events
+             WHERE kind = 'turn' AND at_ms >= ?1 ORDER BY at_ms, id",
+        )
+        .map_err(backend)?;
+    let found = stmt
+        .query_map(range, |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                from_ms(r.get(2)?)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(backend)?;
+    for row in found {
+        let (ns, agent, at, outcome) = row.map_err(backend)?;
+        let kind = match outcome.as_deref() {
+            Some("taken") => TurnKind::Taken,
+            Some("refunded") => TurnKind::Refunded,
+            Some("refused") => TurnKind::Refused,
+            _ => continue,
+        };
+        if let Some(agent) = identity(&ns, &agent) {
+            rows.turns.push(TurnRow { agent, at, kind });
+        }
+    }
+
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT namespace, agent, at_ms, json_extract(data, '$.outcome'),
+               json_extract(data, '$.window'), json_extract(data, '$.remaining'),
+               json_extract(data, '$.threshold')
+             FROM telemetry_events
+             WHERE kind = 'pause' AND (
+               (at_ms >= ?1)
+               OR id IN (SELECT MAX(id) FROM telemetry_events
+                         WHERE kind = 'pause' AND at_ms < ?1 GROUP BY namespace, agent))
+             ORDER BY at_ms, id",
+        )
+        .map_err(backend)?;
+    let found = stmt
+        .query_map(range, |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                from_ms(r.get(2)?)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<f64>>(5)?,
+                r.get::<_, Option<f64>>(6)?,
+            ))
+        })
+        .map_err(backend)?;
+    for row in found {
+        let (ns, agent, at, outcome, window, remaining, threshold) = row.map_err(backend)?;
+        if let (Some(agent), Some(window), Some(remaining), Some(threshold)) =
+            (identity(&ns, &agent), window, remaining, threshold)
+        {
+            rows.pauses.push(PauseRow {
+                agent,
+                at,
+                paused: outcome.as_deref() == Some("paused"),
+                window,
+                remaining,
+                threshold,
+            });
+        }
+    }
+
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT namespace, agent, at_ms, json_extract(data, '$.reason'),
+               json_extract(data, '$.latency_ms'), json_extract(data, '$.bound')
+             FROM telemetry_events
+             WHERE kind = 'delivery' AND at_ms >= ?1 ORDER BY at_ms, id",
+        )
+        .map_err(backend)?;
+    let found = stmt
+        .query_map(range, |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                from_ms(r.get(2)?)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<bool>>(5)?,
+            ))
+        })
+        .map_err(backend)?;
+    for row in found {
+        let (ns, agent, at, failure, latency, bound) = row.map_err(backend)?;
+        if let Some(agent) = identity(&ns, &agent) {
+            rows.deliveries.push(DeliveryRow {
+                agent,
+                at,
+                failure,
+                latency_ms: u64::try_from(latency.unwrap_or(0)).unwrap_or(0),
+                bound: bound.unwrap_or(true),
+            });
+        }
+    }
+
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT namespace, agent, at_ms, kind, json_extract(data, '$.clean')
+             FROM telemetry_events
+             WHERE kind IN ('start', 'stop') AND at_ms >= ?1
+             ORDER BY at_ms, id",
+        )
+        .map_err(backend)?;
+    let found = stmt
+        .query_map(range, |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                from_ms(r.get(2)?)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<bool>>(4)?,
+            ))
+        })
+        .map_err(backend)?;
+    for row in found {
+        let (ns, agent, at, kind, clean) = row.map_err(backend)?;
+        if let Some(agent) = identity(&ns, &agent) {
+            rows.life.push(LifeRow {
+                agent,
+                at,
+                stop_clean: (kind == "stop").then(|| clean.unwrap_or(true)),
+            });
+        }
+    }
+
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT namespace, agent, json_extract(data, '$.to.agent') AS recipient,
+               SUM(json_extract(data, '$.allowed') = 1),
+               SUM(json_extract(data, '$.allowed') = 0)
+             FROM telemetry_events
+             WHERE kind = 'publish' AND at_ms >= ?1
+             GROUP BY namespace, agent, recipient",
+        )
+        .map_err(backend)?;
+    let found = stmt
+        .query_map(range, |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(backend)?;
+    for row in found {
+        let (ns, agent, recipient, allowed, denied) = row.map_err(backend)?;
+        let Some(from) = identity(&ns, &agent) else {
+            continue;
+        };
+        let to = match recipient {
+            Some(to) => match identity(&ns, &to) {
+                Some(to) => Some(to),
+                None => continue,
+            },
+            None => None,
+        };
+        rows.pairs.push(Pair {
+            from,
+            to,
+            allowed: u64::try_from(allowed).unwrap_or(0),
+            denied: u64::try_from(denied).unwrap_or(0),
+        });
+    }
+
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT namespace, agent, SUM(json_extract(data, '$.count'))
+             FROM telemetry_events
+             WHERE kind = 'lost' AND at_ms >= ?1
+             GROUP BY namespace, agent",
+        )
+        .map_err(backend)?;
+    let found = stmt
+        .query_map(range, |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+            ))
+        })
+        .map_err(backend)?;
+    for row in found {
+        let (ns, agent, count) = row.map_err(backend)?;
+        if let Some(agent) = identity(&ns, &agent) {
+            rows.lost
+                .insert(agent, u64::try_from(count.unwrap_or(0)).unwrap_or(0));
+        }
+    }
+    Ok(rows)
+}

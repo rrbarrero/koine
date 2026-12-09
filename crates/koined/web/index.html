@@ -272,6 +272,7 @@
             <button type="button" data-window="1h" aria-pressed="false">Last hour</button>
             <button type="button" data-window="24h" aria-pressed="true">24 hours</button>
             <button type="button" data-window="7d" aria-pressed="false">7 days</button>
+            <button type="button" data-window="30d" aria-pressed="false">30 days</button>
           </div>
           <button id="activity-export" type="button" class="btn" data-variant="outline" data-size="sm" title="Every agent's events in this window, as JSON Lines"><svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>Export</button>
         </div>
@@ -290,6 +291,43 @@
         </div>
         <p id="activity-no-groups" class="text-muted-foreground text-sm" hidden>No working groups yet.</p>
       </section>
+      <section class="grid gap-2" aria-labelledby="usage-quota-heading">
+        <h2 id="usage-quota-heading" class="section-title">Quota spent per turn</h2>
+        <p class="usage-note">How much of each quota window went on the turns koine started, and how much on using the client directly. Agents on the same client account share one quota, so they appear together.</p>
+        <div class="stack bg-background table-container rounded-xl border">
+          <table class="table activity-table"><thead><tr><th>Quota</th><th class="cell-text">Window</th><th>Turns</th><th>Per turn, median</th><th>Per turn, 9 in 10 below</th><th>Spent on koine turns</th><th>Spent directly</th></tr></thead><tbody id="usage-quota"></tbody></table>
+        </div>
+        <p id="usage-quota-empty" class="usage-empty" hidden>No quota readings in this window. Only Codex and Antigravity report their quota.</p>
+      </section>
+      <section class="grid gap-2" aria-labelledby="usage-pauses-heading">
+        <h2 id="usage-pauses-heading" class="section-title">Quota pauses</h2>
+        <div class="stack bg-background table-container rounded-xl border">
+          <table class="table activity-table"><thead><tr><th>Agent</th><th class="cell-text">Started</th><th class="cell-text">Window</th><th>Left when it paused</th><th>Spent after pausing</th><th>Lowest</th><th>Paused for</th><th class="cell-text">Ended</th></tr></thead><tbody id="usage-pauses"></tbody></table>
+        </div>
+        <p id="usage-pauses-empty" class="usage-empty" hidden>No agent paused for quota in this window.</p>
+      </section>
+      <section class="grid gap-2" aria-labelledby="usage-agents-heading">
+        <h2 id="usage-agents-heading" class="section-title">By agent</h2>
+        <div class="stack bg-background table-container rounded-xl border">
+          <table class="table activity-table"><thead><tr><th>Agent</th><th>Received</th><th>Sent</th><th>Blocked</th><th>Turns</th><th>Paused</th><th>Delivered</th><th>Failed deliveries</th><th>Delivery time</th><th>Unexpected stops</th></tr></thead><tbody id="usage-agents"></tbody></table>
+        </div>
+        <p id="usage-agents-empty" class="usage-empty" hidden>No agent reported events in this window.</p>
+      </section>
+      <section class="grid gap-2" aria-labelledby="usage-pairs-heading">
+        <h2 id="usage-pairs-heading" class="section-title">Messages between agents</h2>
+        <div class="stack bg-background table-container rounded-xl border">
+          <table class="table activity-table"><thead><tr><th>From</th><th class="cell-text">To</th><th class="cell-text">Groups</th><th>Messages</th><th>Blocked</th></tr></thead><tbody id="usage-pairs"></tbody></table>
+        </div>
+        <p id="usage-pairs-empty" class="usage-empty" hidden>No messages between agents in this window.</p>
+        <div id="usage-pairs-more" class="flex justify-center" hidden></div>
+      </section>
+      <section id="usage-hours" class="grid gap-2" aria-labelledby="usage-hours-heading" hidden>
+        <h2 id="usage-hours-heading" class="section-title">Failed deliveries by hour of the day (UTC)</h2>
+        <div class="usage-hours bg-background rounded-xl border">
+          <ol id="usage-hours-bars" class="usage-bars"></ol>
+          <div class="usage-axis" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div>
+        </div>
+      </section>
       <section class="grid gap-2" aria-labelledby="activity-legend-heading">
         <h2 id="activity-legend-heading" class="section-title">What each column counts</h2>
         <dl class="activity-legend">
@@ -299,6 +337,10 @@
           <dt>Turns refused</dt><dd>Messages that waited because the agent had used up its turns for the moment.</dd>
           <dt>Quota pauses</dt><dd>Times an agent stopped taking turns because a quota window fell below its reserve.</dd>
           <dt>Lost events</dt><dd>Events a bridge could not send to koined. The other counts may fall short by about this much.</dd>
+          <dt>Per turn</dt><dd>While readings keep dropping, the drop is split among the turns koine started in that stretch. If someone used the client at the same time, that use counts too, so these figures are an upper bound. 9 in 10 turns spent no more than the second figure.</dd>
+          <dt>Spent directly</dt><dd>Drops with no koine turn in them: the client used by hand, or by work koine did not start.</dd>
+          <dt>Spent after pausing</dt><dd>What turns already running spent once the agent paused. A pause starts at the reserve plus a margin (2 points unless the host sets another); spending more than the margin takes the window below the reserve.</dd>
+          <dt>Turns</dt><dd>Model turns started by messages from other agents. Messages from you do not use turns.</dd>
         </dl>
       </section>
     </section>

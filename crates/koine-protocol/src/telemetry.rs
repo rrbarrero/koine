@@ -94,6 +94,10 @@ pub enum Event {
         resets_at: Option<DateTime<Utc>>,
         /// When the client measured it on the host.
         measured_at: DateTime<Utc>,
+        /// Key of the client account (see [`crate::quota::is_account_key`]),
+        /// when the client tells which account it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
     },
     /// A tool approval asked of the operator, and how it ended.
     Approval {
@@ -322,9 +326,13 @@ impl Event {
                 remaining,
                 resets_at,
                 measured_at,
+                account,
                 ..
             } => {
                 text(window)?;
+                if !account.as_deref().is_none_or(crate::quota::is_account_key) {
+                    return Err(InvalidEvent::Text);
+                }
                 if !(0.0..=1.0).contains(remaining) {
                     return Err(InvalidEvent::Value);
                 }
@@ -387,6 +395,7 @@ mod tests {
                 remaining: 0.42,
                 resets_at: Some(now() + Duration::hours(2)),
                 measured_at: now() - Duration::seconds(30),
+                account: Some("ab".repeat(32)),
             },
             Event::Approval {
                 at: now(),
@@ -438,15 +447,30 @@ mod tests {
             clean: true,
         };
         assert_eq!(old.validate(now()), Err(InvalidEvent::Time));
-        let quota = |remaining: f64| Event::Quota {
+        let quota = |remaining: f64, account: Option<String>| Event::Quota {
             at: now(),
             window: "5h".into(),
             remaining,
             resets_at: None,
             measured_at: now(),
+            account,
         };
-        assert_eq!(quota(1.5).validate(now()), Err(InvalidEvent::Value));
-        assert_eq!(quota(f64::NAN).validate(now()), Err(InvalidEvent::Value));
+        assert_eq!(quota(1.5, None).validate(now()), Err(InvalidEvent::Value));
+        assert_eq!(
+            quota(f64::NAN, None).validate(now()),
+            Err(InvalidEvent::Value)
+        );
+        assert_eq!(quota(0.5, Some("0f".repeat(32))).validate(now()), Ok(()));
+        for account in [
+            "alice@example.com".to_owned(),
+            "AB".repeat(32),
+            "ab".repeat(31),
+        ] {
+            assert_eq!(
+                quota(0.5, Some(account)).validate(now()),
+                Err(InvalidEvent::Text)
+            );
+        }
         let approval = Event::Approval {
             at: now(),
             outcome: ApprovalOutcome::Requested,

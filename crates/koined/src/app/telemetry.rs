@@ -86,6 +86,7 @@ pub struct Telemetry {
     limiter: Mutex<Limiter>,
     accepted: AtomicU64,
     reported_lost: AtomicU64,
+    account_key: [u8; 32],
 }
 
 impl Telemetry {
@@ -105,7 +106,26 @@ impl Telemetry {
             limiter: Mutex::new(Limiter::new(EVENTS_PER_AGENT)),
             accepted: AtomicU64::new(0),
             reported_lost: AtomicU64::new(0),
+            account_key: [0; 32],
         }
+    }
+
+    /// Keys client accounts with `key`: koined stores an HMAC of the
+    /// account a bridge reports, so the stored value cannot be checked
+    /// against a guessed account without the key.
+    #[must_use]
+    pub fn with_account_key(mut self, key: [u8; 32]) -> Self {
+        self.account_key = key;
+        self
+    }
+
+    /// What koined stores for the account `reported` by a bridge.
+    fn stored_account(&self, reported: &str) -> String {
+        use hmac::{KeyInit, Mac};
+        let mut mac =
+            hmac::Hmac::<sha2::Sha256>::new_from_slice(&self.account_key).expect("any key length");
+        mac.update(reported.as_bytes());
+        hex::encode(&mac.finalize().into_bytes()[..16])
     }
 
     /// Whether koined takes events.
@@ -139,6 +159,13 @@ impl Telemetry {
             .iter()
             .map(|e| StoredEvent::from_bridge(agent, e, now))
             .collect();
+        for row in &mut rows {
+            if let Some(account) = row.data.get_mut("account")
+                && let Some(reported) = account.as_str()
+            {
+                *account = serde_json::Value::String(self.stored_account(reported));
+            }
+        }
         if batch.dropped > 0 {
             rows.push(StoredEvent::lost(agent, batch.dropped, now));
             self.reported_lost
@@ -218,6 +245,44 @@ impl Telemetry {
         })
     }
 
+    /// Quota spend, pauses, deliveries and messages of the last `window`.
+    /// `groups`, every working group: each message pair gets the groups its
+    /// two agents share.
+    pub fn usage(
+        &self,
+        window: Window,
+        groups: &[(Namespace, Group)],
+    ) -> Result<UsageReport, StoreError> {
+        let until = self.clock.now();
+        let since = until - window.duration();
+        let usage = crate::domain::usage::usage(&self.log.usage_rows(since)?, since, until);
+        let pair_groups = usage
+            .pairs
+            .iter()
+            .map(|pair| {
+                let Some(to) = &pair.to else {
+                    return Vec::new();
+                };
+                groups
+                    .iter()
+                    .filter(|(ns, group)| {
+                        ns == pair.from.namespace()
+                            && group.members.contains(pair.from.agent_id())
+                            && group.members.contains(to.agent_id())
+                    })
+                    .map(|(_, group)| group.name.clone())
+                    .collect()
+            })
+            .collect();
+        Ok(UsageReport {
+            window,
+            since,
+            until,
+            usage,
+            pair_groups,
+        })
+    }
+
     /// Applies the retention. Returns how many events went.
     pub fn prune(&self) -> Result<u64, StoreError> {
         let before = self.clock.now() - self.retention.max_age;
@@ -248,15 +313,18 @@ pub enum Window {
     Day,
     /// The last 7 days.
     Week,
+    /// The last 30 days.
+    Month,
 }
 
 impl Window {
-    /// From `1h`, `24h` or `7d`.
+    /// From `1h`, `24h`, `7d` or `30d`.
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "1h" => Some(Self::Hour),
             "24h" => Some(Self::Day),
             "7d" => Some(Self::Week),
+            "30d" => Some(Self::Month),
             _ => None,
         }
     }
@@ -267,6 +335,7 @@ impl Window {
             Self::Hour => "1h",
             Self::Day => "24h",
             Self::Week => "7d",
+            Self::Month => "30d",
         }
     }
 
@@ -276,6 +345,7 @@ impl Window {
             Self::Hour => Duration::hours(1),
             Self::Day => Duration::hours(24),
             Self::Week => Duration::days(7),
+            Self::Month => Duration::days(30),
         }
     }
 }
@@ -295,6 +365,21 @@ pub struct Summary {
     pub hosts: Vec<Rollup<String>>,
     /// By working group.
     pub groups: Vec<Rollup<(Namespace, GroupName)>>,
+}
+
+/// Usage of a time window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageReport {
+    /// The window.
+    pub window: Window,
+    /// Its start.
+    pub since: DateTime<Utc>,
+    /// Its end (now).
+    pub until: DateTime<Utc>,
+    /// What was worked out.
+    pub usage: crate::domain::usage::Usage,
+    /// For each of `usage.pairs`, the working groups both agents are in.
+    pub pair_groups: Vec<Vec<GroupName>>,
 }
 
 /// The broker side's queue: [`BrokerEvents::record`] never waits.

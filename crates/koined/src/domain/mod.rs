@@ -16,3 +16,4 @@ pub mod rate;
 pub mod sessions;
 pub mod telemetry;
 pub mod totp;
+pub mod usage;

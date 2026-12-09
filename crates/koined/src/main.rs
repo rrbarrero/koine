@@ -64,15 +64,18 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let random: Arc<dyn Random> = Arc::new(OsRandom);
-    let telemetry = Arc::new(Telemetry::new(
-        sqlite.clone(),
-        clock.clone(),
-        cfg.telemetry,
-        Retention {
-            max_age: chrono::Duration::days(cfg.telemetry_retention_days),
-            max_rows: cfg.telemetry_max_events,
-        },
-    ));
+    let telemetry = Arc::new(
+        Telemetry::new(
+            sqlite.clone(),
+            clock.clone(),
+            cfg.telemetry,
+            Retention {
+                max_age: chrono::Duration::days(cfg.telemetry_retention_days),
+                max_rows: cfg.telemetry_max_events,
+            },
+        )
+        .with_account_key(telemetry_account_key(&*store, &*random)?),
+    );
     tokio::spawn(run_retention(telemetry.clone(), TELEMETRY_RETENTION_EVERY));
     let internal_password = read_secret_file(&cfg.internal_password_file)?;
     let broker = Arc::new(MqttBrokerControl::new(
@@ -362,4 +365,16 @@ fn attachments(
         cfg.max_attachment_bytes,
         chrono::Duration::days(cfg.attachment_ttl_days),
     )))
+}
+
+/// The key of client accounts in events: derived from the operator's
+/// signing key, so it is secret and the same after a restart.
+fn telemetry_account_key(store: &dyn Store, random: &dyn Random) -> anyhow::Result<[u8; 32]> {
+    use hmac::{KeyInit, Mac};
+    let mut fresh = [0u8; 32];
+    random.fill(&mut fresh);
+    let operator = store.operator_key(&fresh)?;
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&operator).expect("any key length");
+    mac.update(b"koine telemetry account key");
+    Ok(mac.finalize().into_bytes().into())
 }

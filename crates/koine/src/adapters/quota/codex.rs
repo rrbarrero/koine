@@ -56,7 +56,14 @@ impl CodexQuotaProvider {
                 json!({"excludeResetCreditDetails": true}),
             )
             .await?;
-        Ok(snapshot(&reply, Utc::now()))
+        // Which account the quota is of, to group agents that share it. A
+        // client without the method still reports its quota.
+        let account = rpc
+            .call("account/read", json!({}))
+            .await
+            .ok()
+            .and_then(|reply| account(&reply));
+        Ok(snapshot(&reply, Utc::now()).map(|quota| AgentQuota { account, ..quota }))
     }
 }
 
@@ -114,6 +121,21 @@ fn is_first_party_url(value: &Value, hosts: &[&str]) -> bool {
             })
 }
 
+/// The key of the ChatGPT account in an `account/read` reply: its user id
+/// (else its email) and workspace, hashed. Never the values themselves.
+fn account(reply: &Value) -> Option<String> {
+    let account = &reply["account"];
+    if account["type"] != "chatgpt" {
+        return None;
+    }
+    let who = reply["userId"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| account["email"].as_str())?;
+    let workspace = account["workspaceName"].as_str().unwrap_or_default();
+    super::account_key("codex", &[who, workspace])
+}
+
 fn snapshot(reply: &Value, measured_at: DateTime<Utc>) -> Option<AgentQuota> {
     let quota = reply["rateLimitsByLimitId"]
         .get("codex")
@@ -132,6 +154,7 @@ fn snapshot(reply: &Value, measured_at: DateTime<Utc>) -> Option<AgentQuota> {
         plan: quota["planType"].as_str().map(str::to_owned),
         measured_at,
         windows,
+        account: None,
     }
     .normalized()
 }
@@ -168,6 +191,36 @@ mod tests {
 
     fn rpc_fixture() -> Value {
         serde_json::from_str(include_str!("fixtures/codex-rate-limits.json")).unwrap()
+    }
+
+    #[test]
+    fn the_account_is_a_hash_of_the_user_and_workspace_never_the_values() {
+        let reply = json!({
+            "account": {"type": "chatgpt", "email": "dev@example.com", "planType": "pro",
+                        "workspaceName": "Team"},
+            "userId": "user-123",
+            "requiresOpenaiAuth": true,
+        });
+        let key = account(&reply).unwrap();
+        assert_eq!(
+            Some(key.clone()),
+            super::super::account_key("codex", &["user-123", "Team"])
+        );
+        assert!(!key.contains("user-123") && !key.contains("dev@example.com"));
+        let no_id = json!({"account": {"type": "chatgpt", "email": "dev@example.com",
+                                        "planType": "pro"}, "requiresOpenaiAuth": true});
+        assert_eq!(
+            account(&no_id),
+            super::super::account_key("codex", &["dev@example.com"])
+        );
+        for other in [
+            json!({"account": {"type": "apiKey"}, "requiresOpenaiAuth": true}),
+            json!({"account": null, "requiresOpenaiAuth": true}),
+            json!({"account": {"type": "chatgpt", "email": null, "planType": "pro"},
+                   "requiresOpenaiAuth": true}),
+        ] {
+            assert_eq!(account(&other), None, "{other}");
+        }
     }
 
     #[test]

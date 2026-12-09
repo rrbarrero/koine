@@ -6,6 +6,22 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Usage in the panel's Activity tab, worked out from the events of the
+  window: quota spent per turn by client account and window (median and
+  90th percentile, and what went on direct use of the client), each quota
+  pause with what turns already running spent after it, per agent
+  messages, turns, time paused, failed deliveries and delivery time, the
+  messages between agents with their groups, and failed deliveries by hour.
+  New endpoint `GET /api/v1/admin/telemetry/usage`. The counters and usage
+  also take a 30-day window.
+- Codex and Antigravity bridges report a key of the client account with
+  each quota reading (a SHA-256, never the account, and never on the card),
+  so agents that share an account's quota are taken together. koined
+  stores an HMAC of it. Update koined before the bridges: an older koined
+  refuses batches with the account.
+
 ## [0.12.0] - 2026-12-08
 
 ### Added

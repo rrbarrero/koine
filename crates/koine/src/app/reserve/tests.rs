@@ -39,6 +39,7 @@ fn reading(short: f64, long: f64, measured: &str) -> AgentQuota {
             )
             .unwrap(),
         ],
+        account: None,
     }
 }
 

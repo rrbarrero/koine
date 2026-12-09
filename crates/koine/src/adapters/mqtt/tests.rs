@@ -554,6 +554,7 @@ async fn update_quota_publishes_and_republishes_after_reconnect() {
             )
             .unwrap(),
         ],
+        account: None,
     };
     bus.update_quota(Some(quota.clone())).await.unwrap();
 

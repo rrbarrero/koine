@@ -4314,7 +4314,7 @@ async fn admins_read_counters_by_host_and_group_and_export_the_filtered_events()
         get(&api, &s, "/api/v1/admin/telemetry/summary").await.body["window"],
         "24h"
     );
-    for bad in ["window=30d", "window=1h&agent=x"] {
+    for bad in ["window=90d", "window=1h&agent=x"] {
         let r = get(&api, &s, &format!("/api/v1/admin/telemetry/summary?{bad}")).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
     }
@@ -4365,11 +4365,69 @@ async fn admins_read_counters_by_host_and_group_and_export_the_filtered_events()
         assert_eq!(export(bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
     }
 
+    // Usage: quota readings with the account, keyed again by koined.
+    let account = "ab".repeat(32);
+    let now = api.world.clock.now();
+    let reading = |min: i64, remaining: f64| {
+        let at = (now - chrono::Duration::minutes(min)).to_rfc3339();
+        json!({"type": "quota", "at": at, "window": "5h", "remaining": remaining,
+               "measured_at": at, "account": account})
+    };
+    let turn_at = (now - chrono::Duration::minutes(9)).to_rfc3339();
+    let batch = json!({"events": [
+        reading(10, 0.9),
+        {"type": "turn", "at": turn_at, "outcome": "taken"},
+        reading(8, 0.85),
+        reading(2, 0.85),
+    ]});
+    let r = call(
+        &api.public,
+        "POST",
+        "/api/v1/telemetry",
+        "198.51.100.2",
+        &[("authorization", bearer.as_str())],
+        batch,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    let r = get(&api, &s, "/api/v1/admin/telemetry/usage?window=1h").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["window"], "1h");
+    let quota = &r.body["quota"][0];
+    let key = quota["owner"]["account"].as_str().unwrap();
+    assert!(key.len() == 32 && !account.contains(key));
+    assert_eq!(quota["agents"], json!(["obs:host-codex"]));
+    assert_eq!(
+        (quota["turns"].clone(), quota["koine"]["episodes"].clone()),
+        (json!(1), json!(1))
+    );
+    assert!((quota["per_turn"]["p50"].as_f64().unwrap() - 0.05).abs() < 1e-9);
+    let agent = &r.body["agents"][0];
+    assert_eq!(agent["agent"], "obs:host-codex");
+    assert_eq!(
+        (
+            agent["delivered"].clone(),
+            agent["failed"]["timeout"].clone()
+        ),
+        (json!(1), json!(1))
+    );
+    assert_eq!(agent["latency_ms"]["max"], 12.0);
+    assert_eq!(r.body["failures_by_hour"].as_array().unwrap().len(), 24);
+    assert_eq!(
+        get(&api, &s, "/api/v1/admin/telemetry/usage").await.body["window"],
+        "7d"
+    );
+    for bad in ["window=90d", "window=1h&agent=x"] {
+        let r = get(&api, &s, &format!("/api/v1/admin/telemetry/usage?{bad}")).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
     // Only with an administrator's session: not anonymously, not with an
     // agent's token.
     for path in [
         "/api/v1/admin/telemetry/summary",
         "/api/v1/admin/telemetry/export",
+        "/api/v1/admin/telemetry/usage",
     ] {
         for auth in [vec![], vec![("authorization", bearer.as_str())]] {
             let r = call(&api.public, "GET", path, PANEL_PEER, &auth, Value::Null).await;

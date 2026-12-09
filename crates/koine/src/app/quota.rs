@@ -171,9 +171,10 @@ async fn publish(bus: &Arc<dyn BusPort>, telemetry: &Telemetry, quota: AgentQuot
             remaining: window.remaining,
             resets_at: window.resets_at,
             measured_at: quota.measured_at,
+            account: quota.account.clone(),
         });
     }
-    if let Err(e) = bus.update_quota(Some(quota)).await {
+    if let Err(e) = bus.update_quota(Some(quota.for_card())).await {
         tracing::warn!("could not publish quota on agent card: {e:#}");
     }
 }
@@ -207,6 +208,7 @@ mod tests {
                 )
                 .unwrap(),
             ],
+            account: None,
         }
     }
 
@@ -291,7 +293,10 @@ mod tests {
         let first = read_at.to_rfc3339();
         let second = (read_at + chrono::Duration::seconds(1)).to_rfc3339();
         tx.send(snapshot(0.90, &first)).await.unwrap();
-        tx.send(snapshot(0.60, &second)).await.unwrap();
+        let account = "ab".repeat(32);
+        let mut on_account = snapshot(0.60, &second);
+        on_account.account = Some(account.clone());
+        tx.send(on_account).await.unwrap();
         tokio::time::sleep(Duration::from_millis(120)).await;
         drop(tx);
         task.await.unwrap();
@@ -300,6 +305,8 @@ mod tests {
         assert_eq!(updates.len(), 2);
         assert_eq!(updates[0].as_ref().unwrap().windows[0].remaining, 0.90);
         assert_eq!(updates[1].as_ref().unwrap().windows[0].remaining, 0.60);
+        // The account goes to koined, never on the card.
+        assert_eq!(updates[1].as_ref().unwrap().account, None);
 
         // Each published window is one event, with the client's reading time.
         sender.finish(Duration::from_secs(5)).await;
@@ -316,12 +323,14 @@ mod tests {
             window,
             remaining,
             measured_at,
+            account: Some(sent),
             ..
         } = &events[windows]
         else {
             panic!("quota event: {events:?}");
         };
         assert_eq!((window.as_str(), *remaining), ("gemini-5h", 0.60));
+        assert_eq!(sent, &account);
         assert_eq!(*measured_at, ts(&second));
     }
 

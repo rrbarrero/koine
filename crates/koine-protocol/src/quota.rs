@@ -32,6 +32,18 @@ pub struct AgentQuota {
     /// Rate-limit windows in stable display order (short to long).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<QuotaWindow>,
+    /// Key of the client account the quota belongs to: a SHA-256 of the
+    /// account, never the account (see [`is_account_key`]). Agents on the
+    /// same account share its quota. Never on the agent's card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+/// Whether `s` is an account key: 64 lowercase hex digits.
+pub fn is_account_key(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// One quota window (for example a 5-hour rolling cap or a weekly allowance).
@@ -152,6 +164,7 @@ impl AgentQuota {
             plan,
             measured_at: self.measured_at,
             windows,
+            account: self.account.filter(|a| is_account_key(a)),
         })
     }
 
@@ -160,13 +173,21 @@ impl AgentQuota {
         if self.windows.is_empty() || self.windows.len() > MAX_WINDOWS {
             return false;
         }
-        if !self.plan.as_deref().is_none_or(is_valid_text) {
+        if !self.plan.as_deref().is_none_or(is_valid_text)
+            || !self.account.as_deref().is_none_or(is_account_key)
+        {
             return false;
         }
         let mut seen = HashSet::with_capacity(self.windows.len());
         self.windows
             .iter()
             .all(|w| w.is_valid() && seen.insert(w.id.as_str()))
+    }
+
+    /// The snapshot as the agent's card shows it: without the account.
+    pub fn for_card(mut self) -> Self {
+        self.account = None;
+        self
     }
 
     /// Whether this reading is older than `max_age` relative to `now`.
@@ -184,6 +205,7 @@ impl AgentQuota {
     ) -> bool {
         self.source == other.source
             && self.plan == other.plan
+            && self.account == other.account
             && self.windows.len() == other.windows.len()
             && self
                 .windows
@@ -277,6 +299,7 @@ mod tests {
             plan: Some("x".repeat(100)),
             measured_at: ts("2026-12-06T10:00:00Z"),
             windows,
+            account: None,
         };
         assert!(!quota.is_valid());
         let norm = quota.normalized().unwrap();
@@ -293,6 +316,7 @@ mod tests {
                 QuotaWindow::normalized("5h", None, 0.8, None, None, false).unwrap(),
                 QuotaWindow::normalized("5h", None, 0.2, None, None, false).unwrap(),
             ],
+            account: None,
         };
         assert!(!dup.is_valid());
         let dedup = dup.normalized().unwrap();
@@ -317,6 +341,7 @@ mod tests {
             plan: Some("Google AI Pro".into()),
             measured_at: measured,
             windows: vec![w],
+            account: None,
         };
         let max_age = Duration::seconds(DEFAULT_STALE_SECS);
         assert!(!quota.is_stale(ts("2026-12-06T10:15:00Z"), max_age));
@@ -354,6 +379,7 @@ mod tests {
                 )
                 .unwrap(),
             ],
+            account: None,
         };
         let a = mk(0.750, "2026-12-06T15:00:00Z", "2026-12-06T10:00:00Z");
         let b = mk(0.752, "2026-12-06T15:00:30Z", "2026-12-06T10:02:00Z");
@@ -373,6 +399,7 @@ mod tests {
             plan: None,
             measured_at: ts("2026-12-06T10:00:00Z"),
             windows: vec![QuotaWindow::normalized("5h", None, 0.625, None, None, false).unwrap()],
+            account: None,
         };
         let json = serde_json::to_value(&quota).unwrap();
         assert!(json.get("plan").is_none());

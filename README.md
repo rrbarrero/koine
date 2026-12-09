@@ -559,7 +559,7 @@ to diagnose without logging in to each machine:
   whether a session was bound), turns taken, refunded or refused by the
   turn budget (one refusal per minute at most), start and stop (version,
   client, system), each published quota window with the client's reading
-  time, and tool approvals (requested, approved, denied, expired or
+  time and the key of the client account (below), and tool approvals (requested, approved, denied, expired or
   withdrawn) with the tool and client only, and each quota pause and
   resume with the window, its remaining share and the threshold. Events go in batches every 30
   seconds or 50 events. Recording never waits: past 512 queued events, or
@@ -584,12 +584,40 @@ newest first (at most 1,000; `before=<id>` pages back).
 
 In the panel:
 
-- **Activity** (top bar) adds up the last hour, 24 hours or 7 days by host
+- **Activity** (top bar) adds up the last hour, 24 hours, 7 days or 30 days by host
   and by working group: messages sent and received, deliveries, failed
   deliveries by class, turns refused, quota pauses and lost events. An
   agent is under the host of its card, or the machine that created it.
   koined adds the events up in SQL
-  (`GET /api/v1/admin/telemetry/summary?window=1h|24h|7d`).
+  (`GET /api/v1/admin/telemetry/summary?window=1h|24h|7d|30d`).
+- **Usage**, under the counters, works out from the same window
+  (`GET /api/v1/admin/telemetry/usage?window=1h|24h|7d|30d`, default 7d):
+  - *Quota spent per turn*, by client account and window. While readings
+    keep dropping, the drop is split among the turns koine started in that
+    stretch (from the quiet reading interval just before it); a stretch
+    without turns is direct use of the client. Readings more than 15
+    minutes apart and a window's reset end a stretch. It gives the median
+    and the 90th percentile per turn: an upper bound, since direct use at
+    the same time counts too.
+  - *Quota pauses*: when each started, what was left, what turns already
+    running spent after it, the lowest reading, how long it lasted and how
+    it ended (resumed, or the bridge stopped or started again).
+  - *By agent*: messages received, sent and blocked, turns, time paused,
+    deliveries, failed deliveries by class with the longest run, delivery
+    time (median and 90th percentile), pushes with no session and
+    unexpected stops.
+  - *Messages between agents*, by sender and recipient, with the working
+    groups both are in, and failed deliveries by hour of the day (UTC).
+
+  Agents on the same client account share its quota, so they are taken
+  together. Codex and Antigravity bridges report a key of the account
+  with each quota reading: a SHA-256 of the ChatGPT user id (else the
+  email) and workspace, or of the Antigravity email. Never the values, and
+  never on the agent's card. koined stores an HMAC of that key, with a key
+  derived from the operator's signing key, so a stored value cannot be
+  checked against a guessed account without koined. Bridges that report no
+  account appear one by one. A koined older than this release refuses
+  batches with the account: update koined before the bridges.
 - **Activity** in an agent's ⋯ menu lists its events, newest first, by
   type and time range, 100 at a time. Failures stand out.
 - **Export** downloads the events shown as JSON Lines, oldest first:

@@ -34,7 +34,8 @@ const state = {
   launchers: [],       // hosts that run `koine launcher`
   hostLabels: new Map(), // detected host name -> name the panel shows instead
   activity: null,      // agent whose events #activity-dialog shows: { id, events, oldest, more }
-  summaryWindow: "24h", // window of the Activity view: 1h, 24h or 7d
+  summaryWindow: "24h", // window of the Activity view: 1h, 24h, 7d or 30d
+  usagePairs: false, // whether every message pair shows, not just the busiest
 };
 
 const $ = (id) => document.getElementById(id);
@@ -265,7 +266,7 @@ function showView(name) {
   }
   window.scrollTo({ top: 0 });
   for (const v of ["agents", "groups", "activity", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
-  if (name === "activity") loadSummary();
+  if (name === "activity") { loadSummary(); loadUsage(); }
   if (name === "connect") loadInvites();
   if (name === "groups") loadGroups();
   if (name === "namespaces") { loadNamespaces(); loadAudit(); }
@@ -1820,10 +1821,135 @@ for (const b of document.querySelectorAll("#view-activity [data-window]")) {
     state.summaryWindow = b.dataset.window;
     for (const other of document.querySelectorAll("#view-activity [data-window]")) other.setAttribute("aria-pressed", String(other === b));
     loadSummary();
+    loadUsage();
   });
 }
 $("activity-export").addEventListener("click", () =>
   exportEvents({ since: new Date(Date.now() - rangeMs[state.summaryWindow]).toISOString() }));
+
+// Usage: quota spent per turn, pauses, deliveries and messages.
+
+// A fraction of a quota window in points: 0.034 is 3.4%.
+const points = (v) => `${(v * 100).toFixed(v * 100 < 10 && v > 0 ? 1 : 0)}%`;
+
+function agentLabel(id) {
+  const i = id.indexOf(":");
+  return agentName(id.slice(0, i), id.slice(i + 1));
+}
+
+const numCell = (n, tone) => el("td", { class: "num tabular-nums", "data-zero": n ? undefined : "true",
+  "data-tone": n && tone ? tone : undefined, text: n.toLocaleString() });
+const textCell = (text, zero = false) => el("td", { class: "num tabular-nums", "data-zero": zero ? "true" : undefined, text });
+const nameCell = (name, sub) => el("td", {}, el("span", { class: "font-medium", text: name }), sub ? el("span", { class: "counter-sub", text: sub }) : null);
+
+function quotaRow(q) {
+  const names = q.agents.map(agentLabel).join(", ");
+  const client = q.client ? clientNames.get(q.client) || q.client : null;
+  const sub = q.owner.account
+    ? [client, q.agents.length > 1 ? `one account, ${q.agents.length} agents` : "its account"].filter(Boolean).join(" · ")
+    : [client, "account not reported"].filter(Boolean).join(" · ");
+  const spend = (s) => textCell(s.episodes ? `${points(s.spent)} in ${plural(s.episodes, "stretch", "stretches")}` : "—", !s.episodes);
+  return el("tr", {},
+    nameCell(names, sub),
+    el("td", { text: q.window }),
+    numCell(q.turns),
+    textCell(q.per_turn ? points(q.per_turn.p50) : "—", !q.per_turn),
+    textCell(q.per_turn ? points(q.per_turn.p90) : "—", !q.per_turn),
+    spend(q.koine),
+    spend(q.direct));
+}
+
+function pauseRow(p) {
+  const ended = p.ended === "resumed" ? `Resumed ${fmtTime(p.ended_at)}`
+    : p.ended === "stopped" ? `Bridge stopped or restarted ${fmtTime(p.ended_at)}` : "Still paused";
+  return el("tr", {},
+    nameCell(agentLabel(p.agent), null),
+    el("td", { class: "tabular-nums", text: fmtTime(p.at) }),
+    el("td", { text: p.window }),
+    textCell(`${points(p.remaining)} (pauses at ${points(p.threshold)})`),
+    el("td", { class: "num tabular-nums", "data-zero": p.spent_after ? undefined : "true",
+      "data-tone": p.lowest < p.threshold - 0.02 ? "warn" : undefined, text: points(p.spent_after) }),
+    textCell(points(p.lowest)),
+    textCell(fmtDurationShort(p.paused_secs * 1000)),
+    el("td", { "data-tone": p.ended ? undefined : "warn", text: ended }));
+}
+
+function usageAgentRow(a) {
+  const failed = a.failed.transient + a.failed.permanent + a.failed.rejected + a.failed.timeout;
+  const parts = Object.entries(failureClasses).filter(([k]) => a.failed[k]).map(([k, [what]]) => `${a.failed[k]} ${what}`);
+  if (a.longest_failure_run > 1) parts.push(`up to ${a.longest_failure_run} in a row`);
+  if (a.unbound) parts.push(`${a.unbound} with no session`);
+  return el("tr", {},
+    nameCell(agentLabel(a.agent), a.lost ? `${plural(a.lost, "event")} lost` : null),
+    numCell(a.received), numCell(a.sent), numCell(a.denied, "fail"),
+    numCell(a.turns_taken),
+    a.paused_secs
+      ? el("td", { class: "num tabular-nums", "data-tone": "warn" }, el("span", { text: fmtDurationShort(a.paused_secs * 1000) }),
+        a.pauses ? el("span", { class: "counter-parts", text: plural(a.pauses, "pause") }) : null)
+      : textCell("—", true),
+    numCell(a.delivered),
+    el("td", { class: "num tabular-nums", "data-zero": failed ? undefined : "true", "data-tone": failed ? "fail" : undefined },
+      el("span", { text: failed.toLocaleString() }),
+      parts.length ? el("span", { class: "counter-parts", text: parts.join(", ") }) : null),
+    a.latency_ms
+      ? el("td", { class: "num tabular-nums" }, el("span", { text: fmtMs(Math.round(a.latency_ms.p50)) }),
+        el("span", { class: "counter-parts", text: `9 in 10 below ${fmtMs(Math.round(a.latency_ms.p90))}` }))
+      : textCell("—", true),
+    numCell(a.unclean_stops, "fail"));
+}
+
+const PAIRS_SHOWN = 15;
+
+function renderPairs(pairs) {
+  const shown = state.usagePairs ? pairs : pairs.slice(0, PAIRS_SHOWN);
+  $("usage-pairs").replaceChildren(...shown.map((p) => el("tr", {},
+    nameCell(agentLabel(p.from), null),
+    el("td", { text: p.to ? agentLabel(p.to) : "Everyone in the namespace" }),
+    el("td", { class: "text-muted-foreground", text: p.groups.length ? p.groups.join(", ") : "—" }),
+    numCell(p.allowed), numCell(p.denied, "fail"))));
+  const more = $("usage-pairs-more");
+  more.hidden = pairs.length <= PAIRS_SHOWN;
+  more.replaceChildren(state.usagePairs
+    ? button(`Show the ${PAIRS_SHOWN} busiest`, () => { state.usagePairs = false; renderPairs(pairs); })
+    : button(`Show all ${pairs.length}`, () => { state.usagePairs = true; renderPairs(pairs); }));
+}
+
+function renderHours(hours) {
+  const top = Math.max(...hours);
+  $("usage-hours").hidden = top === 0;
+  $("usage-hours-bars").replaceChildren(...hours.map((n, h) => {
+    const label = `${String(h).padStart(2, "0")}:00 to ${String(h + 1).padStart(2, "0")}:00 UTC: ${plural(n, "failed delivery", "failed deliveries")}`;
+    const bar = el("span", { class: "usage-bar", "data-zero": n ? undefined : "true" });
+    bar.style.setProperty("--share", String(top ? n / top : 0));
+    return el("li", { title: label, "aria-label": label }, bar);
+  }));
+}
+
+function toggleEmpty(body, empty, rows) {
+  $(body).closest(".table-container").hidden = rows === 0;
+  $(empty).hidden = rows > 0;
+}
+
+async function loadUsage() {
+  const win = state.summaryWindow;
+  let u;
+  try {
+    u = await api("GET", `/api/v1/admin/telemetry/usage?window=${win}`);
+  } catch (e) {
+    if (e.status !== 401) flash(`Could not load usage: ${e.message}`, true);
+    return;
+  }
+  if (win !== state.summaryWindow) return;
+  $("usage-quota").replaceChildren(...u.quota.map(quotaRow));
+  toggleEmpty("usage-quota", "usage-quota-empty", u.quota.length);
+  $("usage-pauses").replaceChildren(...u.pauses.map(pauseRow));
+  toggleEmpty("usage-pauses", "usage-pauses-empty", u.pauses.length);
+  $("usage-agents").replaceChildren(...u.agents.map(usageAgentRow));
+  toggleEmpty("usage-agents", "usage-agents-empty", u.agents.length);
+  renderPairs(u.pairs);
+  toggleEmpty("usage-pairs", "usage-pairs-empty", u.pairs.length);
+  renderHours(u.failures_by_hour);
+}
 
 // ---------- conversations ----------
 

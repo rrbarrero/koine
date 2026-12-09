@@ -1398,6 +1398,7 @@ mod tests {
                 koine_protocol::QuotaWindow::normalized("gemini-5h", None, 0.5, None, None, false)
                     .unwrap(),
             ],
+            account: None,
         });
         let bus = Arc::new(FakeBus::new("me", vec![card("me"), bob]));
         let target: Arc<dyn TargetAdapter> = Arc::new(FakeTarget::pull());
@@ -1441,6 +1442,7 @@ mod tests {
                 plan: None,
                 measured_at: now,
                 windows: vec![window],
+                account: None,
             },
             now,
         );

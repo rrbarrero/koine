@@ -557,6 +557,10 @@ impl EventLog for SqliteStore {
     ) -> Result<std::collections::HashMap<AgentIdentity, Counters>, StoreError> {
         self.with(|c| sqlite_events::counters(c, since))
     }
+
+    fn usage_rows(&self, since: DateTime<Utc>) -> Result<crate::domain::usage::Rows, StoreError> {
+        self.with(|c| sqlite_events::usage_rows(c, since))
+    }
 }
 
 impl Store for SqliteStore {

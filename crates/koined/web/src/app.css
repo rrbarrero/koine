@@ -763,7 +763,7 @@
   .segmented > button[aria-pressed="true"] {
     @apply bg-primary text-primary-foreground hover:text-primary-foreground;
   }
-  .activity-table th:not(:first-child),
+  .activity-table th:not(:first-child, .cell-text),
   .activity-table td.num {
     @apply text-end;
   }
@@ -782,6 +782,34 @@
   .counter-parts,
   .counter-sub {
     @apply text-muted-foreground block text-[0.6875rem] leading-4 font-normal;
+  }
+  .activity-table th.cell-text {
+    @apply text-start;
+  }
+  .usage-note {
+    @apply text-muted-foreground -mt-1 max-w-prose text-sm;
+  }
+  .usage-empty {
+    @apply text-muted-foreground text-sm;
+  }
+  .usage-hours {
+    @apply grid gap-1.5 px-4 pt-4 pb-2;
+  }
+  .usage-bars {
+    @apply grid h-24 grid-cols-24 items-end gap-0.5;
+  }
+  .usage-bars > li {
+    @apply flex h-full items-end;
+  }
+  .usage-bar {
+    @apply bg-destructive/80 block w-full rounded-t-[4px];
+    height: max(2px, calc(var(--share, 0) * 100%));
+  }
+  .usage-bar[data-zero] {
+    @apply bg-muted-foreground/25;
+  }
+  .usage-axis {
+    @apply text-muted-foreground flex justify-between text-[0.6875rem] tabular-nums;
   }
   .activity-legend {
     @apply grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2 text-sm max-md:grid-cols-1 max-md:gap-y-0.5;

@@ -85,6 +85,7 @@ fn write_quota(state: &Path, remaining: f64, resets_at: Option<chrono::DateTime<
             QuotaWindow::normalized("gemini-weekly", None, 0.9, None, Some(7 * 86_400), false)
                 .unwrap(),
         ],
+        account: None,
     };
     let path = koine::adapters::quota::quota_file(state, "antigravity");
     write_private(&path, &serde_json::to_vec(&quota).unwrap()).unwrap();

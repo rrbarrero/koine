@@ -177,6 +177,7 @@ mod tests {
                 koine_protocol::QuotaWindow::normalized("gemini-5h", None, 0.8, None, None, false)
                     .unwrap(),
             ],
+            account: None,
         };
         c.quota = Some(q1);
         live.apply(CardChange::Updated(Box::new(c.clone())));

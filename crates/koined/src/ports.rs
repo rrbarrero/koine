@@ -400,6 +400,8 @@ pub trait EventLog: Send + Sync {
         std::collections::HashMap<AgentIdentity, crate::domain::telemetry::Counters>,
         StoreError,
     >;
+    /// The rows usage is worked out from: events at or after `since`.
+    fn usage_rows(&self, since: DateTime<Utc>) -> Result<crate::domain::usage::Rows, StoreError>;
 }
 
 /// Storage of the quota reserves, one per client.

@@ -431,13 +431,182 @@ fn the_summary_adds_up_each_agents_window_by_host_and_group() {
 }
 
 #[test]
-fn windows_are_one_hour_a_day_or_a_week() {
-    for (name, hours) in [("1h", 1), ("24h", 24), ("7d", 168)] {
+fn windows_are_one_hour_a_day_a_week_or_a_month() {
+    for (name, hours) in [("1h", 1), ("24h", 24), ("7d", 168), ("30d", 720)] {
         let w = Window::parse(name).unwrap();
         assert_eq!(w.as_str(), name);
         assert_eq!(w.duration(), Duration::hours(hours));
     }
-    assert_eq!(Window::parse("30d"), None);
+    assert_eq!(Window::parse("90d"), None);
+}
+
+fn reading(at: chrono::DateTime<chrono::Utc>, remaining: f64, account: &str) -> Event {
+    Event::Quota {
+        at,
+        window: "5h".into(),
+        remaining,
+        resets_at: Some(at + Duration::hours(3)),
+        measured_at: at,
+        account: Some(account.to_owned()),
+    }
+}
+
+#[test]
+fn accounts_are_stored_keyed_so_a_guess_cannot_be_checked_without_koineds_key() {
+    let (t, _, clock) = telemetry(true, Retention::default());
+    let t = t.with_account_key([7; 32]);
+    let reported = "ab".repeat(32);
+    let at = clock.now();
+    for who in ["ns:a", "ns:b"] {
+        let batch = Batch {
+            events: vec![reading(at, 0.5, &reported)],
+            dropped: 0,
+        };
+        t.ingest(&agent(who), &batch).unwrap();
+    }
+    let stored: Vec<String> = all(&t)
+        .iter()
+        .map(|e| e.data["account"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(stored[0], stored[1], "one account, one key");
+    assert_eq!(stored[0].len(), 32);
+    assert!(!stored[0].contains(&reported[..16]));
+    let (other, _, _) = telemetry(true, Retention::default());
+    let other = other.with_account_key([8; 32]);
+    other
+        .ingest(
+            &agent("ns:a"),
+            &Batch {
+                events: vec![reading(at, 0.5, &reported)],
+                dropped: 0,
+            },
+        )
+        .unwrap();
+    assert_ne!(all(&other)[0].data["account"], stored[0].as_str());
+}
+
+#[test]
+fn usage_reads_every_type_from_storage_and_names_the_groups_of_each_pair() {
+    use crate::domain::usage::QuotaOwner;
+    use koine_protocol::telemetry::{PauseOutcome, TurnOutcome};
+    let (t, store, clock) = telemetry(true, Retention::default());
+    let now = clock.now();
+    let (a, b) = (agent("ns:a"), agent("ns:b"));
+    let m = |min: i64| now - Duration::minutes(min);
+    let acct = "ab".repeat(32);
+    // Readings and turns come in through ingest, which keys the account.
+    for (who, events) in [
+        (
+            &a,
+            vec![
+                reading(m(40), 0.80, &acct),
+                Event::Turn {
+                    at: m(39),
+                    outcome: TurnOutcome::Taken,
+                    retry_after_secs: None,
+                },
+                reading(m(38), 0.76, &acct),
+                reading(m(30), 0.74, &acct),
+            ],
+        ),
+        (
+            &b,
+            vec![reading(m(39), 0.80, &acct), reading(m(37), 0.74, &acct)],
+        ),
+    ] {
+        t.ingest(who, &Batch { events, dropped: 0 }).unwrap();
+    }
+    store
+        .append_events(&[
+            // Paused before the hour began, resumed in it.
+            bridge(
+                m(90),
+                &b,
+                Event::Pause {
+                    at: m(90),
+                    outcome: PauseOutcome::Paused,
+                    window: "5h".into(),
+                    remaining: 0.1,
+                    threshold: 0.17,
+                },
+            ),
+            bridge(
+                m(20),
+                &b,
+                Event::Pause {
+                    at: m(20),
+                    outcome: PauseOutcome::Resumed,
+                    window: "5h".into(),
+                    remaining: 0.9,
+                    threshold: 0.17,
+                },
+            ),
+            bridge(m(10), &b, failed(m(10), FailureClass::Timeout)),
+            bridge(m(9), &b, delivered(m(9))),
+            bridge(
+                m(8),
+                &b,
+                Event::Stop {
+                    at: m(8),
+                    clean: false,
+                },
+            ),
+            publish(m(5), &a, "b", true),
+            publish(m(5), &a, "b", false),
+            publish(m(5), &b, "*", true),
+            StoredEvent::lost(&a, 2, m(5)),
+            // Before the window: not counted.
+            publish(m(120), &a, "b", true),
+        ])
+        .unwrap();
+    let groups = [(
+        koine_protocol::Namespace::parse("ns").unwrap(),
+        koine_protocol::Group {
+            name: GroupName::parse("docs").unwrap(),
+            description: String::new(),
+            members: ["a", "b"]
+                .iter()
+                .map(|m| koine_protocol::AgentId::parse(*m).unwrap())
+                .collect(),
+            mode: koine_protocol::GroupMode::default(),
+        },
+    )];
+    let r = t.usage(Window::Hour, &groups).unwrap();
+    assert_eq!((r.since, r.until), (now - Duration::hours(1), now));
+    let u = &r.usage;
+    assert_eq!(u.quota.len(), 1, "both agents read one account");
+    let q = &u.quota[0];
+    assert!(matches!(&q.owner, QuotaOwner::Account(k) if k.len() == 32));
+    assert_eq!(
+        (q.agents.clone(), q.readings, q.turns),
+        (vec![a.clone(), b.clone()], 5, 1)
+    );
+    assert!((q.koine.spent - 0.06).abs() < 1e-9);
+    assert_eq!(u.pauses.len(), 1);
+    assert_eq!(
+        (u.pauses[0].ended, u.pauses[0].paused_secs),
+        (Some("resumed"), 40 * 60)
+    );
+    let per = |who: &AgentIdentity| {
+        u.agents
+            .iter()
+            .find(|x| x.agent.as_ref() == Some(who))
+            .unwrap()
+    };
+    assert_eq!((per(&a).sent, per(&a).denied, per(&a).lost), (1, 1, 2));
+    assert_eq!(
+        (per(&b).received, per(&b).sent, per(&b).unclean_stops),
+        (1, 1, 1)
+    );
+    assert_eq!((per(&b).delivered, per(&b).failed.timeout), (1, 1));
+    let docs: Vec<_> = r.pair_groups.iter().map(|g| g.len()).collect();
+    let to_b = u
+        .pairs
+        .iter()
+        .position(|p| p.to.as_ref() == Some(&b))
+        .unwrap();
+    assert_eq!(r.pair_groups[to_b][0].as_str(), "docs");
+    assert_eq!(docs.iter().sum::<usize>(), 1, "a broadcast has no group");
 }
 
 #[test]

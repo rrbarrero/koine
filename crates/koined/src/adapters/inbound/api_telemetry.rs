@@ -212,7 +212,7 @@ pub struct SummaryQuery {
     window: Option<String>,
 }
 
-/// `GET /api/v1/admin/telemetry/summary?window=1h|24h|7d` (default 24h):
+/// `GET /api/v1/admin/telemetry/summary?window=1h|24h|7d|30d` (default 24h):
 /// counters of the window, in all, by host and by working group.
 pub async fn summary(
     State(state): State<Arc<PublicState>>,
@@ -227,7 +227,7 @@ pub async fn summary(
         Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
     };
     let Some(window) = Window::parse(q.window.as_deref().unwrap_or("24h")) else {
-        return error(StatusCode::BAD_REQUEST, "window is 1h, 24h or 7d");
+        return error(StatusCode::BAD_REQUEST, "window is 1h, 24h, 7d or 30d");
     };
     // Hosts as the panel shows them: the card's, else the machine that
     // created the agent. The operator is the panel itself.
@@ -282,4 +282,80 @@ pub async fn summary(
             error(StatusCode::SERVICE_UNAVAILABLE, "could not read events")
         }
     }
+}
+
+/// `GET /api/v1/admin/telemetry/usage?window=1h|24h|7d|30d` (default 7d):
+/// quota spent per turn by account and window, quota pauses, deliveries and
+/// messages per agent, and the messages between agents. Worked out from
+/// the window's events; never their content.
+pub async fn usage(
+    State(state): State<Arc<PublicState>>,
+    query: Result<Query<SummaryQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    let Query(q) = match query {
+        Ok(q) => q,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
+    };
+    let Some(window) = Window::parse(q.window.as_deref().unwrap_or("7d")) else {
+        return error(StatusCode::BAD_REQUEST, "window is 1h, 24h, 7d or 30d");
+    };
+    let clients: BTreeMap<AgentIdentity, String> = state
+        .live
+        .snapshot()
+        .into_iter()
+        .map(|card| {
+            (
+                AgentIdentity::new(card.namespace.clone(), card.id.clone()),
+                card.kind.as_str().to_owned(),
+            )
+        })
+        .collect();
+    let groups = state.groups.list().unwrap_or_default();
+    let telemetry = state.telemetry.clone();
+    let result = tokio::task::spawn_blocking(move || telemetry.usage(window, &groups)).await;
+    let report = match result {
+        Ok(Ok(report)) => report,
+        Ok(Err(e)) => {
+            tracing::warn!("telemetry usage failed: {e}");
+            return error(StatusCode::SERVICE_UNAVAILABLE, "could not read events");
+        }
+        Err(e) => {
+            tracing::warn!("telemetry usage failed: {e}");
+            return error(StatusCode::SERVICE_UNAVAILABLE, "could not read events");
+        }
+    };
+    let u = &report.usage;
+    let quota: Vec<_> = u
+        .quota
+        .iter()
+        .map(|q| {
+            let client = q.agents.iter().find_map(|a| clients.get(a));
+            let mut row = serde_json::to_value(q).unwrap_or_default();
+            row["client"] = json!(client);
+            row
+        })
+        .collect();
+    let pairs: Vec<_> = u
+        .pairs
+        .iter()
+        .zip(&report.pair_groups)
+        .map(|(pair, groups)| {
+            json!({
+                "from": pair.from.to_string(),
+                "to": pair.to.as_ref().map(ToString::to_string),
+                "allowed": pair.allowed, "denied": pair.denied,
+                "groups": groups.iter().map(|g| g.as_str()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Json(json!({
+        "window": report.window.as_str(), "since": report.since, "until": report.until,
+        "quota": quota, "pauses": u.pauses, "agents": u.agents, "pairs": pairs,
+        "failures_by_hour": u.failures_by_hour,
+    }))
+    .into_response()
 }
