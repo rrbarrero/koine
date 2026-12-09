@@ -1,8 +1,8 @@
 //! Reads Antigravity's native `settings.json` policy so `koine hook antigravity`
-//! stays silent for tool calls Antigravity already handles locally (`allow`,
+//! answers `allow` for tool calls Antigravity already handles locally (`allow`,
 //! `deny`, or an explicit auto-proceed sandbox/edit mode).
 //!
-//! Silence delegates back to Antigravity's own policy engine; this module never
+//! `allow` delegates back to Antigravity's own policy engine; this module never
 //! emits `auto_approve` or `deny` decisions on its own.
 
 use std::fs::File;
@@ -47,7 +47,7 @@ const PATH_ARG_KEYS: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LocalDecision {
     /// Antigravity handles this call locally (`allow`, `deny`, or an explicit
-    /// auto-proceed mode). The hook exits with empty stdout.
+    /// auto-proceed mode). The hook answers `allow`.
     DeferToAntigravity,
     /// Antigravity would prompt the user (`ask`, or no matching local allow).
     /// Forward to the Koine panel when remote management is enabled.

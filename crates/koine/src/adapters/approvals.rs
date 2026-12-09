@@ -195,7 +195,7 @@ enum HookDecision {
     Deny { reason: String },
 }
 
-/// Reads one PreToolUse payload. Silence delegates to Antigravity's policy.
+/// Reads one PreToolUse payload. `allow` delegates to Antigravity's policy.
 /// Without `state_dir`, the socket is the one of the project the payload's
 /// `cwd` belongs to, so one global hook serves every project.
 pub async fn hook(
@@ -222,6 +222,7 @@ pub async fn hook(
                     payload_fields(&bytes)
                 ),
             );
+            answer(None);
             return;
         }
     };
@@ -244,10 +245,23 @@ pub async fn hook(
     )
     .await;
     hook_log(log_dir.as_deref(), &format!("{head}: {why}"));
-    if let Some(decision) = decision {
-        let _ = serde_json::to_writer(io::stdout().lock(), &decision);
-        let _ = io::stdout().write_all(b"\n");
-    }
+    answer(decision.as_ref());
+}
+
+/// Writes the hook's answer. Antigravity requires a `decision`: without
+/// one of ours, `allow` hands the call to its next hook or its own policy.
+fn answer(decision: Option<&HookDecision>) {
+    let _ = io::stdout()
+        .lock()
+        .write_all(answer_line(decision).as_bytes());
+}
+
+fn answer_line(decision: Option<&HookDecision>) -> String {
+    let value = match decision {
+        Some(d) => serde_json::to_value(d).expect("JSON decision"),
+        None => serde_json::json!({ "decision": "allow" }),
+    };
+    format!("{value}\n")
 }
 
 /// The hook's own log, `<state>/logs/hooks/antigravity.log`: one line per

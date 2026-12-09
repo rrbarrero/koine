@@ -304,7 +304,7 @@ mod policy_tests {
         );
         assert_eq!(policy.evaluate(&ask_wins), LocalDecision::AskPanel);
 
-        // `deny` overrides `ask` and `allow` (stays silent so Antigravity blocks natively).
+        // `deny` overrides `ask` and `allow` (left to Antigravity, which blocks natively).
         let deny_wins = hook_input(
             "run_command",
             dir.path(),
@@ -1095,4 +1095,18 @@ fn an_unreadable_payload_is_logged_by_its_field_names_only() {
     );
     assert_eq!(payload_fields(b""), "empty");
     assert_eq!(payload_fields(b"nope"), "not JSON");
+}
+
+#[test]
+fn the_hook_always_answers_with_a_decision() {
+    assert_eq!(answer_line(None), "{\"decision\":\"allow\"}\n");
+    assert_eq!(
+        answer_line(Some(&HookDecision::AutoApprove)),
+        "{\"decision\":\"auto_approve\"}\n"
+    );
+    let deny = HookDecision::Deny {
+        reason: "no".into(),
+    };
+    let line: serde_json::Value = serde_json::from_str(&answer_line(Some(&deny))).unwrap();
+    assert_eq!(line, json!({"decision": "deny", "reason": "no"}));
 }

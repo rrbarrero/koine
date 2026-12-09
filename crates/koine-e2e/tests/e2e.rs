@@ -1674,7 +1674,11 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
             output.stdout
         }
     };
-    assert!(invoke("local-default", "echo probe").await.is_empty());
+    // Left to Antigravity: the hook answers `allow`, its documented hand-back.
+    let allowed = |out: Vec<u8>| {
+        serde_json::from_slice::<Value>(&out).ok() == Some(json!({"decision": "allow"}))
+    };
+    assert!(allowed(invoke("local-default", "echo probe").await));
 
     let url = format!("{API}/api/v1/admin/approval-management/{}", agent.identity);
     let response = admin
@@ -1690,14 +1694,10 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
     wait_for_card(&agent.bus, &AgentId::operator()).await;
     // A hook rereads the policy after the existing five-second cache expires.
     tokio::time::sleep(Duration::from_secs(6)).await;
-    assert!(
-        invoke("another-conversation", "echo probe")
-            .await
-            .is_empty()
-    );
+    assert!(allowed(invoke("another-conversation", "echo probe").await));
 
     // Pre-approved (`allow`) and blocked (`deny`) commands in Antigravity's
-    // `settings.json` stay silent and never reach the dashboard, even in a
+    // `settings.json` are left to Antigravity and never reach the dashboard, even in a
     // remotely managed conversation, while `ask` still reaches the dashboard.
     let settings = home.path().join(".gemini/antigravity-cli/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
@@ -1713,8 +1713,8 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
         .unwrap(),
     )
     .unwrap();
-    assert!(invoke("managed", "gh pr list --limit 5").await.is_empty());
-    assert!(invoke("managed", "rm -rf /tmp/never").await.is_empty());
+    assert!(allowed(invoke("managed", "gh pr list --limit 5").await));
+    assert!(allowed(invoke("managed", "rm -rf /tmp/never").await));
     let pending: Vec<ApprovalRequest> = admin
         .http
         .get(format!("{API}/api/v1/admin/approvals"))

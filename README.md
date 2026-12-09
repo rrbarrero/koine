@@ -302,7 +302,9 @@ limits approval submissions to 30 per minute per agent.
 
 An unmanaged tool call, truncated arguments or directory, timeout, error,
 or unavailable bridge produces
-empty stdout, which leaves the decision to Antigravity. In the interactive
+`{"decision":"allow"}`, which leaves the decision to Antigravity. Each
+call leaves one line in `<state>/logs/hooks/antigravity.log` saying how
+it ended. In the interactive
 terminal, `request-review` shows the normal local prompt. In headless mode,
 Antigravity CLI 1.5.25 was observed executing a test command under
 `request-review` even with no hook decision. A working hook can still

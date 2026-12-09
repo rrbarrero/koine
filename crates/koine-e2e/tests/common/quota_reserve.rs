@@ -190,7 +190,7 @@ async fn start_paused(
 }
 
 /// What the Antigravity tool hook answers for `tool`; `None` when it lets
-/// the call through without a word.
+/// the call through (`allow`, which hands it to Antigravity's own policy).
 async fn hook_answer(hooks: &Path, cwd: &Path, tool: &str) -> Option<Value> {
     let mut hook = Command::new(common::koine_bin())
         .args(["hook", "antigravity", "--state-dir"])
@@ -215,8 +215,8 @@ async fn hook_answer(hooks: &Path, cwd: &Path, tool: &str) -> Option<Value> {
         .await
         .expect("the hook answers at once")
         .unwrap();
-    let text = String::from_utf8(out.stdout).unwrap();
-    (!text.trim().is_empty()).then(|| serde_json::from_str(&text).unwrap())
+    let answer: Value = serde_json::from_slice(&out.stdout).expect("the hook always answers");
+    (answer != json!({"decision": "allow"})).then_some(answer)
 }
 
 /// A signed message from `sender` to `to` that asks for a turn.

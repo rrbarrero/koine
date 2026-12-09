@@ -16,6 +16,13 @@ uses [semantic versioning](https://semver.org/).
   it gets and where it went (sent, not managed, no operator key yet, not
   kept by koined). Before, every one of these ended in silence.
 
+### Changed
+
+- When the panel does not decide a call, `koine hook antigravity` answers
+  `{"decision":"allow"}` instead of nothing: Antigravity documents
+  `decision` as required, and `allow` leaves the call to its own policy as
+  before.
+
 ## [0.15.0] - 2026-12-09
 
 ### Added
