@@ -660,14 +660,9 @@ async fn exact_reads_end_once_every_card_came() {
     retain(addr, vec![roster]).await;
     let topics = Topics::new(Namespace::parse("t").unwrap());
     let started = tokio::time::Instant::now();
-    let cards = read_missing_cards(
-        &plain(addr),
-        &topics,
-        &card("reader").identity(),
-        &BTreeSet::new(),
-    )
-    .await
-    .unwrap();
+    let cards = read_roster_cards(&plain(addr), &topics, &card("reader").identity())
+        .await
+        .unwrap();
     assert_eq!(cards.len(), MANY_CARDS);
     // The roster and three batches, none waiting for quiet.
     assert!(
@@ -700,4 +695,78 @@ async fn a_bridge_fetches_the_cards_its_subscription_missed() {
 fn settle((env, ack): crate::ports::Received) -> Envelope {
     ack.settle();
     env
+}
+
+#[test]
+fn retained_cards_fill_gaps_and_replace_older_copies_only() {
+    let ns = Namespace::parse("t").unwrap();
+    let at = |card: AgentCard, minutes: i64| AgentCard {
+        since: chrono::DateTime::UNIX_EPOCH + chrono::Duration::minutes(minutes),
+        ..card
+    };
+    let mut cards: BTreeMap<AgentId, AgentCard> = [
+        at(card("stale"), 1),
+        at(card("fresh"), 5),
+        at(card("busy"), 1),
+    ]
+    .into_iter()
+    .map(|c| (c.id.clone(), c))
+    .collect();
+    let elsewhere = AgentCard {
+        namespace: Namespace::parse("other").unwrap(),
+        ..at(card("far"), 9)
+    };
+    let fetched = vec![
+        at(card("stale"), 2),
+        at(card("fresh"), 3),
+        at(card("busy"), 9),
+        at(card("new"), 1),
+        elsewhere,
+    ];
+    let touched = HashSet::from([AgentId::parse("busy").unwrap()]);
+    let merged = merge_retained(&mut cards, fetched, &touched, &ns);
+    assert_eq!(
+        merged,
+        Merged {
+            added: 1,
+            refreshed: 1
+        }
+    );
+    let minute = |id: &str| {
+        (cards[&AgentId::parse(id).unwrap()].since - chrono::DateTime::UNIX_EPOCH).num_minutes()
+    };
+    assert_eq!(minute("stale"), 2, "an older copy is replaced");
+    assert_eq!(minute("fresh"), 5, "a newer copy is kept");
+    assert_eq!(
+        minute("busy"),
+        1,
+        "a card changed during the read is left alone"
+    );
+    assert_eq!(minute("new"), 1);
+    assert!(!cards.contains_key(&AgentId::parse("far").unwrap()));
+}
+
+#[tokio::test]
+async fn a_bridge_lists_its_own_card_as_it_publishes_it() {
+    let addr = broker().await;
+    // What a full queue left in the cache: this agent's old last will.
+    let stale = AgentCard {
+        online: false,
+        version: "0.3.5".into(),
+        ..card("me")
+    };
+    let current = AgentCard {
+        version: "0.13.1".into(),
+        ..card("me")
+    };
+    let (bus, _rx) =
+        MqttBus::connect_with_cards(&plain(addr), current, fast(), vec![stale]).unwrap();
+    let me = bus
+        .agents()
+        .await
+        .into_iter()
+        .find(|c| c.id.as_str() == "me")
+        .unwrap();
+    assert!(me.online);
+    assert_eq!(me.version, "0.13.1");
 }

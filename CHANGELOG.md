@@ -13,6 +13,16 @@ uses [semantic versioning](https://semver.org/).
   mosquitto image reuses its layers from a registry cache. Building from
   source with `deploy/docker-compose.yml` is unchanged.
 
+### Fixed
+
+- A bridge that reconnects after some time away no longer lists stale
+  cards, its own included (seen as offline with an old version while it
+  was online). The broker queued every card change for its persistent
+  session up to its limit (200), then dropped newer cards and messages for
+  its inbox. Bridges now take cards and groups at QoS 0, so they are not
+  queued, reread the roster's cards after each connection replacing older
+  copies, and list their own card as they publish it.
+
 ## [0.13.1] - 2026-12-09
 
 ### Changed

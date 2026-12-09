@@ -12,8 +12,8 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use koine_protocol::{
-    AgentCard, AgentId, AgentIdentity, AgentQuota, Alias, Envelope, ProbeClientId, Roster, Topic,
-    Topics,
+    AgentCard, AgentId, AgentIdentity, AgentQuota, Alias, Envelope, Namespace, ProbeClientId,
+    Roster, Topic, Topics,
 };
 use rumqttc::{
     AsyncClient, Event, EventLoop, LastWill, MqttOptions, Outgoing, Packet, Publish, QoS,
@@ -363,6 +363,39 @@ async fn read_exact_cards(
     Ok(missed)
 }
 
+/// What [`merge_retained`] changed.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Merged {
+    /// Cards the cache lacked.
+    added: usize,
+    /// Cards the cache held in an older copy.
+    refreshed: usize,
+}
+
+/// Adds the retained cards `cards` lacks and replaces those it holds in an
+/// older copy (`since` earlier). Leaves alone the cards `touched` (changed
+/// on the live connection during the read) and other namespaces.
+fn merge_retained(
+    cards: &mut BTreeMap<AgentId, AgentCard>,
+    fetched: Vec<AgentCard>,
+    touched: &HashSet<AgentId>,
+    namespace: &Namespace,
+) -> Merged {
+    let mut merged = Merged::default();
+    for card in fetched {
+        if &card.namespace != namespace || touched.contains(&card.id) {
+            continue;
+        }
+        match cards.get(&card.id) {
+            None => merged.added += 1,
+            Some(held) if held.since < card.since => merged.refreshed += 1,
+            Some(_) => continue,
+        }
+        cards.insert(card.id.clone(), card);
+    }
+    merged
+}
+
 fn report_missed(identity: &AgentIdentity, missed: usize) {
     if missed > 0 {
         tracing::warn!(
@@ -415,13 +448,12 @@ pub async fn read_cards(
     Ok(cards.into_values().collect())
 }
 
-/// Reads, over a short-lived probe connection, the cards the namespace's
-/// roster lists and `have` lacks. Nothing without a roster.
-async fn read_missing_cards(
+/// Reads, over a short-lived probe connection, the retained card of every
+/// agent the namespace's roster lists. Nothing without a roster.
+async fn read_roster_cards(
     conn: &Connection,
     topics: &Topics,
     identity: &AgentIdentity,
-    have: &BTreeSet<AgentId>,
 ) -> anyhow::Result<Vec<AgentCard>> {
     let (client, mut eventloop) =
         AsyncClient::new(conn.options(probe_client_id(identity), true), 16);
@@ -434,8 +466,8 @@ async fn read_missing_cards(
     .await?;
     let mut cards = BTreeMap::new();
     if let Some(roster) = roster {
-        let missing = roster.missing(&have.iter().collect());
-        read_exact_cards(&client, &mut eventloop, topics, &missing, &mut cards).await?;
+        let all: Vec<&AgentId> = roster.agents.iter().collect();
+        read_exact_cards(&client, &mut eventloop, topics, &all, &mut cards).await?;
     }
     close(&client, &mut eventloop).await;
     Ok(cards.into_values().collect())
@@ -717,23 +749,29 @@ impl MqttBus {
         // Idempotent; covers brokers that dropped the session. The groups
         // before the cards: the broker drops the retained messages of a new
         // subscription that do not fit the queue.
-        for topic in [
-            t.inbox(me),
-            t.broadcast(),
-            t.probe(me),
-            t.groups(),
-            t.all_cards(),
+        // Cards and groups are state: the retained copy is the latest, and
+        // at QoS 0 the broker does not queue them for this persistent
+        // session while it is away. Queued, they filled its queue and the
+        // broker then dropped newer copies and messages for the inbox.
+        for (topic, qos) in [
+            (t.inbox(me), QoS::AtLeastOnce),
+            (t.broadcast(), QoS::AtLeastOnce),
+            (t.probe(me), QoS::AtLeastOnce),
+            (t.groups(), QoS::AtMostOnce),
+            (t.all_cards(), QoS::AtMostOnce),
         ] {
-            self.client.subscribe(topic, QoS::AtLeastOnce).await?;
+            self.client.subscribe(topic, qos).await?;
         }
         self.publish_qos1(t.card(me), true, serde_json::to_vec(&card)?, false)
             .await?;
         Ok(())
     }
 
-    /// Once the cards a (re)subscription brought stop arriving, fetches
-    /// those the broker dropped (the roster lists them) over a probe
-    /// connection. A card that changed meanwhile keeps its newer copy.
+    /// Once the cards a (re)subscription brought stop arriving, rereads the
+    /// retained cards of the roster over a probe connection: those the
+    /// broker dropped are added, and those it delivered only as an older
+    /// copy (a full queue of a persistent session) are replaced. A card that
+    /// changed meanwhile keeps its newer copy.
     async fn fill_missing_cards(self: Arc<Self>) {
         let _one = self.filling.lock().await;
         loop {
@@ -744,8 +782,7 @@ impl MqttBus {
             tokio::time::sleep_until(quiet_at).await;
         }
         *self.touched.lock().expect("touched") = Some(HashSet::new());
-        let have: BTreeSet<AgentId> = self.cards.borrow().keys().cloned().collect();
-        let fetched = read_missing_cards(&self.conn, &self.topics, &self.identity, &have).await;
+        let fetched = read_roster_cards(&self.conn, &self.topics, &self.identity).await;
         let touched = self
             .touched
             .lock()
@@ -754,21 +791,19 @@ impl MqttBus {
             .unwrap_or_default();
         match fetched {
             Ok(fetched) => {
-                let namespace = self.identity.namespace();
-                let mut added = 0;
+                let mut merged = Merged::default();
                 self.cards.send_if_modified(|cards| {
-                    for card in fetched {
-                        if &card.namespace == namespace
-                            && !touched.contains(&card.id)
-                            && !cards.contains_key(&card.id)
-                        {
-                            cards.insert(card.id.clone(), card);
-                            added += 1;
-                        }
-                    }
-                    added > 0
+                    merged = merge_retained(cards, fetched, &touched, self.identity.namespace());
+                    merged.added + merged.refreshed > 0
                 });
-                report_missed(&self.identity, added);
+                report_missed(&self.identity, merged.added);
+                if merged.refreshed > 0 {
+                    tracing::info!(
+                        id = %self.identity,
+                        refreshed = merged.refreshed,
+                        "replaced cards the broker delivered only as older copies"
+                    );
+                }
             }
             Err(e) => tracing::warn!("could not fetch the cards the broker dropped: {e:#}"),
         }
@@ -868,8 +903,17 @@ impl BusPort for MqttBus {
         &self.alias
     }
 
+    /// The cards of the namespace. This bridge's own comes from what it
+    /// publishes, never from the copy the broker sent back, which a full
+    /// queue may have left behind.
     async fn agents(&self) -> Vec<AgentCard> {
-        self.cards.borrow().values().cloned().collect()
+        let own = AgentCard {
+            online: !*self.closed.borrow(),
+            ..self.card()
+        };
+        let mut cards = self.cards.borrow().clone();
+        cards.insert(own.id.clone(), own);
+        cards.into_values().collect()
     }
 
     async fn sender_card(&self, id: &AgentId, key_wait: Duration) -> Option<AgentCard> {

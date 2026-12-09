@@ -647,6 +647,15 @@ logged as a warning. koined counts its own in
 `koined_card_reads_short_total` (reads that came up short) and
 `koined_cards_missed_total` (cards fetched one by one).
 
+A bridge keeps a persistent session, so the broker queues for it what
+arrives while it is away. It subscribes to cards and groups at QoS 0, so
+the broker does not queue them: the retained copy is the latest anyway,
+and queued they used to fill its queue, after which the broker dropped
+newer cards and messages for its inbox. After each (re)connection the
+bridge rereads every card the roster lists, adding those it lacks and
+replacing those it holds in an older copy. It lists its own card as it
+publishes it, never from the copy the broker sends back.
+
 ## Security model
 
 - **Enrollment.** An invitation is single use and expires (15 minutes by
