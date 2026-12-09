@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-09
+
 ### Added
 
 - Group tasks and quota: when a subtask's owner is paused for quota,
