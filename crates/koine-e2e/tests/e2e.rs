@@ -2629,7 +2629,6 @@ async fn a_group_task_is_split_assigned_done_reviewed_and_closed() {
             )
             .unwrap(),
         );
-        wait_for_card(&a.bus, a.identity.agent_id()).await;
         agents.push(a);
     }
     let (lead, worker) = (&apis[0], &apis[1]);
@@ -2639,6 +2638,26 @@ async fn a_group_task_is_split_assigned_done_reviewed_and_closed() {
         json!({"coordinator": agent_id("lead"), "substitute": null}),
     )
     .await;
+    // The lead coordinates once koined sees its card online. Its own bus
+    // lists that card at once, so koined's view is what to wait for.
+    let lead_id = agent_id("lead");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let overview = admin.get("/api/v1/admin/tasks").await;
+            let current = overview["coordinators"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["group"] == group.as_str())
+                .map(|c| c["current"].clone());
+            if current == Some(json!(lead_id)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("koined sees the lead as the group's coordinator");
     send(
         reqwest::Method::PUT,
         format!(
