@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-09
+
 ### Added
 
 - Group tasks. The operator writes a task for a group in the panel's new
