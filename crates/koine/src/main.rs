@@ -673,7 +673,15 @@ async fn bridge(
         signer,
     )
     .with_send_limit(args.max_sends_per_min)
-    .with_quota_gate(gate.clone());
+    .with_quota_gate(gate.clone())
+    .with_tasks(match (&api_url, &token) {
+        (Some(api), Some(token)) => tls::http_client(&tls_config, Duration::from_secs(15))
+            .and_then(|http| koine::adapters::tasks_http::HttpTasks::new(http, api, token.clone()))
+            .map(|t| Arc::new(t) as Arc<dyn koine::ports::TaskApi>)
+            .inspect_err(|e| tracing::warn!("group tasks unavailable: {e:#}"))
+            .ok(),
+        _ => None,
+    });
     // The instructions name the agent's groups: wait briefly for them.
     service.load_my_groups(GROUPS_WAIT).await;
     let server = McpServer::new(service);

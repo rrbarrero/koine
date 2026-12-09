@@ -37,6 +37,7 @@ struct Setup {
     allow_from: Vec<String>,
     verify: VerifyMode,
     cards: Vec<koine_protocol::AgentCard>,
+    tasks: Option<Arc<dyn crate::ports::TaskApi>>,
 }
 
 impl Setup {
@@ -47,6 +48,7 @@ impl Setup {
             allow_from: Vec::new(),
             verify: VerifyMode::Off,
             cards: vec![card("me"), card("bob"), card("carol")],
+            tasks: None,
         }
     }
 
@@ -77,7 +79,8 @@ impl Setup {
             Some(blobs.clone() as Arc<dyn BlobStore>),
             self.wake,
             None,
-        );
+        )
+        .with_tasks(self.tasks);
         let server = McpServer::new(service);
         let (client_io, server_io) = tokio::io::duplex(1 << 20);
         let handle = tokio::spawn(async move {
@@ -649,4 +652,102 @@ async fn roots_changed_before_initialize_keeps_the_session() {
         .await;
     c.handshake().await;
     assert!(!c.tools().await.is_empty());
+}
+
+/// koined's task API as a list of calls and a canned answer.
+#[derive(Default)]
+struct FakeTasks {
+    calls: std::sync::Mutex<Vec<(String, Value)>>,
+    answer: std::sync::Mutex<Option<crate::ports::TaskApiError>>,
+}
+
+#[async_trait::async_trait]
+impl crate::ports::TaskApi for FakeTasks {
+    async fn get(&self, path: &[&str]) -> Result<Value, crate::ports::TaskApiError> {
+        self.post(path, Value::Null).await
+    }
+    async fn post(&self, path: &[&str], body: Value) -> Result<Value, crate::ports::TaskApiError> {
+        self.calls.lock().unwrap().push((path.join("/"), body));
+        match self.answer.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(json!({ "ok": true })),
+        }
+    }
+}
+
+#[tokio::test]
+async fn task_tools_come_with_koined_and_go_to_it() {
+    let mut c = generic().start().await;
+    let names: Vec<String> = c
+        .tools()
+        .await
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n == "list_tasks"),
+        "no koined, no tasks"
+    );
+
+    let fake = Arc::new(FakeTasks::default());
+    let mut setup = generic();
+    setup.tasks = Some(fake.clone());
+    let mut c = setup.start().await;
+    let names: Vec<String> = c
+        .tools()
+        .await
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    for tool in super::TASK_TOOLS {
+        assert!(names.iter().any(|n| n == tool), "{tool}");
+    }
+    c.ok("list_tasks", json!({})).await;
+    c.ok("get_subtask", json!({"subtask_id": "tk-1-2"})).await;
+    c.ok(
+        "report_progress",
+        json!({"subtask_id": "tk-1-2", "note": "half"}),
+    )
+    .await;
+    c.ok(
+        "create_subtask",
+        json!({"task_id": "tk-1", "title": "t", "description": "d", "requires": ["push"]}),
+    )
+    .await;
+    c.ok(
+        "assign_subtask",
+        json!({"subtask_id": "tk-1-2", "to": "bob"}),
+    )
+    .await;
+    c.ok("submit_task", json!({"task_id": "tk-1", "summary": "ok"}))
+        .await;
+    let calls = fake.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+        [
+            "tasks",
+            "subtasks/tk-1-2",
+            "subtasks/tk-1-2/progress",
+            "tasks/tk-1/subtasks",
+            "subtasks/tk-1-2/assign",
+            "tasks/tk-1/submit"
+        ]
+    );
+    assert_eq!(calls[2].1, json!({"note": "half"}));
+    assert_eq!(calls[3].1["requires"], json!(["push"]));
+
+    *fake.answer.lock().unwrap() = Some(crate::ports::TaskApiError::Refused(
+        "only the coordinator of group `payments` can do this".into(),
+    ));
+    let (code, message) = c
+        .err_code(
+            "cancel_subtask",
+            json!({"subtask_id": "tk-1-2", "reason": "x"}),
+        )
+        .await;
+    assert_eq!(code, -32600);
+    assert!(message.contains("only the coordinator"), "{message}");
+    *fake.answer.lock().unwrap() = Some(crate::ports::TaskApiError::Unsupported);
+    let (_, message) = c.err_code("list_tasks", json!({})).await;
+    assert!(message.contains("update koined"), "{message}");
 }

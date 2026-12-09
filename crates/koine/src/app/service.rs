@@ -18,7 +18,7 @@ use crate::app::guard::{DEFAULT_SENDS_PER_MIN, OutboundGuard, Outgoing};
 use crate::app::inbox::{Inbox, InboxStatus, TimeoutOutOfRange, WaitMessageOutcome};
 use crate::app::reserve::QuotaGate;
 use crate::app::wake::{Claim, Wake};
-use crate::ports::{BlobStore, BusPort, Inbound, TargetAdapter};
+use crate::ports::{BlobStore, BusPort, Inbound, TargetAdapter, TaskApi, TaskApiError};
 
 /// Default and maximum `wait_reply` timeout, so it fits the MCP call timeout.
 pub const WAIT_REPLY_DEFAULT_SECS: u64 = 90;
@@ -54,6 +54,15 @@ pub enum ServiceError {
 impl ServiceError {
     fn internal(e: &anyhow::Error) -> Self {
         Self::Internal(format!("{e:#}"))
+    }
+}
+
+fn task_error(e: TaskApiError) -> ServiceError {
+    match e {
+        TaskApiError::Unsupported | TaskApiError::Refused(_) => {
+            ServiceError::InvalidRequest(e.to_string())
+        }
+        TaskApiError::Failed(_) => ServiceError::Internal(e.to_string()),
     }
 }
 
@@ -138,6 +147,8 @@ pub struct BridgeService {
     outbound: Arc<std::sync::Mutex<OutboundGuard>>,
     /// The quota reserve brake, shown in `session_status`.
     quota: Option<QuotaGate>,
+    /// Group tasks in koined; `None` without koined.
+    tasks: Option<Arc<dyn TaskApi>>,
 }
 
 impl BridgeService {
@@ -162,7 +173,36 @@ impl BridgeService {
                 DEFAULT_SENDS_PER_MIN,
             ))),
             quota: None,
+            tasks: None,
         }
+    }
+
+    /// Lets the agent work on group tasks through koined.
+    #[must_use]
+    pub fn with_tasks(mut self, tasks: Option<Arc<dyn TaskApi>>) -> Self {
+        self.tasks = tasks;
+        self
+    }
+
+    /// Whether the agent can work on group tasks (koined is configured).
+    pub fn has_tasks(&self) -> bool {
+        self.tasks.is_some()
+    }
+
+    fn task_api(&self) -> Result<&Arc<dyn TaskApi>, ServiceError> {
+        self.tasks.as_ref().ok_or_else(|| {
+            ServiceError::InvalidRequest("group tasks need koined (no API URL or token)".into())
+        })
+    }
+
+    /// `GET /api/v1/<path...>` in koined.
+    pub async fn task_get(&self, path: &[&str]) -> Result<Value, ServiceError> {
+        self.task_api()?.get(path).await.map_err(task_error)
+    }
+
+    /// `POST /api/v1/<path...>` in koined.
+    pub async fn task_post(&self, path: &[&str], body: Value) -> Result<Value, ServiceError> {
+        self.task_api()?.post(path, body).await.map_err(task_error)
     }
 
     /// Shows the agent its own quota and pause in `session_status`.
@@ -971,10 +1011,17 @@ impl BridgeService {
              `files` (local paths) to attach files; download received ones with fetch_attachment. \
              Agents of an initiative may share a working group: list_groups shows each group's \
              purpose and members, session_status shows yours, and broadcast with `group` writes to \
-             just its members. Each running session needs its own agent id.{groups}",
+             just its members. Each running session needs its own agent id.{tasks}{groups}",
             id = me.agent_id(),
             alias = self.bus.alias(),
             ns = me.namespace(),
+            tasks = if self.has_tasks() {
+                " A group may also have tasks the user wrote in the panel: list_tasks shows them. \
+                 Its coordinator splits each into subtasks; work only on the subtask you were \
+                 given, report with report_progress and finish with complete_subtask."
+            } else {
+                ""
+            },
             groups = self.my_groups.get().map_or("", String::as_str),
         )
     }

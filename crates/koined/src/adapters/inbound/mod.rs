@@ -9,6 +9,7 @@ pub mod api_host_labels;
 pub mod api_launch;
 pub mod api_operator;
 pub mod api_reserves;
+pub mod api_tasks;
 pub mod api_telemetry;
 pub mod card_watch;
 pub mod mqtt_hook;
@@ -33,6 +34,7 @@ use crate::app::mqtt_access::AccessControl;
 use crate::app::operator::Operator;
 use crate::app::reserves::Reserves;
 use crate::app::roster::Rosters;
+use crate::app::tasks::Tasks;
 use crate::app::telemetry::Telemetry;
 use rate_limit::HttpLimits;
 
@@ -66,6 +68,8 @@ pub struct PublicState {
     pub telemetry: Arc<Telemetry>,
     /// Quota reserves.
     pub reserves: Arc<Reserves>,
+    /// Group tasks.
+    pub tasks: Arc<Tasks>,
 }
 
 /// Router of the public listener (behind the edge proxy).
@@ -222,6 +226,7 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
                 .put(api_approvals::set_management)
                 .layer(DefaultBodyLimit::max(4096)),
         )
+        .merge(api_tasks::routes())
         .route("/healthz", get(|| async { "ok" }))
         .merge(web::router())
         .with_state(state)

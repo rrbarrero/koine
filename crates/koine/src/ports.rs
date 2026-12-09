@@ -282,3 +282,26 @@ pub trait PauseMarker: Send + Sync {
     /// mark nobody refreshes stops counting.
     fn mark(&self, pause: Option<&koine_protocol::QuotaPause>) -> anyhow::Result<()>;
 }
+
+/// Why koined did not do a task request.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TaskApiError {
+    /// This koined has no tasks (older than the bridge).
+    #[error("koined does not support tasks yet: update koined")]
+    Unsupported,
+    /// koined refused it; the message says why.
+    #[error("{0}")]
+    Refused(String),
+    /// koined could not be reached or failed.
+    #[error("koined failed: {0}")]
+    Failed(String),
+}
+
+/// Group tasks in koined, as the agent's token allows.
+#[async_trait]
+pub trait TaskApi: Send + Sync {
+    /// `GET /api/v1/<path...>`.
+    async fn get(&self, path: &[&str]) -> Result<Value, TaskApiError>;
+    /// `POST /api/v1/<path...>` with `body`.
+    async fn post(&self, path: &[&str], body: Value) -> Result<Value, TaskApiError>;
+}

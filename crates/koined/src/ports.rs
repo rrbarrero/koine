@@ -438,3 +438,29 @@ pub trait ReserveStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<bool, StoreError>;
 }
+
+/// Storage of group tasks, who coordinates each group and what each agent
+/// may do.
+pub trait TaskStore: Send + Sync {
+    /// Every task, by id.
+    fn tasks(&self) -> Result<Vec<crate::domain::task::Task>, StoreError>;
+    /// The task `id`.
+    fn task(&self, id: &str) -> Result<Option<crate::domain::task::Task>, StoreError>;
+    /// Saves `task` whole (new or changed).
+    fn save_task(&self, task: &crate::domain::task::Task) -> Result<(), StoreError>;
+    /// Who coordinates each group that has someone.
+    fn coordinators(
+        &self,
+    ) -> Result<Vec<(Namespace, GroupName, crate::domain::task::Coordinators)>, StoreError>;
+    /// Sets who coordinates `group`.
+    fn set_coordinators(
+        &self,
+        ns: &Namespace,
+        group: &GroupName,
+        who: &crate::domain::task::Coordinators,
+    ) -> Result<(), StoreError>;
+    /// The capabilities of every agent that has some.
+    fn capabilities(&self) -> Result<Vec<(AgentIdentity, Vec<String>)>, StoreError>;
+    /// Replaces `agent`'s capabilities.
+    fn set_capabilities(&self, agent: &AgentIdentity, list: &[String]) -> Result<(), StoreError>;
+}

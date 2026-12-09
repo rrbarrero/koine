@@ -652,6 +652,7 @@ struct Feed {
     approvals: tokio::sync::broadcast::Receiver<()>,
     label_changes: tokio::sync::broadcast::Receiver<()>,
     host_labels: Arc<HostLabels>,
+    task_changes: tokio::sync::broadcast::Receiver<()>,
     /// Last pending list sent, so an unchanged list is not sent again.
     sent_approvals: Option<String>,
     operator: Arc<Operator>,
@@ -758,6 +759,13 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
                     Ok(()) | Err(RecvError::Lagged(_)) => feed.queue_host_labels(),
                     Err(RecvError::Closed) => return None,
                 },
+                // The panel reads the tasks again.
+                tick = feed.task_changes.recv() => match tick {
+                    Ok(()) | Err(RecvError::Lagged(_)) => feed.pending.push_back(
+                        Event::default().event("tasks").data("changed"),
+                    ),
+                    Err(RecvError::Closed) => return None,
+                },
                 _ = feed.recheck.tick() => {
                     // Logout or expiry ends the feed.
                     if feed.admin.authorize(Some(&feed.session_id), None, false).await.is_err() {
@@ -773,7 +781,7 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
 /// (`snapshot`), then each change (`card`, `removed`) and each message the
 /// operator sends or receives (`message`), and the pending tool approvals
 /// (`approvals`) and the host labels (`host_labels`) at the start and
-/// whenever they change.
+/// whenever they change, and `tasks` whenever the group tasks change.
 pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return error(&e);
@@ -790,6 +798,7 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
         messages: state.operator.subscribe(),
         approvals: state.operator.follow_approvals(),
         label_changes: state.host_labels.follow(),
+        task_changes: state.tasks.follow(),
         host_labels: state.host_labels.clone(),
         sent_approvals: None,
         operator: state.operator.clone(),

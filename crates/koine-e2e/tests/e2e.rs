@@ -2579,3 +2579,198 @@ async fn the_panel_renames_hosts_without_two_showing_the_same_name() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn a_group_task_is_split_assigned_done_reviewed_and_closed() {
+    use koine::adapters::tasks_http::HttpTasks;
+    use koine::ports::{TaskApi, TaskApiError};
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let group = format!("{ns}:build");
+    admin
+        .post(
+            "/api/v1/admin/groups",
+            json!({"namespace": ns, "name": "build", "description": "e2e"}),
+        )
+        .await;
+    let send = |method: reqwest::Method, path: String, body: Value| {
+        let admin = &admin;
+        async move {
+            let r = admin
+                .http
+                .request(method, format!("{API}{path}"))
+                .header("cookie", &admin.cookie)
+                .header("x-koine-csrf", &admin.csrf)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            assert!(r.status().is_success(), "{path}: {}", r.status());
+            r.json::<Value>().await.unwrap_or(Value::Null)
+        }
+    };
+    let mut agents = Vec::new();
+    let mut apis = Vec::new();
+    for name in ["lead", "worker"] {
+        let a = agent(&admin, &ns, name).await;
+        send(
+            reqwest::Method::PUT,
+            format!("/api/v1/admin/groups/{group}/members/{}", agent_id(name)),
+            json!({}),
+        )
+        .await;
+        apis.push(
+            HttpTasks::new(
+                http_client(&tls(), Duration::from_secs(10)).unwrap(),
+                API,
+                Secret::new(a.token.clone()),
+            )
+            .unwrap(),
+        );
+        wait_for_card(&a.bus, a.identity.agent_id()).await;
+        agents.push(a);
+    }
+    let (lead, worker) = (&apis[0], &apis[1]);
+    send(
+        reqwest::Method::PUT,
+        format!("/api/v1/admin/groups/{group}/coordinators"),
+        json!({"coordinator": agent_id("lead"), "substitute": null}),
+    )
+    .await;
+    send(
+        reqwest::Method::PUT,
+        format!(
+            "/api/v1/admin/agents/{ns}:{}/capabilities",
+            agent_id("worker")
+        ),
+        json!({"capabilities": ["e2e"]}),
+    )
+    .await;
+    let task = admin
+        .post(
+            "/api/v1/admin/tasks",
+            json!({"group": group, "title": "Add a health check", "description": "GET /health returns 200"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // koined sees both agents online once their cards are retained.
+    let listed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(v) = lead.get(&["tasks"]).await
+                && v.to_string().contains(&task)
+            {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the coordinator lists the task");
+    assert!(
+        listed.to_string().contains("Add a health check"),
+        "{listed}"
+    );
+
+    let sub = lead
+        .post(
+            &["tasks", &task, "subtasks"],
+            json!({"title": "Write the endpoint", "description": "In the API", "requires": ["e2e"]}),
+        )
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Only the coordinator splits and assigns.
+    assert!(matches!(
+        worker
+            .post(
+                &["tasks", &task, "subtasks"],
+                json!({"title": "x", "description": "y"})
+            )
+            .await,
+        Err(TaskApiError::Refused(_))
+    ));
+    let assigned = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match lead
+                .post(
+                    &["subtasks", &sub, "assign"],
+                    json!({"to": agent_id("worker")}),
+                )
+                .await
+            {
+                Ok(v) => return v,
+                // Its card may not have reached koined yet.
+                Err(TaskApiError::Refused(m)) if m.contains("not connected") => {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                Err(e) => panic!("assign: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("the worker is assignable");
+    assert_eq!(assigned["owner"], agent_id("worker"), "{assigned}");
+
+    let read = worker.get(&["subtasks", &sub]).await.unwrap();
+    assert!(
+        read.to_string().contains("GET /health returns 200"),
+        "{read}"
+    );
+    worker
+        .post(
+            &["subtasks", &sub, "progress"],
+            json!({"note": "route added"}),
+        )
+        .await
+        .unwrap();
+    worker
+        .post(
+            &["subtasks", &sub, "complete"],
+            json!({"summary": "done on branch health"}),
+        )
+        .await
+        .unwrap();
+    let submitted = lead
+        .post(
+            &["tasks", &task, "submit"],
+            json!({"summary": "health check added"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(submitted["state"], "review");
+
+    let state_of = |overview: Value| {
+        overview["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == task.as_str())
+            .map(|t| t["state"].clone())
+            .unwrap()
+    };
+    let overview = send(
+        reqwest::Method::GET,
+        "/api/v1/admin/tasks".into(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(state_of(overview), "review");
+    admin
+        .post(&format!("/api/v1/admin/tasks/{task}/close"), json!({}))
+        .await;
+    let overview = send(
+        reqwest::Method::GET,
+        "/api/v1/admin/tasks".into(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(state_of(overview), "closed");
+    drop(agents);
+}

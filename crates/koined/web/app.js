@@ -36,6 +36,7 @@ const state = {
   activity: null,      // agent whose events #activity-dialog shows: { id, events, oldest, more }
   summaryWindow: "24h", // window of the Activity view: 1h, 24h, 7d or 30d
   usagePairs: false, // whether every message pair shows, not just the busiest
+  tasks: null,         // GET /api/v1/admin/tasks: { tasks, coordinators, capabilities, capability_names, limits }
 };
 
 const $ = (id) => document.getElementById(id);
@@ -265,10 +266,11 @@ function showView(name) {
     tab.setAttribute("aria-selected", String(tab.dataset.view === name));
   }
   window.scrollTo({ top: 0 });
-  for (const v of ["agents", "groups", "activity", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
+  for (const v of ["agents", "groups", "tasks", "activity", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
   if (name === "activity") { loadSummary(); loadUsage(); }
   if (name === "connect") loadInvites();
-  if (name === "groups") loadGroups();
+  if (name === "groups") { loadGroups(); loadTasks(); }
+  if (name === "tasks") { loadTasks(); if (!state.groupsLoaded) loadGroups(); }
   if (name === "namespaces") { loadNamespaces(); loadAudit(); }
 }
 
@@ -327,6 +329,7 @@ function startFeed() {
   });
   feed.addEventListener("message", (ev) => onMessage(JSON.parse(ev.data)));
   feed.addEventListener("host_labels", (ev) => setHostLabels(JSON.parse(ev.data)));
+  feed.addEventListener("tasks", () => loadTasks());
   feed.addEventListener("approvals", (ev) => {
     // Newer than any read still in flight.
     state.approvalsRead++;
@@ -433,7 +436,7 @@ menu.addEventListener("beforetoggle", (ev) => {
 for (const m of [menu, $("user-menu")]) {
   m.addEventListener("keydown", (ev) => {
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(ev.key)) return;
-    const items = [...m.querySelectorAll("[role=menuitem]")];
+    const items = [...m.querySelectorAll("[role=menuitem]")].filter((i) => i.checkVisibility());
     const at = items.indexOf(document.activeElement);
     const next = ev.key === "Home" ? 0 : ev.key === "End" ? items.length - 1
       : (at + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
@@ -449,7 +452,7 @@ $("user-menu-open").addEventListener("click", (ev) => {
   btn.setAttribute("aria-expanded", "true");
   userMenu.showPopover();
   placePopover(userMenu, btn);
-  userMenu.querySelector("[role=menuitem]").focus();
+  [...userMenu.querySelectorAll("[role=menuitem]")].find((i) => i.checkVisibility())?.focus();
 });
 userMenu.addEventListener("toggle", (ev) => {
   if (ev.newState === "closed") $("user-menu-open").setAttribute("aria-expanded", "false");
@@ -505,10 +508,13 @@ $("reserves-form").addEventListener("submit", async (ev) => {
   finally { submit.disabled = false; }
 });
 
-userMenu.querySelector("[data-view]").addEventListener("click", (ev) => {
-  userMenu.hidePopover();
-  showView(ev.currentTarget.dataset.view);
-});
+// On phones "Connect a machine" is in this menu, to leave the tabs room.
+for (const item of userMenu.querySelectorAll("[data-view]")) {
+  item.addEventListener("click", (ev) => {
+    userMenu.hidePopover();
+    showView(ev.currentTarget.dataset.view);
+  });
+}
 
 const moreIcon = () => chatIcon(["M12 12h.01", "M19 12h.01", "M5 12h.01"], "size-4");
 const moreButton = (label, onclick) => el("button", {
@@ -2837,6 +2843,7 @@ function groupDetails(g) {
       el("div", { class: "flex flex-wrap items-center justify-between gap-2" }, el("h3", { class: "text-sm font-semibold", text: "Description" }), edit),
       description, editor),
     modeSection(g),
+    groupTasksSection(g),
     el("section", { class: "grid gap-2 border-t pt-4" },
       el("h3", { class: "text-sm font-semibold", text: "Members" }),
       members.length ? el("div", { class: "flex flex-wrap gap-2" }, members) : el("p", { class: "text-muted-foreground text-sm", text: "No members yet." }),
@@ -3841,6 +3848,253 @@ $("session-start").addEventListener("submit", async (ev) => {
   }
 });
 
+// ---------- group tasks ----------
+
+// The operator writes a task for a group; its coordinator (an agent) splits
+// it into subtasks and gives them to members. What agents write is shown as
+// theirs: plain text, with its author.
+
+const taskStates = {
+  open: ["Open", "secondary"], paused: ["Paused", "outline"], review: ["To review", "default"],
+  closed: ["Closed", "outline"], cancelled: ["Cancelled", "outline"],
+};
+const subtaskStates = {
+  pending: ["Pending", "outline"], in_progress: ["In progress", "secondary"], paused: ["Paused", "outline"],
+  done: ["Done", "default"], cancelled: ["Cancelled", "outline"],
+};
+const stateBadge = (map, s) => badge(...(map[s] || [s, "outline"]));
+let tasksLoad = 0;
+
+async function loadTasks() {
+  const request = ++tasksLoad;
+  try {
+    const overview = await api("GET", "/api/v1/admin/tasks");
+    if (request !== tasksLoad) return;
+    state.tasks = overview;
+  } catch (e) {
+    if (request !== tasksLoad) return;
+    if (!state.tasks) $("tasks-count").textContent = "Tasks unavailable";
+    if (e.status !== 401) flash(`Could not load tasks: ${e.message}`, true);
+    return;
+  }
+  const review = state.tasks.tasks.filter((t) => t.state === "review").length;
+  $("nav-review-badge").textContent = review;
+  $("nav-review-badge").hidden = review === 0;
+  if (!$("view-tasks").hidden) renderTasks();
+  if (!$("view-groups").hidden) {
+    for (const row of document.querySelectorAll("#groups-list details[open] .group-tasks")) {
+      const g = state.groups.find((x) => x.id === row.dataset.group);
+      if (g) row.replaceWith(groupTasksSection(g));
+    }
+  }
+}
+
+const groupCoordinators = (groupId) => state.tasks?.coordinators.find((c) => c.group === groupId) || {};
+const agentCapabilities = (namespace, agentId) => state.tasks?.capabilities[`${namespace}:${agentId}`] || [];
+
+function renderTasks() {
+  const list = $("tasks-list");
+  const open = new Set([...list.querySelectorAll("details[open]")].map((d) => d.dataset.task));
+  const all = state.tasks?.tasks || [];
+  const shown = $("tasks-filter").value === "all" ? all : all.filter((t) => !["closed", "cancelled"].includes(t.state));
+  shown.sort((a, b) => (b.state === "review") - (a.state === "review") || b.updated_at.localeCompare(a.updated_at));
+  list.replaceChildren(...shown.map((t) => taskCard(t, open.has(t.id))));
+  $("tasks-count").textContent = all.length ? `${shown.length === all.length ? all.length : `${shown.length} of ${all.length}`} ${all.length === 1 ? "task" : "tasks"}` : "";
+  $("tasks-empty").hidden = all.length !== 0;
+}
+
+function taskCard(t, open) {
+  const count = (s) => t.subtasks.filter((x) => x.state === s).length;
+  const progress = t.subtasks.length ? `${count("done")} of ${plural(t.subtasks.length - count("cancelled"), "subtask")} done` : "No subtasks yet";
+  const coordinator = t.coordinator ? `Coordinator: ${agentName(t.namespace, t.coordinator)}` : "No coordinator available";
+  const row = el("details", { name: "task", class: "group-entry bg-background rounded-xl border", "data-task": t.id, open },
+    el("summary", { class: "group-summary" },
+      el("span", { class: "grid min-w-0 gap-0.5" },
+        el("span", { class: "flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1" },
+          el("span", { class: "group-name", text: t.title }),
+          stateBadge(taskStates, t.state),
+          el("span", { class: "agent-ns", text: t.group_id })),
+        el("span", { class: "text-muted-foreground truncate text-sm", text: `${coordinator} · ${progress}` })),
+      el("span", { class: "group-meta" }, el("span", { class: "group-stats tabular-nums", text: fmtTime(t.updated_at) }))));
+  const init = () => { if (!row.lastElementChild.matches(".group-details")) row.append(taskDetails(t)); };
+  if (open) init();
+  row.addEventListener("toggle", () => { if (row.open) init(); });
+  return row;
+}
+
+function noteList(notes) {
+  return el("ul", { class: "grid gap-2" }, notes.map((n) => el("li", { class: "grid gap-0.5 border-s-2 ps-3" },
+    el("span", { class: "text-muted-foreground text-xs", text: `${n.author} · ${n.kind} · ${fmtTime(n.at)}` }),
+    el("span", { class: "text-sm wrap-anywhere whitespace-pre-wrap", text: n.text }))));
+}
+
+function subtaskItem(t, s) {
+  const owner = s.owner ? agentName(t.namespace, s.owner) : "nobody";
+  const cancel = !["done", "cancelled"].includes(s.state) && !["closed", "cancelled"].includes(t.state)
+    ? button("Cancel subtask", () => cancelSubtask(s), "ghost-destructive") : null;
+  return el("li", { class: "grid gap-2 rounded-lg border p-3" },
+    el("div", { class: "flex flex-wrap items-center gap-2" },
+      el("span", { class: "font-mono text-xs", text: s.id }),
+      el("span", { class: "font-medium", text: s.title }),
+      stateBadge(subtaskStates, s.state),
+      ...s.requires.map((r) => badge(r, "outline"))),
+    el("p", { class: "text-muted-foreground text-xs", text: `Owner: ${owner} · written by ${s.written_by} (coordinator)` }),
+    el("p", { class: "text-sm wrap-anywhere whitespace-pre-wrap", text: s.description }),
+    s.notes.length ? noteList(s.notes) : null,
+    cancel ? el("div", { class: "flex justify-end" }, cancel) : null);
+}
+
+function taskDetails(t) {
+  const act = (action, label, variant = "outline", note = null) => button(label, () => taskAction(t, action, note), variant);
+  const actions = {
+    open: [act("pause", "Pause"), act("cancel", "Cancel task", "ghost-destructive", "Why is it cancelled? (optional)")],
+    paused: [act("resume", "Resume", "primary"), act("cancel", "Cancel task", "ghost-destructive", "Why is it cancelled? (optional)")],
+    review: [act("close", "Close", "primary"), act("reopen", "Reopen", "outline", "What is missing? The coordinator reads it."),
+      act("cancel", "Cancel task", "ghost-destructive", "Why is it cancelled? (optional)")],
+  }[t.state] || [];
+  return el("div", { class: "group-details grid gap-4 border-t p-4" },
+    el("section", { class: "grid gap-2" },
+      el("h3", { class: "text-sm font-semibold", text: "What to do" }),
+      el("p", { class: `text-sm wrap-anywhere whitespace-pre-wrap ${t.description ? "" : "text-muted-foreground"}`, text: t.description || "No description." }),
+      t.repo || t.base ? el("p", { class: "text-muted-foreground text-xs", text: [t.repo && `Repository: ${t.repo}`, t.base && `base ${t.base}`].filter(Boolean).join(" · ") }) : null,
+      el("p", { class: "text-muted-foreground text-xs", text: `Written by ${t.created_by} · ${fmtTime(t.created_at)}` })),
+    t.summary ? el("section", { class: "grid gap-2 border-t pt-4" },
+      el("h3", { class: "text-sm font-semibold", text: `Summary by ${t.summary.author} (coordinator)` }),
+      el("p", { class: "text-sm wrap-anywhere whitespace-pre-wrap", text: t.summary.text })) : null,
+    t.notes.length ? el("section", { class: "grid gap-2 border-t pt-4" },
+      el("h3", { class: "text-sm font-semibold", text: "Notes" }), noteList(t.notes)) : null,
+    el("section", { class: "grid gap-2 border-t pt-4" },
+      el("h3", { class: "text-sm font-semibold", text: "Subtasks" }),
+      t.subtasks.length ? el("ul", { class: "grid gap-2" }, t.subtasks.map((s) => subtaskItem(t, s)))
+        : el("p", { class: "text-muted-foreground text-sm", text: t.coordinator ? "The coordinator has not split it yet." : "Waiting for a coordinator: name one in the group, and make sure it is connected." })),
+    actions.length ? el("footer", { class: "flex flex-wrap items-center gap-2 border-t pt-4" }, actions) : null);
+}
+
+// Asks for a note; resolves to the text, or null when cancelled.
+function askNote(title, text, action, required) {
+  const dialog = $("task-note-dialog");
+  $("task-note-heading").textContent = title;
+  $("task-note-text").textContent = text;
+  $("task-note-ok").textContent = action;
+  $("task-note").value = "";
+  $("task-note").required = required;
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok" ? $("task-note").value : null), { once: true });
+  });
+}
+
+async function taskAction(t, action, noteText) {
+  let note = "";
+  if (noteText) {
+    note = await askNote(`${action === "reopen" ? "Reopen" : "Cancel"} ${t.title}`, noteText, action === "reopen" ? "Reopen" : "Cancel task", action === "reopen");
+    if (note === null) return;
+  }
+  try {
+    await api("POST", `/api/v1/admin/tasks/${encodeURIComponent(t.id)}/${action}`, { note });
+    await loadTasks();
+  } catch (e) { if (e.status !== 401) flash(`Could not change the task: ${e.message}`, true); }
+}
+
+async function cancelSubtask(s) {
+  const reason = await askNote(`Cancel subtask ${s.id}`, "Why? Its owner and the coordinator are told.", "Cancel subtask", true);
+  if (reason === null) return;
+  try {
+    await api("POST", `/api/v1/admin/subtasks/${encodeURIComponent(s.id)}/cancel`, { reason });
+    await loadTasks();
+  } catch (e) { if (e.status !== 401) flash(`Could not cancel: ${e.message}`, true); }
+}
+
+function openTaskCreate(groupId) {
+  const select = $("task-group");
+  select.replaceChildren(...state.groups.map((g) => el("option", { value: g.id, text: g.id })));
+  if (groupId) select.value = groupId;
+  const hint = () => {
+    const c = groupCoordinators(select.value);
+    $("task-group-hint").textContent = c.coordinator
+      ? `Coordinator: ${agentName(select.value.split(":")[0], c.coordinator)}${c.substitute ? `, substitute: ${agentName(select.value.split(":")[0], c.substitute)}` : ""}.`
+      : "This group has no coordinator yet: the task waits until you name one.";
+  };
+  select.onchange = hint;
+  hint();
+  $("task-create-dialog").showModal();
+  $("task-title").focus();
+}
+
+$("task-new").addEventListener("click", async () => {
+  if (!state.groupsLoaded) await loadGroups();
+  if (!state.groups.length) { flash("Create a group first: a task is for a group.", true); return; }
+  openTaskCreate();
+});
+for (const b of document.querySelectorAll("[data-open-task-new]")) b.addEventListener("click", () => $("task-new").click());
+$("tasks-filter").addEventListener("change", renderTasks);
+
+$("task-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  const submit = ev.submitter ?? form.querySelector("[type=submit]");
+  if (submit.disabled) return;
+  const { group, title, description, repo, base } = form.elements;
+  submit.disabled = true;
+  try {
+    await api("POST", "/api/v1/admin/tasks", {
+      group: group.value, title: title.value, description: description.value, repo: repo.value, base: base.value,
+    });
+    flash(`Task created for ${group.value}.`);
+    $("task-create-dialog").close();
+    for (const f of [title, description, repo, base]) f.value = "";
+    $("tasks-filter").value = "active";
+    await loadTasks();
+  } catch (e) { if (e.status !== 401) flash(`Create failed: ${e.message}`, true); }
+  finally { submit.disabled = false; }
+});
+
+// In a group: who coordinates its tasks and what each member may do.
+function groupTasksSection(g) {
+  const c = groupCoordinators(g.id);
+  const options = (blank) => [el("option", { value: "", text: blank }),
+    ...g.members.map((id) => el("option", { value: id, text: agentName(g.namespace, id) }))];
+  const coordinator = el("select", { class: "select w-auto", "aria-label": `Coordinator of ${g.name}` }, options("No coordinator"));
+  const substitute = el("select", { class: "select w-auto", "aria-label": `Substitute coordinator of ${g.name}` }, options("No substitute"));
+  coordinator.value = c.coordinator || "";
+  substitute.value = c.substitute || "";
+  const save = button("Save", async () => {
+    save.disabled = true;
+    try {
+      await api("PUT", `${groupUrl(g)}/coordinators`, { coordinator: coordinator.value || null, substitute: substitute.value || null });
+      flash(`${g.name}: coordinator saved.`);
+      await loadTasks();
+    } catch (e) { if (e.status !== 401) flash(`Could not save: ${e.message}`, true); }
+    finally { save.disabled = false; }
+  }, "primary");
+  const names = state.tasks?.capability_names || [];
+  const capabilityRows = g.members.map((id) => {
+    const has = agentCapabilities(g.namespace, id);
+    return el("div", { class: "flex flex-wrap items-center gap-3" },
+      el("span", { class: "min-w-32 text-sm", text: agentName(g.namespace, id) }),
+      names.map((name) => el("label", { class: "label gap-1.5 text-sm font-normal" },
+        el("input", { type: "checkbox", class: "input", checked: has.includes(name), onchange: async (ev) => {
+          const next = ev.target.checked ? [...has, name] : has.filter((x) => x !== name);
+          try {
+            await api("PUT", `/api/v1/admin/agents/${encodeURIComponent(`${g.namespace}:${id}`)}/capabilities`, { capabilities: next });
+            await loadTasks();
+          } catch (e) { ev.target.checked = !ev.target.checked; if (e.status !== 401) flash(`Could not save: ${e.message}`, true); }
+        } }),
+        name)));
+  });
+  const current = c.current ? agentName(g.namespace, c.current) : "nobody";
+  return el("section", { class: "group-tasks grid gap-3 border-t pt-4", "data-group": g.id },
+    el("div", { class: "flex flex-wrap items-center justify-between gap-2" },
+      el("h3", { class: "text-sm font-semibold", text: "Tasks" }),
+      button("New task for this group", () => openTaskCreate(g.id))),
+    el("p", { class: "text-muted-foreground text-xs", text: `The coordinator splits the group's tasks and gives the subtasks to members; the substitute stands in while it is offline or paused for quota. Better from another account. Coordinating now: ${current}.` }),
+    el("div", { class: "flex flex-wrap items-center gap-2" }, coordinator, substitute, save),
+    g.members.length ? el("div", { class: "grid gap-2" },
+      el("p", { class: "text-muted-foreground text-xs", text: "What each member may be given. Only you set this." }),
+      capabilityRows) : null);
+}
+
 function refreshAll() {
   loadHostLabels();
   loadLaunchers();
@@ -3848,6 +4102,7 @@ function refreshAll() {
   loadAgents();
   loadGroups();
   loadApprovals();
+  loadTasks();
 }
 
 setInterval(() => { if (state.csrf && !$("view-agents").hidden) loadAgents(); }, 30000);

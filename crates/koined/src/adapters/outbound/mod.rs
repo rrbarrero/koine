@@ -7,6 +7,7 @@ mod sqlite_approvals;
 mod sqlite_events;
 mod sqlite_host_labels;
 mod sqlite_reserves;
+mod sqlite_tasks;
 
 use chrono::{DateTime, Utc};
 

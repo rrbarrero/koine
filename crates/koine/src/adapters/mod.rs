@@ -16,6 +16,7 @@ pub mod quota;
 pub mod quota_reserve;
 pub mod secrets;
 pub mod targets;
+pub mod tasks_http;
 pub mod telemetry_http;
 pub mod tls;
 pub mod tmux;

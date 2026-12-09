@@ -101,9 +101,34 @@ pub enum AuditAction {
     HostLabelSet,
     /// An administrator removed a host's label (subject: `<host>`).
     HostLabelCleared,
+    /// An administrator wrote a task for a group (subject: `<task> <ns>:<group>`).
+    TaskCreated,
+    /// An administrator paused, resumed, closed, reopened or cancelled a
+    /// task (subject: `<task> <action>`).
+    TaskChanged,
+    /// A coordinator said a task is finished (subject: the task).
+    TaskSubmitted,
+    /// A coordinator added a subtask (subject: the subtask).
+    SubtaskCreated,
+    /// A coordinator gave a subtask to an agent (subject: `<subtask> <agent_id>`).
+    SubtaskAssigned,
+    /// An owner finished its subtask (subject: the subtask).
+    SubtaskCompleted,
+    /// A coordinator or an administrator cancelled a subtask (subject: the
+    /// subtask).
+    SubtaskCancelled,
+    /// koined gave back the subtask of an owner that left its group
+    /// (subject: `<subtask> <agent_id>`).
+    SubtaskFreed,
+    /// An administrator named a group's coordinator and substitute
+    /// (subject: `<ns>:<group> <coordinator> <substitute>`).
+    CoordinatorsChanged,
+    /// An administrator changed what an agent may do (subject: `<agent>
+    /// <capabilities>`).
+    CapabilitiesChanged,
 }
 
-const ACTIONS: [(AuditAction, &str); 40] = [
+const ACTIONS: [(AuditAction, &str); 50] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -153,6 +178,16 @@ const ACTIONS: [(AuditAction, &str); 40] = [
     (AuditAction::QuotaOverrideCleared, "quota_override_cleared"),
     (AuditAction::HostLabelSet, "host_label_set"),
     (AuditAction::HostLabelCleared, "host_label_cleared"),
+    (AuditAction::TaskCreated, "task_created"),
+    (AuditAction::TaskChanged, "task_changed"),
+    (AuditAction::TaskSubmitted, "task_submitted"),
+    (AuditAction::SubtaskCreated, "subtask_created"),
+    (AuditAction::SubtaskAssigned, "subtask_assigned"),
+    (AuditAction::SubtaskCompleted, "subtask_completed"),
+    (AuditAction::SubtaskCancelled, "subtask_cancelled"),
+    (AuditAction::SubtaskFreed, "subtask_freed"),
+    (AuditAction::CoordinatorsChanged, "coordinators_changed"),
+    (AuditAction::CapabilitiesChanged, "capabilities_changed"),
 ];
 
 impl AuditAction {

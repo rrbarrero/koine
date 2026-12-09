@@ -27,10 +27,12 @@ use koined::app::operator::Operator;
 use koined::app::passwords::{PasswordPool, PoolConfig};
 use koined::app::reserves::{Reserves, wake_at_resets};
 use koined::app::roster::{CardReads, Rosters};
+use koined::app::tasks::{Tasks, keep_reconciled, notify};
 use koined::app::telemetry::{BROKER_QUEUE, BrokerEvents, Retention, Telemetry, run_retention};
 use koined::config::{Config, read_secret_file};
 use koined::domain::flood::FloodPolicy;
 use koined::domain::rate::Rate;
+use koined::domain::task::TaskLimits;
 use koined::domain::totp::TotpSecret;
 use koined::ports::{Clock, Random, Store};
 use tracing_subscriber::EnvFilter;
@@ -42,6 +44,8 @@ const TELEMETRY_RETENTION_EVERY: Duration = Duration::from_secs(3600);
 
 /// How often koined looks for paused agents whose quota reset.
 const QUOTA_WAKE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+/// How often tasks are checked against their groups' members.
+const TASKS_RECONCILE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -212,6 +216,26 @@ async fn main() -> anyhow::Result<()> {
         clock.clone(),
         cards.clone(),
     ));
+    let limits = TaskLimits {
+        subtasks_per_task: cfg.task_max_subtasks.max(1),
+        reassignments_per_hour: cfg.task_reassignments_per_hour,
+        coordinator_wakes_per_hour: cfg.task_coordinator_wakes_per_hour.max(1),
+    };
+    let (notices, notices_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(notify::deliver(
+        notices_rx,
+        operator.clone(),
+        limits.coordinator_wakes_per_hour,
+    ));
+    let tasks = Arc::new(Tasks::new(
+        store.clone(),
+        sqlite.clone(),
+        clock.clone(),
+        live.clone(),
+        limits,
+        notices,
+    ));
+    tokio::spawn(keep_reconciled(tasks.clone(), TASKS_RECONCILE_EVERY));
     let public = Arc::new(PublicState {
         enrollment: Enrollment::new(
             access.clone(),
@@ -240,6 +264,7 @@ async fn main() -> anyhow::Result<()> {
         public_host: public_host(&cfg.public_api_url),
         telemetry,
         reserves: Arc::new(Reserves::new(sqlite.clone(), store.clone(), clock.clone())),
+        tasks,
     });
     tokio::spawn(wake_at_resets(
         live.clone(),

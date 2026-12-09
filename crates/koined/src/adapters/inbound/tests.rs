@@ -56,6 +56,7 @@ struct Api {
     group_bus: Arc<crate::testing::FakeGroupBus>,
     groups: Arc<crate::app::groups::WorkingGroups>,
     telemetry: Arc<crate::app::telemetry::Telemetry>,
+    task_notices: std::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<crate::app::tasks::Notice>>,
 }
 
 fn cheap_pool() -> PoolConfig {
@@ -120,6 +121,15 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         true,
         crate::app::telemetry::Retention::default(),
     ));
+    let (task_tx, task_rx) = tokio::sync::mpsc::unbounded_channel();
+    let tasks = Arc::new(crate::app::tasks::Tasks::new(
+        world.store.clone(),
+        world.store.clone(),
+        world.clock.clone(),
+        live.clone(),
+        crate::domain::task::TaskLimits::default(),
+        task_tx,
+    ));
     let state = Arc::new(PublicState {
         enrollment: Enrollment::new(
             world.access.clone(),
@@ -156,6 +166,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
             world.store.clone(),
             world.clock.clone(),
         )),
+        tasks,
     });
     Api {
         public: public_router(state),
@@ -170,6 +181,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         group_bus,
         groups,
         telemetry,
+        task_notices: std::sync::Mutex::new(task_rx),
     }
 }
 
@@ -4434,4 +4446,221 @@ async fn admins_read_counters_by_host_and_group_and_export_the_filtered_events()
             assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{path}");
         }
     }
+}
+
+fn online(ns: &str, id: &str) -> koine_protocol::AgentCard {
+    koine_protocol::AgentCard {
+        id: koine_protocol::AgentId::parse(id).unwrap(),
+        alias: None,
+        namespace: koine_protocol::Namespace::parse(ns).unwrap(),
+        kind: koine_protocol::AgentKind::Codex,
+        host: "m".into(),
+        cwd: "/w".into(),
+        description: String::new(),
+        online: true,
+        since: chrono::DateTime::UNIX_EPOCH,
+        version: String::new(),
+        public_key: None,
+        wake: true,
+        group_modes: true,
+        approvals: Vec::new(),
+        launcher: None,
+        quota: None,
+        os: None,
+        arch: None,
+        last_failure: None,
+        quota_pause: None,
+    }
+}
+
+#[tokio::test]
+async fn a_group_task_is_written_split_done_and_closed_over_http() {
+    let api = api();
+    let s = login(&api).await;
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/namespaces",
+        json!({"name": "team"}),
+    )
+    .await;
+    let (_, _, machine) = enroll_machine(&api, &s, "team", "m").await;
+    let mut bearer = std::collections::HashMap::new();
+    for (n, id) in [(31, "m-lead"), (32, "m-web")] {
+        let enrolled = provision(&api, &machine, id, n).await;
+        bearer.insert(
+            id,
+            format!("Bearer {}", enrolled.body["token"].as_str().unwrap()),
+        );
+        api.live
+            .apply(crate::app::live::CardChange::Updated(Box::new(online(
+                "team", id,
+            ))));
+    }
+    let as_agent = async |id: &str, method: &str, uri: &str, body: Value| {
+        call(
+            &api.public,
+            method,
+            uri,
+            "198.51.100.2",
+            &[("authorization", bearer[id].as_str())],
+            body,
+        )
+        .await
+    };
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/groups",
+        json!({"namespace": "team", "name": "payments"}),
+    )
+    .await;
+    for id in ["m-lead", "m-web"] {
+        put(
+            &api,
+            &s,
+            &format!("/api/v1/admin/groups/team:payments/members/{id}"),
+            Value::Null,
+        )
+        .await;
+    }
+    let r = put(
+        &api,
+        &s,
+        "/api/v1/admin/groups/team:payments/coordinators",
+        json!({"coordinator": "m-lead", "substitute": null}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = put(
+        &api,
+        &s,
+        "/api/v1/admin/agents/team:m-web/capabilities",
+        json!({"capabilities": ["push", "nope"]}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let r = post(
+        &api,
+        &s,
+        "/api/v1/admin/tasks",
+        json!({"group": "team:payments", "title": "Refunds", "description": "Add refunds."}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let task = r.body["id"].as_str().unwrap().to_owned();
+    let notice = api.task_notices.lock().unwrap().try_recv().unwrap();
+    assert_eq!(notice.to.to_string(), "team:m-lead");
+
+    let r = as_agent("m-lead", "GET", "/api/v1/tasks", Value::Null).await;
+    assert_eq!(r.body["tasks"][0]["you_coordinate"], true);
+    let new_subtask = json!({"title": "Endpoint", "description": "POST /refunds"});
+    let uri = format!("/api/v1/tasks/{task}/subtasks");
+    let r = as_agent("m-web", "POST", &uri, new_subtask.clone()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = as_agent("m-lead", "POST", &uri, new_subtask).await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let sub = r.body["id"].as_str().unwrap().to_owned();
+    let r = as_agent(
+        "m-lead",
+        "POST",
+        &format!("/api/v1/subtasks/{sub}/assign"),
+        json!({"to": "m-web"}),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.body["owner"].clone()),
+        (StatusCode::OK, json!("m-web"))
+    );
+
+    let r = as_agent(
+        "m-web",
+        "GET",
+        &format!("/api/v1/subtasks/{sub}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(r.body["subtask"]["written_by"], "m-lead");
+    let r = as_agent(
+        "m-web",
+        "POST",
+        &format!("/api/v1/subtasks/{sub}/complete"),
+        json!({"summary": ""}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = as_agent(
+        "m-web",
+        "POST",
+        &format!("/api/v1/subtasks/{sub}/complete"),
+        json!({"summary": "done"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = as_agent(
+        "m-lead",
+        "POST",
+        &format!("/api/v1/tasks/{task}/submit"),
+        json!({"summary": "ready"}),
+    )
+    .await;
+    assert_eq!(r.body["state"], "review");
+
+    let overview = get(&api, &s, "/api/v1/admin/tasks").await;
+    assert_eq!(overview.body["tasks"][0]["state"], "review");
+    assert_eq!(overview.body["coordinators"][0]["current"], "m-lead");
+    // A malformed note is an error, not an empty note.
+    let (status, _, body) = call_raw(
+        &api.public,
+        "POST",
+        &format!("/api/v1/admin/tasks/{task}/reopen"),
+        &s.write(),
+        "application/json",
+        br#"{"note": "#.to_vec(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    // Bodies are capped.
+    let (status, _, _) = call_raw(
+        &api.public,
+        "POST",
+        "/api/v1/admin/tasks",
+        &s.write(),
+        "application/json",
+        serde_json::to_vec(&json!({"group": "team:payments", "title": "big", "description": "x".repeat(super::api_tasks::MAX_BODY)})).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let r = post(
+        &api,
+        &s,
+        &format!("/api/v1/admin/tasks/{task}/close"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(r.body["state"], "closed");
+    let r = post(
+        &api,
+        &s,
+        &format!("/api/v1/admin/tasks/{task}/explode"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = call(
+        &api.public,
+        "GET",
+        "/api/v1/tasks",
+        "198.51.100.2",
+        &[],
+        Value::Null,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }

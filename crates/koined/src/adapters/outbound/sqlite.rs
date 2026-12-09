@@ -19,15 +19,17 @@ use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
 use crate::domain::operator::{Direction, GroupEntry, OperatorMessage};
+use crate::domain::task::{Coordinators, Task};
 use crate::domain::telemetry::{Counters, EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
-use crate::ports::{EventLog, NamespaceInfo, ReserveStore, Store, StoreError};
+use crate::ports::{EventLog, NamespaceInfo, ReserveStore, Store, StoreError, TaskStore};
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
 use super::sqlite_approvals;
 use super::sqlite_events;
 use super::sqlite_host_labels;
 use super::sqlite_reserves;
+use super::sqlite_tasks;
 use crate::domain::approval::ApprovalStatus;
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 
@@ -182,6 +184,7 @@ ALTER TABLE attachments ADD COLUMN group_name TEXT;
     sqlite_reserves::MIGRATION,
     sqlite_reserves::OVERRIDES_MIGRATION,
     sqlite_host_labels::MIGRATION,
+    sqlite_tasks::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -491,6 +494,41 @@ impl SqliteStore {
     ) -> Result<T, StoreError> {
         let mut conn = self.conn.lock().map_err(backend)?;
         f(&mut conn)
+    }
+}
+
+impl TaskStore for SqliteStore {
+    fn tasks(&self) -> Result<Vec<Task>, StoreError> {
+        self.with(sqlite_tasks::all)
+    }
+
+    fn task(&self, id: &str) -> Result<Option<Task>, StoreError> {
+        self.with(|c| sqlite_tasks::get(c, id))
+    }
+
+    fn save_task(&self, task: &Task) -> Result<(), StoreError> {
+        self.with(|c| sqlite_tasks::save(c, task))
+    }
+
+    fn coordinators(&self) -> Result<Vec<(Namespace, GroupName, Coordinators)>, StoreError> {
+        self.with(sqlite_tasks::coordinators)
+    }
+
+    fn set_coordinators(
+        &self,
+        ns: &Namespace,
+        group: &GroupName,
+        who: &Coordinators,
+    ) -> Result<(), StoreError> {
+        self.with(|c| sqlite_tasks::set_coordinators(c, ns, group, who))
+    }
+
+    fn capabilities(&self) -> Result<Vec<(AgentIdentity, Vec<String>)>, StoreError> {
+        self.with(sqlite_tasks::capabilities)
+    }
+
+    fn set_capabilities(&self, agent: &AgentIdentity, list: &[String]) -> Result<(), StoreError> {
+        self.with(|c| sqlite_tasks::set_capabilities(c, agent, list))
     }
 }
 

@@ -75,11 +75,12 @@
         <div role="tablist" data-variant="line">
           <button type="button" role="tab" data-view="agents" aria-selected="true" class="gap-1.5"><span>Agents</span><span id="nav-approvals-badge" class="nav-approval-badge tabular-nums" hidden></span></button>
           <button type="button" role="tab" data-view="groups" aria-selected="false">Groups</button>
+          <button type="button" role="tab" data-view="tasks" aria-selected="false" class="gap-1.5"><span>Tasks</span><span id="nav-review-badge" class="nav-approval-badge tabular-nums" title="Tasks to review" hidden></span></button>
           <button type="button" role="tab" data-view="activity" aria-selected="false">Activity</button>
         </div>
       </nav>
       <div class="ms-auto flex items-center gap-1.5">
-        <button id="connect-open" type="button" class="btn" data-size="sm" title="Connect a machine">
+        <button id="connect-open" type="button" class="btn max-md:hidden" data-size="sm" title="Connect a machine">
           <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
           <span class="max-sm:sr-only">Connect machine</span>
         </button>
@@ -94,6 +95,7 @@
   </header>
 
   <div id="user-menu" class="menu" role="menu" aria-label="Account" popover>
+    <button type="button" role="menuitem" class="menu-item md:hidden" data-view="connect">Connect a machine</button>
     <button type="button" role="menuitem" class="menu-item" data-view="namespaces">Namespaces and audit</button>
     <button id="reserves-open" type="button" role="menuitem" class="menu-item">Quota reserve</button>
     <hr role="separator" class="menu-sep">
@@ -182,6 +184,25 @@
         <button type="button" class="btn" data-size="sm" data-open-group-new>New group</button>
       </div>
       <p id="groups-no-matches" class="empty-note" hidden>No groups match.</p>
+    </section>
+
+    <section id="view-tasks" class="grid max-w-5xl gap-4" aria-labelledby="tasks-heading" hidden>
+      <h1 id="tasks-heading" class="sr-only">Tasks</h1>
+      <div class="toolbar" role="group" aria-label="Find tasks">
+        <select id="tasks-filter" class="select w-auto" aria-label="Which tasks">
+          <option value="active">Open, paused and to review</option>
+          <option value="all">All tasks</option>
+        </select>
+        <div class="toolbar-end">
+          <p id="tasks-count" class="text-muted-foreground text-sm tabular-nums" role="status">Loading tasks…</p>
+          <button id="task-new" type="button" class="btn" data-size="sm">New task</button>
+        </div>
+      </div>
+      <div id="tasks-list" class="grid gap-2"></div>
+      <div id="tasks-empty" class="empty-note" hidden>
+        <p>No tasks yet. Write one for a group: its coordinator splits it into subtasks and gives them to members. Name the coordinator in the group first.</p>
+        <button type="button" class="btn" data-size="sm" data-open-task-new>New task</button>
+      </div>
     </section>
 
     <section id="view-connect" class="grid max-w-3xl gap-6" aria-labelledby="connect-heading" hidden>
@@ -395,6 +416,57 @@
       <footer class="flex justify-end gap-2">
         <button class="btn" data-variant="outline" type="button" data-close-dialog>Cancel</button>
         <button class="btn" type="submit">Create group</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="task-create-dialog" class="dialog" aria-labelledby="task-create-heading">
+  <div class="w-[min(36rem,calc(100vw-2rem))] max-w-none!">
+    <form id="task-form" class="grid gap-4">
+      <header><h2 id="task-create-heading">New task</h2></header>
+      <section class="grid gap-4">
+        <div class="grid gap-1.5">
+          <label class="label" for="task-group">Group</label>
+          <select name="group" id="task-group" class="select w-full" required></select>
+          <p id="task-group-hint" class="text-muted-foreground text-xs"></p>
+        </div>
+        <div class="grid gap-1.5">
+          <label class="label" for="task-title">Title</label>
+          <input class="input" id="task-title" name="title" required maxlength="200" autocomplete="off">
+        </div>
+        <div class="grid gap-1.5">
+          <label class="label" for="task-description">What to do</label>
+          <textarea class="textarea min-h-32" id="task-description" name="description" maxlength="16384" aria-describedby="task-description-hint"></textarea>
+          <p id="task-description-hint" class="text-muted-foreground text-xs">Your instructions. The coordinator splits them into subtasks; nothing else it writes counts as yours.</p>
+        </div>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div class="grid gap-1.5">
+            <label class="label" for="task-repo">Repository <span class="text-muted-foreground font-normal">(optional)</span></label>
+            <input class="input" id="task-repo" name="repo" maxlength="512" placeholder="git@example.com:shop.git" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="grid gap-1.5">
+            <label class="label" for="task-base">Base branch <span class="text-muted-foreground font-normal">(optional)</span></label>
+            <input class="input" id="task-base" name="base" maxlength="512" placeholder="main" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+      </section>
+      <footer class="flex justify-end gap-2">
+        <button class="btn" data-variant="outline" type="button" data-close-dialog>Cancel</button>
+        <button class="btn" type="submit">Create task</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="task-note-dialog" class="dialog" aria-labelledby="task-note-heading">
+  <div class="w-[min(28rem,calc(100vw-2rem))] max-w-none!">
+    <form id="task-note-form" class="grid gap-4" method="dialog">
+      <header><h2 id="task-note-heading">Note</h2><p id="task-note-text" class="text-muted-foreground text-sm"></p></header>
+      <textarea class="textarea min-h-24" id="task-note" maxlength="4096" aria-labelledby="task-note-heading"></textarea>
+      <footer class="flex justify-end gap-2">
+        <button class="btn" data-variant="outline" type="button" data-close-dialog>Cancel</button>
+        <button id="task-note-ok" class="btn" type="submit" value="ok">Save</button>
       </footer>
     </form>
   </div>

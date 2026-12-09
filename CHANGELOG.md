@@ -6,12 +6,31 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Group tasks. The operator writes a task for a group in the panel's new
+  Tasks tab, and names a coordinator and a substitute in the group. The
+  coordinator splits the task into subtasks and assigns them to members;
+  koined checks that each member is connected, not paused for quota, free
+  and has the capabilities the subtask needs (`push`, `docker`, `e2e`,
+  `review`, set by the operator per agent). When every subtask is over, the
+  task goes to review and the operator closes it. New bridge tools
+  `list_tasks`, `get_task`, `get_subtask`, `report_progress`,
+  `complete_subtask`, `create_subtask`, `assign_subtask`, `cancel_subtask`
+  and `submit_task`, offered only with koined. New endpoints under
+  `/api/v1/tasks`, `/api/v1/subtasks` and `/api/v1/admin/tasks`. Limits
+  `KOINED_TASK_MAX_SUBTASKS`, `KOINED_TASK_REASSIGNMENTS_PER_HOUR` and
+  `KOINED_TASK_COORDINATOR_WAKES_PER_HOUR`. Update koined before the
+  bridges: against an older koined the tools say it must be updated.
+
 ### Changed
 
 - Release: the koined image is built from the release's static koined
   binaries (amd64 and arm64), with no compiling under emulation, and the
   mosquitto image reuses its layers from a registry cache. Building from
   source with `deploy/docker-compose.yml` is unchanged.
+- Panel: on phones, "Connect a machine" is in the account menu and the
+  tabs are a little tighter, so the four tabs fit at 360 px.
 
 ### Fixed
 

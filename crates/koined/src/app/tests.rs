@@ -1285,3 +1285,34 @@ async fn publishes_are_recorded_without_payload_and_a_full_queue_never_blocks_th
     assert_eq!(acc.events_dropped(), 18);
     assert_eq!(events.dropped(), 18);
 }
+
+impl crate::ports::TaskStore for CountingStore {
+    fn tasks(&self) -> Result<Vec<crate::domain::task::Task>, StoreError> {
+        self.inner.tasks()
+    }
+    fn task(&self, id: &str) -> Result<Option<crate::domain::task::Task>, StoreError> {
+        self.inner.task(id)
+    }
+    fn save_task(&self, task: &crate::domain::task::Task) -> Result<(), StoreError> {
+        self.inner.save_task(task)
+    }
+    fn coordinators(
+        &self,
+    ) -> Result<Vec<(Namespace, GroupName, crate::domain::task::Coordinators)>, StoreError> {
+        self.inner.coordinators()
+    }
+    fn set_coordinators(
+        &self,
+        ns: &Namespace,
+        group: &GroupName,
+        who: &crate::domain::task::Coordinators,
+    ) -> Result<(), StoreError> {
+        self.inner.set_coordinators(ns, group, who)
+    }
+    fn capabilities(&self) -> Result<Vec<(AgentIdentity, Vec<String>)>, StoreError> {
+        self.inner.capabilities()
+    }
+    fn set_capabilities(&self, agent: &AgentIdentity, list: &[String]) -> Result<(), StoreError> {
+        self.inner.set_capabilities(agent, list)
+    }
+}

@@ -163,6 +163,22 @@ pub struct Config {
     )]
     pub max_attachment_bytes: u64,
 
+    /// Most subtasks a group task may have.
+    #[arg(long, env = "KOINED_TASK_MAX_SUBTASKS", default_value_t = 12)]
+    pub task_max_subtasks: usize,
+
+    /// Most reassignments of a task's subtasks per hour.
+    #[arg(long, env = "KOINED_TASK_REASSIGNMENTS_PER_HOUR", default_value_t = 10)]
+    pub task_reassignments_per_hour: usize,
+
+    /// Most messages that wake a group's coordinator per hour.
+    #[arg(
+        long,
+        env = "KOINED_TASK_COORDINATOR_WAKES_PER_HOUR",
+        default_value_t = 6
+    )]
+    pub task_coordinator_wakes_per_hour: usize,
+
     /// Days attachments are kept.
     #[arg(long, env = "KOINED_ATTACHMENT_TTL_DAYS", default_value_t = 7)]
     pub attachment_ttl_days: i64,
