@@ -50,12 +50,14 @@ fn commit(dir: &Path, file: &str, text: &str) -> String {
     git(dir, &["rev-parse", "HEAD"])
 }
 
-/// `root/<name>`: a repository with one commit on `main`.
+/// `root/<name>`: a repository with one commit on `main`. The README holds
+/// the name: two repositories made in the same second with the same
+/// content would share that commit, and one would have the other's base.
 fn repo(root: &Path, name: &str) -> PathBuf {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir).unwrap();
     git(&dir, &["init", "-q"]);
-    commit(&dir, "README", "shop\n");
+    commit(&dir, "README", &format!("{name}\n"));
     dir
 }
 
@@ -347,7 +349,7 @@ async fn a_handed_off_subtask_continues_in_another_repository() {
 async fn a_bundle_that_is_not_what_koined_recorded_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path()).unwrap();
-    let (shop, wt, _, head) = web_side(&root);
+    let (shop, wt, base, head) = web_side(&root);
     let files = Arc::new(Files::default());
     let koined = Arc::new(Koined::subtask("main", true, "in_progress", None));
     let web = work(&shop, koined.clone(), files.clone(), "web", None).await;
@@ -405,6 +407,7 @@ async fn a_bundle_that_is_not_what_koined_recorded_is_refused() {
 
     // Without the base commit there is no fetching: refused (decision 7).
     let unrelated = repo(&root, "unrelated");
+    assert_ne!(git(&unrelated, &["rev-parse", "HEAD"]), base);
     let e = receive(files.record(&posted), unrelated).await.unwrap_err();
     assert!(e.to_string().contains("does not have"), "{e}");
 }
