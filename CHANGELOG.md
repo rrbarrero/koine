@@ -6,6 +6,13 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-09
+
+### Fixed
+
+- Release: v0.14.0 has no macOS binary; this release carries it. Test
+  fixes only otherwise.
+
 ## [0.14.0] - 2026-12-09
 
 ### Added
