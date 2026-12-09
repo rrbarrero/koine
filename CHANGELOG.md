@@ -6,6 +6,16 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `koine hook antigravity` writes one line per call to
+  `<state>/logs/hooks/antigravity.log` saying how it ended: decided in the
+  panel, left to Antigravity and why (its settings, a tool the panel does
+  not review, no socket, no answer in time), or a payload it could not
+  read, with its field names only. The bridge logs each approval request
+  it gets and where it went (sent, not managed, no operator key yet, not
+  kept by koined). Before, every one of these ended in silence.
+
 ## [0.15.0] - 2026-12-09
 
 ### Added

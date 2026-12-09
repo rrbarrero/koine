@@ -204,16 +204,36 @@ pub async fn hook(
     exclude: &[String],
     wait_seconds: u64,
 ) {
-    let input = {
-        let stdin = io::stdin().lock().take(MAX_HOOK_BYTES);
-        HookInput::deserialize(&mut serde_json::Deserializer::from_reader(stdin)).ok()
+    let mut bytes = Vec::new();
+    let _ = io::stdin()
+        .lock()
+        .take(MAX_HOOK_BYTES)
+        .read_to_end(&mut bytes);
+    let log_dir = state_dir
+        .map(Path::to_owned)
+        .or_else(crate::adapters::quota::default_state_dir);
+    let input = match serde_json::from_slice::<HookInput>(&bytes) {
+        Ok(input) => input,
+        Err(e) => {
+            hook_log(
+                log_dir.as_deref(),
+                &format!(
+                    "unreadable payload ({e}); fields: {}",
+                    payload_fields(&bytes)
+                ),
+            );
+            return;
+        }
     };
-    let Some(input) = input else { return };
+    let head = format!(
+        "{} {} conversation {}",
+        input.hook_event_name, input.tool_call.name, input.conversation_id
+    );
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let global_settings = home
         .as_deref()
         .map(antigravity_policy::global_settings_path);
-    if let Some(decision) = run_hook(
+    let (decision, why) = traced_hook(
         input,
         state_dir,
         tools,
@@ -222,13 +242,39 @@ pub async fn hook(
         global_settings.as_deref(),
         home.as_deref(),
     )
-    .await
-    {
+    .await;
+    hook_log(log_dir.as_deref(), &format!("{head}: {why}"));
+    if let Some(decision) = decision {
         let _ = serde_json::to_writer(io::stdout().lock(), &decision);
         let _ = io::stdout().write_all(b"\n");
     }
 }
 
+/// The hook's own log, `<state>/logs/hooks/antigravity.log`: one line per
+/// call saying how it ended, since the client shows none of it. Never the
+/// command or file contents.
+fn hook_log(state_dir: Option<&Path>, line: &str) {
+    use crate::adapters::logs::{LOG_FILES, MAX_LOG_BYTES, RotatingFile};
+    let Some(state) = state_dir else { return };
+    let path = state.join("logs/hooks/antigravity.log");
+    if let Ok(mut file) = RotatingFile::open(&path, MAX_LOG_BYTES, LOG_FILES) {
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let _ = writeln!(file, "{now} {line}");
+    }
+}
+
+/// The top-level field names of a payload that did not parse, to show a
+/// change in the client's format without its values.
+fn payload_fields(bytes: &[u8]) -> String {
+    match serde_json::from_slice::<serde_json::Value>(bytes) {
+        Ok(serde_json::Value::Object(map)) => map.keys().cloned().collect::<Vec<_>>().join(", "),
+        Ok(_) => "not an object".into(),
+        Err(_) if bytes.is_empty() => "empty".into(),
+        Err(_) => "not JSON".into(),
+    }
+}
+
+#[cfg(test)]
 async fn run_hook(
     input: HookInput,
     state_dir: Option<&Path>,
@@ -238,8 +284,31 @@ async fn run_hook(
     global_settings: Option<&Path>,
     home: Option<&Path>,
 ) -> Option<HookDecision> {
+    traced_hook(
+        input,
+        state_dir,
+        tools,
+        exclude,
+        wait_seconds,
+        global_settings,
+        home,
+    )
+    .await
+    .0
+}
+
+/// The hook's answer, and why it gave that one (for its log).
+async fn traced_hook(
+    input: HookInput,
+    state_dir: Option<&Path>,
+    tools: &[String],
+    exclude: &[String],
+    wait_seconds: u64,
+    global_settings: Option<&Path>,
+    home: Option<&Path>,
+) -> (Option<HookDecision>, String) {
     if input.hook_event_name != "PreToolUse" {
-        return None;
+        return (None, "not a PreToolUse call: left to Antigravity".into());
     }
     let project = crate::adapters::profiles::project_root(Path::new(&input.cwd)).ok();
     // Paused for quota: no tool but koine's own, without asking anyone.
@@ -252,13 +321,20 @@ async fn run_hook(
         };
         let now = chrono::Utc::now();
         if let Some((pause, subtask)) = dir.and_then(|dir| active_mark(&dir, now)) {
-            return Some(HookDecision::Deny {
+            let decision = HookDecision::Deny {
                 reason: tool_refusal(&pause, subtask.as_deref(), now),
-            });
+            };
+            return (
+                Some(decision),
+                "refused: the agent is paused for quota".into(),
+            );
         }
     }
     if !reviews(tools, exclude, &input.tool_call.name) {
-        return None;
+        return (
+            None,
+            "a tool the panel does not review: left to Antigravity".into(),
+        );
     }
     let policy = antigravity_policy::AntigravityPolicy::load(
         global_settings,
@@ -267,13 +343,29 @@ async fn run_hook(
         home,
     );
     if policy.evaluate(&input) == antigravity_policy::LocalDecision::DeferToAntigravity {
-        return None;
+        return (
+            None,
+            "Antigravity's settings allow, deny or run it on their own: left to Antigravity".into(),
+        );
     }
     let dir = match state_dir {
         Some(dir) => dir.to_owned(),
         None => {
-            let state = crate::adapters::quota::default_state_dir()?;
-            let root = project?;
+            let Some(state) = crate::adapters::quota::default_state_dir() else {
+                return (
+                    None,
+                    "no state directory (HOME unset): left to Antigravity".into(),
+                );
+            };
+            let Some(root) = project else {
+                return (
+                    None,
+                    format!(
+                        "cannot resolve the project of {}: left to Antigravity",
+                        input.cwd
+                    ),
+                );
+            };
             let current = project_dir(&state, &root);
             // A newly installed binary may run the hook before an existing
             // Antigravity session restarts. Use its old socket only if the
@@ -286,11 +378,48 @@ async fn run_hook(
             }
         }
     };
-    let req = LocalRequest::from_hook(input, tools, exclude, wait_seconds)?;
-    ask_socket(&dir, req).await
+    let Some(req) = LocalRequest::from_hook(input, tools, exclude, wait_seconds) else {
+        return (
+            None,
+            "the request is empty or too long: left to Antigravity".into(),
+        );
+    };
+    let wait = req.wait_seconds;
+    let socket = dir.join(SOCKET);
+    match timeout(Duration::from_secs(wait), exchange(&dir, req)).await {
+        Ok(Ok(Some(decision))) => {
+            let why = match &decision {
+                HookDecision::AutoApprove => "approved in the panel".to_owned(),
+                HookDecision::Deny { .. } => "denied in the panel".to_owned(),
+            };
+            (Some(decision), why)
+        }
+        Ok(Ok(None)) => (
+            None,
+            "the bridge gave no decision (see its log): left to Antigravity".into(),
+        ),
+        Ok(Err(e)) => (
+            None,
+            format!("{}: {e:#}: left to Antigravity", socket.display()),
+        ),
+        Err(_) => (
+            None,
+            format!("no decision within {wait} s: left to Antigravity"),
+        ),
+    }
 }
 
 async fn ask_socket(state_dir: &Path, req: LocalRequest) -> Option<HookDecision> {
+    let wait = req.wait_seconds;
+    timeout(Duration::from_secs(wait), exchange(state_dir, req))
+        .await
+        .ok()?
+        .ok()?
+}
+
+/// One request over the bridge's socket. `Ok(None)` when it answers with
+/// no decision.
+async fn exchange(state_dir: &Path, req: LocalRequest) -> anyhow::Result<Option<HookDecision>> {
     let socket = state_dir.join(SOCKET);
     let response = async {
         check_directory(state_dir)?;
@@ -311,10 +440,7 @@ async fn ask_socket(state_dir: &Path, req: LocalRequest) -> Option<HookDecision>
         }
         Ok::<_, anyhow::Error>(serde_json::from_slice(&bytes).ok())
     };
-    timeout(Duration::from_secs(req.wait_seconds), response)
-        .await
-        .ok()?
-        .ok()?
+    response.await
 }
 
 fn check_directory(dir: &Path) -> anyhow::Result<()> {
@@ -512,11 +638,18 @@ impl ApprovalBridge {
             return;
         }
         let Ok(request) = serde_json::from_slice::<LocalRequest>(&bytes) else {
+            tracing::info!("approval socket: unreadable request, dropped");
             return;
         };
         if !request.valid() || request.truncated {
+            tracing::info!(
+                "approval request for {} dropped: invalid or truncated",
+                request.tool
+            );
             return;
         }
+        let (tool, conversation) = (request.tool.clone(), request.conversation.clone());
+        tracing::info!("approval request for {tool} in conversation {conversation}");
         let wait = Duration::from_secs(request.wait_seconds);
         let expires_at = Utc::now() + chrono::Duration::seconds(request.wait_seconds as i64);
         let result = timeout(wait, async {
@@ -536,12 +669,24 @@ impl ApprovalBridge {
         .await;
         match result {
             Ok(Ok(Some(answer))) => {
+                let verdict = match answer {
+                    HookDecision::AutoApprove => "approved",
+                    HookDecision::Deny { .. } => "denied",
+                };
+                tracing::info!("approval request for {tool}: {verdict} in the panel");
                 if let Ok(bytes) = serde_json::to_vec(&answer) {
                     let _ = timeout(LOCAL_IO_TIMEOUT, stream.write_all(&bytes)).await;
                 }
             }
-            Ok(Err(e)) => tracing::debug!("remote tool approval unavailable: {e}"),
-            _ => {}
+            Ok(Ok(None)) => {
+                tracing::info!("approval request for {tool}: left to the client");
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    "approval request for {tool}: panel unavailable, left to the client: {e:#}"
+                );
+            }
+            Err(_) => tracing::info!("approval request for {tool}: no decision in time"),
         }
     }
 

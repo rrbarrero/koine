@@ -1032,3 +1032,67 @@ async fn a_quota_pause_refuses_every_tool_but_koines_own_without_asking_anyone()
     PauseFile::new(state_dir.path()).mark(None, None).unwrap();
     assert_eq!(ask("view_file").await, None);
 }
+
+#[tokio::test]
+async fn the_hook_says_why_it_stays_silent() {
+    use policy_tests::hook_input;
+    let state_dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let call = |tool: &'static str, args: serde_json::Value| {
+        let (state, home) = (state_dir.path().to_owned(), home.path().to_owned());
+        async move {
+            traced_hook(
+                hook_input(tool, &home, &[], args),
+                Some(&state),
+                &[],
+                &[],
+                2,
+                None,
+                Some(&home),
+            )
+            .await
+        }
+    };
+    // No bridge listening: the socket's path and the error.
+    let (decision, why) = call(
+        "run_command",
+        json!({"CommandLine": "touch a && rm a", "BypassSandbox": true}),
+    )
+    .await;
+    assert_eq!(decision, None);
+    assert!(why.contains("approvals.sock"), "{why}");
+    assert!(why.ends_with("left to Antigravity"), "{why}");
+    let (_, why) = call("view_file", json!({})).await;
+    assert!(why.contains("does not review"), "{why}");
+}
+
+#[test]
+fn the_hook_log_keeps_one_private_line_per_call() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = tempfile::tempdir().unwrap();
+    hook_log(
+        Some(state.path()),
+        "PreToolUse run_command conversation c: first",
+    );
+    hook_log(
+        Some(state.path()),
+        "PreToolUse run_command conversation c: second",
+    );
+    let path = state.path().join("logs/hooks/antigravity.log");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[1].ends_with("conversation c: second"), "{text}");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn an_unreadable_payload_is_logged_by_its_field_names_only() {
+    assert_eq!(
+        payload_fields(br#"{"event":"PreToolUse","tool":{"command":"secret"}}"#),
+        "event, tool"
+    );
+    assert_eq!(payload_fields(b""), "empty");
+    assert_eq!(payload_fields(b"nope"), "not JSON");
+}

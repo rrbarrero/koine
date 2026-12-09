@@ -170,7 +170,16 @@ impl ApprovalClient {
     /// Signs and sends `review`. `None` when it stays with the client: not
     /// managed, truncated, no operator key yet, or not kept by koined.
     pub async fn submit(&self, review: Review) -> anyhow::Result<Option<Submitted>> {
-        if review.truncated || !self.manages(&review.conversation).await? {
+        if review.truncated {
+            tracing::info!("approval for {} not sent: truncated", review.tool);
+            return Ok(None);
+        }
+        if !self.manages(&review.conversation).await? {
+            tracing::info!(
+                "approval for {} not sent: the panel does not manage conversation {}",
+                review.tool,
+                review.conversation
+            );
             return Ok(None);
         }
         self.send(review).await
@@ -186,6 +195,7 @@ impl ApprovalClient {
             .await
             .and_then(|c| c.public_key)
         else {
+            tracing::info!("approval for {} not sent: no operator key yet", review.tool);
             return Ok(None);
         };
         let id = MessageId::parse(uuid::Uuid::new_v4().simple().to_string())?;
@@ -208,7 +218,9 @@ impl ApprovalClient {
             .json(&message)
             .send()
             .await?;
-        if response.error_for_status()?.status() != reqwest::StatusCode::ACCEPTED {
+        let status = response.error_for_status()?.status();
+        if status != reqwest::StatusCode::ACCEPTED {
+            tracing::info!("approval for {tool} not kept by koined: {status}");
             return Ok(None);
         }
         let report = Report {
