@@ -191,6 +191,9 @@ impl Store for CountingStore {
     fn list_machines(&self) -> Result<Vec<Machine>, StoreError> {
         self.inner.list_machines()
     }
+    fn delete_machine(&self, id: &AgentIdentity) -> Result<(), StoreError> {
+        self.inner.delete_machine(id)
+    }
     fn insert_agent(&self, a: &Agent) -> Result<(), StoreError> {
         self.inner.insert_agent(a)
     }

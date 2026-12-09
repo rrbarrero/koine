@@ -36,6 +36,8 @@ pub enum AuditAction {
     MachineEnrolled,
     /// A machine was disabled, with every agent it created.
     MachineDisabled,
+    /// A disabled machine was deleted, with every agent it created.
+    MachineDeleted,
     /// A disabled agent was deleted.
     AgentDeleted,
     /// An administrator sent a message from the panel.
@@ -136,7 +138,7 @@ pub enum AuditAction {
     SubtaskResumed,
 }
 
-const ACTIONS: [(AuditAction, &str); 54] = [
+const ACTIONS: [(AuditAction, &str); 55] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -149,6 +151,7 @@ const ACTIONS: [(AuditAction, &str); 54] = [
     (AuditAction::CardExpired, "card_expired"),
     (AuditAction::MachineEnrolled, "machine_enrolled"),
     (AuditAction::MachineDisabled, "machine_disabled"),
+    (AuditAction::MachineDeleted, "machine_deleted"),
     (AuditAction::AgentDeleted, "agent_deleted"),
     (AuditAction::MessageSent, "message_sent"),
     (AuditAction::LoginSucceeded, "login"),

@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Panel: a host with nothing connected has a "Remove host" action. It
+  deletes the host's machines, the agents they created and their cards,
+  after one confirmation; an old host no longer stays in the list for
+  good. `DELETE /api/v1/admin/machines/{id}` deletes a disabled machine
+  and every agent it created; the audit log records `machine_deleted`.
+
 ## [0.16.0] - 2026-12-09
 
 ### Added

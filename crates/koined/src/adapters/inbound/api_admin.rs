@@ -473,6 +473,27 @@ pub async fn disable_machine(
     }
 }
 
+/// `DELETE /api/v1/admin/machines/{id}`: deletes a disabled machine and
+/// every agent it created.
+pub async fn delete_machine(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return error(&e),
+    };
+    match state.admin.delete_machine(&by, &id).await {
+        Ok(()) => {
+            // The memberships of its agents went with them.
+            super::api_groups::publish(&state).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => error(&e),
+    }
+}
+
 /// `POST /api/v1/admin/agents/{id}/rotate-token`: the new token is in this
 /// response only.
 pub async fn rotate_token(

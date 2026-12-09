@@ -541,6 +541,36 @@ impl Admin {
         Ok(())
     }
 
+    /// Deletes the disabled machine `identity` (`<ns>:<name>`) and every
+    /// agent it created, which were disabled with it. Its bridges need a new
+    /// invitation to come back; the audit trail keeps its history.
+    pub async fn delete_machine(
+        &self,
+        by: &AdminSession,
+        identity: &str,
+    ) -> Result<(), AdminError> {
+        let identity = parse_identity(identity)?;
+        let machine = self
+            .store
+            .machine(&identity)?
+            .ok_or_else(|| StoreError::NotFound(format!("machine {identity}")))?;
+        if machine.enabled {
+            return Err(StoreError::Conflict(format!("enabled machine {identity}")).into());
+        }
+        let created = self.store.list_agents()?.into_iter().filter(|a| {
+            a.identity.namespace() == &machine.namespace
+                && a.machine.as_ref() == Some(&machine.name)
+        });
+        for agent in created {
+            self.access.delete(&agent.identity).await?;
+            self.clear_card(&agent.identity).await;
+            self.audit(by, AuditAction::AgentDeleted, agent.identity.to_string());
+        }
+        self.store.delete_machine(&identity)?;
+        self.audit(by, AuditAction::MachineDeleted, identity.to_string());
+        Ok(())
+    }
+
     /// Issues a new token for `identity`, cutting every session of the old
     /// one. Returns the new token (shown once).
     pub async fn rotate_token(

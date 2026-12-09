@@ -1307,7 +1307,53 @@ function hostMenu(anchor, section) {
     ...machines.filter((m) => m.enabled).map((m) => ({
       label: machines.length > 1 ? `Disable machine ${m.name}` : "Disable machine", run: () => disableMachine(m), danger: true,
     })),
+    "-",
+    // Only a host with nothing connected can go.
+    !online.length && !launcher && { label: "Remove host", run: () => removeHost(section), danger: true },
   ], facts.length ? el("dl", { class: "menu-facts" }, facts) : null);
+}
+
+// Removes everything that keeps a host in the list: its machines, its
+// agents and their cards. Each step goes on when another fails.
+async function removeHost(section) {
+  const name = hostName(section.host) || "this host";
+  const machines = [...section.machines];
+  const fromMachine = (r) => machines.some((m) => r.agent?.machine === m.name && r.namespace === m.namespace);
+  const agents = section.all.filter((r) => r.agent);
+  const rest = agents.filter((r) => !fromMachine(r));
+  const cards = section.all.filter((r) => r.card && !fromMachine(r));
+  const parts = [
+    machines.length && plural(machines.length, "machine"),
+    agents.length && plural(agents.length, "agent"),
+    cards.length && plural(cards.length, "card"),
+  ].filter(Boolean);
+  const what = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] || "nothing";
+  if (!await ask(`Remove ${name}?`,
+    `Deletes ${what}. ${machines.length ? "To come back, the host needs a new invitation." : "An agent that connects again brings it back."} The audit trail keeps its history.`,
+    "Remove host")) return;
+  const path = encodeURIComponent;
+  const steps = [
+    ...machines.map((m) => async () => {
+      if (m.enabled) await api("POST", `/api/v1/admin/machines/${path(m.id)}/disable`);
+      await api("DELETE", `/api/v1/admin/machines/${path(m.id)}`);
+    }),
+    ...rest.map((r) => async () => {
+      if (r.agent.enabled) await api("POST", `/api/v1/admin/agents/${path(r.id)}/disable`);
+      await api("DELETE", `/api/v1/admin/agents/${path(r.id)}`);
+    }),
+    ...cards.map((r) => () => api("POST", `/api/v1/admin/agents/${path(r.id)}/forget-card`)),
+  ];
+  const failures = [];
+  for (const step of steps) {
+    try { await step(); } catch (e) {
+      if (e.status === 401) return;
+      // Already gone is what we wanted.
+      if (e.status !== 404) failures.push(e.message);
+    }
+  }
+  if (failures.length) flash(`${name} was not removed completely: ${failures.join("; ")}`, true);
+  else flash(`${name} removed.`);
+  loadAgents();
 }
 
 function renderHost(section, showNamespace, filtered) {

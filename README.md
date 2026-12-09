@@ -162,6 +162,9 @@ new token and signing key. To keep a project off the bus, leave its agent
 disabled instead. Likewise, if a machine loses an agent's profile, the next
 bridge in that project gets the same agent back with a new token and signing
 key.
+**Remove host**, offered once nothing on the host is connected, deletes its
+machines, the agents they created and their cards, so an old host leaves the
+list; to come back it needs a new invitation.
 
 #### Write to an agent
 

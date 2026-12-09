@@ -188,6 +188,9 @@ pub trait Store: Send + Sync {
     fn save_machine(&self, machine: &Machine) -> Result<(), StoreError>;
     /// Every machine.
     fn list_machines(&self) -> Result<Vec<Machine>, StoreError>;
+    /// Deletes a disabled machine. `NotFound` if it does not exist,
+    /// `Conflict` while it is enabled or an agent it created is left.
+    fn delete_machine(&self, identity: &AgentIdentity) -> Result<(), StoreError>;
     /// Stores a new agent created by a machine. `Conflict` if it exists.
     fn insert_agent(&self, agent: &Agent) -> Result<(), StoreError>;
     /// An agent by identity.

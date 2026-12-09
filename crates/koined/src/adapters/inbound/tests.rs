@@ -1759,6 +1759,22 @@ async fn a_machine_enrolls_once_and_creates_its_own_agents() {
         .unwrap();
     assert_eq!(created["machine"], "ser5");
 
+    let write = s.write();
+    let remove = || {
+        call(
+            &api.public,
+            "DELETE",
+            "/api/v1/admin/machines/ns:ser5",
+            p,
+            &write,
+            Value::Null,
+        )
+    };
+    assert_eq!(
+        remove().await.status,
+        StatusCode::CONFLICT,
+        "only a disabled machine is deleted"
+    );
     let off = call(
         &api.public,
         "POST",
@@ -1790,6 +1806,43 @@ async fn a_machine_enrolls_once_and_creates_its_own_agents() {
     )
     .await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+
+    // Deleting it takes the agents it created, and nothing else.
+    assert_eq!(remove().await.status, StatusCode::NO_CONTENT);
+    let store = &api.world.store;
+    let id = |s: &str| koine_protocol::AgentIdentity::parse(s).unwrap();
+    assert!(store.machine(&id("ns:ser5")).unwrap().is_none());
+    assert!(store.agent(&id("ns:ser5-claude-koine")).unwrap().is_none());
+    assert!(store.agent(&id("ns:ser5-manual")).unwrap().is_some());
+    assert_eq!(remove().await.status, StatusCode::NOT_FOUND);
+    let audit = call(
+        &api.public,
+        "GET",
+        "/api/v1/admin/audit?limit=2",
+        p,
+        &s.read(),
+        Value::Null,
+    )
+    .await;
+    let actions: Vec<_> = audit
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["action"].as_str().unwrap(),
+                e["subject"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            ("machine_deleted", "ns:ser5"),
+            ("agent_deleted", "ns:ser5-claude-koine")
+        ]
+    );
 }
 
 #[tokio::test]

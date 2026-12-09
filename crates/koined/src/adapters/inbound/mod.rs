@@ -121,6 +121,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             put(api_reserves::ignore).delete(api_reserves::stop_ignoring),
         )
         .route("/api/v1/admin/machines", get(api_admin::list_machines))
+        .route(
+            "/api/v1/admin/machines/{id}",
+            delete(api_admin::delete_machine),
+        )
         .route("/api/v1/admin/host-labels", get(api_host_labels::list))
         .route(
             "/api/v1/admin/host-labels/{host}",

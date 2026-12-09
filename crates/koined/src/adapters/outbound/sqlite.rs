@@ -747,6 +747,41 @@ impl Store for SqliteStore {
         })
     }
 
+    fn delete_machine(&self, identity: &AgentIdentity) -> Result<(), StoreError> {
+        self.with(|c| {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let enabled: bool = tx
+                .query_row(
+                    "SELECT enabled FROM machines WHERE id = ?1",
+                    [identity.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(backend)?
+                .ok_or_else(|| StoreError::NotFound(format!("machine {identity}")))?;
+            if enabled {
+                return Err(StoreError::Conflict(format!("enabled machine {identity}")));
+            }
+            let agents: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM agents WHERE namespace = ?1 AND machine = ?2",
+                    params![identity.namespace().as_str(), identity.agent_id().as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(backend)?;
+            if agents > 0 {
+                return Err(StoreError::Conflict(format!(
+                    "agents of machine {identity}"
+                )));
+            }
+            tx.execute("DELETE FROM machines WHERE id = ?1", [identity.to_string()])
+                .map_err(backend)?;
+            tx.commit().map_err(backend)
+        })
+    }
+
     fn insert_agent(&self, a: &Agent) -> Result<(), StoreError> {
         self.with(|c| insert_agent(c, a))
     }
@@ -1831,6 +1866,34 @@ mod tests {
         assert!(s.list_machines().unwrap().is_empty());
         assert!(matches!(
             s.delete_namespace(&ns),
+            Err(StoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn a_machine_is_deleted_only_when_disabled_and_without_its_agents() {
+        let s = store();
+        let (mut m, _) = enroll_machine(&s, &invite(&s, "i1", 1), "ser5", now()).unwrap();
+        let id = m.identity();
+        let mut a = agent("ser5-a", 2);
+        a.machine = Some(AgentId::parse("ser5").unwrap());
+        a.disable();
+        s.insert_agent(&a).unwrap();
+        assert!(
+            matches!(s.delete_machine(&id), Err(StoreError::Conflict(_))),
+            "enabled"
+        );
+        m.disable();
+        s.save_machine(&m).unwrap();
+        assert!(
+            matches!(s.delete_machine(&id), Err(StoreError::Conflict(_))),
+            "an agent it created is left"
+        );
+        s.delete_agent(&a.identity).unwrap();
+        s.delete_machine(&id).unwrap();
+        assert!(s.list_machines().unwrap().is_empty());
+        assert!(matches!(
+            s.delete_machine(&id),
             Err(StoreError::NotFound(_))
         ));
     }
