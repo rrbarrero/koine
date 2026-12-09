@@ -11,6 +11,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # koine for the release and koined for its image, both static (musl).
   binaries:
     name: koine ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
@@ -18,8 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, zig: true }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, zig: true }
+          - { target: x86_64-unknown-linux-musl, arch: amd64, os: ubuntu-latest, zig: true }
+          - { target: aarch64-unknown-linux-musl, arch: arm64, os: ubuntu-latest, zig: true }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,9 +35,9 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.zig }}" = "true" ]; then
-            cargo zigbuild --release --locked -p koine --target ${{ matrix.target }}
+            cargo zigbuild --release --locked -p koine -p koined --target ${{ matrix.target }}
           else
-            cargo build --release --locked -p koine --target ${{ matrix.target }}
+            cargo build --release --locked -p koine -p koined --target ${{ matrix.target }}
           fi
       - name: Package
         shell: bash
@@ -50,6 +51,12 @@ jobs:
         with:
           name: koine-${{ matrix.target }}
           path: dist/*.tar.gz*
+      # For the image only, not the release: koined runs in a container.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koined-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/koined
+          retention-days: 1
 
   publish:
     name: GitHub release
@@ -100,17 +107,59 @@ jobs:
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
           gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber
 
-  images:
-    name: image ${{ matrix.image }}
+  # koined's image from the binaries above: no compiling under emulation.
+  image-koined:
+    name: image koined
+    needs: binaries
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    strategy:
-      matrix:
-        include:
-          - { image: koined, dockerfile: deploy/koined/Dockerfile, context: . }
-          - { image: mosquitto, dockerfile: deploy/mosquitto/Dockerfile, context: deploy/mosquitto }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: image
+          pattern: koined-*
+      # koined-amd64/koined -> amd64/koined, as the Dockerfile expects.
+      - name: Arrange the binaries by architecture
+        run: |
+          for arch in amd64 arm64; do
+            mkdir -p "image/$arch"
+            mv "image/koined-$arch/koined" "image/$arch/koined"
+          done
+          file image/*/koined
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/koine-koined
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: image
+          file: deploy/koined/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  # Mosquitto and its auth plugin are compiled from pinned sources, arm64
+  # under emulation. The registry cache keeps the layers between releases,
+  # so only a change to them compiles again.
+  image-mosquitto:
+    name: image mosquitto
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -123,15 +172,17 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/koine-${{ matrix.image }}
+          images: ghcr.io/${{ github.repository_owner }}/koine-mosquitto
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
       - uses: docker/build-push-action@v6
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.dockerfile }}
+          context: deploy/mosquitto
+          file: deploy/mosquitto/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/koine-mosquitto:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/koine-mosquitto:buildcache,mode=max

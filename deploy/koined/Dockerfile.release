@@ -1,0 +1,18 @@
+# syntax=docker/dockerfile:1
+# The release image: the static koined binaries the release workflow built
+# (musl, one per architecture) on Alpine, as deploy/koined/Dockerfile makes
+# from source. Nothing runs on the target platform, so a multi-platform
+# build needs no emulation. Context: a directory holding
+# <TARGETARCH>/koined, e.g. amd64/koined and arm64/koined.
+
+# The data directory, made on the build platform: a fresh named volume
+# copies this ownership.
+FROM --platform=$BUILDPLATFORM alpine:3.22 AS data
+RUN mkdir /data
+
+FROM alpine:3.22
+ARG TARGETARCH
+COPY --chmod=0755 ${TARGETARCH}/koined /usr/local/bin/koined
+COPY --from=data --chown=65532:65532 /data /data
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/koined"]

@@ -6,6 +6,13 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Release: the koined image is built from the release's static koined
+  binaries (amd64 and arm64), with no compiling under emulation, and the
+  mosquitto image reuses its layers from a registry cache. Building from
+  source with `deploy/docker-compose.yml` is unchanged.
+
 ## [0.13.1] - 2026-12-09
 
 ### Changed
