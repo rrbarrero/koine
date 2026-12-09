@@ -373,8 +373,11 @@ struct Merged {
 }
 
 /// Adds the retained cards `cards` lacks and replaces those it holds in an
-/// older copy (`since` earlier). Leaves alone the cards `touched` (changed
-/// on the live connection during the read) and other namespaces.
+/// older copy. The retained copy is the broker's latest: it wins unless the
+/// held one is newer (`since` later), so it also settles two copies of the
+/// same start, such as a card and its last will. Leaves alone the cards
+/// `touched` (changed on the live connection during the read) and other
+/// namespaces.
 fn merge_retained(
     cards: &mut BTreeMap<AgentId, AgentCard>,
     fetched: Vec<AgentCard>,
@@ -388,7 +391,7 @@ fn merge_retained(
         }
         match cards.get(&card.id) {
             None => merged.added += 1,
-            Some(held) if held.since < card.since => merged.refreshed += 1,
+            Some(held) if held.since <= card.since && *held != card => merged.refreshed += 1,
             Some(_) => continue,
         }
         cards.insert(card.id.clone(), card);

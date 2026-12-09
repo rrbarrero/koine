@@ -708,6 +708,12 @@ fn retained_cards_fill_gaps_and_replace_older_copies_only() {
         at(card("stale"), 1),
         at(card("fresh"), 5),
         at(card("busy"), 1),
+        // The last will of a start whose card is online again.
+        AgentCard {
+            online: false,
+            ..at(card("will"), 4)
+        },
+        at(card("same"), 4),
     ]
     .into_iter()
     .map(|c| (c.id.clone(), c))
@@ -721,6 +727,8 @@ fn retained_cards_fill_gaps_and_replace_older_copies_only() {
         at(card("fresh"), 3),
         at(card("busy"), 9),
         at(card("new"), 1),
+        at(card("will"), 4),
+        at(card("same"), 4),
         elsewhere,
     ];
     let touched = HashSet::from([AgentId::parse("busy").unwrap()]);
@@ -729,8 +737,12 @@ fn retained_cards_fill_gaps_and_replace_older_copies_only() {
         merged,
         Merged {
             added: 1,
-            refreshed: 1
+            refreshed: 2
         }
+    );
+    assert!(
+        cards[&AgentId::parse("will").unwrap()].online,
+        "on a tie the retained copy wins"
     );
     let minute = |id: &str| {
         (cards[&AgentId::parse(id).unwrap()].since - chrono::DateTime::UNIX_EPOCH).num_minutes()

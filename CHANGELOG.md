@@ -41,6 +41,9 @@ uses [semantic versioning](https://semver.org/).
   its inbox. Bridges now take cards and groups at QoS 0, so they are not
   queued, reread the roster's cards after each connection replacing older
   copies, and list their own card as they publish it.
+- On that reread, a card held in another copy of the same start (its
+  last will against the card itself) takes the retained one, so an agent
+  no longer stays listed offline while online, or the reverse.
 
 ## [0.13.1] - 2026-12-09
 
