@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-09
+
 ### Added
 
 - `koine hook antigravity` writes one line per call to
