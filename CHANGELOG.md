@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-09
+
 ### Added
 
 - Usage in the panel's Activity tab, worked out from the events of the
