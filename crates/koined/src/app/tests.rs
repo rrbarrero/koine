@@ -112,6 +112,19 @@ impl Store for CountingStore {
     ) -> Result<bool, StoreError> {
         self.inner.decide_approval(id, decision, audit)
     }
+    fn take_approval(
+        &self,
+        agent: &koine_protocol::AgentIdentity,
+        id: &koine_protocol::MessageId,
+    ) -> Result<
+        Option<(
+            koine_protocol::approval::ApprovalRequest,
+            koine_protocol::approval::SignedApproval,
+        )>,
+        StoreError,
+    > {
+        self.inner.take_approval(agent, id)
+    }
     fn cancel_approval(
         &self,
         agent: &koine_protocol::AgentIdentity,
@@ -307,6 +320,13 @@ impl Store for CountingStore {
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<AttachmentKey>, StoreError> {
         self.inner.expired_attachments(now)
+    }
+    fn renew_attachment(
+        &self,
+        k: &AttachmentKey,
+        until: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), StoreError> {
+        self.inner.renew_attachment(k, until)
     }
     fn delete_attachment(&self, k: &AttachmentKey) -> Result<(), StoreError> {
         self.inner.delete_attachment(k)

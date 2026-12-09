@@ -109,3 +109,16 @@ impl ApprovalManagement {
             .unwrap_or(self.managed)
     }
 }
+
+/// Tool name of an integration push request.
+pub const PUSH_TOOL: &str = "koine_push_integration";
+
+/// The exact text the operator approves for an integration push. koined
+/// records a push only with an approval whose summary is this text for the
+/// same task, commit, remote and branch.
+#[must_use]
+pub fn push_summary(task: &str, title: &str, commit: &str, remote: &str, branch: &str) -> String {
+    format!(
+        "Push the integration of task {task} \"{title}\"\ncommit {commit}\nto {remote}\nas branch {branch}"
+    )
+}

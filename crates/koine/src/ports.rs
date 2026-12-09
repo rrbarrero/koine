@@ -305,3 +305,82 @@ pub trait TaskApi: Send + Sync {
     /// `POST /api/v1/<path...>` with `body`.
     async fn post(&self, path: &[&str], body: Value) -> Result<Value, TaskApiError>;
 }
+
+/// A worktree as git reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitState {
+    /// Top of the worktree.
+    pub path: PathBuf,
+    /// Branch checked out.
+    pub branch: String,
+    /// Commit checked out.
+    pub head: String,
+    /// Where the branch leaves the task's base.
+    pub base: String,
+    /// Whether tracked files have changes not committed.
+    pub dirty: bool,
+}
+
+/// The git repository the bridge runs in, and its worktrees.
+#[async_trait]
+pub trait Repo: Send + Sync {
+    /// The worktree at `path` (one of this repository's), measured against
+    /// the task's base branch `base`.
+    async fn read(&self, path: &Path, base: &str) -> anyhow::Result<GitState>;
+    /// Writes the commits of `state.base..state.branch` to `file`.
+    async fn bundle(&self, state: &GitState, file: &Path) -> anyhow::Result<()>;
+    /// Whether the repository has `commit`.
+    async fn has_commit(&self, commit: &str) -> bool;
+    /// Takes in branch `branch` of bundle `file` as ref `incoming`, with
+    /// every object checked and no hooks, and checks that it is `head` and
+    /// comes from `base`.
+    async fn take_in(
+        &self,
+        file: &Path,
+        branch: &str,
+        base: &str,
+        head: &str,
+        incoming: &str,
+    ) -> anyhow::Result<()>;
+    /// Branch `branch` at `commit`: created, or already there.
+    async fn branch_at(&self, branch: &str, commit: &str) -> anyhow::Result<()>;
+    /// A new worktree at `path` on a new branch `branch` at `commit`.
+    async fn add_worktree(&self, path: &Path, branch: &str, commit: &str) -> anyhow::Result<()>;
+    /// A directory next to the repository, named after it and `name`.
+    fn sibling(&self, name: &str) -> PathBuf;
+    /// The commit branch `branch` is at.
+    async fn tip(&self, branch: &str) -> anyhow::Result<String>;
+    /// Refuses `remote` unless git would push to exactly that URL: not a
+    /// remote's name, and no `url.*.insteadOf` or `pushInsteadOf` rewrite.
+    async fn check_remote(&self, remote: &str) -> anyhow::Result<()>;
+    /// Pushes exactly `commit` to branch `branch` of `remote`, without force.
+    async fn push(&self, remote: &str, commit: &str, branch: &str) -> anyhow::Result<()>;
+    /// Top of the repository's main worktree.
+    fn top(&self) -> PathBuf;
+}
+
+/// The operator's answer to a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperatorAnswer {
+    /// Approved, in request `id`.
+    Approved(String),
+    /// Denied, with the operator's reason.
+    Denied(Option<String>),
+    /// No answer in time, or no operator to ask.
+    None,
+}
+
+/// Asks the operator in the panel, whatever the agent's approval
+/// management says.
+#[async_trait]
+pub trait OperatorApproval: Send + Sync {
+    /// Asks to approve `summary` (tool `tool`, in `cwd`), waiting up to
+    /// `wait`.
+    async fn ask(
+        &self,
+        tool: &str,
+        summary: &str,
+        cwd: &str,
+        wait: Duration,
+    ) -> anyhow::Result<OperatorAnswer>;
+}

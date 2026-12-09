@@ -26,8 +26,10 @@ use crate::domain::task::{
 use crate::ports::{Clock, Store, StoreError, TaskStore};
 
 pub mod notify;
+pub mod work;
 
 pub use notify::Notice;
+pub use work::{Accounts, CachedAccounts};
 
 /// Why a task operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -61,6 +63,8 @@ pub struct Tasks {
     changes: broadcast::Sender<()>,
     /// One change at a time: each reads a task, changes it and saves it.
     writing: Mutex<()>,
+    /// Which members share a client account, for the coordinator.
+    accounts: Option<CachedAccounts>,
 }
 
 /// Everything about the groups and agents a decision needs, read once.
@@ -187,7 +191,16 @@ impl Tasks {
             notices,
             changes: broadcast::channel(16).0,
             writing: Mutex::default(),
+            accounts: None,
         }
+    }
+
+    /// Tells the coordinator which members share a client account, as
+    /// `accounts` reports them.
+    #[must_use]
+    pub fn with_accounts(mut self, accounts: Arc<dyn Accounts>) -> Self {
+        self.accounts = Some(CachedAccounts::new(accounts));
+        self
     }
 
     /// A tick after each change, for the panel.
@@ -580,12 +593,21 @@ impl Tasks {
         v["you_coordinate"] = json!(coordinating);
         if coordinating {
             let group = world.group(&task.namespace, &task.group);
-            let members: Vec<Value> = group
+            let ids: Vec<AgentId> = group
                 .map(|g| g.members.as_slice())
                 .unwrap_or_default()
                 .iter()
                 .filter(|id| world.member(&task.namespace, &task.group, id))
-                .map(|id| member_json(&world, &task, id))
+                .cloned()
+                .collect();
+            let accounts = self.member_accounts(&task, &ids);
+            let members: Vec<Value> = ids
+                .iter()
+                .map(|id| {
+                    let mut m = member_json(&world, &task, id);
+                    m["account"] = json!(accounts.get(id));
+                    m
+                })
                 .collect();
             v["members"] = json!(members);
             v["limits"] = json!(self.limits);
@@ -621,42 +643,8 @@ impl Tasks {
             "owner": sub.owner,
             "yours": sub.owner.as_ref() == Some(caller.agent_id()),
             "notes": sub.notes,
+            "work": Self::work_json(&task, sub),
         }))
-    }
-
-    /// The owner of subtask `id` reports progress.
-    pub async fn progress(&self, caller: &AgentIdentity, id: &str, note: &str) -> Result<()> {
-        let (task_id, number) = task::split_subtask_id(id)?;
-        let _one = self.writing.lock().await;
-        let world = self.world()?;
-        let mut task = self.member_task(&world, caller, task_id)?;
-        task.progress(number, caller.agent_id(), note, self.clock.now())?;
-        self.save(&task)
-    }
-
-    /// The owner of subtask `id` finishes it.
-    pub async fn complete(&self, caller: &AgentIdentity, id: &str, summary: &str) -> Result<()> {
-        let (task_id, number) = task::split_subtask_id(id)?;
-        let _one = self.writing.lock().await;
-        let world = self.world()?;
-        let mut task = self.member_task(&world, caller, task_id)?;
-        let all_over = task.complete(number, caller.agent_id(), summary, self.clock.now())?;
-        self.save(&task)?;
-        self.audit(
-            &caller.to_string(),
-            AuditAction::SubtaskCompleted,
-            id.to_owned(),
-        );
-        let mut line = format!("Subtask {id} is done.");
-        if all_over && task.state == TaskState::Open {
-            line.push_str(&format!(
-                " Every subtask of task {} is over: check the work and call submit_task, or add \
-                 what is missing.",
-                task.id
-            ));
-        }
-        self.tell_coordinator(&world, &task, line);
-        Ok(())
     }
 
     // ----- the coordinator -----
@@ -703,8 +691,9 @@ impl Tasks {
             &to,
             false,
             format!(
-                "You were given subtask {id} of task {} (group `{}`). Read it with get_subtask, \
-                 report with report_progress and finish it with complete_subtask.",
+                "You were given subtask {id} of task {} (group `{}`). Read it with get_subtask; \
+                 if it carries work handed over, take it in with receive_subtask_work. Report \
+                 with report_progress and finish it with complete_subtask.",
                 task.id, task.group
             ),
         );
@@ -777,6 +766,7 @@ impl Tasks {
         let _one = self.writing.lock().await;
         let world = self.world()?;
         let now = self.clock.now();
+        self.renew_bundles(&world);
         for mut task in world.all.iter().filter(|t| !t.state.is_final()).cloned() {
             if world.group(&task.namespace, &task.group).is_none() {
                 let stopped = task.operator(
@@ -848,8 +838,10 @@ fn subtask_json(task: &Task, s: &Subtask, notes: bool) -> Value {
         "requires": s.requires,
         "written_by": s.written_by,
         "updated_at": s.updated_at,
+        "integration": s.integration,
     });
     if notes {
+        v["work"] = Tasks::work_json(task, s);
         v["description"] = json!(s.description);
         v["notes"] = s.notes.iter().map(note_json).collect();
     }

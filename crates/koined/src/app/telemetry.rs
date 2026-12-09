@@ -283,6 +283,25 @@ impl Telemetry {
         })
     }
 
+    /// The client account each agent reported last within `window` (the
+    /// stored HMAC).
+    pub fn latest_accounts(
+        &self,
+        window: Window,
+    ) -> Result<std::collections::HashMap<AgentIdentity, String>, StoreError> {
+        let since = self.clock.now() - window.duration();
+        let mut latest: std::collections::HashMap<AgentIdentity, (DateTime<Utc>, String)> =
+            std::collections::HashMap::new();
+        for r in self.log.usage_rows(since)?.readings {
+            let Some(account) = r.account else { continue };
+            let entry = latest.entry(r.agent).or_insert((r.at, account.clone()));
+            if r.at >= entry.0 {
+                *entry = (r.at, account);
+            }
+        }
+        Ok(latest.into_iter().map(|(a, (_, acc))| (a, acc)).collect())
+    }
+
     /// Applies the retention. Returns how many events went.
     pub fn prune(&self) -> Result<u64, StoreError> {
         let before = self.clock.now() - self.retention.max_age;

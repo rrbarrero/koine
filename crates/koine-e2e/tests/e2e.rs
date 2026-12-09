@@ -2793,3 +2793,305 @@ async fn a_group_task_is_split_assigned_done_reviewed_and_closed() {
     assert_eq!(state_of(overview), "closed");
     drop(agents);
 }
+
+/// git in `dir`, for setting up repositories.
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=e2e",
+            "-c",
+            "user.email=e2e@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn work_moves_between_agents_as_a_checked_bundle() {
+    use koine::adapters::git::Git;
+    use koine::adapters::tasks_http::HttpTasks;
+    use koine::app::task_work::TaskWork;
+    use koine::ports::{Repo, TaskApi, TaskApiError};
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let group = format!("{ns}:build");
+    admin
+        .post(
+            "/api/v1/admin/groups",
+            json!({"namespace": ns, "name": "build", "description": "e2e"}),
+        )
+        .await;
+    let send = |method: reqwest::Method, path: String, body: Value| {
+        let admin = &admin;
+        async move {
+            let r = admin
+                .http
+                .request(method, format!("{API}{path}"))
+                .header("cookie", &admin.cookie)
+                .header("x-koine-csrf", &admin.csrf)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            assert!(r.status().is_success(), "{path}: {}", r.status());
+            r.json::<Value>().await.unwrap_or(Value::Null)
+        }
+    };
+
+    // `web` and `api` work on their own copies of the same repository.
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let shop = root.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    git(&shop, &["init", "-q"]);
+    std::fs::write(shop.join("README"), "shop\n").unwrap();
+    git(&shop, &["add", "README"]);
+    git(&shop, &["commit", "-q", "-m", "start"]);
+    let api_shop = root.join("api-shop");
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--single-branch",
+            "--branch",
+            "main",
+            shop.to_str().unwrap(),
+            api_shop.to_str().unwrap(),
+        ],
+    );
+
+    let mut agents = Vec::new();
+    let mut apis: Vec<Arc<HttpTasks>> = Vec::new();
+    let mut tokens = Vec::new();
+    for name in ["lead", "web", "api"] {
+        let a = agent(&admin, &ns, name).await;
+        send(
+            reqwest::Method::PUT,
+            format!("/api/v1/admin/groups/{group}/members/{}", agent_id(name)),
+            json!({}),
+        )
+        .await;
+        apis.push(Arc::new(
+            HttpTasks::new(
+                http_client(&tls(), Duration::from_secs(10)).unwrap(),
+                API,
+                Secret::new(a.token.clone()),
+            )
+            .unwrap(),
+        ));
+        tokens.push(a.token.clone());
+        wait_for_card(&a.bus, a.identity.agent_id()).await;
+        agents.push(a);
+    }
+    let lead = apis[0].clone();
+    send(
+        reqwest::Method::PUT,
+        format!("/api/v1/admin/groups/{group}/coordinators"),
+        json!({"coordinator": agent_id("lead"), "substitute": null}),
+    )
+    .await;
+    let task = admin
+        .post(
+            "/api/v1/admin/tasks",
+            json!({"group": group, "title": "Refunds", "description": "Add refunds",
+                   "repo": "git@example.com:shop.git", "base": "main"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let work_of = |i: usize, dir: &std::path::Path| {
+        let tasks = apis[i].clone() as Arc<dyn TaskApi>;
+        let blobs = Arc::new(blobs(&tokens[i], &root.join(format!("cache-{i}"))));
+        let identity = agents[i].identity.clone();
+        let dir = dir.to_owned();
+        let scratch = root.join(format!("scratch-{i}"));
+        async move {
+            let repo = Git::open(&dir)
+                .await
+                .map(|g| Arc::new(g) as Arc<dyn Repo>)
+                .map_err(|e| e.to_string());
+            TaskWork::new(tasks, Some(blobs), repo, None, identity, scratch)
+        }
+    };
+    let assign = |sub: String, to: &'static str| {
+        let lead = lead.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match lead
+                        .post(&["subtasks", &sub, "assign"], json!({"to": agent_id(to)}))
+                        .await
+                    {
+                        Ok(_) => return,
+                        Err(TaskApiError::Refused(m)) if m.contains("not connected") => {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                        Err(e) => panic!("assign {sub} to {to}: {e}"),
+                    }
+                }
+            })
+            .await
+            .expect("assignable");
+        }
+    };
+    let new_sub = |title: &'static str| {
+        let lead = lead.clone();
+        let task = task.clone();
+        async move {
+            lead.post(
+                &["tasks", &task, "subtasks"],
+                json!({"title": title, "description": "Within the task"}),
+            )
+            .await
+            .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+
+    // `web` starts the work in a worktree and hands it over.
+    let sub = new_sub("Refund endpoint").await;
+    assign(sub.clone(), "web").await;
+    let wt = root.join("shop-web");
+    git(
+        &shop,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &format!("koine/{task}/refunds"),
+            wt.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(wt.join("refunds.rs"), "fn refund() {}\n").unwrap();
+    git(&wt, &["add", "refunds.rs"]);
+    git(&wt, &["commit", "-q", "-m", "refunds"]);
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let web = work_of(1, &shop).await;
+    web.report(&sub, "endpoint started", Some(&wt))
+        .await
+        .unwrap();
+    web.hand_off(&sub, "out of quota", Some(&wt)).await.unwrap();
+    let seen = lead.get(&["subtasks", &sub]).await.unwrap();
+    assert_eq!(seen["state"], "pending", "{seen}");
+    assert_eq!(seen["work"]["bundle"]["head"], head, "{seen}");
+    assert!(
+        seen["work"]["bundle"]["sha256"]
+            .as_str()
+            .is_some_and(|s| s.len() == 64)
+    );
+
+    // `api` takes it over: a worktree of its own at exactly that commit.
+    assign(sub.clone(), "api").await;
+    let api = work_of(2, &api_shop).await;
+    let got = api.receive(&sub).await.unwrap();
+    let api_wt = std::path::PathBuf::from(got["worktree"].as_str().unwrap());
+    assert_eq!(git(&api_wt, &["rev-parse", "HEAD"]), head);
+    assert!(api_wt.join("refunds.rs").exists());
+    let seen = lead.get(&["subtasks", &sub]).await.unwrap();
+    assert_eq!(seen["work"]["workspace"]["head"], head, "{seen}");
+    api.complete(&sub, "refunds done", Some(&api_wt))
+        .await
+        .unwrap();
+    let seen = lead.get(&["subtasks", &sub]).await.unwrap();
+    assert_eq!(seen["state"], "done", "{seen}");
+    assert_eq!(seen["work"]["bundle"]["by"], agent_id("api"), "{seen}");
+
+    // koined only records a bundle its caller sent to the task's group.
+    let other = new_sub("Docs").await;
+    assign(other.clone(), "web").await;
+    let refused = apis[1]
+        .post(
+            &["subtasks", &other, "hand-off"],
+            json!({"note": "x", "bundle": {
+                "key": seen["work"]["bundle"]["key"], "branch": format!("koine/{task}/refunds"),
+                "base": seen["work"]["bundle"]["base"], "head": head}}),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(TaskApiError::Refused(_))),
+        "{refused:?}"
+    );
+
+    // A damaged bundle `web` sends anyway is refused by `api`, and nothing
+    // of it lands.
+    let base = git(&shop, &["rev-parse", "main"]);
+    let bad = root.join("docs.bundle");
+    git(
+        &wt,
+        &[
+            "bundle",
+            "create",
+            bad.to_str().unwrap(),
+            &format!("{base}..koine/{task}/refunds"),
+        ],
+    );
+    let mut bytes = std::fs::read(&bad).unwrap();
+    let n = bytes.len();
+    bytes[n - 30] ^= 0xff;
+    std::fs::write(&bad, bytes).unwrap();
+    let up = blobs(&tokens[1], &root.join("cache-bad"))
+        .upload(
+            &koine_protocol::MessageId::parse(uuid::Uuid::new_v4().simple().to_string()).unwrap(),
+            None,
+            Some(&koine_protocol::GroupName::parse("build").unwrap()),
+            &[bad],
+        )
+        .await
+        .unwrap();
+    apis[1]
+        .post(
+            &["subtasks", &other, "hand-off"],
+            json!({"note": "docs", "bundle": {
+                "key": up[0].key.to_string(), "branch": format!("koine/{task}/refunds"),
+                "base": base, "head": head}}),
+        )
+        .await
+        .unwrap();
+    let fresh = root.join("fresh-shop");
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--single-branch",
+            "--branch",
+            "main",
+            shop.to_str().unwrap(),
+            fresh.to_str().unwrap(),
+        ],
+    );
+    assign(other.clone(), "api").await;
+    let e = work_of(2, &fresh).await.receive(&other).await.unwrap_err();
+    assert!(format!("{e:#}").contains("take in"), "{e:#}");
+    assert_eq!(git(&fresh, &["for-each-ref", "refs/koine/"]), "");
+    assert_eq!(
+        git(&fresh, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+    drop(agents);
+}

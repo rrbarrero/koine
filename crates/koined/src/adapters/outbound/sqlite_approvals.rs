@@ -107,13 +107,22 @@ pub(super) fn begin(
 ) -> Result<bool, StoreError> {
     let peer = request.agent.to_string();
     let tx = c.transaction().map_err(backend)?;
-    if !management(&tx, &request.agent)?.manages(&request.conversation) {
+    // An integration push is always the operator's to approve, whatever
+    // the agent's management.
+    if request.tool != koine_protocol::approval::PUSH_TOOL
+        && !management(&tx, &request.agent)?.manages(&request.conversation)
+    {
         return Ok(false);
     }
     let expires = ts(request.expires_at);
     let now = ts(audit.at);
-    tx.execute("DELETE FROM tool_approvals WHERE expires_at <= ?1", [&now])
-        .map_err(backend)?;
+    // A decision stays an hour past its request's expiry, so the push it
+    // approved can still be recorded.
+    tx.execute(
+        "DELETE FROM tool_approvals WHERE expires_at <= ?1 AND (decision IS NULL OR expires_at <= ?2)",
+        params![&now, ts(audit.at - chrono::Duration::hours(1))],
+    )
+    .map_err(backend)?;
     let existing = tx
         .query_row(
             "SELECT request, cancelled FROM tool_approvals WHERE id = ?1 AND peer = ?2",
@@ -234,4 +243,39 @@ pub(super) fn cancel(
     insert_audit(&tx, audit)?;
     tx.commit().map_err(backend)?;
     Ok(true)
+}
+
+/// The agent's decided request `id` with its decision, used up: a second
+/// call finds nothing.
+pub(super) fn take(
+    c: &mut Connection,
+    agent: &AgentIdentity,
+    id: &MessageId,
+) -> Result<Option<(ApprovalRequest, SignedApproval)>, StoreError> {
+    let tx = c.transaction().map_err(backend)?;
+    let row = tx
+        .query_row(
+            &format!(
+                "SELECT request, decision FROM tool_approvals
+                 WHERE id = ?1 AND peer = ?2 AND decision IS NOT NULL AND {ACTIVE}"
+            ),
+            params![id.as_str(), agent.to_string()],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(backend)?;
+    let Some((request, decision)) = row else {
+        return Ok(None);
+    };
+    // 2: used, no longer active.
+    tx.execute(
+        "UPDATE tool_approvals SET cancelled = 2 WHERE id = ?1 AND cancelled = 0",
+        [id.as_str()],
+    )
+    .map_err(backend)?;
+    tx.commit().map_err(backend)?;
+    Ok(Some((
+        serde_json::from_str(&request).map_err(backend)?,
+        serde_json::from_str(&decision).map_err(backend)?,
+    )))
 }

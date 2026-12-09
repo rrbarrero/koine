@@ -173,6 +173,12 @@ impl ApprovalClient {
         if review.truncated || !self.manages(&review.conversation).await? {
             return Ok(None);
         }
+        self.send(review).await
+    }
+
+    /// Signs and sends `review` whatever management says. `None` when it
+    /// cannot go to the operator (no operator key yet, or not kept).
+    async fn send(&self, review: Review) -> anyhow::Result<Option<Submitted>> {
         let operator = AgentId::parse(OPERATOR_ID).expect("reserved operator id");
         let Some(key) = self
             .bus
@@ -263,5 +269,49 @@ impl ApprovalClient {
             .await?
             .error_for_status()?;
         Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::ports::OperatorApproval for ApprovalClient {
+    async fn ask(
+        &self,
+        tool: &str,
+        summary: &str,
+        cwd: &str,
+        wait: std::time::Duration,
+    ) -> anyhow::Result<crate::ports::OperatorAnswer> {
+        use crate::ports::OperatorAnswer;
+        let wait = wait.min(std::time::Duration::from_secs(
+            koine_protocol::approval::MAX_WAIT_SECONDS,
+        ));
+        if summary.len() > koine_protocol::approval::MAX_SUMMARY
+            || cwd.len() > koine_protocol::approval::MAX_CWD
+        {
+            bail!("the request is too long for the panel");
+        }
+        let review = Review {
+            conversation: "koine-tasks".into(),
+            tool: tool.into(),
+            summary: summary.into(),
+            truncated: false,
+            cwd: cwd.into(),
+            expires_at: chrono::Utc::now() + chrono::Duration::from_std(wait)?,
+        };
+        let Some(submitted) = self.send(review).await? else {
+            return Ok(OperatorAnswer::None);
+        };
+        match tokio::time::timeout(wait, self.decision(&submitted)).await {
+            Ok(Ok(d)) if d.approved => Ok(OperatorAnswer::Approved(submitted.id.to_string())),
+            Ok(Ok(d)) => Ok(OperatorAnswer::Denied(d.reason)),
+            Ok(Err(e)) => {
+                let _ = self.cancel(&submitted).await;
+                Err(e)
+            }
+            Err(_) => {
+                let _ = self.cancel(&submitted).await;
+                Ok(OperatorAnswer::None)
+            }
+        }
     }
 }

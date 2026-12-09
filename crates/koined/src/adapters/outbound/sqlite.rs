@@ -1253,6 +1253,21 @@ impl Store for SqliteStore {
         })
     }
 
+    fn renew_attachment(
+        &self,
+        key: &AttachmentKey,
+        until: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE attachments SET expires_at = ?2 WHERE object_key = ?1 AND expires_at < ?2",
+                params![key.to_string(), ts(until)],
+            )
+            .map_err(backend)?;
+            Ok(())
+        })
+    }
+
     fn delete_attachment(&self, key: &AttachmentKey) -> Result<(), StoreError> {
         self.with(|c| {
             c.execute(
@@ -1471,6 +1486,14 @@ impl Store for SqliteStore {
         audit: &AuditEvent,
     ) -> Result<bool, StoreError> {
         self.with(|c| sqlite_approvals::decide(c, id, decision, audit))
+    }
+
+    fn take_approval(
+        &self,
+        agent: &AgentIdentity,
+        id: &koine_protocol::MessageId,
+    ) -> Result<Option<(ApprovalRequest, SignedApproval)>, StoreError> {
+        self.with(|c| sqlite_approvals::take(c, agent, id))
     }
 
     fn cancel_approval(

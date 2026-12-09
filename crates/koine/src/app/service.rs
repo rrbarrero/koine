@@ -57,6 +57,15 @@ impl ServiceError {
     }
 }
 
+/// koined's refusals and git's errors are for the agent to act on;
+/// failures to reach koined are internal.
+fn work_error(e: anyhow::Error) -> ServiceError {
+    match e.downcast::<TaskApiError>() {
+        Ok(e) => task_error(e),
+        Err(e) => ServiceError::InvalidRequest(format!("{e:#}")),
+    }
+}
+
 fn task_error(e: TaskApiError) -> ServiceError {
     match e {
         TaskApiError::Unsupported | TaskApiError::Refused(_) => {
@@ -149,6 +158,8 @@ pub struct BridgeService {
     quota: Option<QuotaGate>,
     /// Group tasks in koined; `None` without koined.
     tasks: Option<Arc<dyn TaskApi>>,
+    /// Work that moves between agents (git, bundles, the push).
+    work: Option<Arc<crate::app::task_work::TaskWork>>,
 }
 
 impl BridgeService {
@@ -174,6 +185,7 @@ impl BridgeService {
             ))),
             quota: None,
             tasks: None,
+            work: None,
         }
     }
 
@@ -182,6 +194,89 @@ impl BridgeService {
     pub fn with_tasks(mut self, tasks: Option<Arc<dyn TaskApi>>) -> Self {
         self.tasks = tasks;
         self
+    }
+
+    /// Moves work between agents through git and the group's attachments.
+    #[must_use]
+    pub fn with_task_work(mut self, work: Option<Arc<crate::app::task_work::TaskWork>>) -> Self {
+        self.work = work;
+        self
+    }
+
+    fn work(&self) -> Result<&Arc<crate::app::task_work::TaskWork>, ServiceError> {
+        self.work.as_ref().ok_or_else(|| {
+            ServiceError::InvalidRequest("group tasks need koined (no API URL or token)".into())
+        })
+    }
+
+    /// `report_progress`.
+    pub async fn task_report(
+        &self,
+        id: &str,
+        note: &str,
+        worktree: Option<&str>,
+    ) -> Result<Value, ServiceError> {
+        match worktree {
+            Some(path) => self
+                .work()?
+                .report(id, note, Some(std::path::Path::new(path)))
+                .await
+                .map_err(work_error),
+            None => {
+                self.task_post(&["subtasks", id, "progress"], json!({ "note": note }))
+                    .await
+            }
+        }
+    }
+
+    /// `complete_subtask`.
+    pub async fn task_complete(
+        &self,
+        id: &str,
+        summary: &str,
+        worktree: Option<&str>,
+    ) -> Result<Value, ServiceError> {
+        match worktree {
+            Some(path) => self
+                .work()?
+                .complete(id, summary, Some(std::path::Path::new(path)))
+                .await
+                .map_err(work_error),
+            None => {
+                self.task_post(&["subtasks", id, "complete"], json!({ "summary": summary }))
+                    .await
+            }
+        }
+    }
+
+    /// `hand_off_subtask`.
+    pub async fn task_hand_off(
+        &self,
+        id: &str,
+        note: &str,
+        worktree: Option<&str>,
+    ) -> Result<Value, ServiceError> {
+        match worktree {
+            Some(path) => self
+                .work()?
+                .hand_off(id, note, Some(std::path::Path::new(path)))
+                .await
+                .map_err(work_error),
+            None => {
+                self.task_post(&["subtasks", id, "hand-off"], json!({ "note": note }))
+                    .await
+            }
+        }
+    }
+
+    /// `receive_subtask_work`.
+    pub async fn task_receive(&self, id: &str) -> Result<Value, ServiceError> {
+        self.work()?.receive(id).await.map_err(work_error)
+    }
+
+    /// `push_integration`.
+    pub async fn task_push(&self, task: &str) -> Result<Value, ServiceError> {
+        self.work()?.push(task).await.map_err(work_error)
     }
 
     /// Whether the agent can work on group tasks (koined is configured).
@@ -1018,7 +1113,12 @@ impl BridgeService {
             tasks = if self.has_tasks() {
                 " A group may also have tasks the user wrote in the panel: list_tasks shows them. \
                  Its coordinator splits each into subtasks; work only on the subtask you were \
-                 given, report with report_progress and finish with complete_subtask."
+                 given, report with report_progress and finish with complete_subtask. Work \
+                 on a task goes on branches under koine/<task id>/, in a git worktree of your \
+                 own: pass it as `worktree` and its commits travel to the next agent as a \
+                 bundle (hand_off_subtask when you cannot go on, receive_subtask_work to take \
+                 work in). Only the owner of the task's integration pushes, with \
+                 push_integration, and the operator approves each push."
             } else {
                 ""
             },

@@ -227,14 +227,17 @@ async fn main() -> anyhow::Result<()> {
         operator.clone(),
         limits.coordinator_wakes_per_hour,
     ));
-    let tasks = Arc::new(Tasks::new(
-        store.clone(),
-        sqlite.clone(),
-        clock.clone(),
-        live.clone(),
-        limits,
-        notices,
-    ));
+    let tasks = Arc::new(
+        Tasks::new(
+            store.clone(),
+            sqlite.clone(),
+            clock.clone(),
+            live.clone(),
+            limits,
+            notices,
+        )
+        .with_accounts(telemetry.clone()),
+    );
     tokio::spawn(keep_reconciled(tasks.clone(), TASKS_RECONCILE_EVERY));
     let public = Arc::new(PublicState {
         enrollment: Enrollment::new(

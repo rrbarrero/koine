@@ -19,7 +19,9 @@ use super::PublicState;
 use super::api_admin::{admin_error, session};
 use super::api_attachments::{caller, unauthorized};
 use crate::app::tasks::TasksError;
-use crate::domain::task::{Coordinators, NewSubtask, NewTask, OperatorAction, TaskError};
+use crate::domain::task::{
+    BundleInput, Coordinators, NewSubtask, NewTask, OperatorAction, TaskError, WorkspaceInput,
+};
 use crate::ports::StoreError;
 
 /// Largest request body: a task's description (16 KiB) with room for
@@ -47,6 +49,9 @@ pub fn routes() -> Router<Arc<PublicState>> {
         .route("/api/v1/tasks/{id}", get(get_task))
         .route("/api/v1/tasks/{id}/subtasks", post(create_subtask))
         .route("/api/v1/tasks/{id}/submit", post(submit))
+        .route("/api/v1/tasks/{id}/integration", get(integration))
+        .route("/api/v1/subtasks/{id}/hand-off", post(hand_off))
+        .route("/api/v1/subtasks/{id}/pushed", post(pushed))
         .route("/api/v1/subtasks/{id}", get(subtask))
         .route("/api/v1/subtasks/{id}/progress", post(progress))
         .route("/api/v1/subtasks/{id}/complete", post(complete))
@@ -332,10 +337,37 @@ pub async fn submit(
     }
 }
 
-/// A note that is required.
+/// A note that is required, and where the work is.
 #[derive(Deserialize)]
 pub struct Progress {
     note: String,
+    #[serde(default)]
+    workspace: Option<WorkspaceInput>,
+}
+
+/// The owner's summary and its work.
+#[derive(Deserialize)]
+pub struct Complete {
+    summary: String,
+    #[serde(default)]
+    workspace: Option<WorkspaceInput>,
+    #[serde(default)]
+    bundle: Option<BundleInput>,
+}
+
+/// The owner's note and its work so far.
+#[derive(Deserialize)]
+pub struct HandOff {
+    note: String,
+    #[serde(default)]
+    bundle: Option<BundleInput>,
+}
+
+/// What the integration pushed, and the operator's approval of it.
+#[derive(Deserialize)]
+pub struct Pushed {
+    commit: String,
+    approval: String,
 }
 
 /// `POST /api/v1/subtasks/{id}/progress` (the owner) with `{"note"}`.
@@ -349,7 +381,11 @@ pub async fn progress(
         (Ok(me), Ok(input)) => (me, input),
         (Err(r), _) | (_, Err(r)) => return *r,
     };
-    match state.tasks.progress(&me, &id, &input.note).await {
+    match state
+        .tasks
+        .progress(&me, &id, &input.note, input.workspace.as_ref())
+        .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => tasks_error(&e),
     }
@@ -360,13 +396,78 @@ pub async fn complete(
     State(state): State<Arc<PublicState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    input: Result<Json<WithSummary>, JsonRejection>,
+    input: Result<Json<Complete>, JsonRejection>,
 ) -> Response {
     let (me, input) = match (agent(&state, &headers), body(input)) {
         (Ok(me), Ok(input)) => (me, input),
         (Err(r), _) | (_, Err(r)) => return *r,
     };
-    match state.tasks.complete(&me, &id, &input.summary).await {
+    match state
+        .tasks
+        .complete(
+            &me,
+            &id,
+            &input.summary,
+            input.workspace.as_ref(),
+            input.bundle.as_ref(),
+        )
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => tasks_error(&e),
+    }
+}
+
+/// `POST /api/v1/subtasks/{id}/hand-off` (the owner) with `{"note",
+/// "bundle"}`.
+pub async fn hand_off(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    input: Result<Json<HandOff>, JsonRejection>,
+) -> Response {
+    let (me, input) = match (agent(&state, &headers), body(input)) {
+        (Ok(me), Ok(input)) => (me, input),
+        (Err(r), _) | (_, Err(r)) => return *r,
+    };
+    match state
+        .tasks
+        .hand_off(&me, &id, &input.note, input.bundle.as_ref())
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => tasks_error(&e),
+    }
+}
+
+/// `GET /api/v1/tasks/{id}/integration`: where the integration pushes.
+pub async fn integration(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    match agent(&state, &headers) {
+        Ok(me) => reply(state.tasks.integration_for(&me, &id)),
+        Err(r) => *r,
+    }
+}
+
+/// `POST /api/v1/subtasks/{id}/pushed` with `{"commit", "approval"}`.
+pub async fn pushed(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    input: Result<Json<Pushed>, JsonRejection>,
+) -> Response {
+    let (me, input) = match (agent(&state, &headers), body(input)) {
+        (Ok(me), Ok(input)) => (me, input),
+        (Err(r), _) | (_, Err(r)) => return *r,
+    };
+    match state
+        .tasks
+        .pushed(&me, &id, &input.commit, &input.approval)
+        .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => tasks_error(&e),
     }

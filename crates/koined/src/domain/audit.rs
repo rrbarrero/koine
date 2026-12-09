@@ -126,9 +126,13 @@ pub enum AuditAction {
     /// An administrator changed what an agent may do (subject: `<agent>
     /// <capabilities>`).
     CapabilitiesChanged,
+    /// The owner of a subtask handed it back.
+    SubtaskHandedOff,
+    /// The integration of a task was pushed, approved by the operator.
+    IntegrationPushed,
 }
 
-const ACTIONS: [(AuditAction, &str); 50] = [
+const ACTIONS: [(AuditAction, &str); 52] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -188,6 +192,8 @@ const ACTIONS: [(AuditAction, &str); 50] = [
     (AuditAction::SubtaskFreed, "subtask_freed"),
     (AuditAction::CoordinatorsChanged, "coordinators_changed"),
     (AuditAction::CapabilitiesChanged, "capabilities_changed"),
+    (AuditAction::SubtaskHandedOff, "subtask_handed_off"),
+    (AuditAction::IntegrationPushed, "integration_pushed"),
 ];
 
 impl AuditAction {

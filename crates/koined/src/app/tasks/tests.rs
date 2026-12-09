@@ -1,3 +1,4 @@
+use koine_protocol::approval::{PUSH_TOOL, push_summary};
 use koine_protocol::{Alias, SigningKey};
 
 use super::*;
@@ -113,6 +114,7 @@ impl Fixture {
                     title: "Endpoint".into(),
                     description: "POST /refunds".into(),
                     requires: requires.iter().map(|s| (*s).to_owned()).collect(),
+                    integration: false,
                 },
             )
             .await
@@ -150,11 +152,11 @@ async fn a_task_goes_from_the_operator_to_the_coordinator_to_a_member_and_back()
     assert_eq!(view["yours"], true);
 
     f.tasks
-        .progress(&who("web"), &sub, "half way")
+        .progress(&who("web"), &sub, "half way", None)
         .await
         .unwrap();
     f.tasks
-        .complete(&who("web"), &sub, "done, tests pass")
+        .complete(&who("web"), &sub, "done, tests pass", None, None)
         .await
         .unwrap();
     let told = f.told();
@@ -206,6 +208,7 @@ async fn only_the_coordinator_splits_and_only_members_read() {
         title: "t".into(),
         description: "d".into(),
         requires: vec![],
+        integration: false,
     };
     assert!(matches!(
         f.tasks.create_subtask(&who("web"), &task.id, &input).await,
@@ -272,6 +275,7 @@ async fn the_substitute_coordinates_while_the_coordinator_is_away() {
         title: "t".into(),
         description: "d".into(),
         requires: vec![],
+        integration: false,
     };
     assert!(
         f.tasks
@@ -362,7 +366,12 @@ async fn the_operator_pauses_reopens_and_cancels() {
             && line.contains(&format!("stop working on subtask {sub}"))),
         "{told:?}"
     );
-    assert!(f.tasks.complete(&who("web"), &sub, "done").await.is_err());
+    assert!(
+        f.tasks
+            .complete(&who("web"), &sub, "done", None, None)
+            .await
+            .is_err()
+    );
     f.tasks
         .act("admin", &task.id, OperatorAction::Resume, "")
         .await
@@ -382,4 +391,403 @@ async fn the_operator_pauses_reopens_and_cancels() {
             .any(|(to, _, line)| to == "web" && line.contains("cancelled"))
     );
     assert!(told.iter().any(|(to, c, _)| to == "lead" && *c));
+}
+
+const BASE: &str = "1111111111111111111111111111111111111111";
+const HEAD: &str = "2222222222222222222222222222222222222222";
+
+fn workspace(task: &Task, path: &str) -> task::WorkspaceInput {
+    task::WorkspaceInput {
+        path: path.into(),
+        branch: format!("koine/{}/refunds", task.id),
+        base: BASE.into(),
+        head: HEAD.into(),
+    }
+}
+
+impl Fixture {
+    /// An attachment `from` sent to `group` (or to `to`), expiring in a week.
+    fn attachment(&self, from: &str, group: Option<&str>, to: Option<&str>) -> String {
+        use crate::domain::attachment::StoredAttachment;
+        let key = koine_protocol::AttachmentKey::new(
+            ns(),
+            AgentId::parse(from).unwrap(),
+            koine_protocol::MessageId::parse(format!("m{}", rand_suffix())).unwrap(),
+            koine_protocol::FileName::parse("work.bundle").unwrap(),
+        );
+        let now = self.world.clock.now();
+        self.world
+            .store
+            .insert_attachment(&StoredAttachment {
+                key: key.clone(),
+                recipient: to.map(|t| AgentId::parse(t).unwrap()),
+                group: group.map(|g| GroupName::parse(g).unwrap()),
+                size: 42,
+                sha256: koine_protocol::Sha256::parse("cd".repeat(32)).unwrap(),
+                created_at: now,
+                expires_at: now + chrono::Duration::days(7),
+            })
+            .unwrap();
+        key.to_string()
+    }
+
+    fn bundle_input(&self, task: &Task, key: String) -> task::BundleInput {
+        task::BundleInput {
+            key,
+            branch: format!("koine/{}/refunds", task.id),
+            base: BASE.into(),
+            head: HEAD.into(),
+        }
+    }
+}
+
+fn rand_suffix() -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    N.fetch_add(1, Ordering::Relaxed).to_string()
+}
+
+#[tokio::test]
+async fn each_worktree_belongs_to_one_subtask_and_one_agent() {
+    let mut f = Fixture::new().await;
+    let mut api_card = card("api", true);
+    api_card.host = "laptop".into();
+    api_card.cwd = "/work/api".into();
+    f.live.apply(CardChange::Updated(Box::new(api_card)));
+    for id in ["web", "backup"] {
+        let mut c = card(id, true);
+        c.host = "laptop".into();
+        f.live.apply(CardChange::Updated(Box::new(c)));
+    }
+    let task = f.task().await;
+    let a = f.subtask(&task, &[]).await;
+    let b = f.subtask(&task, &[]).await;
+    f.tasks.assign(&who("lead"), &a, "web").await.unwrap();
+    f.tasks.assign(&who("lead"), &b, "backup").await.unwrap();
+    f.told();
+    let mine = workspace(&task, "/work/web-refunds");
+    f.tasks
+        .progress(&who("web"), &a, "started", Some(&mine))
+        .await
+        .unwrap();
+    // Not the same worktree for another subtask, nor another agent's.
+    for path in ["/work/web-refunds", "/work/api/"] {
+        let r = f
+            .tasks
+            .progress(&who("backup"), &b, "here", Some(&workspace(&task, path)))
+            .await;
+        assert!(
+            matches!(r, Err(TasksError::Task(TaskError::Conflict(_)))),
+            "{path}"
+        );
+    }
+    let wrong = task::WorkspaceInput {
+        branch: "main".into(),
+        ..workspace(&task, "/work/backup")
+    };
+    assert!(
+        f.tasks
+            .progress(&who("backup"), &b, "here", Some(&wrong))
+            .await
+            .is_err()
+    );
+    let v = f.tasks.subtask_for(&who("backup"), &a).unwrap();
+    assert_eq!(v["work"]["workspace"]["host"], "laptop");
+    assert_eq!(v["work"]["workspace"]["path"], "/work/web-refunds");
+}
+
+#[tokio::test]
+async fn a_hand_off_carries_a_bundle_koined_has_on_record() {
+    let mut f = Fixture::new().await;
+    let task = f.task().await;
+    let sub = f.subtask(&task, &[]).await;
+    f.tasks.assign(&who("lead"), &sub, "web").await.unwrap();
+    f.told();
+    // Someone else's file, a direct one, or a made-up key: refused.
+    for key in [
+        f.attachment("api", Some("payments"), None),
+        f.attachment("web", None, Some("lead")),
+        "ns/web/nothing/work.bundle".to_owned(),
+    ] {
+        let r = f
+            .tasks
+            .hand_off(
+                &who("web"),
+                &sub,
+                "over to you",
+                Some(&f.bundle_input(&task, key.clone())),
+            )
+            .await;
+        assert!(r.is_err(), "{key}");
+    }
+    let key = f.attachment("web", Some("payments"), None);
+    f.tasks
+        .hand_off(
+            &who("web"),
+            &sub,
+            "over to you",
+            Some(&f.bundle_input(&task, key.clone())),
+        )
+        .await
+        .unwrap();
+    let told = f.told();
+    assert!(
+        told.iter()
+            .any(|(to, c, l)| to == "lead" && *c && l.contains("handed back")),
+        "{told:?}"
+    );
+    let v = f.tasks.subtask_for(&who("api"), &sub).unwrap();
+    assert_eq!(v["state"], "pending");
+    assert_eq!(v["work"]["bundle"]["key"], key);
+    // The digest is koined's, not the bridge's.
+    assert_eq!(v["work"]["bundle"]["sha256"], "cd".repeat(32));
+    assert_eq!(v["work"]["bundle"]["by"], "web");
+
+    // While the task is open, the bundle does not expire.
+    f.world.clock.advance(chrono::Duration::days(6));
+    f.tasks.reconcile().await.unwrap();
+    let k = koine_protocol::AttachmentKey::parse(&key).unwrap();
+    let stored = f.world.store.attachment(&k).unwrap().unwrap();
+    assert!(stored.expires_at > f.world.clock.now() + chrono::Duration::days(6));
+}
+
+#[tokio::test]
+async fn only_the_integration_owner_learns_where_to_push() {
+    let mut f = Fixture::new().await;
+    let task = f
+        .tasks
+        .create(
+            "admin",
+            "ns:payments",
+            &NewTask {
+                title: "Refunds".into(),
+                description: "Add refunds.".into(),
+                repo: "git@example.com:shop.git".into(),
+                base: "main".into(),
+            },
+        )
+        .await
+        .unwrap();
+    f.tasks
+        .set_capabilities("admin", "ns:web", &["push".to_owned()])
+        .unwrap();
+    let integration = f
+        .tasks
+        .create_subtask(
+            &who("lead"),
+            &task.id,
+            &NewSubtask {
+                title: "Integrate".into(),
+                description: "Merge and push".into(),
+                requires: vec![],
+                integration: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        f.tasks
+            .assign(&who("lead"), &integration, "api")
+            .await
+            .is_err(),
+        "api cannot push"
+    );
+    f.tasks
+        .assign(&who("lead"), &integration, "web")
+        .await
+        .unwrap();
+    f.told();
+    assert!(f.tasks.integration_for(&who("api"), &task.id).is_err());
+    let v = f.tasks.integration_for(&who("web"), &task.id).unwrap();
+    assert_eq!(v["repo"], "git@example.com:shop.git");
+    assert_eq!(v["branch"], format!("koine/{}/integration", task.id));
+    // A push is recorded only with an approval of the operator's, for that
+    // exact push, and only once.
+    let branch = format!("koine/{}/integration", task.id);
+    let exact = push_summary(
+        &task.id,
+        "Refunds",
+        HEAD,
+        "git@example.com:shop.git",
+        &branch,
+    );
+    let other_commit = "b".repeat(40);
+    let cases = [
+        // (tool, summary, approved, by)
+        (
+            PUSH_TOOL,
+            push_summary(
+                &task.id,
+                "Refunds",
+                &other_commit,
+                "git@example.com:shop.git",
+                &branch,
+            ),
+            true,
+            "web",
+        ),
+        (
+            PUSH_TOOL,
+            push_summary(
+                &task.id,
+                "Refunds",
+                HEAD,
+                "git@example.com:evil.git",
+                &branch,
+            ),
+            true,
+            "web",
+        ),
+        (PUSH_TOOL, exact.clone(), false, "web"),
+        (PUSH_TOOL, exact.clone(), true, "api"),
+    ];
+    for (tool, summary, approved, by) in cases {
+        let id = approval(&f, by, tool, &summary, Some(approved));
+        let r = f.tasks.pushed(&who("web"), &integration, HEAD, &id).await;
+        assert!(
+            matches!(r, Err(TasksError::Task(TaskError::Forbidden(_)))),
+            "{tool} {by} {approved}: {r:?}"
+        );
+    }
+    let pending = approval(&f, "web", PUSH_TOOL, &exact, None);
+    assert!(
+        f.tasks
+            .pushed(&who("web"), &integration, HEAD, &pending)
+            .await
+            .is_err()
+    );
+    let good = approval(&f, "web", PUSH_TOOL, &exact, Some(true));
+    f.tasks
+        .pushed(&who("web"), &integration, HEAD, &good)
+        .await
+        .unwrap();
+    let again = f.tasks.pushed(&who("web"), &integration, HEAD, &good).await;
+    assert!(
+        matches!(again, Err(TasksError::Task(TaskError::Forbidden(_)))),
+        "used once: {again:?}"
+    );
+    // Last, as it turns approval management on: another tool's approval.
+    let id = approval(&f, "web", "Bash", &exact, Some(true));
+    let r = f.tasks.pushed(&who("web"), &integration, HEAD, &id).await;
+    assert!(
+        matches!(r, Err(TasksError::Task(TaskError::Forbidden(_)))),
+        "{r:?}"
+    );
+}
+
+/// A request by `by` stored in koined, and the operator's decision if any.
+/// Returns its id.
+fn approval(f: &Fixture, by: &str, tool: &str, summary: &str, approved: Option<bool>) -> String {
+    use koine_protocol::approval::{
+        ApprovalDecision, ApprovalMessage, ApprovalRequest, SignedApproval,
+    };
+    let id = koine_protocol::MessageId::parse(uuid::Uuid::new_v4().simple().to_string()).unwrap();
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let now = f.world.clock.now();
+    let request = ApprovalRequest {
+        id: id.clone(),
+        agent: who(by),
+        conversation: "koine-tasks".into(),
+        tool: tool.into(),
+        summary: summary.into(),
+        truncated: false,
+        cwd: "/srv/shop".into(),
+        expires_at: now + chrono::Duration::minutes(5),
+    };
+    let audit = |action| crate::domain::audit::AuditEvent {
+        at: now,
+        action,
+        subject: id.to_string(),
+        actor: by.into(),
+    };
+    if tool != PUSH_TOOL {
+        // Other tools reach the operator only while managed.
+        f.world
+            .store
+            .set_approval_management(
+                &who(by),
+                None,
+                true,
+                &audit(AuditAction::ToolApprovalRequested),
+            )
+            .unwrap();
+    }
+    assert!(
+        f.world
+            .store
+            .begin_approval(&request, &audit(AuditAction::ToolApprovalRequested))
+            .unwrap(),
+        "{tool}: kept"
+    );
+    if let Some(approved) = approved {
+        let signed = SignedApproval::new(
+            ApprovalMessage::Decision(ApprovalDecision {
+                id: id.clone(),
+                agent: who(by),
+                approved,
+                reason: None,
+            }),
+            &key,
+        );
+        f.world
+            .store
+            .decide_approval(&id, &signed, &audit(AuditAction::ToolApproved))
+            .unwrap();
+    }
+    id.to_string()
+}
+
+struct FixedAccounts(std::collections::HashMap<AgentIdentity, String>);
+
+impl Accounts for FixedAccounts {
+    fn accounts(&self) -> std::collections::HashMap<AgentIdentity, String> {
+        self.0.clone()
+    }
+}
+
+#[tokio::test]
+async fn the_coordinator_sees_which_members_share_an_account() {
+    let f = Fixture::new().await;
+    let accounts = [("lead", "k1"), ("web", "k2"), ("api", "k2")]
+        .into_iter()
+        .map(|(a, k)| (who(a), k.to_owned()))
+        .collect();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let tasks = Tasks::new(
+        f.world.store.clone(),
+        f.world.store.clone(),
+        f.world.clock.clone(),
+        f.live.clone(),
+        TaskLimits::default(),
+        tx,
+    )
+    .with_accounts(Arc::new(FixedAccounts(accounts)));
+    let task = f.task().await;
+    let v = tasks.get_for(&who("lead"), &task.id).unwrap();
+    let account = |id: &str| {
+        v["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap()["account"]
+            .clone()
+    };
+    assert_eq!(account("web"), account("api"));
+    assert_ne!(account("web"), account("lead"));
+    assert!(account("web").as_str().unwrap().starts_with("account "));
+    assert_eq!(account("backup"), Value::Null);
+    assert!(!v.to_string().contains("k2"), "never the key itself");
+}
+
+#[test]
+fn account_names_depend_on_the_task() {
+    let accounts = ["k1".to_owned(), "k2".to_owned(), "k3".to_owned()];
+    let names = |task| work::account_aliases(task, accounts.iter());
+    let mut seen = std::collections::BTreeSet::new();
+    for t in ["tk-1", "tk-2", "tk-3", "tk-4", "tk-5", "tk-6"] {
+        seen.insert(names(t)["k1"].clone());
+    }
+    assert!(seen.len() > 1, "{seen:?}");
+    assert_eq!(names("tk-1").len(), 3);
 }

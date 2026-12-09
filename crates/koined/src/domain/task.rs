@@ -13,6 +13,9 @@ use chrono::{DateTime, Duration, Utc};
 use koine_protocol::{AgentId, GroupName, Namespace};
 use serde::{Deserialize, Serialize};
 
+mod work;
+pub use work::*;
+
 /// What an agent can be trusted with. Only the operator gives them.
 pub const CAPABILITIES: &[&str] = &["push", "docker", "e2e", "review"];
 /// Longest title, in characters.
@@ -139,6 +142,8 @@ pub enum NoteKind {
     Operator,
     /// koined's (a reassignment, a member who left).
     System,
+    /// The owner's note when it handed the subtask back.
+    Handoff,
 }
 
 /// A note on a subtask or a task.
@@ -176,6 +181,15 @@ pub struct Subtask {
     /// Notes, oldest first.
     #[serde(default)]
     pub notes: Vec<Note>,
+    /// The task's integration: its owner merges the work and pushes it.
+    #[serde(default)]
+    pub integration: bool,
+    /// Its owner's worktree, as last reported.
+    #[serde(default)]
+    pub workspace: Option<Workspace>,
+    /// The work last handed over or finished, as a git bundle.
+    #[serde(default)]
+    pub bundle: Option<Bundle>,
     /// When it was created.
     pub created_at: DateTime<Utc>,
     /// Last change.
@@ -254,6 +268,9 @@ pub struct NewSubtask {
     /// Capabilities the owner needs.
     #[serde(default)]
     pub requires: Vec<String>,
+    /// The task's integration (needs `push`; one per task).
+    #[serde(default)]
+    pub integration: bool,
 }
 
 /// Checks free text: at most `max` bytes, no control characters but line
@@ -348,8 +365,14 @@ pub fn new_id() -> String {
 
 /// Splits a subtask id (`<task>-<number>`).
 pub fn split_subtask_id(id: &str) -> Result<(&str, u32), TaskError> {
+    // Digits only, no leading zero: one spelling per subtask.
+    let number = |n: &str| {
+        (!n.starts_with('0') && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| n.parse().ok())
+            .flatten()
+    };
     id.rsplit_once('-')
-        .and_then(|(task, n)| Some((task, n.parse().ok()?)))
+        .and_then(|(task, n)| Some((task, number(n)?)))
         .filter(|(task, _)| task.starts_with("tk-"))
         .ok_or_else(|| invalid(format!("`{id}` is not a subtask id")))
 }
@@ -509,15 +532,35 @@ impl Task {
             )));
         }
         let number = self.subtasks.iter().map(|s| s.number).max().unwrap_or(0) + 1;
+        let mut requires = capabilities(&input.requires)?;
+        if input.integration {
+            if self
+                .subtasks
+                .iter()
+                .any(|s| s.integration && s.state != SubtaskState::Cancelled)
+            {
+                return Err(conflict(format!(
+                    "task {} already has an integration subtask",
+                    self.id
+                )));
+            }
+            if !requires.iter().any(|c| c == "push") {
+                requires.push("push".into());
+                requires.sort();
+            }
+        }
         self.subtasks.push(Subtask {
             number,
             title: title(&input.title)?,
             description: required("the description", &input.description, MAX_TEXT)?,
             written_by: by.clone(),
-            requires: capabilities(&input.requires)?,
+            requires,
             state: SubtaskState::Pending,
             owner: None,
             notes: Vec::new(),
+            integration: input.integration,
+            workspace: None,
+            bundle: None,
             created_at: now,
             updated_at: now,
         });
@@ -603,16 +646,20 @@ impl Task {
             .collect()
     }
 
-    /// The owner reports progress.
+    /// The owner reports progress, and where its work is.
     pub fn progress(
         &mut self,
         number: u32,
         owner: &AgentId,
         note: &str,
+        workspace: Option<Workspace>,
         now: DateTime<Utc>,
     ) -> Result<(), TaskError> {
         let text = required("the note", note, MAX_TEXT)?;
         let sub = self.owned_by(number, owner)?;
+        if workspace.is_some() {
+            sub.workspace = workspace;
+        }
         if sub.notes.len() >= MAX_NOTES {
             return Err(conflict(format!(
                 "the subtask has {MAX_NOTES} notes, the most kept; finish it or hand it back"
@@ -636,6 +683,8 @@ impl Task {
         number: u32,
         owner: &AgentId,
         summary: &str,
+        workspace: Option<Workspace>,
+        bundle: Option<Bundle>,
         now: DateTime<Utc>,
     ) -> Result<bool, TaskError> {
         let text = required("the summary", summary, MAX_TEXT)?;
@@ -648,6 +697,12 @@ impl Task {
         }
         let sub = self.owned_by(number, owner)?;
         sub.state = SubtaskState::Done;
+        if workspace.is_some() {
+            sub.workspace = workspace;
+        }
+        if bundle.is_some() {
+            sub.bundle = bundle;
+        }
         sub.notes.push(Note {
             at: now,
             author: owner.to_string(),
@@ -657,6 +712,70 @@ impl Task {
         sub.updated_at = now;
         self.updated_at = now;
         Ok(self.all_over())
+    }
+
+    /// The owner gives subtask `number` back to the coordinator with a
+    /// note, and the work so far as a bundle when there is any.
+    pub fn hand_off(
+        &mut self,
+        number: u32,
+        owner: &AgentId,
+        note: &str,
+        bundle: Option<Bundle>,
+        now: DateTime<Utc>,
+    ) -> Result<(), TaskError> {
+        let text = required("the note", note, MAX_TEXT)?;
+        let sub = self.owned_by(number, owner)?;
+        sub.state = SubtaskState::Pending;
+        sub.owner = None;
+        sub.workspace = None;
+        if bundle.is_some() {
+            sub.bundle = bundle;
+        }
+        sub.notes.push(Note {
+            at: now,
+            author: owner.to_string(),
+            kind: NoteKind::Handoff,
+            text,
+        });
+        sub.updated_at = now;
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// The task's integration subtask `owner` is working on.
+    pub fn integration_of(&self, owner: &AgentId) -> Option<&Subtask> {
+        self.subtasks
+            .iter()
+            .find(|s| s.integration && s.state.is_active() && s.owner.as_ref() == Some(owner))
+    }
+
+    /// Records that the owner of integration subtask `number` pushed
+    /// `commit` to `repo`.
+    pub fn record_push(
+        &mut self,
+        number: u32,
+        owner: &AgentId,
+        commit: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), TaskError> {
+        let commit = work::commit("the pushed commit", commit)?;
+        let target = format!("{} {}", self.repo, integration_branch(&self.id));
+        let sub = self.owned_by(number, owner)?;
+        if !sub.integration {
+            return Err(TaskError::Forbidden(
+                "only the integration subtask pushes".into(),
+            ));
+        }
+        sub.notes.push(Note {
+            at: now,
+            author: "koined".into(),
+            kind: NoteKind::System,
+            text: format!("{owner} pushed {commit} to {target}, approved by the operator."),
+        });
+        sub.updated_at = now;
+        self.updated_at = now;
+        Ok(())
     }
 
     /// Whether every subtask is done or cancelled (and there is one).

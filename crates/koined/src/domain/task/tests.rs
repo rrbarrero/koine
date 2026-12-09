@@ -43,6 +43,7 @@ fn sub(t: &mut Task, requires: &[&str]) -> u32 {
             title: "Endpoint".into(),
             description: "POST /refunds".into(),
             requires: requires.iter().map(|s| (*s).to_owned()).collect(),
+            integration: false,
         },
         &TaskLimits::default(),
         now(),
@@ -95,6 +96,15 @@ fn subtasks_are_numbered_and_limited() {
         ("tk-0a1b2c3d", 2)
     );
     assert!(split_subtask_id("x-2").is_err());
+    for id in [
+        "tk-0a1b2c3d-02",
+        "tk-0a1b2c3d-+2",
+        "tk-0a1b2c3d-0",
+        "tk-0a1b2c3d-",
+        "tk-0a1b2c3d- 2",
+    ] {
+        assert!(split_subtask_id(id).is_err(), "{id}");
+    }
     let limits = TaskLimits {
         subtasks_per_task: 2,
         ..TaskLimits::default()
@@ -103,6 +113,7 @@ fn subtasks_are_numbered_and_limited() {
         title: "t".into(),
         description: "d".into(),
         requires: vec![],
+        integration: false,
     };
     assert!(matches!(
         t.add_subtask(&id("lead"), &more, &limits, now()),
@@ -175,22 +186,22 @@ fn only_the_owner_reports_and_finishes() {
     let n = sub(&mut t, &[]);
     let limits = TaskLimits::default();
     assert!(matches!(
-        t.progress(n, &id("web"), "half", now()),
+        t.progress(n, &id("web"), "half", None, now()),
         Err(TaskError::Forbidden(_))
     ));
     t.assign(n, &id("web"), &able("web"), &limits, now())
         .unwrap();
     assert!(matches!(
-        t.progress(n, &id("web"), "  ", now()),
+        t.progress(n, &id("web"), "  ", None, now()),
         Err(TaskError::Invalid(_))
     ));
-    t.progress(n, &id("web"), "half", now()).unwrap();
+    t.progress(n, &id("web"), "half", None, now()).unwrap();
     assert!(matches!(
-        t.progress(n, &id("api"), "mine", now()),
+        t.progress(n, &id("api"), "mine", None, now()),
         Err(TaskError::Forbidden(_))
     ));
     assert!(
-        t.complete(n, &id("web"), "done, tests pass", now())
+        t.complete(n, &id("web"), "done, tests pass", None, None, now())
             .unwrap()
     );
     let s = t.subtask(n).unwrap();
@@ -200,7 +211,7 @@ fn only_the_owner_reports_and_finishes() {
         [NoteKind::System, NoteKind::Progress, NoteKind::Done]
     );
     assert!(matches!(
-        t.complete(n, &id("web"), "again", now()),
+        t.complete(n, &id("web"), "again", None, None, now()),
         Err(TaskError::Forbidden(_))
     ));
 }
@@ -213,7 +224,7 @@ fn review_needs_every_subtask_over_and_the_operator_closes_it() {
     let limits = TaskLimits::default();
     t.assign(a, &id("web"), &able("web"), &limits, now())
         .unwrap();
-    assert!(!t.complete(a, &id("web"), "ok", now()).unwrap());
+    assert!(!t.complete(a, &id("web"), "ok", None, None, now()).unwrap());
     assert!(matches!(
         t.submit(&id("lead"), "all done", now()),
         Err(TaskError::Conflict(m)) if m.contains("-2")
@@ -258,9 +269,10 @@ fn a_paused_task_stops_the_coordinator_and_cancelling_stops_owners() {
     );
     // The owner still records where it stopped, but cannot finish.
     assert_eq!(t.working(), [(id("web"), t.subtask_id(n))]);
-    t.progress(n, &id("web"), "stopping here", now()).unwrap();
+    t.progress(n, &id("web"), "stopping here", None, now())
+        .unwrap();
     assert!(matches!(
-        t.complete(n, &id("web"), "done", now()),
+        t.complete(n, &id("web"), "done", None, None, now()),
         Err(TaskError::Conflict(_))
     ));
     t.operator(OperatorAction::Resume, "admin", "", now())
@@ -325,6 +337,7 @@ fn the_subtask_limit_skips_cancelled_ones_and_restarts_on_reopening() {
         title: "t".into(),
         description: "d".into(),
         requires: vec![],
+        integration: false,
     };
     let mut t = task();
     let a = t.add_subtask(&id("lead"), &more, &limits, now()).unwrap();
@@ -337,7 +350,8 @@ fn the_subtask_limit_skips_cancelled_ones_and_restarts_on_reopening() {
     for n in [a, c] {
         t.assign(n, &id("web"), &able("web"), &limits, now())
             .unwrap();
-        t.complete(n, &id("web"), "done", now()).unwrap();
+        t.complete(n, &id("web"), "done", None, None, now())
+            .unwrap();
     }
     assert!(t.add_subtask(&id("lead"), &more, &limits, now()).is_err());
     // Reopened, the done subtasks stay as they were and a new round starts.
@@ -358,4 +372,140 @@ fn the_subtask_limit_skips_cancelled_ones_and_restarts_on_reopening() {
         made += 1;
     }
     assert_eq!(made, 2 * TOTAL_SUBTASKS_FACTOR);
+}
+
+const BASE: &str = "1111111111111111111111111111111111111111";
+const HEAD: &str = "2222222222222222222222222222222222222222";
+
+fn ws(branch: &str) -> WorkspaceInput {
+    WorkspaceInput {
+        path: "/work/shop-refunds".into(),
+        branch: branch.into(),
+        base: BASE.into(),
+        head: HEAD.into(),
+    }
+}
+
+#[test]
+fn work_goes_on_branches_of_its_task() {
+    let t = task();
+    assert!(
+        ws("koine/tk-0a1b2c3d/refunds")
+            .check(&t.id, "laptop", now())
+            .is_ok()
+    );
+    for (branch, path, base) in [
+        ("main", "/work/x", BASE),
+        ("koine/tk-other/x", "/work/x", BASE),
+        ("koine/tk-0a1b2c3d/", "/work/x", BASE),
+        ("koine/tk-0a1b2c3d/x", "relative", BASE),
+        ("koine/tk-0a1b2c3d/x", "/work/x", "main"),
+        ("koine/tk-0a1b2c3d/x", "/work/x", "11111"),
+    ] {
+        let input = WorkspaceInput {
+            path: path.into(),
+            branch: branch.into(),
+            base: base.into(),
+            head: HEAD.into(),
+        };
+        assert!(
+            matches!(
+                input.check(&t.id, "laptop", now()),
+                Err(TaskError::Invalid(_))
+            ),
+            "{branch} {path} {base}"
+        );
+    }
+    let bundle = BundleInput {
+        key: "ns/web/m1/x.bundle".into(),
+        branch: "koine/tk-0a1b2c3d/x".into(),
+        base: BASE.into(),
+        head: BASE.into(),
+    };
+    assert!(bundle.check(&t.id).is_err(), "a bundle brings commits");
+}
+
+fn bundle(by: &str) -> Bundle {
+    Bundle {
+        key: "ns/web/m1/x.bundle".into(),
+        sha256: "ab".repeat(32),
+        size: 10,
+        branch: "koine/tk-0a1b2c3d/x".into(),
+        base: BASE.into(),
+        head: HEAD.into(),
+        by: id(by),
+        at: now(),
+    }
+}
+
+#[test]
+fn a_handed_off_subtask_goes_back_with_its_work() {
+    let mut t = task();
+    let n = sub(&mut t, &[]);
+    let limits = TaskLimits::default();
+    t.assign(n, &id("web"), &able("web"), &limits, now())
+        .unwrap();
+    let w = ws("koine/tk-0a1b2c3d/x")
+        .check(&t.id, "laptop", now())
+        .unwrap();
+    t.progress(n, &id("web"), "half", Some(w), now()).unwrap();
+    assert!(t.subtask(n).unwrap().workspace.is_some());
+    assert!(
+        t.hand_off(n, &id("web"), "", None, now()).is_err(),
+        "a note is needed"
+    );
+    t.hand_off(n, &id("web"), "out of quota", Some(bundle("web")), now())
+        .unwrap();
+    let s = t.subtask(n).unwrap();
+    assert_eq!((s.state, s.owner.clone()), (SubtaskState::Pending, None));
+    assert!(s.workspace.is_none());
+    assert_eq!(s.bundle.as_ref().unwrap().by, id("web"));
+    assert_eq!(s.notes.last().unwrap().kind, NoteKind::Handoff);
+    // The next owner keeps the bundle until it hands over its own.
+    t.assign(n, &id("api"), &able("api"), &limits, now())
+        .unwrap();
+    assert!(t.subtask(n).unwrap().bundle.is_some());
+    assert!(
+        t.hand_off(n, &id("web"), "x", None, now()).is_err(),
+        "not web's any more"
+    );
+}
+
+#[test]
+fn one_integration_needs_push_and_only_it_pushes() {
+    let mut t = task();
+    let limits = TaskLimits::default();
+    let integration = NewSubtask {
+        title: "Integrate".into(),
+        description: "Merge and push".into(),
+        requires: vec![],
+        integration: true,
+    };
+    let n = t
+        .add_subtask(&id("lead"), &integration, &limits, now())
+        .unwrap();
+    assert_eq!(t.subtask(n).unwrap().requires, ["push"]);
+    assert!(matches!(
+        t.add_subtask(&id("lead"), &integration, &limits, now()),
+        Err(TaskError::Conflict(_))
+    ));
+    let other = sub(&mut t, &[]);
+    t.assign(other, &id("api"), &able("api"), &limits, now())
+        .unwrap();
+    assert!(t.record_push(other, &id("api"), HEAD, now()).is_err());
+    t.assign(n, &id("web"), &able("web"), &limits, now())
+        .unwrap();
+    assert_eq!(t.integration_of(&id("web")).unwrap().number, n);
+    assert!(t.integration_of(&id("api")).is_none());
+    assert!(t.record_push(n, &id("web"), "main", now()).is_err());
+    t.record_push(n, &id("web"), HEAD, now()).unwrap();
+    assert!(
+        t.subtask(n)
+            .unwrap()
+            .notes
+            .last()
+            .unwrap()
+            .text
+            .contains(HEAD)
+    );
 }

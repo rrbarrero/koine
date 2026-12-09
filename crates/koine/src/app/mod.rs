@@ -7,5 +7,6 @@ pub mod launcher;
 pub mod quota;
 pub mod reserve;
 pub mod service;
+pub mod task_work;
 pub mod telemetry;
 pub mod wake;

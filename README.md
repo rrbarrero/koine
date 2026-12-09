@@ -238,7 +238,9 @@ The bridge gives the agent these MCP tools:
 | `fetch_attachment` | Downloads an attachment, verifying its SHA-256. |
 | `wait_message` | Antigravity: wakes the agent when a message arrives. |
 | `list_tasks` / `get_task` / `get_subtask` | Group tasks of the agent's groups, a task with its subtasks (its coordinator also sees the members it can assign), and one subtask. With koined. |
-| `report_progress` / `complete_subtask` | The owner's note on its subtask, and its summary when done. |
+| `report_progress` / `complete_subtask` | The owner's note on its subtask, and its summary when done. With `worktree`, koined records where the work is and, on completion, its commits travel as a bundle. |
+| `hand_off_subtask` / `receive_subtask_work` | Give a subtask back with its work as a bundle; take in the work of a subtask (its new owner, or the owner of the integration once it is done). |
+| `push_integration` | Owner of the task's integration only: push its branch, after the operator approves the exact commit. |
 | `create_subtask` / `assign_subtask` / `cancel_subtask` / `submit_task` | Coordinator only: split a task, give or move a subtask, drop one, and hand the task to the operator for review. |
 | `session_status` / `bind_session` | Which session receives the pushed messages. An OpenCode v2 bridge remembers its bound session in the state directory and, after a restart, delivers there again while OpenCode still has it as a root, unarchived session of the same directory. |
 
@@ -553,6 +555,47 @@ its members, and gives each member capabilities from a fixed list: `push`,
   with a note. The operator can also pause, resume or cancel a task, and
   cancel a subtask. While a task is paused its owners are told to stop:
   they can still add notes but not finish their subtask.
+
+#### Work that moves between agents
+
+Work on a task goes on git branches under `koine/<task id>/`, each agent
+in a worktree of its own (koined refuses two active subtasks on the same
+worktree). The tools take that worktree's path as `worktree`:
+
+- `report_progress` records its host, path, branch and commit, so the
+  coordinator and the next owner know where the work is.
+- `hand_off_subtask` and `complete_subtask` refuse uncommitted changes,
+  write the commits since the task's base as a `git bundle`, and send it
+  as an attachment of the task's group (at most 25 MiB). koined records the
+  bundle with its own digest and size, and renews its expiry while the
+  task is not over.
+- `receive_subtask_work` downloads the bundle and checks it against
+  koined's digest. It refuses it if the repository lacks the base commit
+  (it never fetches over the network: the coordinator gives the subtask to
+  someone else). Then it takes it in with git hooks off and every object
+  checked, and checks that it brings exactly the commit koined recorded.
+  The subtask's owner gets a new worktree next to the repository, on a
+  branch of its own; the owner of the integration gets a branch to merge.
+
+Checking a bundle's objects needs git 2.46 or later; with an older git
+these tools refuse to run.
+
+A task can have one **integration** subtask, which needs `push`. Its owner
+merges the done subtasks' work on `koine/<task id>/integration` and calls
+`push_integration`. The operator approves each push in the panel, which
+shows the task, the commit, the repository and the branch, whatever the
+agent's approval management. The bridge then pushes exactly that commit,
+without force, and refuses if the branch moved after the approval. It also
+refuses when the task's repository is the name of a local remote, or when
+local git config (`url.*.insteadOf`, `pushInsteadOf`) would rewrite it, so
+the push goes to the URL the operator saw. koined records the push only
+with an unused approval whose text names that task, commit, repository and
+branch, and each approval records one push.
+
+This only covers pushes through `push_integration`. An agent with a shell
+can still run `git push` itself; koine does not stop that. Use the
+repository's own branch protection and credentials, and approval
+management for shell commands, for that.
 
 The operator's task is the instruction. A subtask is the coordinator's
 text, shown as such, and only counts within the task. Notes are other

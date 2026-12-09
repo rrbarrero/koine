@@ -299,6 +299,9 @@ pub trait Store: Send + Sync {
     fn expired_attachments(&self, now: DateTime<Utc>) -> Result<Vec<AttachmentKey>, StoreError>;
     /// Removes an attachment record.
     fn delete_attachment(&self, key: &AttachmentKey) -> Result<(), StoreError>;
+    /// Keeps an attachment until `until` at least.
+    fn renew_attachment(&self, key: &AttachmentKey, until: DateTime<Utc>)
+    -> Result<(), StoreError>;
     /// Every janitor observation.
     fn observations(&self) -> Result<Vec<Observation>, StoreError>;
     /// Replaces every janitor observation at once.
@@ -346,6 +349,13 @@ pub trait Store: Send + Sync {
         decision: &SignedApproval,
         audit: &AuditEvent,
     ) -> Result<bool, StoreError>;
+    /// The agent's decided request with its decision, used up: it is found
+    /// once.
+    fn take_approval(
+        &self,
+        agent: &AgentIdentity,
+        id: &koine_protocol::MessageId,
+    ) -> Result<Option<(ApprovalRequest, SignedApproval)>, StoreError>;
     /// Withdraws the agent's own request while it still awaits a decision,
     /// atomically with its audit event. `false` if nothing was withdrawn.
     fn cancel_approval(

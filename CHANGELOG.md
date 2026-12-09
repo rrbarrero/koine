@@ -22,6 +22,22 @@ uses [semantic versioning](https://semver.org/).
   `KOINED_TASK_MAX_SUBTASKS`, `KOINED_TASK_REASSIGNMENTS_PER_HOUR` and
   `KOINED_TASK_COORDINATOR_WAKES_PER_HOUR`. Update koined before the
   bridges: against an older koined the tools say it must be updated.
+- Group tasks: work moves between agents as git bundles. `report_progress`,
+  `complete_subtask` and the new `hand_off_subtask` take the agent's
+  worktree: koined records where the work is, and its commits since the
+  task's base travel as a group attachment that koined records with its
+  digest and keeps from expiring while the task is open. The new
+  `receive_subtask_work` takes it in, checked against koined's digest and
+  commits, with hooks off and every object verified; it refuses work whose
+  base commit the repository lacks. A task can have one integration
+  subtask (needs `push`); its owner pushes with the new `push_integration`
+  after the operator approves the exact commit in the panel; each approval
+  records one push, and the bridge refuses a repository that local git
+  config would rewrite. Bundles need git 2.46 or later. `get_task`
+  tells the coordinator which members share a model account. New endpoints
+  `GET /api/v1/tasks/{id}/integration`, `POST /api/v1/subtasks/{id}/hand-off`
+  and `POST /api/v1/subtasks/{id}/pushed`. The panel shows each subtask's
+  worktree, bundle and integration mark.
 
 ### Changed
 

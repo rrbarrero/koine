@@ -3937,11 +3937,29 @@ function subtaskItem(t, s) {
       el("span", { class: "font-mono text-xs", text: s.id }),
       el("span", { class: "font-medium", text: s.title }),
       stateBadge(subtaskStates, s.state),
+      s.integration ? badge("integration", "secondary") : null,
       ...s.requires.map((r) => badge(r, "outline"))),
     el("p", { class: "text-muted-foreground text-xs", text: `Owner: ${owner} · written by ${s.written_by} (coordinator)` }),
     el("p", { class: "text-sm wrap-anywhere whitespace-pre-wrap", text: s.description }),
+    ...subtaskWork(t, s.work),
     s.notes.length ? noteList(s.notes) : null,
     cancel ? el("div", { class: "flex justify-end" }, cancel) : null);
+}
+
+// Where a subtask's work is, and the last bundle that carried it.
+function subtaskWork(t, work) {
+  const line = (label, text) => el("p", { class: "text-muted-foreground font-mono text-xs wrap-anywhere" },
+    el("span", { class: "font-sans", text: `${label}: ` }), text);
+  const short = (c) => c.slice(0, 12);
+  const out = [];
+  const w = work?.workspace;
+  if (w) out.push(line("Worktree", `${w.host}:${w.path} · ${w.branch} @ ${short(w.head)}`));
+  const b = work?.bundle;
+  if (b) {
+    out.push(line("Bundle", `${b.branch} ${short(b.base)}..${short(b.head)} · ${fmtSize(b.size)} · from ${agentName(t.namespace, b.by)} · ${fmtTime(b.at)}`));
+    out.push(line("sha256", b.sha256));
+  }
+  return out;
 }
 
 function taskDetails(t) {

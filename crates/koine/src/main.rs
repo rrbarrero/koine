@@ -664,6 +664,47 @@ async fn bridge(
         }
         _ => None,
     };
+    let tasks: Option<Arc<dyn koine::ports::TaskApi>> = match (&api_url, &token) {
+        (Some(api), Some(token)) => tls::http_client(&tls_config, Duration::from_secs(15))
+            .and_then(|http| koine::adapters::tasks_http::HttpTasks::new(http, api, token.clone()))
+            .map(|t| Arc::new(t) as Arc<dyn koine::ports::TaskApi>)
+            .inspect_err(|e| tracing::warn!("group tasks unavailable: {e:#}"))
+            .ok(),
+        _ => None,
+    };
+    let task_work = match &tasks {
+        Some(tasks) => {
+            let repo = koine::adapters::git::Git::open(Path::new(&cwd))
+                .await
+                .map(|g| Arc::new(g) as Arc<dyn koine::ports::Repo>)
+                .map_err(|e| format!("{e:#}"));
+            // The operator approves each integration push, whatever the
+            // agent's approval management says.
+            let approval = match (&api_url, &token, &signer) {
+                (Some(api), Some(token), Some(signer)) => {
+                    koine::adapters::approval_client::ApprovalClient::new(
+                        tls::http_client(&tls_config, Duration::from_secs(10))?,
+                        api,
+                        token.clone(),
+                        signer.clone(),
+                        bus.clone(),
+                    )
+                    .map(|c| Arc::new(c) as Arc<dyn koine::ports::OperatorApproval>)
+                    .ok()
+                }
+                _ => None,
+            };
+            Some(Arc::new(koine::app::task_work::TaskWork::new(
+                tasks.clone(),
+                blobs.clone(),
+                repo,
+                approval,
+                identity.clone(),
+                cache()?.join("tasks"),
+            )))
+        }
+        None => None,
+    };
     let service = BridgeService::new(
         bus.clone(),
         inbox.clone(),
@@ -674,14 +715,8 @@ async fn bridge(
     )
     .with_send_limit(args.max_sends_per_min)
     .with_quota_gate(gate.clone())
-    .with_tasks(match (&api_url, &token) {
-        (Some(api), Some(token)) => tls::http_client(&tls_config, Duration::from_secs(15))
-            .and_then(|http| koine::adapters::tasks_http::HttpTasks::new(http, api, token.clone()))
-            .map(|t| Arc::new(t) as Arc<dyn koine::ports::TaskApi>)
-            .inspect_err(|e| tracing::warn!("group tasks unavailable: {e:#}"))
-            .ok(),
-        _ => None,
-    });
+    .with_tasks(tasks)
+    .with_task_work(task_work);
     // The instructions name the agent's groups: wait briefly for them.
     service.load_my_groups(GROUPS_WAIT).await;
     let server = McpServer::new(service);
