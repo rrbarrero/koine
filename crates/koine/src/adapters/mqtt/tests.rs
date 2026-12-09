@@ -782,3 +782,84 @@ async fn a_bridge_lists_its_own_card_as_it_publishes_it() {
     assert!(me.online);
     assert_eq!(me.version, "0.13.1");
 }
+
+/// Card updates from several tasks at once (the quota reading and the quota
+/// pause change together on a resume) reach the broker in the order their
+/// copies were taken: a later publish never carries an older card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_card_updates_are_published_in_the_order_they_were_made() {
+    let addr = broker().await;
+    let (bus, _rx) = MqttBus::connect(&plain(addr), card(&unique("agy")), fast()).unwrap();
+    let me = bus.identity.agent_id().clone();
+    let topics = Topics::new(Namespace::parse("t").unwrap());
+
+    // A plain subscriber records every copy of the card, in arrival order.
+    let (client, mut eventloop) = AsyncClient::new(plain(addr).options(unique("rec"), true), 64);
+    client
+        .subscribe(topics.card(&me), QoS::AtLeastOnce)
+        .await
+        .unwrap();
+    // Subscribed before anything is published: the retained copy comes
+    // first, then the live ones in order.
+    while !matches!(
+        eventloop.poll().await.unwrap(),
+        Event::Incoming(Packet::SubAck(_))
+    ) {}
+    wait_for_card(&bus, &me).await;
+    let (tx, mut copies) = mpsc::unbounded_channel::<AgentCard>();
+    tokio::spawn(async move {
+        while let Ok(event) = eventloop.poll().await {
+            if let Event::Incoming(Packet::Publish(p)) = event
+                && let Ok(card) = serde_json::from_slice::<AgentCard>(&p.payload)
+            {
+                let _ = tx.send(card);
+            }
+        }
+    });
+    let pause = |n: i64| koine_protocol::QuotaPause {
+        since: chrono::DateTime::UNIX_EPOCH + chrono::Duration::seconds(n),
+        until: None,
+        windows: vec!["5h".into()],
+    };
+    bus.update_pause(Some(pause(0))).await.unwrap();
+    while copies.recv().await.unwrap().quota_pause.is_none() {}
+
+    const ROUNDS: i64 = 300;
+    for n in 1..=ROUNDS {
+        let (a, b) = tokio::join!(
+            tokio::spawn({
+                let bus = bus.clone();
+                async move { bus.update_pause(Some(pause(n))).await }
+            }),
+            tokio::spawn({
+                let bus = bus.clone();
+                async move {
+                    bus.update_card(|c| c.description = format!("round {n}"))
+                        .await
+                }
+            }),
+        );
+        a.unwrap().unwrap();
+        b.unwrap().unwrap();
+    }
+    // Every copy up to the final card is newer than the one before.
+    let done = |c: &AgentCard| {
+        c.quota_pause == Some(pause(ROUNDS)) && c.description == format!("round {ROUNDS}")
+    };
+    let mut last: Option<AgentCard> = None;
+    while !last.as_ref().is_some_and(done) {
+        let card = tokio::time::timeout(Duration::from_secs(10), copies.recv())
+            .await
+            .expect("the final card arrives")
+            .unwrap();
+        if let Some(prev) = &last {
+            assert!(
+                card.since >= prev.since,
+                "an older copy of the card was published after a newer one: {:?} after {:?}",
+                card.since,
+                prev.since
+            );
+        }
+        last = Some(card);
+    }
+}

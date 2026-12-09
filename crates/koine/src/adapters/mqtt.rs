@@ -623,8 +623,11 @@ impl MqttBus {
     }
 
     /// Replaces this bridge's card with `change` applied and republishes it,
-    /// retained. Its id and namespace never change.
+    /// retained. Its id and namespace never change. The copy is taken in
+    /// publish order, so two updates at once never leave the older copy on
+    /// the broker.
     pub async fn update_card(&self, change: impl FnOnce(&mut AgentCard)) -> anyhow::Result<()> {
+        let order = self.publish_lock.lock().await;
         let card = {
             let mut card = self.card.lock().expect("card lock");
             let (id, namespace) = (card.id.clone(), card.namespace.clone());
@@ -634,7 +637,8 @@ impl MqttBus {
             card.since = chrono::Utc::now();
             card.clone()
         };
-        self.publish_qos1(
+        self.publish_in_order(
+            &order,
             self.topics.card(&card.id),
             true,
             serde_json::to_vec(&card)?,
@@ -651,7 +655,21 @@ impl MqttBus {
         payload: Vec<u8>,
         want_ack: bool,
     ) -> anyhow::Result<Option<oneshot::Receiver<()>>> {
-        let _order = self.publish_lock.lock().await;
+        let order = self.publish_lock.lock().await;
+        self.publish_in_order(&order, topic, retain, payload, want_ack)
+            .await
+    }
+
+    /// Publishes while `_order` holds the publish lock: what is read under
+    /// it (a copy of the card) goes out in the same order.
+    async fn publish_in_order(
+        &self,
+        _order: &tokio::sync::MutexGuard<'_, ()>,
+        topic: String,
+        retain: bool,
+        payload: Vec<u8>,
+        want_ack: bool,
+    ) -> anyhow::Result<Option<oneshot::Receiver<()>>> {
         let (tx, rx) = if want_ack {
             let (tx, rx) = oneshot::channel();
             (Some(tx), Some(rx))
@@ -747,8 +765,7 @@ impl MqttBus {
 
     async fn on_connect(&self) -> anyhow::Result<()> {
         let t = &self.topics;
-        let card = self.card();
-        let me = &card.id;
+        let me = &self.identity.agent_id().clone();
         // Idempotent; covers brokers that dropped the session. The groups
         // before the cards: the broker drops the retained messages of a new
         // subscription that do not fit the queue.
@@ -765,7 +782,11 @@ impl MqttBus {
         ] {
             self.client.subscribe(topic, qos).await?;
         }
-        self.publish_qos1(t.card(me), true, serde_json::to_vec(&card)?, false)
+        // The copy is taken in publish order: an update made meanwhile is
+        // not overwritten by an older copy.
+        let order = self.publish_lock.lock().await;
+        let card = self.card();
+        self.publish_in_order(&order, t.card(me), true, serde_json::to_vec(&card)?, false)
             .await?;
         Ok(())
     }
@@ -972,15 +993,22 @@ impl BusPort for MqttBus {
     }
 
     async fn shutdown(&self) {
-        let offline = AgentCard {
-            online: false,
-            ..self.card()
+        let ack = {
+            let order = self.publish_lock.lock().await;
+            let offline = AgentCard {
+                online: false,
+                ..self.card()
+            };
+            match serde_json::to_vec(&offline) {
+                Ok(payload) => self
+                    .publish_in_order(&order, self.topics.card(&offline.id), true, payload, true)
+                    .await
+                    .ok()
+                    .flatten(),
+                Err(_) => None,
+            }
         };
-        if let Ok(payload) = serde_json::to_vec(&offline)
-            && let Ok(Some(ack)) = self
-                .publish_qos1(self.topics.card(&offline.id), true, payload, true)
-                .await
-        {
+        if let Some(ack) = ack {
             let _ = tokio::time::timeout(Duration::from_secs(2), ack).await;
         }
         let mut closed = self.closed.subscribe();

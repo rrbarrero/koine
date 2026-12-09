@@ -6,6 +6,13 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Bridge: two card updates at the same moment, such as the fresh quota
+  reading and the end of a quota pause, could leave the older copy of the
+  card on the broker. The card then kept showing the pause after the
+  agent resumed. Each copy is now taken in publish order.
+
 ## [0.14.1] - 2026-12-09
 
 ### Fixed
