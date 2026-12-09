@@ -1052,9 +1052,9 @@ function agentMenu(anchor, row) {
     agent?.machine && ["Machine", agent.machine],
     ["Access", agent ? (agent.enabled ? `Enabled, token generation ${agent.generation}` : "Disabled") : "Not enrolled"],
     card && ["Signature", key.text],
-    card?.last_failure && ["Last failure", `${fmtTime(card.last_failure.at)}: ${card.last_failure.error}`],
+    card?.last_failure && ["Last failure", `${fmtAge(Date.now() - Date.parse(card.last_failure.at))}: ${card.last_failure.error}`, fmtTime(card.last_failure.at)],
   ].filter(Boolean);
-  const head = el("dl", { class: "menu-facts" }, facts.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
+  const head = el("dl", { class: "menu-facts" }, facts.flatMap(([k, v, title]) => [el("dt", { text: k }), el("dd", { text: v, title })]));
   const canManageApprovals = agent?.enabled && card?.approvals?.includes(kind);
   openMenu(anchor, `Actions for ${name}`, [
     card && { label: "Open conversation", run: () => openChat(id) },
@@ -1249,8 +1249,13 @@ function hostMenu(anchor, section) {
   const machines = [...section.machines];
   const facts = machines.flatMap((m) => {
     const created = state.agents.filter((a) => a.namespace === m.namespace && a.machine === m.name);
-    return [el("dt", { text: m.name }),
-      el("dd", { text: `${m.enabled ? "Enabled" : "Disabled"} · ${m.namespace} · ${created.filter((a) => a.enabled).length} of ${created.length} agents enabled · since ${fmtTime(m.created_at)}` })];
+    const prefix = machines.length > 1 ? `${m.name}: ` : "";
+    return [
+      [`${prefix}Access`, m.enabled ? "Enabled" : "Disabled"],
+      ["Namespace", m.namespace],
+      ["Agents", `${created.filter((a) => a.enabled).length} of ${created.length} enabled`],
+      ["Connected", fmtTime(m.created_at)],
+    ].flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]);
   });
   if (host && name !== host) facts.unshift(el("dt", { text: "Detected as" }), el("dd", { text: host }));
   openMenu(anchor, `Actions for ${name || "unknown host"}`, [
@@ -1262,15 +1267,6 @@ function hostMenu(anchor, section) {
       label: machines.length > 1 ? `Disable machine ${m.name}` : "Disable machine", run: () => disableMachine(m), danger: true,
     })),
   ], facts.length ? el("dl", { class: "menu-facts" }, facts) : null);
-}
-
-function fleetDots(rows) {
-  return el("span", { class: "fleet", "aria-hidden": "true" }, rows.filter((r) => r.card || r.agent?.enabled).map((r) =>
-    el("span", {
-      class: "fleet-dot",
-      "data-state": activeApprovalsForAgent(r.id).length ? "pending" : r.status,
-      title: `${r.card?.alias || r.agentId}: ${r.status === "online" ? "online" : "offline"}`,
-    })));
 }
 
 function renderHost(section, showNamespace, filtered) {
@@ -1310,10 +1306,9 @@ function renderHost(section, showNamespace, filtered) {
         hostMark(host, name),
         el("span", { class: "host-name", title: name !== host ? `Detected as ${host}` : undefined, text: name || "Unknown host" }),
         hostSystem(hostPlatform(section)),
-        fleetDots(all),
         el("span", { class: "host-summary", text: dormant && filtered ? "No matches" : summary }),
         disabledMachine ? el("span", { class: "flag", "data-tone": "danger", text: "Machine disabled" }) : null,
-        pending ? el("span", { class: "host-approval-badge tabular-nums" },
+        pending && !open ? el("span", { class: "host-approval-badge tabular-nums" },
           el("span", { class: "approval-pulse", "aria-hidden": "true" }), `${pending} pending`) : null)),
       moreButton(`Machine actions for ${name || "unknown host"}`, (btn) => hostMenu(btn, section))),
     open ? el("ul", { class: "agent-list", id: listId }, shown.map((r) => renderAgentRow(r, showNamespace))) : null);
@@ -2108,6 +2103,7 @@ function roundOf(s, chat) {
 
 function roundText(r, g) {
   const names = (ids) => ids.map((id) => agentName(g.namespace, id)).join(", ");
+  if (!r.asked.length) return "";
   if (!r.waiting.length) return r.asked.length === 1 ? `${names(r.asked)} replied` : `All ${r.asked.length} replied`;
   if (!r.replied.length) return `Waiting for ${names(r.waiting)}`;
   return `${r.replied.length} of ${r.asked.length} replied · waiting for ${names(r.waiting)}`;
@@ -2131,8 +2127,8 @@ function refreshRounds() {
     }
   }
   chat.round = last;
-  bar.hidden = !last;
-  if (last) {
+  bar.hidden = !last?.r.asked.length;
+  if (!bar.hidden) {
     bar.dataset.done = String(!last.r.waiting.length);
     bar.replaceChildren(el("span", { class: "font-semibold", text: "Your last message:" }), el("span", { class: "min-w-0 truncate", text: roundText(last.r, g) }));
   }
@@ -2757,20 +2753,11 @@ function groupStats(g) {
   return `${connected} of ${plural(g.members.length, "member")} online`;
 }
 
-// One dot per member, lit when it is online.
-function memberDots(g) {
-  return el("span", { class: "fleet", "aria-hidden": "true" }, g.members.map((id) => el("span", {
-    class: "fleet-dot", "data-member": id, "data-state": agentOnline(g.namespace, id) ? "online" : "offline",
-    title: agentName(g.namespace, id),
-  })));
-}
-
 function updateGroupPresence(groups = state.groups) {
   if ($("view-groups").hidden) return;
   for (const g of groups) {
     const row = groupEntry(g.id);
     row.querySelector(".group-stats").textContent = groupStats(g);
-    row.querySelector(".group-summary .fleet").replaceWith(memberDots(g));
     for (const chip of row.querySelectorAll("[data-group-member]")) {
       const id = chip.dataset.groupMember;
       const online = agentOnline(g.namespace, id);
@@ -2788,8 +2775,7 @@ function groupCard(g, open) {
       el("span", { class: "grid min-w-0 gap-0.5" },
         el("span", { class: "flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1" },
           el("span", { class: "group-name", text: g.name }),
-          new Set(state.groups.map((x) => x.namespace)).size > 1 ? el("span", { class: "agent-ns", text: g.namespace }) : null,
-          memberDots(g)),
+          new Set(state.groups.map((x) => x.namespace)).size > 1 ? el("span", { class: "agent-ns", text: g.namespace }) : null),
         g.description ? el("span", { class: "text-muted-foreground truncate text-sm", text: g.description.split("\n")[0] }) : null),
       el("span", { class: "group-meta" },
         el("span", { class: "group-mode", text: modeLabel(g.mode) }),
@@ -3453,14 +3439,18 @@ function updateApprovalScope() {
   const conversation = approvalConversation.value.trim();
   const enabled = policy && (Object.hasOwn(policy.conversations, conversation)
     ? policy.conversations[conversation] : policy.managed);
-  $("approval-managed").textContent = !policy ? "Loading management settings…"
-    : `${conversation ? "This conversation" : "Agent default"}: ${enabled ? "managed remotely" : "local approval"}`;
+  const toggle = $("approval-managed-toggle");
+  toggle.checked = Boolean(enabled);
+  $("approval-switch-label").textContent = conversation ? "Approve this conversation from the panel" : "Approve from the panel";
+  $("approval-managed").textContent = !policy ? "Loading…"
+    : enabled ? "Its tool calls wait here for your decision."
+      : "Its tool calls are approved on its own machine.";
   const choices = new Set(Object.keys(policy?.conversations || {}));
   for (const request of state.approvals) {
     if (request.agent === state.approvalPeer) choices.add(request.conversation);
   }
   $("approval-conversations").replaceChildren(...Array.from(choices, (value) => el("option", { value })));
-  for (const control of approvalManagement.querySelectorAll("button[type='submit']")) control.disabled = !policy;
+  toggle.disabled = !policy;
   updateNotifyButton();
 }
 
@@ -3695,13 +3685,13 @@ $("approval-notify-toggle").addEventListener("click", async () => {
   updateNotifyButton();
 });
 approvalConversation.addEventListener("input", updateApprovalScope);
-approvalManagement.addEventListener("submit", async (event) => {
-  event.preventDefault();
+approvalManagement.addEventListener("submit", (event) => event.preventDefault());
+$("approval-managed-toggle").addEventListener("change", async (event) => {
   const peer = state.approvalPeer;
-  if (!peer || !state.approvalPolicy || !event.submitter) return;
+  if (!peer || !state.approvalPolicy) return;
   const conversation = approvalConversation.value.trim() || null;
-  const managed = event.submitter.value === "on";
-  for (const control of approvalManagement.querySelectorAll("button[type='submit']")) control.disabled = true;
+  const managed = event.target.checked;
+  event.target.disabled = true;
   $("approvals-error").textContent = "";
   try {
     await api("PUT", approvalPath(peer), { managed, conversation });
@@ -3806,7 +3796,7 @@ function renderSessions() {
     el("span", { class: "font-medium", text: `${hostName(l.host)}: ${clientNames.get(s.client) || s.client}` }),
     el("span", { class: "text-muted-foreground font-mono text-xs wrap-anywhere", text: s.project }),
     el("span", { class: "text-muted-foreground text-xs", text: `tmux ${s.name} · ${fmtTime(s.started_at)}` }),
-    button("Close", () => closeSession(l, s), "destructive"))));
+    button("Close session", () => closeSession(l, s), "destructive"))));
   $("session-list").replaceChildren(...(items.length ? items : [el("li", { class: "text-muted-foreground text-sm", text: "None." })]));
 }
 

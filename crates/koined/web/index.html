@@ -254,7 +254,7 @@
         <h2 id="invites-heading" class="section-title">Invitations</h2>
         <div class="stack bg-background table-container rounded-xl border">
           <table class="table">
-            <thead><tr><th>Id</th><th>Namespace</th><th>Machine</th><th>Expires</th><th>State</th><th></th></tr></thead>
+            <thead><tr><th>ID</th><th>Namespace</th><th>Machine</th><th>Expires</th><th>State</th><th></th></tr></thead>
             <tbody id="invites-body"></tbody>
           </table>
         </div>
@@ -349,8 +349,8 @@
       <section class="grid gap-3">
         <h1 id="ns-heading" class="page-title">Namespaces</h1>
         <form id="ns-form" class="flex flex-wrap gap-2">
-          <input class="input w-48 max-md:w-full" name="name" placeholder="name" aria-label="Name" required pattern="[a-z0-9][a-z0-9_\-]{0,31}">
-          <input class="input min-w-48 flex-1" name="description" placeholder="description (optional)" aria-label="Description">
+          <input class="input w-48 max-md:w-full" name="name" placeholder="Name" aria-label="Name" required pattern="[a-z0-9][a-z0-9_\-]{0,31}">
+          <input class="input min-w-48 flex-1" name="description" placeholder="Description (optional)" aria-label="Description">
           <button class="btn" type="submit">Create namespace</button>
         </form>
         <div class="stack bg-background table-container rounded-xl border">
@@ -556,15 +556,17 @@
           <h3 class="text-xs font-semibold tracking-wide uppercase text-muted-foreground">Remote management</h3>
           <button id="approval-notify-toggle" type="button" class="btn" data-variant="ghost" data-size="sm" hidden></button>
         </div>
+        <label class="approval-switch">
+          <span class="grid gap-0.5">
+            <span id="approval-switch-label" class="text-sm font-medium">Approve from the panel</span>
+            <span id="approval-managed" class="text-muted-foreground text-xs" aria-live="polite"></span>
+          </span>
+          <input id="approval-managed-toggle" type="checkbox" role="switch" class="input" aria-describedby="approval-managed" disabled>
+        </label>
         <div class="grid gap-1.5">
-          <label class="label text-xs text-muted-foreground" for="approval-conversation">Conversation ID (optional)</label>
-          <input id="approval-conversation" class="input w-full" maxlength="128" list="approval-conversations" placeholder="Leave blank to manage all conversations">
+          <label class="label text-xs text-muted-foreground" for="approval-conversation">Only for one conversation (optional)</label>
+          <input id="approval-conversation" class="input w-full" maxlength="128" list="approval-conversations" placeholder="Conversation ID; blank means all of them">
           <datalist id="approval-conversations"></datalist>
-          <p id="approval-managed" class="text-muted-foreground text-xs" aria-live="polite"></p>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button type="submit" class="btn" data-variant="outline" data-size="sm" value="on">Manage</button>
-          <button type="submit" class="btn" data-variant="outline" data-size="sm" value="off">Stop managing</button>
         </div>
       </form>
     </section>
@@ -594,7 +596,7 @@
           <textarea id="session-first" class="textarea w-full" rows="3" maxlength="8000" placeholder="Sent as you once the session's agent connects"></textarea>
         </label>
         <p id="session-error" class="text-destructive text-sm empty:hidden" role="status"></p>
-        <div><button id="session-submit" type="submit" class="btn" data-size="sm">Start session</button></div>
+        <div class="flex justify-end"><button id="session-submit" type="submit" class="btn" data-size="sm">Start session</button></div>
       </form>
       <div class="grid gap-2">
         <h3 class="text-sm font-semibold">Open sessions</h3>
@@ -677,6 +679,7 @@
         <button class="btn" type="submit">Save reserve</button>
       </footer>
     </form>
+    <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
   </div>
 </dialog>
 

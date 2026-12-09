@@ -131,7 +131,7 @@
     @apply gap-2 ps-1.5;
   }
   .user-initial {
-    @apply bg-primary text-primary-foreground grid size-6 place-items-center rounded-full text-[0.6875rem] font-bold;
+    @apply bg-primary text-primary-foreground grid size-6 shrink-0 place-items-center rounded-full text-[0.6875rem] font-bold;
   }
 
   /* Popovers placed by script next to the button that opened them. */
@@ -236,8 +236,7 @@
   }
 }
 
-/* Agents, one section per host. The row of dots in each host's heading is
-   its fleet at a glance: green online, hollow offline, amber waiting. */
+/* Agents, one section per host. */
 @layer components {
   .host {
     @apply bg-background overflow-hidden rounded-xl border;
@@ -331,24 +330,17 @@
   .host-os[data-known="false"] {
     @apply bg-transparent px-0 opacity-70;
   }
-  .fleet {
-    @apply inline-flex flex-wrap items-center gap-1;
-  }
-  .fleet-dot,
   .agent-dot {
     @apply ring-muted-foreground/50 inline-block size-2 shrink-0 rounded-full ring-[1.5px] ring-inset;
   }
-  .fleet-dot[data-state="online"],
   .agent[data-state="online"] > .agent-dot {
     @apply bg-online ring-0;
   }
-  .fleet-dot[data-state="pending"],
   .agent[data-approval-pending="true"] > .agent-dot {
     @apply bg-amber-500 ring-0;
     animation: approval-pulse 1.8s ease-in-out infinite;
   }
   @media (prefers-reduced-motion: reduce) {
-    .fleet-dot[data-state="pending"],
     .agent[data-approval-pending="true"] > .agent-dot {
       animation: none;
     }
@@ -649,6 +641,9 @@
   }
   #approvals-dialog .approvals-settings {
     @apply grid gap-3 rounded-xl border bg-muted/30 p-4;
+  }
+  .approval-switch {
+    @apply flex cursor-pointer items-center justify-between gap-4;
   }
 
   .client-icon {
@@ -1013,10 +1008,14 @@
 @layer components {
   @media (width < 48rem) {
     #sections [role="tab"] {
-      @apply shrink-0 px-1.5;
+      @apply shrink-0 px-1;
     }
-    .user-btn {
-      @apply px-1.5;
+    /* Only the initial: the tabs need the room. */
+    #app-view .user-btn.btn[data-size] {
+      @apply size-9 justify-center p-0;
+    }
+    .wordmark {
+      @apply gap-1.5 text-[1.2rem];
     }
     #sections > [role="tablist"] {
       @apply gap-0;
@@ -1113,7 +1112,7 @@
     #approvals-dialog .approvals-settings button {
       @apply min-h-11 px-4;
     }
-    #approvals-dialog input.input {
+    #approvals-dialog input.input:not([role="switch"]) {
       @apply min-h-11 text-base;
     }
     #quota-dialog > div,

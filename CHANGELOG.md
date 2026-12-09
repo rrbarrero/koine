@@ -6,6 +6,25 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Panel: a single switch turns panel approval of an agent's tool calls on
+  or off, for all its conversations or one, instead of the Manage and Stop
+  managing buttons.
+- Panel: hosts and groups no longer show a dot per agent next to their
+  name; the count of agents online beside it says the same. A host shows
+  its pending approvals count only while folded, since its rows show them
+  when open.
+- Panel: a machine's details in its menu read as labelled lines, and an
+  agent's last failure says how long ago it happened.
+- Panel: on phones the header fits every tab, and the quota reserve dialog
+  has a close button like the others.
+
+### Fixed
+
+- Panel: a message sent to a group before its recipients were recorded no
+  longer reads "All 0 replied".
+
 ## [0.13.0] - 2026-12-09
 
 ### Added
