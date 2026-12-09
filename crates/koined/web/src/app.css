@@ -316,19 +316,99 @@
     @apply opacity-60;
   }
 
+  /* The machine's system: a tinted chip with the family's drawing and
+     name, and the architecture in a quieter segment. */
   .host-os {
-    @apply text-muted-foreground bg-muted/70 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium;
+    --os-ink: var(--muted-foreground);
+    --os-bg: color-mix(in oklab, var(--muted) 70%, transparent);
+    --os-ring: var(--border);
+    @apply inline-flex items-stretch overflow-hidden rounded-full text-xs leading-none font-medium;
+    color: var(--os-ink);
+    background: var(--os-bg);
+    box-shadow: inset 0 0 0 1px var(--os-ring);
   }
-  .host-os > svg {
-    @apply size-3.5 shrink-0;
+  .host-os-main {
+    @apply inline-flex items-center gap-1.5 py-1 ps-1.5 pe-2;
+  }
+  .host-os-arch {
+    @apply inline-flex items-center px-2 font-semibold tabular-nums;
+    color: color-mix(in oklab, var(--os-ink) 80%, transparent);
+    background: color-mix(in oklab, var(--os-ink) 9%, transparent);
+    box-shadow: inset 1px 0 0 var(--os-ring);
+  }
+  .host-os svg {
+    @apply size-4 shrink-0;
+  }
+  .host-os .os-line {
     fill: none;
     stroke: currentColor;
-    stroke-width: 1.75;
+    stroke-width: 2;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
-  .host-os[data-known="false"] {
-    @apply bg-transparent px-0 opacity-70;
+  .host-os .os-dashed {
+    stroke-dasharray: 2.6 2.6;
+  }
+  .host-os .os-fill {
+    fill: currentColor;
+  }
+  .host-os .os-body {
+    fill: oklch(0.25 0.015 260);
+  }
+  .host-os .os-belly {
+    fill: #fff;
+  }
+  .host-os .os-beak {
+    fill: #f2a516;
+  }
+  .host-os[data-family="mac"] {
+    --os-ink: oklch(0.42 0.03 260);
+    --os-bg: oklch(0.95 0.01 260);
+    --os-ring: oklch(0.88 0.015 260);
+  }
+  .host-os[data-family="linux"] {
+    --os-ink: oklch(0.3 0.02 250);
+    --os-bg: oklch(0.96 0.045 90);
+    --os-ring: oklch(0.88 0.08 85);
+  }
+  .host-os[data-family="windows"] {
+    --os-ink: oklch(0.5 0.14 245);
+    --os-bg: oklch(0.96 0.03 240);
+    --os-ring: oklch(0.88 0.06 240);
+  }
+  .host-os[data-family="bsd"] {
+    --os-ink: oklch(0.5 0.16 25);
+    --os-bg: oklch(0.96 0.025 25);
+    --os-ring: oklch(0.89 0.05 25);
+  }
+  .host-os[data-family="unknown"] {
+    @apply opacity-80;
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .dark .host-os[data-family="mac"] {
+    --os-ink: oklch(0.86 0.02 260);
+    --os-bg: oklch(0.3 0.02 260);
+    --os-ring: oklch(0.38 0.025 260);
+  }
+  .dark .host-os[data-family="linux"] {
+    --os-ink: oklch(0.9 0.05 90);
+    --os-bg: oklch(0.3 0.04 80);
+    --os-ring: oklch(0.42 0.07 80);
+  }
+  .dark .host-os[data-family="windows"] {
+    --os-ink: oklch(0.82 0.1 240);
+    --os-bg: oklch(0.3 0.05 245);
+    --os-ring: oklch(0.42 0.08 245);
+  }
+  .dark .host-os[data-family="bsd"] {
+    --os-ink: oklch(0.82 0.1 25);
+    --os-bg: oklch(0.3 0.05 25);
+    --os-ring: oklch(0.42 0.08 25);
+  }
+  .dark .host-os .os-body {
+    stroke: var(--os-ink);
+    stroke-width: 1.2;
   }
   .agent-dot {
     @apply ring-muted-foreground/50 inline-block size-2 shrink-0 rounded-full ring-[1.5px] ring-inset;

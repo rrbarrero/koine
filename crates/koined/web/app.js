@@ -1200,24 +1200,54 @@ function hostMark(host, shown = hostName(host)) {
   return el("span", { class: "host-mark", "data-hue": host ? String(h % 8) : "none" }, svg);
 }
 
-// The machine's system, from its agents' cards or its launcher. Icons are
-// generic drawings (no vendor logos); the name says which system it is.
+// The machine's system, from its agents' cards or its launcher. Each
+// family gets a drawing of its own (no vendor logos) and a tint; the
+// architecture reads as the chip people know it by.
 const hostSystems = new Map(Object.entries({
-  macos: { label: "macOS", icon: "laptop" },
-  linux: { label: "Linux", icon: "server" },
-  windows: { label: "Windows", icon: "desktop" },
-  freebsd: { label: "FreeBSD", icon: "server" },
-  openbsd: { label: "OpenBSD", icon: "server" },
-  netbsd: { label: "NetBSD", icon: "server" },
+  macos: { label: "macOS", icon: "command", family: "mac" },
+  linux: { label: "Linux", icon: "penguin", family: "linux" },
+  windows: { label: "Windows", icon: "panes", family: "windows" },
+  freebsd: { label: "FreeBSD", icon: "prompt", family: "bsd" },
+  openbsd: { label: "OpenBSD", icon: "prompt", family: "bsd" },
+  netbsd: { label: "NetBSD", icon: "prompt", family: "bsd" },
 }));
+// Nodes are [tag, attributes]; a class picks how CSS paints them.
 const systemIcons = {
-  laptop: [["rect", { x: 4, y: 5, width: 16, height: 11, rx: 1.5 }], ["path", { d: "M2 19.5h20" }]],
-  server: [["rect", { x: 3.5, y: 3.5, width: 17, height: 7, rx: 1.5 }], ["rect", { x: 3.5, y: 13.5, width: 17, height: 7, rx: 1.5 }],
-    ["path", { d: "M7.5 7h.01M7.5 17h.01M11 7h.01M11 17h.01" }]],
-  desktop: [["rect", { x: 2.5, y: 3.5, width: 19, height: 13, rx: 1.5 }], ["path", { d: "M12 16.5v4M8 20.5h8" }]],
-  board: [["rect", { x: 6, y: 6, width: 12, height: 12, rx: 1.5 }], ["rect", { x: 9.5, y: 9.5, width: 5, height: 5, rx: 0.5 }],
-    ["path", { d: "M9.5 2.5V6M14.5 2.5V6M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5" }]],
+  command: [["path", { class: "os-line", d: "M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3" }]],
+  penguin: [
+    ["path", { class: "os-body", d: "M12 2.2c-2.7 0-4.4 2.3-4.4 5.3 0 1.4-.6 2.5-1.6 3.9C4.9 13.1 4 15.1 4 17c0 2.6 3.5 4.3 8 4.3s8-1.7 8-4.3c0-1.9-.9-3.9-2-5.6-1-1.4-1.6-2.5-1.6-3.9 0-3-1.7-5.3-4.4-5.3z" }],
+    ["ellipse", { class: "os-belly", cx: 12, cy: 15.6, rx: 3.7, ry: 4.6 }],
+    ["circle", { class: "os-belly", cx: 10.5, cy: 6.9, r: 1.05 }],
+    ["circle", { class: "os-belly", cx: 13.5, cy: 6.9, r: 1.05 }],
+    ["path", { class: "os-beak", d: "M10.5 9.1h3L12 11z" }],
+    ["ellipse", { class: "os-beak", cx: 8.4, cy: 21.1, rx: 2.4, ry: 1.1 }],
+    ["ellipse", { class: "os-beak", cx: 15.6, cy: 21.1, rx: 2.4, ry: 1.1 }],
+  ],
+  panes: [
+    ["rect", { class: "os-fill", x: 3, y: 3, width: 8.2, height: 8.2, rx: 1.4 }],
+    ["rect", { class: "os-fill", x: 12.8, y: 3, width: 8.2, height: 8.2, rx: 1.4 }],
+    ["rect", { class: "os-fill", x: 3, y: 12.8, width: 8.2, height: 8.2, rx: 1.4 }],
+    ["rect", { class: "os-fill", x: 12.8, y: 12.8, width: 8.2, height: 8.2, rx: 1.4 }],
+  ],
+  prompt: [
+    ["rect", { class: "os-line", x: 2.5, y: 4, width: 19, height: 16, rx: 3 }],
+    ["path", { class: "os-line", d: "m7 9.5 3 2.5-3 2.5M12.5 15h4.5" }],
+  ],
+  unknown: [
+    ["circle", { class: "os-line os-dashed", cx: 12, cy: 12, r: 8.5 }],
+    ["path", { class: "os-line", d: "M10 9.6a2.1 2.1 0 1 1 2.9 2c-.6.3-.9.8-.9 1.4M12 16.2h.01" }],
+  ],
 };
+
+// The architecture as people name it: Apple silicon or Intel on a Mac,
+// ARM or x86 elsewhere.
+function archLabel(os, arch) {
+  const a = (arch || "").toLowerCase();
+  const arm = ["aarch64", "arm64"].includes(a) || a.startsWith("armv");
+  const x86 = ["x86_64", "amd64", "x64"].includes(a);
+  if (os === "macos") return arm ? "Apple silicon" : x86 ? "Intel" : arch || "";
+  return arm ? "ARM" : x86 ? "x86" : arch || "";
+}
 
 function hostPlatform(section) {
   const seen = new Map();
@@ -1236,15 +1266,20 @@ function hostPlatform(section) {
 function hostSystem(platform) {
   const known = platform && hostSystems.get(platform.os);
   const label = known ? known.label : platform?.os || "";
+  const arch = platform ? archLabel(platform.os, platform.arch) : "";
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
-  for (const [tag, attrs] of systemIcons[known ? known.icon : "board"]) svgNode(svg, tag, attrs);
+  for (const [tag, attrs] of systemIcons[known ? known.icon : "unknown"]) svgNode(svg, tag, attrs);
   const title = platform
-    ? (platform.arch ? `${label} on ${platform.arch}` : label)
+    ? [label, arch && `${arch}${platform.arch && arch !== platform.arch ? ` (${platform.arch})` : ""}`].filter(Boolean).join(", ")
     : "System unknown: its bridges do not report it yet";
-  return el("span", { class: "host-os", title, "aria-label": title, role: "img", "data-known": platform ? undefined : "false" },
-    svg, label ? el("span", { class: "host-os-name", "aria-hidden": "true", text: label }) : null);
+  return el("span", {
+    class: "host-os", title, "aria-label": title, role: "img",
+    "data-family": known ? known.family : platform ? "other" : "unknown",
+  },
+  el("span", { class: "host-os-main" }, svg, label ? el("span", { "aria-hidden": "true", text: label }) : null),
+  arch ? el("span", { class: "host-os-arch", "aria-hidden": "true", text: arch }) : null);
 }
 
 function hostMenu(anchor, section) {

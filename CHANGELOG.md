@@ -41,6 +41,11 @@ uses [semantic versioning](https://semver.org/).
 
 ### Changed
 
+- The panel's system chip on each host now shows a drawing of its own for
+  each family (a command key for macOS, a penguin for Linux, four panes for
+  Windows, a prompt for the BSDs), a tint per family, and the architecture
+  as people name it: Apple silicon or Intel on a Mac, ARM or x86 elsewhere.
+  A host whose bridges report no system shows a dashed question mark.
 - Release: the koined image is built from the release's static koined
   binaries (amd64 and arm64), with no compiling under emulation, and the
   mosquitto image reuses its layers from a registry cache. Building from
