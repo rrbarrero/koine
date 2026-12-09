@@ -98,6 +98,9 @@ pub const PAUSE_REFRESH: std::time::Duration = std::time::Duration::from_secs(60
 struct Mark {
     pause: QuotaPause,
     written_at: DateTime<Utc>,
+    /// The group subtask the agent holds, to name it in the refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subtask: Option<String>,
 }
 
 /// The pause mark in one client directory (`<dir>/quota-pause.json`).
@@ -115,12 +118,13 @@ impl PauseFile {
 }
 
 impl PauseMarker for PauseFile {
-    fn mark(&self, pause: Option<&QuotaPause>) -> anyhow::Result<()> {
+    fn mark(&self, pause: Option<&QuotaPause>, subtask: Option<&str>) -> anyhow::Result<()> {
         match pause {
             Some(pause) => {
                 let mark = Mark {
                     pause: pause.clone(),
                     written_at: Utc::now(),
+                    subtask: subtask.map(str::to_owned),
                 };
                 write_private(&self.path, &serde_json::to_vec(&mark)?)
             }
@@ -137,6 +141,11 @@ impl PauseMarker for PauseFile {
 /// The pause marked in `dir`, if a live bridge marked one. Read by the
 /// tool hooks on every call: no network.
 pub fn active_pause(dir: &Path, now: DateTime<Utc>) -> Option<QuotaPause> {
+    active_mark(dir, now).map(|(pause, _)| pause)
+}
+
+/// The pause marked in `dir` and the subtask the agent holds, if any.
+pub fn active_mark(dir: &Path, now: DateTime<Utc>) -> Option<(QuotaPause, Option<String>)> {
     let path = dir.join(PAUSE_FILE);
     let meta = std::fs::symlink_metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > 64 * 1024 {
@@ -144,7 +153,7 @@ pub fn active_pause(dir: &Path, now: DateTime<Utc>) -> Option<QuotaPause> {
     }
     let mark: Mark = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
     let age = now - mark.written_at;
-    (age <= PAUSE_TTL && age >= -Duration::minutes(1)).then_some(mark.pause)
+    (age <= PAUSE_TTL && age >= -Duration::minutes(1)).then_some((mark.pause, mark.subtask))
 }
 
 #[cfg(test)]
@@ -164,7 +173,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = PauseFile::new(dir.path());
         assert_eq!(active_pause(dir.path(), Utc::now()), None);
-        file.mark(Some(&pause())).unwrap();
+        file.mark(Some(&pause()), Some("tk-0a1b2c3d-2")).unwrap();
+        assert_eq!(
+            active_mark(dir.path(), Utc::now()).unwrap().1.as_deref(),
+            Some("tk-0a1b2c3d-2")
+        );
         assert_eq!(
             active_pause(dir.path(), Utc::now()).unwrap().windows,
             ["5h"]
@@ -172,10 +185,10 @@ mod tests {
         // A bridge that died without clearing it: the mark expires.
         let later = Utc::now() + PAUSE_TTL + Duration::seconds(1);
         assert_eq!(active_pause(dir.path(), later), None);
-        file.mark(None).unwrap();
+        file.mark(None, None).unwrap();
         assert_eq!(active_pause(dir.path(), Utc::now()), None);
         // Clearing twice is fine.
-        file.mark(None).unwrap();
+        file.mark(None, None).unwrap();
     }
 
     #[test]

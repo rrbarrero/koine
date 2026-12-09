@@ -3976,6 +3976,10 @@ function subtaskItem(t, s) {
       ...s.requires.map((r) => badge(r, "outline"))),
     el("p", { class: "text-muted-foreground text-xs", text: `Owner: ${owner} · written by ${s.written_by} (coordinator)` }),
     el("p", { class: "text-sm wrap-anywhere whitespace-pre-wrap", text: s.description }),
+    s.pause ? el("p", { class: "text-xs text-amber-700 dark:text-amber-400", text: `Paused: its owner is out of quota${s.pause.until ? ` until ${fmtTime(s.pause.until)}` : ""}${{
+      no_one_available: " and no other member can take it.",
+      reassignment_limit: " and the task used its reassignments for this hour.",
+    }[s.pause.reason] || ". The coordinator may give it to someone else."}` }) : null,
     ...subtaskWork(t, s.work),
     s.notes.length ? noteList(s.notes) : null,
     cancel ? el("div", { class: "flex justify-end" }, cancel) : null);
@@ -4136,7 +4140,9 @@ function groupTasksSection(g) {
         } }),
         name)));
   });
-  const current = c.current ? agentName(g.namespace, c.current) : "nobody";
+  const current = c.current ? agentName(g.namespace, c.current)
+    : c.none_until ? `nobody until ${fmtTime(c.none_until)} (koined gives paused subtasks to members by fixed rules meanwhile)`
+      : "nobody";
   return el("section", { class: "group-tasks grid gap-3 border-t pt-4", "data-group": g.id },
     el("div", { class: "flex flex-wrap items-center justify-between gap-2" },
       el("h3", { class: "text-sm font-semibold", text: "Tasks" }),

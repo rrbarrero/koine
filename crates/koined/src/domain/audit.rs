@@ -130,9 +130,13 @@ pub enum AuditAction {
     SubtaskHandedOff,
     /// The integration of a task was pushed, approved by the operator.
     IntegrationPushed,
+    /// A subtask was paused: its owner is out of quota (subtask id).
+    SubtaskPaused,
+    /// A subtask paused for quota went on with its owner (subtask id).
+    SubtaskResumed,
 }
 
-const ACTIONS: [(AuditAction, &str); 52] = [
+const ACTIONS: [(AuditAction, &str); 54] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -194,6 +198,8 @@ const ACTIONS: [(AuditAction, &str); 52] = [
     (AuditAction::CapabilitiesChanged, "capabilities_changed"),
     (AuditAction::SubtaskHandedOff, "subtask_handed_off"),
     (AuditAction::IntegrationPushed, "integration_pushed"),
+    (AuditAction::SubtaskPaused, "subtask_paused"),
+    (AuditAction::SubtaskResumed, "subtask_resumed"),
 ];
 
 impl AuditAction {

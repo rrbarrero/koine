@@ -197,12 +197,19 @@ pub fn due_wakes(
     due
 }
 
-/// The message that wakes a paused agent.
-pub fn wake_text(until: DateTime<Utc>) -> String {
+/// The message that wakes a paused agent, naming the subtask that waits
+/// for it, if any.
+pub fn wake_text(until: DateTime<Utc>, subtask: Option<&str>) -> String {
+    let work = subtask.map_or_else(String::new, |id| {
+        format!(
+            " Subtask {id} is still yours and paused: once your quota is back it goes on, \
+             unless the coordinator gave it to someone else meanwhile (get_subtask says)."
+        )
+    });
     format!(
         "Your client's quota was due to reset at {} UTC. Check it with `session_status`: the \
          messages waiting in your inbox are delivered once a fresh reading shows the quota above \
-         the reserve.",
+         the reserve.{work}",
         until.format("%H:%M")
     )
 }
@@ -213,13 +220,18 @@ pub async fn wake_at_resets(
     waker: Arc<dyn Waker>,
     clock: Arc<dyn Clock>,
     every: std::time::Duration,
+    work: Option<Arc<dyn crate::app::tasks::quota::PausedWork>>,
 ) {
     let mut woken = HashMap::new();
     let mut tick = tokio::time::interval(every);
     loop {
         tick.tick().await;
         for (agent, until) in due_wakes(&live.snapshot(), clock.now(), &mut woken) {
-            match waker.wake(&agent, wake_text(until)).await {
+            let subtask = work.as_ref().and_then(|w| w.paused_subtask(&agent));
+            match waker
+                .wake(&agent, wake_text(until, subtask.as_deref()))
+                .await
+            {
                 Ok(()) => tracing::info!(%agent, %until, "woke an agent paused for quota"),
                 Err(e) => tracing::warn!(%agent, "could not wake an agent paused for quota: {e}"),
             }

@@ -96,6 +96,7 @@ pub struct FakeBus {
     pub groups: Mutex<koine_protocol::Groups>,
     published: Mutex<Vec<Envelope>>,
     quota_updates: Mutex<Vec<Option<AgentQuota>>>,
+    pause_updates: Mutex<Vec<Option<koine_protocol::QuotaPause>>>,
 }
 
 impl FakeBus {
@@ -108,12 +109,18 @@ impl FakeBus {
             groups: Mutex::default(),
             published: Mutex::new(Vec::new()),
             quota_updates: Mutex::new(Vec::new()),
+            pause_updates: Mutex::new(Vec::new()),
         }
     }
 
     /// Everything published so far.
     pub fn published(&self) -> Vec<Envelope> {
         self.published.lock().unwrap().clone()
+    }
+
+    /// Every quota pause published on the card so far.
+    pub fn pause_updates(&self) -> Vec<Option<koine_protocol::QuotaPause>> {
+        self.pause_updates.lock().unwrap().clone()
     }
 
     /// Every quota update published so far.
@@ -151,6 +158,10 @@ impl BusPort for FakeBus {
     }
     async fn update_quota(&self, quota: Option<AgentQuota>) -> anyhow::Result<()> {
         self.quota_updates.lock().unwrap().push(quota);
+        Ok(())
+    }
+    async fn update_pause(&self, pause: Option<koine_protocol::QuotaPause>) -> anyhow::Result<()> {
+        self.pause_updates.lock().unwrap().push(pause);
         Ok(())
     }
     async fn error(&self) -> Option<String> {

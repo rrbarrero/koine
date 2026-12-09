@@ -997,7 +997,9 @@ async fn a_quota_pause_refuses_every_tool_but_koines_own_without_asking_anyone()
         until: Some(chrono::Utc::now() + chrono::Duration::hours(1)),
         windows: vec!["gemini-5h".into()],
     };
-    PauseFile::new(state_dir.path()).mark(Some(&pause)).unwrap();
+    PauseFile::new(state_dir.path())
+        .mark(Some(&pause), None)
+        .unwrap();
     let ask = |tool: &'static str| {
         let state = state_dir.path().to_owned();
         let home = home.path().to_owned();
@@ -1027,6 +1029,6 @@ async fn a_quota_pause_refuses_every_tool_but_koines_own_without_asking_anyone()
     }
     assert_eq!(ask("mcp_koine_session_status").await, None);
     // Once the bridge clears it, tools go back to the usual policy.
-    PauseFile::new(state_dir.path()).mark(None).unwrap();
+    PauseFile::new(state_dir.path()).mark(None, None).unwrap();
     assert_eq!(ask("view_file").await, None);
 }

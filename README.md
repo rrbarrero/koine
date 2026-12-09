@@ -556,6 +556,32 @@ its members, and gives each member capabilities from a fixed list: `push`,
   cancel a subtask. While a task is paused its owners are told to stop:
   they can still add notes but not finish their subtask.
 
+#### When an owner runs out of quota
+
+When a member's card shows it paused for quota, koined pauses its
+subtask. The owner's tools are refused except koine's own. The refusal
+names the subtask and asks the owner to note where it left the work
+(`report_progress`) or hand it back (`hand_off_subtask`).
+
+- **With a coordinator** (the coordinator, or the substitute while the
+  coordinator is offline or out of quota), koined wakes it. It gives the
+  subtask to another member or leaves it paused. When the acting
+  coordinator changes, koined wakes the new one with the group's open
+  tasks.
+- **With no coordinator**, koined gives the subtask by fixed rules. It
+  picks the eligible member with the most quota left in its shortest
+  window, on another account than the owner; ties go by agent id. The
+  account rule only applies when koined knows both accounts (from the
+  last day of quota telemetry). koined only reassigns: it never creates
+  or cancels subtasks. If nobody is eligible, the subtask waits as
+  `no_one_available`. If the task used its reassignments for the hour,
+  it waits as `reassignment_limit`. The panel shows
+  "nobody until HH:MM", the first reset of the coordinator or the
+  substitute.
+- **When the owner's quota is back** and the subtask is still its own,
+  it goes on (`in_progress`). The owner and the coordinator are told. The
+  wake at the quota reset also names the subtask.
+
 #### Work that moves between agents
 
 Work on a task goes on git branches under `koine/<task id>/`, each agent

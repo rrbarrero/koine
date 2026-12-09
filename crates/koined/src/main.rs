@@ -239,6 +239,10 @@ async fn main() -> anyhow::Result<()> {
         .with_accounts(telemetry.clone()),
     );
     tokio::spawn(keep_reconciled(tasks.clone(), TASKS_RECONCILE_EVERY));
+    tokio::spawn(koined::app::tasks::quota::follow_quota(
+        tasks.clone(),
+        live.clone(),
+    ));
     let public = Arc::new(PublicState {
         enrollment: Enrollment::new(
             access.clone(),
@@ -267,13 +271,14 @@ async fn main() -> anyhow::Result<()> {
         public_host: public_host(&cfg.public_api_url),
         telemetry,
         reserves: Arc::new(Reserves::new(sqlite.clone(), store.clone(), clock.clone())),
-        tasks,
+        tasks: tasks.clone(),
     });
     tokio::spawn(wake_at_resets(
         live.clone(),
         operator.clone(),
         clock.clone(),
         QUOTA_WAKE_EVERY,
+        Some(tasks.clone() as Arc<dyn koined::app::tasks::quota::PausedWork>),
     ));
 
     let sweeper = access.clone();

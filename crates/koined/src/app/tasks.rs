@@ -26,6 +26,7 @@ use crate::domain::task::{
 use crate::ports::{Clock, Store, StoreError, TaskStore};
 
 pub mod notify;
+pub mod quota;
 pub mod work;
 
 pub use notify::Notice;
@@ -65,6 +66,11 @@ pub struct Tasks {
     writing: Mutex<()>,
     /// Which members share a client account, for the coordinator.
     accounts: Option<CachedAccounts>,
+    /// Each group's acting coordinator at the last pass, to wake a new one;
+    /// `None` until the first pass.
+    acting: std::sync::Mutex<Option<quota::Acting>>,
+    /// When this koined started.
+    started: chrono::DateTime<chrono::Utc>,
 }
 
 /// Everything about the groups and agents a decision needs, read once.
@@ -182,7 +188,9 @@ impl Tasks {
         limits: TaskLimits,
         notices: mpsc::UnboundedSender<Notice>,
     ) -> Self {
+        let started = clock.now();
         Self {
+            started,
             store,
             tasks,
             clock,
@@ -192,6 +200,7 @@ impl Tasks {
             changes: broadcast::channel(16).0,
             writing: Mutex::default(),
             accounts: None,
+            acting: std::sync::Mutex::default(),
         }
     }
 
@@ -451,6 +460,8 @@ impl Tasks {
                 );
             }
         }
+        // Told here: the quota pass does not tell again.
+        self.note_acting(&ns, &name, world.current(&ns, &name));
         Ok(())
     }
 
@@ -492,11 +503,21 @@ impl Tasks {
             .iter()
             .map(|(ns, g)| {
                 let c = world.coordinators(ns, &g.name);
+                let current = world.current(ns, &g.name);
+                // With nobody coordinating: the first of the two quota resets.
+                let until = current.is_none().then(|| {
+                    [&c.coordinator, &c.substitute]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| world.card(ns, id)?.quota_pause.as_ref()?.until)
+                        .min()
+                });
                 json!({
                     "group": format!("{ns}:{}", g.name),
                     "coordinator": c.coordinator,
                     "substitute": c.substitute,
-                    "current": world.current(ns, &g.name),
+                    "current": current,
+                    "none_until": until.flatten(),
                 })
             })
             .collect();
@@ -640,6 +661,7 @@ impl Tasks {
                 "written_by": sub.written_by,
             },
             "state": sub.state,
+            "pause": pause_json(sub),
             "owner": sub.owner,
             "yours": sub.owner.as_ref() == Some(caller.agent_id()),
             "notes": sub.notes,
@@ -686,9 +708,15 @@ impl Tasks {
             AuditAction::SubtaskAssigned,
             format!("{id} {to}"),
         );
+        self.tell_given(&task, id, &to, previous.as_ref());
+        Ok(to)
+    }
+
+    /// Tells `to` it has subtask `id` now, and `previous` that it lost it.
+    fn tell_given(&self, task: &Task, id: &str, to: &AgentId, previous: Option<&AgentId>) {
         self.tell(
             &task.namespace,
-            &to,
+            to,
             false,
             format!(
                 "You were given subtask {id} of task {} (group `{}`). Read it with get_subtask; \
@@ -700,12 +728,11 @@ impl Tasks {
         if let Some(previous) = previous {
             self.tell(
                 &task.namespace,
-                &previous,
+                previous,
                 false,
                 format!("Subtask {id} was given to someone else: stop working on it."),
             );
         }
-        Ok(to)
     }
 
     /// The coordinator cancels subtask `id`.
@@ -767,6 +794,9 @@ impl Tasks {
         let world = self.world()?;
         let now = self.clock.now();
         self.renew_bundles(&world);
+        self.quota_pass(&world, now)?;
+        // The pass may have changed tasks.
+        let world = self.world()?;
         for mut task in world.all.iter().filter(|t| !t.state.is_final()).cloned() {
             if world.group(&task.namespace, &task.group).is_none() {
                 let stopped = task.operator(
@@ -839,6 +869,7 @@ fn subtask_json(task: &Task, s: &Subtask, notes: bool) -> Value {
         "written_by": s.written_by,
         "updated_at": s.updated_at,
         "integration": s.integration,
+        "pause": pause_json(s),
     });
     if notes {
         v["work"] = Tasks::work_json(task, s);
@@ -846,6 +877,16 @@ fn subtask_json(task: &Task, s: &Subtask, notes: bool) -> Value {
         v["notes"] = s.notes.iter().map(note_json).collect();
     }
     v
+}
+
+/// Why a paused subtask waits and until when; `null` otherwise.
+fn pause_json(s: &Subtask) -> Value {
+    match (&s.pause, s.state) {
+        (Some(p), SubtaskState::Paused) => {
+            json!({ "reason": p.reason, "until": p.until, "since": p.since })
+        }
+        _ => Value::Null,
+    }
 }
 
 /// A task: the panel gets every note; agents read notes per subtask.

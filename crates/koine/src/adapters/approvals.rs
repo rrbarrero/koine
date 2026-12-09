@@ -24,7 +24,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use super::approval_client::{ApprovalClient, Review};
-use super::quota_reserve::active_pause;
+use super::quota_reserve::active_mark;
 use super::secrets::Secret;
 use crate::app::reserve::tool_refusal;
 use crate::config::Target;
@@ -251,9 +251,9 @@ async fn run_hook(
                 .map(|(state, root)| project_dir(&state, root)),
         };
         let now = chrono::Utc::now();
-        if let Some(pause) = dir.and_then(|dir| active_pause(&dir, now)) {
+        if let Some((pause, subtask)) = dir.and_then(|dir| active_mark(&dir, now)) {
             return Some(HookDecision::Deny {
-                reason: tool_refusal(&pause, now),
+                reason: tool_refusal(&pause, subtask.as_deref(), now),
             });
         }
     }

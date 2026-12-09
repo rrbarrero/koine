@@ -58,7 +58,7 @@ impl CachedAccounts {
         }
     }
 
-    fn get(&self) -> HashMap<AgentIdentity, String> {
+    pub(super) fn get(&self) -> HashMap<AgentIdentity, String> {
         let mut cache = self.cache.lock().expect("accounts cache");
         if let Some((at, accounts)) = cache.as_ref()
             && at.elapsed() < ACCOUNTS_TTL

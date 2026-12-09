@@ -280,7 +280,13 @@ pub trait ReserveSource: Send + Sync {
 pub trait PauseMarker: Send + Sync {
     /// Marks `pause`, or clears the mark. Called again while paused, so a
     /// mark nobody refreshes stops counting.
-    fn mark(&self, pause: Option<&koine_protocol::QuotaPause>) -> anyhow::Result<()>;
+    /// `subtask` is the group subtask the agent holds, named in the
+    /// hooks' refusal.
+    fn mark(
+        &self,
+        pause: Option<&koine_protocol::QuotaPause>,
+        subtask: Option<&str>,
+    ) -> anyhow::Result<()>;
 }
 
 /// Why koined did not do a task request.

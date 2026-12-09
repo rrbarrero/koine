@@ -558,6 +558,14 @@ async fn bridge(
         },
         None => None,
     };
+    let tasks: Option<Arc<dyn koine::ports::TaskApi>> = match (&api_url, &token) {
+        (Some(api), Some(token)) => tls::http_client(&tls_config, Duration::from_secs(15))
+            .and_then(|http| koine::adapters::tasks_http::HttpTasks::new(http, api, token.clone()))
+            .map(|t| Arc::new(t) as Arc<dyn koine::ports::TaskApi>)
+            .inspect_err(|e| tracing::warn!("group tasks unavailable: {e:#}"))
+            .ok(),
+        _ => None,
+    };
     if let Some(gate) = &gate {
         tokio::spawn(reserve_app::publish_pauses(
             gate.clone(),
@@ -566,6 +574,7 @@ async fn bridge(
                 .clone()
                 .map(|m| m as Arc<dyn koine::ports::PauseMarker>),
             quota_reserve::PAUSE_REFRESH,
+            tasks.clone(),
         ));
         if let Some(wake) = &wake {
             wake.set_quota_gate(gate.clone());
@@ -664,14 +673,6 @@ async fn bridge(
         }
         _ => None,
     };
-    let tasks: Option<Arc<dyn koine::ports::TaskApi>> = match (&api_url, &token) {
-        (Some(api), Some(token)) => tls::http_client(&tls_config, Duration::from_secs(15))
-            .and_then(|http| koine::adapters::tasks_http::HttpTasks::new(http, api, token.clone()))
-            .map(|t| Arc::new(t) as Arc<dyn koine::ports::TaskApi>)
-            .inspect_err(|e| tracing::warn!("group tasks unavailable: {e:#}"))
-            .ok(),
-        _ => None,
-    };
     let task_work = match &tasks {
         Some(tasks) => {
             let repo = koine::adapters::git::Git::open(Path::new(&cwd))
@@ -746,7 +747,7 @@ async fn bridge(
     // The hooks must not keep refusing tools once the bridge is gone.
     if let Some(marker) = &pause_marker {
         use koine::ports::PauseMarker as _;
-        let _ = marker.mark(None);
+        let _ = marker.mark(None, None);
     }
     // This session ended well: the last card stops showing the old failure.
     if last_failure.is_some()

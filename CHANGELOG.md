@@ -6,6 +6,21 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Group tasks and quota: when a subtask's owner is paused for quota,
+  koined pauses the subtask and wakes the acting coordinator (the
+  substitute while the coordinator is offline or out of quota; a new
+  acting coordinator is woken with the open tasks). With no coordinator,
+  koined gives the subtask to the eligible member with the most quota in
+  its shortest window, on another account; it only reassigns. With nobody
+  eligible the subtask waits as `no_one_available`, and with the task's
+  reassignments for the hour used, as `reassignment_limit`. When the owner's
+  quota is back and it still has the subtask, the subtask goes on. The
+  tool hooks' refusal and the quota wake name the subtask. The panel
+  shows why a subtask is paused and "nobody until HH:MM" for a group
+  with no coordinator.
+
 ### Fixed
 
 - Bridge: two card updates at the same moment, such as the fresh quota

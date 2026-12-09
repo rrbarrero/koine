@@ -13,7 +13,9 @@ use chrono::{DateTime, Duration, Utc};
 use koine_protocol::{AgentId, GroupName, Namespace};
 use serde::{Deserialize, Serialize};
 
+mod quota;
 mod work;
+pub use quota::*;
 pub use work::*;
 
 /// What an agent can be trusted with. Only the operator gives them.
@@ -73,7 +75,7 @@ fn invalid(s: impl Into<String>) -> TaskError {
     TaskError::Invalid(s.into())
 }
 
-fn conflict(s: impl Into<String>) -> TaskError {
+pub(crate) fn conflict(s: impl Into<String>) -> TaskError {
     TaskError::Conflict(s.into())
 }
 
@@ -190,6 +192,9 @@ pub struct Subtask {
     /// The work last handed over or finished, as a git bundle.
     #[serde(default)]
     pub bundle: Option<Bundle>,
+    /// Why it is paused, while it is.
+    #[serde(default)]
+    pub pause: Option<Pause>,
     /// When it was created.
     pub created_at: DateTime<Utc>,
     /// Last change.
@@ -474,7 +479,7 @@ impl Task {
             .ok_or_else(|| TaskError::NotFound(format!("no subtask {}", self.subtask_id(number))))
     }
 
-    fn subtask_mut(&mut self, number: u32) -> Result<&mut Subtask, TaskError> {
+    pub(crate) fn subtask_mut(&mut self, number: u32) -> Result<&mut Subtask, TaskError> {
         let id = self.subtask_id(number);
         self.subtasks
             .iter_mut()
@@ -561,6 +566,7 @@ impl Task {
             integration: input.integration,
             workspace: None,
             bundle: None,
+            pause: None,
             created_at: now,
             updated_at: now,
         });
@@ -604,6 +610,7 @@ impl Task {
         let sub = self.subtask_mut(number)?;
         let previous = sub.owner.replace(to.clone());
         sub.state = SubtaskState::InProgress;
+        sub.pause = None;
         sub.updated_at = now;
         let text = match &previous {
             Some(p) => format!("reassigned from {p} to {to}"),
@@ -660,7 +667,14 @@ impl Task {
         if workspace.is_some() {
             sub.workspace = workspace;
         }
-        if sub.notes.len() >= MAX_NOTES {
+        // koined's own notes (pauses, assignments) do not count.
+        if sub
+            .notes
+            .iter()
+            .filter(|n| n.kind != NoteKind::System)
+            .count()
+            >= MAX_NOTES
+        {
             return Err(conflict(format!(
                 "the subtask has {MAX_NOTES} notes, the most kept; finish it or hand it back"
             )));
@@ -697,6 +711,7 @@ impl Task {
         }
         let sub = self.owned_by(number, owner)?;
         sub.state = SubtaskState::Done;
+        sub.pause = None;
         if workspace.is_some() {
             sub.workspace = workspace;
         }
@@ -729,6 +744,7 @@ impl Task {
         sub.state = SubtaskState::Pending;
         sub.owner = None;
         sub.workspace = None;
+        sub.pause = None;
         if bundle.is_some() {
             sub.bundle = bundle;
         }
@@ -809,6 +825,7 @@ impl Task {
             return Err(conflict(format!("subtask {id} is already over")));
         }
         sub.state = SubtaskState::Cancelled;
+        sub.pause = None;
         sub.notes.push(Note {
             at: now,
             author: author.to_owned(),
@@ -837,6 +854,7 @@ impl Task {
             if sub.state.is_active() && !still_member(&owner) {
                 sub.state = SubtaskState::Pending;
                 sub.owner = None;
+                sub.pause = None;
                 sub.notes.push(Note {
                     at: now,
                     author: "koined".into(),

@@ -161,6 +161,7 @@ async fn the_scheduler_sends_the_wake_through_the_operator() {
         waker.clone(),
         clock,
         std::time::Duration::from_millis(10),
+        Some(Arc::new(Paused) as Arc<dyn crate::app::tasks::quota::PausedWork>),
     ));
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     task.abort();
@@ -168,6 +169,20 @@ async fn the_scheduler_sends_the_wake_through_the_operator() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "team:due");
     assert!(sent[0].1.contains("session_status"));
+    assert!(
+        sent[0].1.contains("Subtask tk-0a1b2c3d-2 is still yours"),
+        "{}",
+        sent[0].1
+    );
+}
+
+/// `team:due` has subtask `tk-0a1b2c3d-2` paused.
+struct Paused;
+
+impl crate::app::tasks::quota::PausedWork for Paused {
+    fn paused_subtask(&self, agent: &koine_protocol::AgentIdentity) -> Option<String> {
+        (agent.to_string() == "team:due").then(|| "tk-0a1b2c3d-2".into())
+    }
 }
 
 fn reserves_with_clock() -> (Reserves, Arc<SqliteStore>, Arc<FakeClock>) {

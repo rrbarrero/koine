@@ -333,32 +333,85 @@ pub async fn publish_pauses(
     bus: Arc<dyn BusPort>,
     marker: Option<Arc<dyn PauseMarker>>,
     refresh: std::time::Duration,
+    tasks: Option<Arc<dyn crate::ports::TaskApi>>,
 ) {
-    let mark = |pause: Option<&QuotaPause>| {
+    let mark = |pause: Option<&QuotaPause>, subtask: Option<&str>| {
         if let Some(marker) = &marker
-            && let Err(e) = marker.mark(pause)
+            && let Err(e) = marker.mark(pause, subtask)
         {
             tracing::warn!("could not mark the quota pause for the tool hooks: {e:#}");
         }
     };
+    // The pause is marked and published at once. The subtask, which needs
+    // koined, is looked up in the background (again at every refresh), so
+    // koined never delays a pause or a resume; an answer that arrives after
+    // the resume is dropped. On no answer the last subtask stays.
+    type Lookup = tokio::task::JoinHandle<Result<Option<String>, ()>>;
+    let start = || -> Lookup {
+        let tasks = tasks.clone();
+        tokio::spawn(async move { my_subtask(tasks.as_deref()).await })
+    };
     let mut rx = gate.subscribe();
     let mut current = rx.borrow_and_update().clone();
-    mark(current.as_ref());
+    let mut subtask: Option<String> = None;
+    let mut lookup: Option<Lookup> = None;
+    mark(current.as_ref(), None);
+    if current.is_some() {
+        lookup = Some(start());
+    }
     loop {
         tokio::select! {
+            biased;
             changed = rx.changed() => {
                 if changed.is_err() {
                     return;
                 }
                 current = rx.borrow_and_update().clone();
-                mark(current.as_ref());
+                if current.is_none() {
+                    subtask = None;
+                    if let Some(l) = lookup.take() {
+                        l.abort();
+                    }
+                }
+                mark(current.as_ref(), subtask.as_deref());
                 if let Err(e) = bus.update_pause(current.clone()).await {
                     tracing::warn!("could not publish the quota pause on the card: {e:#}");
                 }
+                if current.is_some() && lookup.is_none() {
+                    lookup = Some(start());
+                }
             }
-            () = tokio::time::sleep(refresh), if current.is_some() => mark(current.as_ref()),
+            found = async { lookup.as_mut().expect("guarded").await }, if lookup.is_some() => {
+                lookup = None;
+                if let Ok(Ok(found)) = found {
+                    subtask = found;
+                }
+                if current.is_some() {
+                    mark(current.as_ref(), subtask.as_deref());
+                }
+            }
+            () = tokio::time::sleep(refresh), if current.is_some() => {
+                mark(current.as_ref(), subtask.as_deref());
+                if lookup.is_none() {
+                    lookup = Some(start());
+                }
+            }
         }
     }
+}
+
+/// The group subtask the agent holds, as koined lists it (`None` without
+/// one); `Err` without koined or when it does not answer in a few seconds.
+async fn my_subtask(tasks: Option<&dyn crate::ports::TaskApi>) -> Result<Option<String>, ()> {
+    let tasks = tasks.ok_or(())?;
+    let listed = tokio::time::timeout(std::time::Duration::from_secs(5), tasks.get(&["tasks"]))
+        .await
+        .map_err(drop)?
+        .map_err(drop)?;
+    Ok(listed["tasks"].as_array().and_then(|all| {
+        all.iter()
+            .find_map(|t| t["your_subtask"].as_str().map(str::to_owned))
+    }))
 }
 
 /// How the pause reads to the agent and the operator, in the host's time.
@@ -373,13 +426,23 @@ pub fn describe(pause: &QuotaPause, now: DateTime<Utc>) -> String {
     }
 }
 
-/// Why a tool hook refuses a tool while the agent is paused.
-pub fn tool_refusal(pause: &QuotaPause, now: DateTime<Utc>) -> String {
-    format!(
-        "koine: {}, kept for the user. Tools are refused until then: stop here, \
-         and say where you left the work if someone is waiting for it.",
-        describe(pause, now)
-    )
+/// Why a tool hook refuses a tool while the agent is paused, naming the
+/// group subtask it holds, if any.
+pub fn tool_refusal(pause: &QuotaPause, subtask: Option<&str>, now: DateTime<Utc>) -> String {
+    match subtask {
+        Some(id) => format!(
+            "koine: {}, kept for the user. Tools are refused until then, except koine's own. \
+             Subtask {id} is paused with you: record where you left it with report_progress \
+             (say what is not committed: it cannot travel), or give it back with \
+             hand_off_subtask so the coordinator can pass it on. Then stop here.",
+            describe(pause, now)
+        ),
+        None => format!(
+            "koine: {}, kept for the user. Tools are refused until then: stop here, \
+             and say where you left the work if someone is waiting for it.",
+            describe(pause, now)
+        ),
+    }
 }
 
 /// `HH:MM` in the host's time zone, with the day when it is not today.

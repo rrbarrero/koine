@@ -380,3 +380,126 @@ async fn a_paused_bridge_asks_often_so_an_override_and_its_withdrawal_apply_soon
     assert!(wait_for(true).await, "and so does its withdrawal");
     task.abort();
 }
+
+#[tokio::test]
+async fn a_pause_names_the_subtask_the_agent_holds() {
+    use crate::ports::{TaskApi, TaskApiError};
+    struct Listed;
+    #[async_trait::async_trait]
+    impl TaskApi for Listed {
+        async fn get(&self, path: &[&str]) -> Result<serde_json::Value, TaskApiError> {
+            assert_eq!(path, ["tasks"]);
+            Ok(serde_json::json!({"tasks": [
+                {"id": "tk-11111111", "your_subtask": null},
+                {"id": "tk-0a1b2c3d", "your_subtask": "tk-0a1b2c3d-2"},
+            ]}))
+        }
+        async fn post(
+            &self,
+            _: &[&str],
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, TaskApiError> {
+            unreachable!()
+        }
+    }
+    assert_eq!(
+        super::my_subtask(Some(&Listed)).await,
+        Ok(Some("tk-0a1b2c3d-2".to_owned()))
+    );
+    assert_eq!(super::my_subtask(None).await, Err(()));
+}
+
+#[tokio::test]
+async fn the_pause_is_marked_first_and_its_subtask_followed_at_each_refresh() {
+    use crate::ports::{PauseMarker, TaskApi, TaskApiError};
+    /// koined: down at first, then the subtask, then given to someone else.
+    struct Koined(StdMutex<u32>);
+    #[async_trait]
+    impl TaskApi for Koined {
+        async fn get(&self, _: &[&str]) -> Result<serde_json::Value, TaskApiError> {
+            let mut n = self.0.lock().unwrap();
+            *n += 1;
+            match *n {
+                1 => Err(TaskApiError::Refused("down".into())),
+                2 => Ok(serde_json::json!({"tasks": [{"your_subtask": "tk-0a1b2c3d-2"}]})),
+                _ => Ok(serde_json::json!({"tasks": [{"your_subtask": null}]})),
+            }
+        }
+        async fn post(
+            &self,
+            _: &[&str],
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, TaskApiError> {
+            unreachable!()
+        }
+    }
+    #[derive(Default)]
+    struct Marks(StdMutex<Vec<Option<String>>>);
+    impl PauseMarker for Marks {
+        fn mark(&self, pause: Option<&QuotaPause>, subtask: Option<&str>) -> anyhow::Result<()> {
+            assert!(pause.is_some());
+            self.0.lock().unwrap().push(subtask.map(str::to_owned));
+            Ok(())
+        }
+    }
+    let g = gate();
+    g.observe(&reading(0.10, 0.50, NOW), at(NOW));
+    assert!(g.pause().is_some());
+    let marks = Arc::new(Marks::default());
+    let task = tokio::spawn(publish_pauses(
+        g,
+        Arc::new(crate::testing::FakeBus::new("me", vec![])),
+        Some(marks.clone()),
+        std::time::Duration::from_millis(30),
+        Some(Arc::new(Koined(StdMutex::new(0)))),
+    ));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    task.abort();
+    let mut marks = marks.0.lock().unwrap().clone();
+    // Marked before asking koined, without a subtask while koined does not
+    // answer; named once koined does; dropped once it is someone else's.
+    assert_eq!(marks[0], None, "{marks:?}");
+    marks.dedup();
+    let sub = Some("tk-0a1b2c3d-2".to_owned());
+    assert_eq!(marks[..3], [None, sub, None], "{marks:?}");
+}
+
+#[tokio::test]
+async fn a_resume_is_published_while_koined_is_still_answering() {
+    use crate::ports::{BusPort, TaskApi, TaskApiError};
+    /// koined that never answers.
+    struct Stuck;
+    #[async_trait]
+    impl TaskApi for Stuck {
+        async fn get(&self, _: &[&str]) -> Result<serde_json::Value, TaskApiError> {
+            std::future::pending().await
+        }
+        async fn post(
+            &self,
+            _: &[&str],
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, TaskApiError> {
+            unreachable!()
+        }
+    }
+    let g = gate();
+    let now = at(NOW);
+    let bus = Arc::new(crate::testing::FakeBus::new("me", vec![]));
+    let task = tokio::spawn(publish_pauses(
+        g.clone(),
+        bus.clone() as Arc<dyn BusPort>,
+        None,
+        std::time::Duration::from_secs(60),
+        Some(Arc::new(Stuck)),
+    ));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    g.observe(&reading(0.10, 0.50, NOW), now);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    g.observe(&reading(0.90, 0.50, "2026-12-08T12:00:01Z"), now);
+    // Well before koined's 5 s: the card is paused, then resumed.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    task.abort();
+    let pauses = bus.pause_updates();
+    assert_eq!(pauses.len(), 2, "{pauses:?}");
+    assert!(pauses[0].is_some() && pauses[1].is_none(), "{pauses:?}");
+}

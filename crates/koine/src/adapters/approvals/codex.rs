@@ -161,11 +161,11 @@ fn quota_refusal(
     if input.hook_event_name != "PreToolUse" || input.tool_name.starts_with(OWN_TOOLS_PREFIX) {
         return None;
     }
-    let pause = active_pause(dir, now)?;
+    let (pause, subtask) = active_mark(dir, now)?;
     Some(json!({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": tool_refusal(&pause, now),
+        "permissionDecisionReason": tool_refusal(&pause, subtask.as_deref(), now),
     }}))
 }
 
@@ -244,11 +244,14 @@ mod tests {
         let now = chrono::Utc::now();
         assert_eq!(quota_refusal(&input("Bash"), dir.path(), now), None);
         PauseFile::new(dir.path())
-            .mark(Some(&koine_protocol::QuotaPause {
-                since: now,
-                until: None,
-                windows: vec!["7d".into()],
-            }))
+            .mark(
+                Some(&koine_protocol::QuotaPause {
+                    since: now,
+                    until: None,
+                    windows: vec!["7d".into()],
+                }),
+                Some("tk-0a1b2c3d-2"),
+            )
             .unwrap();
         for tool in ["Bash", "apply_patch", "mcp__github__create_issue"] {
             let answer = quota_refusal(&input(tool), dir.path(), now).expect(tool);
@@ -260,6 +263,12 @@ mod tests {
                     .as_str()
                     .unwrap()
                     .contains("paused for quota: 7d below the reserve")
+            );
+            let reason = output["permissionDecisionReason"].as_str().unwrap();
+            assert!(
+                reason.contains("Subtask tk-0a1b2c3d-2 is paused with you")
+                    && reason.contains("hand_off_subtask"),
+                "{reason}"
             );
         }
         assert_eq!(

@@ -3100,3 +3100,162 @@ async fn work_moves_between_agents_as_a_checked_bundle() {
     );
     drop(agents);
 }
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn a_subtask_pauses_for_quota_moves_on_and_resumes() {
+    use koine::adapters::tasks_http::HttpTasks;
+    use koine::ports::{TaskApi, TaskApiError};
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let group = format!("{ns}:build");
+    admin
+        .post(
+            "/api/v1/admin/groups",
+            json!({"namespace": ns, "name": "build", "description": "e2e"}),
+        )
+        .await;
+    let send = |method: reqwest::Method, path: String, body: Value| {
+        let admin = &admin;
+        async move {
+            let r = admin
+                .http
+                .request(method, format!("{API}{path}"))
+                .header("cookie", &admin.cookie)
+                .header("x-koine-csrf", &admin.csrf)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            assert!(r.status().is_success(), "{path}: {}", r.status());
+            r.json::<Value>().await.unwrap_or(Value::Null)
+        }
+    };
+    let mut agents = Vec::new();
+    let mut apis: Vec<Arc<HttpTasks>> = Vec::new();
+    for name in ["lead", "web", "api"] {
+        let a = agent(&admin, &ns, name).await;
+        send(
+            reqwest::Method::PUT,
+            format!("/api/v1/admin/groups/{group}/members/{}", agent_id(name)),
+            json!({}),
+        )
+        .await;
+        apis.push(Arc::new(
+            HttpTasks::new(
+                http_client(&tls(), Duration::from_secs(10)).unwrap(),
+                API,
+                Secret::new(a.token.clone()),
+            )
+            .unwrap(),
+        ));
+        agents.push(a);
+    }
+    let lead = apis[0].clone();
+    send(
+        reqwest::Method::PUT,
+        format!("/api/v1/admin/groups/{group}/coordinators"),
+        json!({"coordinator": agent_id("lead"), "substitute": null}),
+    )
+    .await;
+    // koined sees lead online, so it may split the task.
+    wait_for_coordinator(&admin, &group, "lead").await;
+    let task = admin
+        .post(
+            "/api/v1/admin/tasks",
+            json!({"group": group, "title": "Refunds", "description": "Add refunds"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let sub = lead
+        .post(
+            &["tasks", &task, "subtasks"],
+            json!({"title": "Refund endpoint", "description": "Within the task"}),
+        )
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let assign = |to: &'static str| {
+        let (lead, sub) = (lead.clone(), sub.clone());
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match lead
+                        .post(&["subtasks", &sub, "assign"], json!({"to": agent_id(to)}))
+                        .await
+                    {
+                        Ok(_) => return,
+                        // Its card (or its pause ending) may not have reached koined yet.
+                        Err(TaskApiError::Refused(m))
+                            if m.contains("not connected") || m.contains("quota") =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                        Err(e) => panic!("assign {sub} to {to}: {e}"),
+                    }
+                }
+            })
+            .await
+            .expect("assignable");
+        }
+    };
+    // The subtask as the coordinator sees it, once `ready` holds.
+    let wait_for = |what: &'static str, ready: fn(&Value) -> bool| {
+        let (lead, sub) = (lead.clone(), sub.clone());
+        async move {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let s = lead.get(&["subtasks", &sub]).await.unwrap();
+                    if ready(&s) {
+                        return s;
+                    }
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("subtask {what}"))
+        }
+    };
+    let pause = || koine_protocol::QuotaPause {
+        since: chrono::Utc::now(),
+        until: Some(chrono::Utc::now() + chrono::Duration::hours(1)),
+        windows: vec!["5h".into()],
+    };
+    let (web, api) = (&agents[1], &agents[2]);
+
+    // web runs out of quota: its subtask pauses.
+    assign("web").await;
+    web.bus.update_pause(Some(pause())).await.unwrap();
+    let s = wait_for("paused for web's quota", |s| s["state"] == "paused").await;
+    assert_eq!(s["pause"]["reason"], "quota", "{s}");
+    assert_eq!(s["owner"], agent_id("web"), "{s}");
+
+    // The coordinator gives it to api; web's quota coming back does not
+    // take it back.
+    assign("api").await;
+    let s = wait_for("given to api", |s| s["state"] == "in_progress").await;
+    assert_eq!(s["owner"], agent_id("api"), "{s}");
+    web.bus.update_pause(None).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let s = lead.get(&["subtasks", &sub]).await.unwrap();
+    assert_eq!(
+        (s["state"].as_str(), s["owner"].as_str()),
+        (Some("in_progress"), Some(agent_id("api").as_str())),
+        "{s}"
+    );
+
+    // api runs out and nobody moves it: once api's quota is back, it goes
+    // on with api.
+    api.bus.update_pause(Some(pause())).await.unwrap();
+    wait_for("paused for api's quota", |s| s["state"] == "paused").await;
+    api.bus.update_pause(None).await.unwrap();
+    let s = wait_for("back in progress", |s| s["state"] == "in_progress").await;
+    assert_eq!(s["owner"], agent_id("api"), "{s}");
+    assert_eq!(s["pause"], Value::Null, "{s}");
+    drop(agents);
+}

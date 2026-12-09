@@ -791,3 +791,323 @@ fn account_names_depend_on_the_task() {
     assert!(seen.len() > 1, "{seen:?}");
     assert_eq!(names("tk-1").len(), 3);
 }
+
+// ----- quota -----
+
+/// `id`'s card: connected, with `remaining` of its shortest window, and
+/// paused for quota until `until` when given.
+fn quota_card(
+    id: &str,
+    remaining: f64,
+    paused_until: Option<chrono::DateTime<chrono::Utc>>,
+) -> AgentCard {
+    use koine_protocol::{AgentKind, AgentQuota, QuotaPause, QuotaWindow};
+    let mut c = card(id, true);
+    c.quota = Some(AgentQuota {
+        source: AgentKind::Codex,
+        plan: None,
+        measured_at: chrono::DateTime::UNIX_EPOCH,
+        windows: vec![
+            QuotaWindow {
+                id: "5h".into(),
+                label: None,
+                remaining,
+                resets_at: None,
+                window_secs: Some(18_000),
+                disabled: false,
+            },
+            QuotaWindow {
+                id: "7d".into(),
+                label: None,
+                remaining: 1.0 - remaining,
+                resets_at: None,
+                window_secs: Some(604_800),
+                disabled: false,
+            },
+        ],
+        account: None,
+    });
+    c.quota_pause = paused_until.map(|until| QuotaPause {
+        since: chrono::DateTime::UNIX_EPOCH,
+        until: Some(until),
+        windows: vec!["5h".into()],
+    });
+    c
+}
+
+impl Fixture {
+    fn set_card(&self, card: AgentCard) {
+        self.live.apply(CardChange::Updated(Box::new(card)));
+    }
+
+    /// The same tasks, told which members share an account.
+    fn with_accounts(&mut self, accounts: &[(&str, &str)]) {
+        let (tx, notices) = mpsc::unbounded_channel();
+        let accounts = accounts
+            .iter()
+            .map(|(a, k)| (who(a), (*k).to_owned()))
+            .collect();
+        self.tasks = Tasks::new(
+            self.world.store.clone(),
+            self.world.store.clone(),
+            self.world.clock.clone(),
+            self.live.clone(),
+            TaskLimits::default(),
+            tx,
+        )
+        .with_accounts(Arc::new(FixedAccounts(accounts)));
+        self.notices = notices;
+    }
+
+    async fn member(&self, id: &str) {
+        self.world.agent("ns", id).await;
+        self.world
+            .store
+            .add_group_member(
+                &ns(),
+                &GroupName::parse("payments").unwrap(),
+                &AgentId::parse(id).unwrap(),
+            )
+            .unwrap();
+        self.set_card(card(id, true));
+    }
+
+    fn sub(&self, id: &str) -> Value {
+        self.tasks.subtask_for(&who("lead"), id).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_member_out_of_quota_pauses_its_subtask_and_the_coordinator_decides() {
+    use crate::app::tasks::quota::PausedWork;
+    let mut f = Fixture::new().await;
+    let task = f.task().await;
+    let sub = f.subtask(&task, &[]).await;
+    f.tasks.assign(&who("lead"), &sub, "web").await.unwrap();
+    f.tasks.quota_check().await.unwrap();
+    f.told();
+    let until = f.world.clock.now() + chrono::Duration::hours(2);
+
+    f.set_card(quota_card("web", 0.0, Some(until)));
+    f.tasks.quota_check().await.unwrap();
+    let s = f.sub(&sub);
+    assert_eq!(s["state"], "paused", "{s}");
+    assert_eq!(s["pause"]["reason"], "quota", "{s}");
+    let told = f.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((told[0].0.as_str(), told[0].1), ("lead", true));
+    assert!(
+        told[0].2.contains(&sub) && told[0].2.contains("out of quota"),
+        "{told:?}"
+    );
+    // The quota wake names the subtask that waits for web.
+    assert_eq!(f.tasks.paused_subtask(&who("web")), Some(sub.clone()));
+    // Nothing more on the next pass.
+    f.tasks.quota_check().await.unwrap();
+    assert!(f.told().is_empty());
+    // Still web's: report_progress and hand_off_subtask work while paused.
+    f.tasks
+        .progress(&who("web"), &sub, "stopped at the tests", None)
+        .await
+        .unwrap();
+
+    // Back with quota and still its owner: it goes on.
+    f.set_card(quota_card("web", 0.8, None));
+    f.tasks.quota_check().await.unwrap();
+    let s = f.sub(&sub);
+    assert_eq!(s["state"], "in_progress", "{s}");
+    assert_eq!(s["pause"], Value::Null);
+    let told = f.told();
+    assert!(
+        told.iter()
+            .any(|(to, _, l)| to == "web" && l.contains("goes on with you")),
+        "{told:?}"
+    );
+    assert!(
+        told.iter()
+            .any(|(to, c, l)| to == "lead" && *c && l.contains("back in progress")),
+        "{told:?}"
+    );
+    assert_eq!(f.tasks.paused_subtask(&who("web")), None);
+
+    // Paused again, the coordinator gives it to api: web gets it no more.
+    f.set_card(quota_card("web", 0.0, Some(until)));
+    f.tasks.quota_check().await.unwrap();
+    f.tasks.assign(&who("lead"), &sub, "api").await.unwrap();
+    let s = f.sub(&sub);
+    assert_eq!(
+        (s["state"].as_str(), s["owner"].as_str()),
+        (Some("in_progress"), Some("api"))
+    );
+    f.set_card(quota_card("web", 0.8, None));
+    f.tasks.quota_check().await.unwrap();
+    assert_eq!(f.sub(&sub)["owner"], "api");
+}
+
+#[tokio::test]
+async fn the_substitute_is_woken_when_the_coordinator_runs_out_of_quota() {
+    let mut f = Fixture::new().await;
+    let _task = f.task().await;
+    f.tasks.quota_check().await.unwrap();
+    f.told();
+    let out = |f: &Fixture| {
+        quota_card(
+            "lead",
+            0.0,
+            Some(f.world.clock.now() + chrono::Duration::hours(1)),
+        )
+    };
+    // Just after koined starts, cards are still arriving: nobody is woken.
+    f.set_card(out(&f));
+    f.tasks.quota_check().await.unwrap();
+    assert!(f.told().is_empty());
+    f.world.clock.advance(chrono::Duration::minutes(3));
+    f.set_card(quota_card("lead", 0.8, None));
+    f.tasks.quota_check().await.unwrap();
+    let told = f.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, "lead", "back: {told:?}");
+    f.set_card(out(&f));
+    f.tasks.quota_check().await.unwrap();
+    let told = f.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((told[0].0.as_str(), told[0].1), ("backup", true));
+    assert!(
+        told[0]
+            .2
+            .contains("You coordinate the tasks of group `payments` now")
+    );
+    // Both out: nobody coordinates until the first reset.
+    let first = f.world.clock.now() + chrono::Duration::minutes(30);
+    f.set_card(quota_card("backup", 0.0, Some(first)));
+    f.tasks.quota_check().await.unwrap();
+    let overview = f.tasks.overview().unwrap();
+    let group = &overview["coordinators"][0];
+    assert_eq!(group["current"], Value::Null, "{overview}");
+    assert_eq!(group["none_until"], json!(first), "{overview}");
+}
+
+#[tokio::test]
+async fn without_a_coordinator_koined_gives_paused_work_by_fixed_rules() {
+    let mut f = Fixture::new().await;
+    f.member("docs").await;
+    f.member("ops").await;
+    // web and api share an account; docs and ops each have their own.
+    f.with_accounts(&[("web", "k1"), ("api", "k1"), ("docs", "k2"), ("ops", "k3")]);
+    let task = f.task().await;
+    let sub = f.subtask(&task, &[]).await;
+    f.tasks.assign(&who("lead"), &sub, "web").await.unwrap();
+    let later = f.world.clock.now() + chrono::Duration::hours(3);
+    f.set_card(quota_card("api", 0.9, None));
+    f.set_card(quota_card("docs", 0.2, None));
+    f.set_card(quota_card("ops", 0.6, None));
+    f.tasks.quota_check().await.unwrap();
+    f.told();
+
+    // Coordinator, substitute and owner out of quota at once.
+    for id in ["lead", "backup", "web"] {
+        f.set_card(quota_card(id, 0.0, Some(later)));
+    }
+    f.tasks.quota_check().await.unwrap();
+    // api has the most quota but shares web's account: ops, not docs.
+    let s = f.sub(&sub);
+    assert_eq!(
+        (s["state"].as_str(), s["owner"].as_str()),
+        (Some("in_progress"), Some("ops")),
+        "{s}"
+    );
+    let told = f.told();
+    assert!(
+        told.iter()
+            .any(|(to, _, l)| to == "ops" && l.contains(&format!("You were given subtask {sub}"))),
+        "{told:?}"
+    );
+    assert!(
+        told.iter()
+            .any(|(to, _, l)| to == "web" && l.contains("given to someone else")),
+        "{told:?}"
+    );
+    assert!(
+        !told.iter().any(|(to, ..)| to == "lead" || to == "backup"),
+        "{told:?}"
+    );
+
+    // ops runs out too, and nobody else can take it: it waits.
+    f.set_card(card("api", false));
+    f.set_card(card("docs", false));
+    f.set_card(quota_card("ops", 0.0, Some(later)));
+    f.tasks.quota_check().await.unwrap();
+    let s = f.sub(&sub);
+    assert_eq!(s["state"], "paused", "{s}");
+    assert_eq!(s["pause"]["reason"], "no_one_available", "{s}");
+    assert_eq!(s["owner"], "ops");
+    // Its owner's quota comes back first: it goes on with it.
+    f.set_card(quota_card("ops", 0.7, None));
+    f.tasks.quota_check().await.unwrap();
+    let s = f.sub(&sub);
+    assert_eq!(
+        (s["state"].as_str(), s["owner"].as_str()),
+        (Some("in_progress"), Some("ops")),
+        "{s}"
+    );
+}
+
+#[tokio::test]
+async fn paused_work_respects_the_reassignment_limit_notes_and_membership() {
+    let mut f = Fixture::new().await;
+    let task = f.task().await;
+    let sub = f.subtask(&task, &[]).await;
+    f.tasks.assign(&who("lead"), &sub, "web").await.unwrap();
+    // Ten changes of owner use the hour's reassignments; it ends with web.
+    for to in ["api", "web"].repeat(5) {
+        f.tasks.assign(&who("lead"), &sub, to).await.unwrap();
+    }
+    f.tasks.quota_check().await.unwrap();
+    let later = f.world.clock.now() + chrono::Duration::hours(3);
+    for id in ["lead", "backup", "web"] {
+        f.set_card(quota_card(id, 0.0, Some(later)));
+    }
+    f.tasks.quota_check().await.unwrap();
+    // api could take it, but the task has no reassignment left: it waits,
+    // and says why.
+    let s = f.sub(&sub);
+    assert_eq!(s["owner"], "web", "{s}");
+    assert_eq!(s["pause"]["reason"], "reassignment_limit", "{s}");
+    f.told();
+
+    // koined's notes (assignments, pauses) leave the owner its own 50.
+    for n in 0..task::MAX_NOTES {
+        f.tasks
+            .progress(&who("web"), &sub, &format!("note {n}"), None)
+            .await
+            .unwrap();
+    }
+    assert!(
+        f.tasks
+            .progress(&who("web"), &sub, "one more", None)
+            .await
+            .is_err()
+    );
+
+    // web leaves the group while paused: its quota coming back does not
+    // hand the subtask back; reconcile frees it.
+    f.world
+        .store
+        .remove_group_member(
+            &ns(),
+            &GroupName::parse("payments").unwrap(),
+            &AgentId::parse("web").unwrap(),
+        )
+        .unwrap();
+    f.set_card(quota_card("web", 0.9, None));
+    f.tasks.quota_check().await.unwrap();
+    assert_eq!(f.sub(&sub)["state"], "paused");
+    assert!(!f.told().iter().any(|(to, ..)| to == "web"));
+    f.tasks.reconcile().await.unwrap();
+    let s = f.sub(&sub);
+    assert_eq!(
+        (s["state"].as_str(), s["owner"].as_str()),
+        (Some("pending"), None),
+        "{s}"
+    );
+}
