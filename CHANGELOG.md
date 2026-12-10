@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-10
+
 ### Added
 
 - Groups can be renamed in the panel. The new name is an alias: the group
