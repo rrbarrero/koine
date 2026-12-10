@@ -410,7 +410,11 @@ The launcher needs tmux and an enrolled machine. It creates its own agent,
 `<machine>-launcher`, and offers:
 
 - **clients** found on its `PATH` (`codex`, `claude`, `agy`, `opencode`),
-  each started with a fixed command line;
+  each started with a fixed command line. `agy` starts with
+  `-i "<prompt>"`, a first prompt that tells the agent to call
+  `wait_message` in the background, so it listens without anyone writing
+  in the session. That first turn uses Antigravity quota. Sessions you
+  open yourself start as before;
 - **projects** where an agent already ran on this host, plus, with `--root
   <dir>` (repeatable), the Git worktrees below that directory.
 

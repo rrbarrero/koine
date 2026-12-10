@@ -41,12 +41,20 @@ pub struct Client {
     pub argv: Vec<String>,
 }
 
-/// The clients a launcher looks for, by name and executable.
-pub const KNOWN_CLIENTS: [(&str, &str); 4] = [
-    ("codex", "codex"),
-    ("claude", "claude"),
-    ("antigravity", "agy"),
-    ("opencode", "opencode"),
+/// First prompt of an Antigravity session the launcher opens. Antigravity
+/// has no push and its `SessionStart` hook only runs once a turn starts, so
+/// without it the agent listens only after someone writes in the session.
+pub const ANTIGRAVITY_LISTEN_PROMPT: &str = "Call mcp_koine_wait_message once in the background, \
+    with no arguments, so messages from other agents wake you. After handling a message, call it \
+    again to keep listening. Then wait.";
+
+/// The clients a launcher looks for: name, executable and the fixed
+/// arguments it is started with.
+pub const KNOWN_CLIENTS: [(&str, &str, &[&str]); 4] = [
+    ("codex", "codex", &[]),
+    ("claude", "claude", &[]),
+    ("antigravity", "agy", &["-i", ANTIGRAVITY_LISTEN_PROMPT]),
+    ("opencode", "opencode", &[]),
 ];
 
 /// Clients whose executable is in `path` (a `PATH`-style list), resolved
@@ -59,14 +67,16 @@ pub fn installed_clients(path: Option<&std::ffi::OsStr>) -> Vec<Client> {
         .collect();
     KNOWN_CLIENTS
         .iter()
-        .filter_map(|(name, exe)| {
+        .filter_map(|(name, exe, args)| {
             let found = dirs
                 .iter()
                 .map(|d| d.join(exe))
                 .find(|p| is_executable(p))?;
+            let mut argv = vec![found.display().to_string()];
+            argv.extend(args.iter().map(|a| (*a).to_owned()));
             Some(Client {
                 name: (*name).to_owned(),
-                argv: vec![found.display().to_string()],
+                argv,
             })
         })
         .collect()
@@ -456,11 +466,18 @@ mod tests {
                 std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             std::fs::write(dir.path().join("claude"), "").unwrap();
-            let names: Vec<_> = installed_clients(Some(dir.path().as_os_str()))
-                .into_iter()
-                .map(|c| c.name)
-                .collect();
+            let clients = installed_clients(Some(dir.path().as_os_str()));
+            let names: Vec<_> = clients.iter().map(|c| c.name.as_str()).collect();
             assert_eq!(names, ["codex", "antigravity"], "claude is not executable");
+            let exe = |name: &str| dir.path().join(name).display().to_string();
+            assert_eq!(clients[0].argv, [exe("codex")]);
+            assert_eq!(
+                clients[1].argv,
+                [exe("agy"), "-i".into(), ANTIGRAVITY_LISTEN_PROMPT.into()],
+                "an Antigravity session starts listening on its own"
+            );
+            let tool = format!("mcp_{}_wait_message", crate::cli::clients::SERVER);
+            assert!(ANTIGRAVITY_LISTEN_PROMPT.contains(&tool));
         }
     }
 }

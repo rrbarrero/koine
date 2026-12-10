@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `koine launcher` opens Antigravity with `agy -i` and a first prompt
+  that starts `wait_message` in the background. A session opened from
+  the panel now listens to the bus without anyone writing in it first;
+  the `SessionStart` hook only runs once a turn starts. The first turn
+  uses Antigravity quota. Sessions opened by hand do not change.
+
 ## [0.17.0] - 2026-12-10
 
 ### Added
