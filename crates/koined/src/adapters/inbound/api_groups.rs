@@ -91,7 +91,7 @@ pub async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> 
                 .map(|(ns, g)| {
                     json!({
                         "id": format!("{ns}:{}", g.name), "namespace": ns, "name": g.name,
-                        "description": g.description, "members": g.members, "mode": g.mode,
+                        "alias": g.alias, "description": g.description, "members": g.members, "mode": g.mode,
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -155,6 +155,42 @@ pub async fn update(
         && before.is_none_or(|(_, b)| b.description != group.description)
     {
         tell(&state, &by, &ns, &group, GroupChange::Described).await;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `PUT /api/v1/admin/groups/{id}/alias` body.
+#[derive(Debug, Deserialize)]
+pub struct AliasRequest {
+    alias: String,
+    /// Also tell the connected members, with one message each.
+    #[serde(default)]
+    notify: bool,
+}
+
+/// `PUT /api/v1/admin/groups/{id}/alias`: sets the name the panel shows
+/// for the group (empty: its name again). The group keeps its name.
+pub async fn set_alias(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<AliasRequest>,
+) -> Response {
+    let mut changed = false;
+    let by = match change(&state, &headers, |by| {
+        changed = state.groups.set_alias(&by.username, &id, &req.alias)?;
+        Ok(())
+    })
+    .await
+    {
+        Ok(by) => by,
+        Err(r) => return *r,
+    };
+    if changed
+        && req.notify
+        && let Ok((ns, group)) = state.groups.get(&id)
+    {
+        tell(&state, &by, &ns, &group, GroupChange::Aliased).await;
     }
     StatusCode::NO_CONTENT.into_response()
 }

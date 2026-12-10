@@ -1890,7 +1890,8 @@ async function loadSummary() {
     ...s.hosts.map((h) => counterRow(h.host ? hostName(h.host) : "No host",
       h.host && hostName(h.host) !== h.host ? h.host : null, h.agents, h.counters)));
   $("activity-groups").replaceChildren(...s.groups.map((g) =>
-    counterRow(g.name, showNamespaces() ? g.namespace : null, g.agents, g.counters)));
+    counterRow(groupShown(state.groups.find((x) => x.namespace === g.namespace && x.name === g.name) || g),
+      showNamespaces() ? g.namespace : null, g.agents, g.counters)));
   $("activity-no-groups").hidden = s.groups.length > 0;
   $("activity-groups").closest(".table-container").hidden = s.groups.length === 0;
 }
@@ -2333,12 +2334,12 @@ function renderChatQuota(id, card) {
 function renderGroupChatHeader() {
   const g = state.chat.group;
   const online = g.members.filter((id) => agentOnline(g.namespace, id)).length;
-  $("chat-name").textContent = g.name;
+  $("chat-name").textContent = groupShown(g);
   $("chat-quota").hidden = true;
   $("chat-quota").replaceChildren();
   $("chat-approval").hidden = true;
   $("chat-approval").replaceChildren();
-  $("chat-id").textContent = g.namespace;
+  $("chat-id").textContent = g.alias ? `${g.name} · ${g.namespace}` : g.namespace;
   $("chat-where").textContent = `${online} of ${g.members.length} online · ${modeLabel(g.mode)} mode`;
   $("chat-attach").hidden = !state.chat.attachments;
   $("chat-mention").hidden = !mentionsChoose(g);
@@ -2737,9 +2738,18 @@ $("chat-dialog").addEventListener("close", () => {
 const groupsOf = (namespace, agentId) =>
   state.groups.filter((g) => g.namespace === namespace && g.members.includes(agentId));
 
+// The name a group shows: the one given in the panel, or its own.
+const groupShown = (g) => g.alias || g.name;
+
 function groupLabel(g) {
   const namespaces = new Set(state.groups.map((x) => x.namespace));
-  return namespaces.size > 1 ? `${g.name} · ${g.namespace}` : g.name;
+  return namespaces.size > 1 ? `${groupShown(g)} · ${g.namespace}` : groupShown(g);
+}
+
+// The name shown for `<ns>:<group>`; the id itself for a group gone.
+function groupIdShown(id) {
+  const g = state.groups.find((x) => x.id === id);
+  return g ? groupLabel(g) : id;
 }
 
 // The agent's groups; each one filters the list to its members, except while
@@ -2747,10 +2757,10 @@ function groupLabel(g) {
 function groupChips(namespace, agentId, interactive = true) {
   const groups = groupsOf(namespace, agentId);
   if (!groups.length) return null;
-  if (!interactive) return el("span", { class: "flex flex-wrap gap-1" }, groups.map((g) => el("span", { class: "chip", text: g.name })));
+  if (!interactive) return el("span", { class: "flex flex-wrap gap-1" }, groups.map((g) => el("span", { class: "chip", text: groupShown(g) })));
   return el("span", { class: "flex flex-wrap gap-1" },
     groups.map((g) => el("button", {
-      type: "button", class: "chip", title: `Show only the group ${g.name}`, text: g.name,
+      type: "button", class: "chip", title: `Show only the group ${groupShown(g)}`, text: groupShown(g),
       onclick: (ev) => { ev.stopPropagation(); $("agents-group").value = g.id; renderAgents(); },
     })));
 }
@@ -2765,7 +2775,7 @@ async function loadGroups(preferredGroup) {
   try {
     const groups = await api("GET", "/api/v1/admin/groups");
     if (request !== groupsLoad) return;
-    state.groups = groups.sort((a, b) => a.name.localeCompare(b.name) || a.namespace.localeCompare(b.namespace));
+    state.groups = groups.sort((a, b) => groupShown(a).localeCompare(groupShown(b)) || a.namespace.localeCompare(b.namespace));
     state.groupsLoaded = true;
     // An open group chat follows changes to its members.
     const fresh = state.chat?.group && state.groups.find((g) => g.id === state.chat.group.id);
@@ -2809,7 +2819,7 @@ function filterGroups() {
   for (const g of state.groups) {
     let matches = !namespace || g.namespace === namespace;
     if (matches && terms.length) {
-      const searchable = [g.name, g.namespace, g.description,
+      const searchable = [g.name, g.alias, g.namespace, g.description,
         ...g.members.map((id) => `${id} ${agentName(g.namespace, id)}`)].join(" ").toLowerCase();
       matches = terms.every((term) => searchable.includes(term));
     }
@@ -2861,7 +2871,8 @@ function groupCard(g, open) {
     el("summary", { class: "group-summary" },
       el("span", { class: "grid min-w-0 gap-0.5" },
         el("span", { class: "flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1" },
-          el("span", { class: "group-name", text: g.name }),
+          el("span", { class: "group-name", text: groupShown(g) }),
+          g.alias ? el("span", { class: "agent-ns", title: "Its name for the agents", text: g.name }) : null,
           new Set(state.groups.map((x) => x.namespace)).size > 1 ? el("span", { class: "agent-ns", text: g.namespace }) : null),
         g.description ? el("span", { class: "text-muted-foreground truncate text-sm", text: g.description.split("\n")[0] }) : null),
       el("span", { class: "group-meta" },
@@ -2878,7 +2889,7 @@ function groupDetails(g) {
     .filter((a) => a.namespace === g.namespace && a.enabled && !g.members.includes(a.agent_id))
     .map((a) => [a.agent_id, agentName(g.namespace, a.agent_id)])
     .sort((x, y) => x[1].localeCompare(y[1]));
-  const pick = el("select", { class: "select min-w-0 flex-1 sm:max-w-80", "aria-label": `Agent to add to ${g.name}`, disabled: !candidates.length },
+  const pick = el("select", { class: "select min-w-0 flex-1 sm:max-w-80", "aria-label": `Agent to add to ${groupShown(g)}`, disabled: !candidates.length },
     el("option", { value: "", text: candidates.length ? "Choose an agent…" : "No agents to add" }),
     candidates.map(([value, text]) => el("option", { value, text })));
   const add = button("Add member", async () => {
@@ -2893,7 +2904,7 @@ function groupDetails(g) {
     class: `text-sm wrap-anywhere whitespace-pre-wrap ${g.description ? "" : "text-muted-foreground"}`,
     text: g.description || "No description yet.",
   });
-  const input = el("textarea", { class: "textarea min-h-20", maxlength: "4096", "aria-label": `Description of ${g.name}` });
+  const input = el("textarea", { class: "textarea min-h-20", maxlength: "4096", "aria-label": `Description of ${groupShown(g)}` });
   input.value = g.description;
   const edit = button("Edit description", () => {
     description.hidden = edit.hidden = true;
@@ -2916,7 +2927,7 @@ function groupDetails(g) {
     return el("span", { class: "badge gap-1.5 pe-1", "data-variant": "secondary", "data-group-member": id, title: `${id} · ${online ? "Online" : "Offline"}` },
       el("span", { class: `dot shrink-0${online ? " on" : ""}`, "aria-hidden": "true" }),
       el("span", { class: "group-member-name min-w-0 wrap-anywhere whitespace-normal", text: name }),
-      el("button", { type: "button", class: "hover:text-destructive px-1", title: `Remove ${id} from ${g.name}`,
+      el("button", { type: "button", class: "hover:text-destructive px-1", title: `Remove ${id} from ${groupShown(g)}`,
         "aria-label": `Remove ${id}`, text: "×", onclick: () => setMember(g, id, false) }));
   });
   return el("div", { class: "group-details grid gap-4 border-t p-4" },
@@ -2932,6 +2943,7 @@ function groupDetails(g) {
     el("footer", { class: "flex flex-wrap items-center gap-2 border-t pt-4" },
       button("Open group chat", () => openGroupChat(g), "primary"),
       button("Show its agents", () => { $("agents-group").value = g.id; showView("agents"); renderAgents(); }),
+      button("Rename group", () => openGroupRename(g)),
       el("span", { class: "flex-1" }),
       button("Delete group", () => deleteGroup(g), "ghost-destructive")));
 }
@@ -2973,7 +2985,7 @@ function modeWarnings(g, mode) {
 async function saveMode(g, mode) {
   try {
     await api("PUT", `${groupUrl(g)}/mode`, mode);
-    flash(`${g.name} now uses the ${modeLabel(mode)} mode.`);
+    flash(`${groupShown(g)} now uses the ${modeLabel(mode)} mode.`);
     await loadGroups(g.id);
   } catch (e) { if (e.status !== 401) flash(`Could not change the mode: ${e.message}`, true); }
 }
@@ -2981,7 +2993,7 @@ async function saveMode(g, mode) {
 function modeSection(g) {
   const mode = groupMode(g);
   const current = presetOf(mode);
-  const preset = el("select", { class: "select w-auto", "aria-label": `Mode of ${g.name}`,
+  const preset = el("select", { class: "select w-auto", "aria-label": `Mode of ${groupShown(g)}`,
     onchange: (ev) => saveMode(g, modePresets[ev.target.value]) },
   el("option", { value: "economy", text: "Economy: fewer turns" }),
   el("option", { value: "conversation", text: "Conversation: everyone sees everything" }),
@@ -3002,22 +3014,22 @@ async function setMember(g, agentId, member) {
   try {
     await api(member ? "PUT" : "DELETE", `${groupUrl(g)}/members/${encodeURIComponent(agentId)}`);
     await loadGroups();
-  } catch (e) { if (e.status !== 401) flash(`Could not change ${g.name}: ${e.message}`, true); }
+  } catch (e) { if (e.status !== 401) flash(`Could not change ${groupShown(g)}: ${e.message}`, true); }
 }
 
 async function saveDescription(g, description) {
   try {
     await api("PUT", groupUrl(g), { description });
-    flash(`${g.name} updated; its members see the new description.`);
+    flash(`${groupShown(g)} updated; its members see the new description.`);
     await loadGroups();
   } catch (e) { if (e.status !== 401) flash(`Could not save: ${e.message}`, true); }
 }
 
 async function deleteGroup(g) {
-  if (!await ask(`Delete group ${g.name}?`, "Its agents stay; they just stop being a group.", "Delete group")) return;
+  if (!await ask(`Delete group ${groupShown(g)}?`, "Its agents stay; they just stop being a group.", "Delete group")) return;
   try {
     await api("DELETE", groupUrl(g));
-    flash(`Group ${g.name} deleted.`);
+    flash(`Group ${groupShown(g)} deleted.`);
     await loadGroups();
   } catch (e) { if (e.status !== 401) flash(`Delete failed: ${e.message}`, true); }
 }
@@ -3852,6 +3864,49 @@ $("host-rename-form").addEventListener("submit", (ev) => {
 });
 $("host-rename-reset").addEventListener("click", () => saveHostLabel(""));
 
+// Names given to groups in the panel. The group keeps its name: messages,
+// tasks and attachments carry it, and its members can use either.
+const groupRename = $("group-rename-dialog");
+
+function openGroupRename(g) {
+  groupRename.dataset.group = g.id;
+  $("group-rename-name").textContent = g.name;
+  $("group-rename-label").value = g.alias || "";
+  $("group-rename-label").placeholder = g.name;
+  $("group-rename-reset").hidden = !g.alias;
+  $("group-rename-notify").checked = false;
+  $("group-rename-error").textContent = "";
+  groupRename.showModal();
+  $("group-rename-label").select();
+}
+
+// An empty name shows the group's own again.
+async function saveGroupAlias(alias) {
+  const g = state.groups.find((x) => x.id === groupRename.dataset.group);
+  const save = $("group-rename-save");
+  if (!g || save.disabled) return;
+  save.disabled = $("group-rename-reset").disabled = true;
+  $("group-rename-error").textContent = "";
+  try {
+    const notify = $("group-rename-notify").checked;
+    await api("PUT", `${groupUrl(g)}/alias`, { alias, notify });
+    groupRename.close();
+    await loadGroups(g.id);
+    const told = notify ? " Its connected members were told." : "";
+    flash(alias ? `${g.name} now shows as ${alias}.${told}` : `${g.name} shows its own name again.${told}`);
+  } catch (e) {
+    if (e.status !== 401) $("group-rename-error").textContent = e.message;
+  } finally {
+    save.disabled = $("group-rename-reset").disabled = false;
+  }
+}
+
+$("group-rename-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  saveGroupAlias($("group-rename-label").value.trim());
+});
+$("group-rename-reset").addEventListener("click", () => saveGroupAlias(""));
+
 // ---------- start ----------
 
 // Sessions opened through hosts' launchers.
@@ -3994,7 +4049,7 @@ function taskCard(t, open) {
         el("span", { class: "flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1" },
           el("span", { class: "group-name", text: t.title }),
           stateBadge(taskStates, t.state),
-          el("span", { class: "agent-ns", text: t.group_id })),
+          el("span", { class: "agent-ns", text: groupIdShown(t.group_id) })),
         el("span", { class: "text-muted-foreground truncate text-sm", text: `${coordinator} · ${progress}` })),
       el("span", { class: "group-meta" }, el("span", { class: "group-stats tabular-nums", text: fmtTime(t.updated_at) }))));
   const init = () => { if (!row.lastElementChild.matches(".group-details")) row.append(taskDetails(t)); };
@@ -4111,7 +4166,7 @@ async function cancelSubtask(s) {
 
 function openTaskCreate(groupId) {
   const select = $("task-group");
-  select.replaceChildren(...state.groups.map((g) => el("option", { value: g.id, text: g.id })));
+  select.replaceChildren(...state.groups.map((g) => el("option", { value: g.id, text: g.alias ? `${g.alias} (${g.id})` : g.id })));
   if (groupId) select.value = groupId;
   const hint = () => {
     const c = groupCoordinators(select.value);
@@ -4158,15 +4213,15 @@ function groupTasksSection(g) {
   const c = groupCoordinators(g.id);
   const options = (blank) => [el("option", { value: "", text: blank }),
     ...g.members.map((id) => el("option", { value: id, text: agentName(g.namespace, id) }))];
-  const coordinator = el("select", { class: "select w-auto", "aria-label": `Coordinator of ${g.name}` }, options("No coordinator"));
-  const substitute = el("select", { class: "select w-auto", "aria-label": `Substitute coordinator of ${g.name}` }, options("No substitute"));
+  const coordinator = el("select", { class: "select w-auto", "aria-label": `Coordinator of ${groupShown(g)}` }, options("No coordinator"));
+  const substitute = el("select", { class: "select w-auto", "aria-label": `Substitute coordinator of ${groupShown(g)}` }, options("No substitute"));
   coordinator.value = c.coordinator || "";
   substitute.value = c.substitute || "";
   const save = button("Save", async () => {
     save.disabled = true;
     try {
       await api("PUT", `${groupUrl(g)}/coordinators`, { coordinator: coordinator.value || null, substitute: substitute.value || null });
-      flash(`${g.name}: coordinator saved.`);
+      flash(`${groupShown(g)}: coordinator saved.`);
       await loadTasks();
     } catch (e) { if (e.status !== 401) flash(`Could not save: ${e.message}`, true); }
     finally { save.disabled = false; }

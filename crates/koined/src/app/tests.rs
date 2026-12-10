@@ -270,6 +270,14 @@ impl Store for CountingStore {
     fn update_group(&self, ns: &Namespace, n: &GroupName, d: &str) -> Result<(), StoreError> {
         self.inner.update_group(ns, n, d)
     }
+    fn set_group_alias(
+        &self,
+        ns: &Namespace,
+        n: &GroupName,
+        a: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.inner.set_group_alias(ns, n, a)
+    }
     fn set_group_mode(
         &self,
         ns: &Namespace,

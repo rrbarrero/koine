@@ -255,6 +255,15 @@ pub trait Store: Send + Sync {
         name: &GroupName,
         description: &str,
     ) -> Result<(), StoreError>;
+    /// Sets or clears (`None`) the name the panel shows for a group.
+    /// `Conflict` when another group of the namespace is called that, by
+    /// name or alias (case ignored); its own name clears the alias.
+    fn set_group_alias(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        alias: Option<&str>,
+    ) -> Result<(), StoreError>;
     /// Replaces how messages flow in a group.
     fn set_group_mode(
         &self,

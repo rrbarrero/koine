@@ -2312,7 +2312,7 @@ async fn working_groups_are_managed_in_the_panel_and_published_to_the_bridges() 
     assert_eq!(
         listed.body,
         json!([{
-            "id": "team:payments", "namespace": "team", "name": "payments",
+            "id": "team:payments", "namespace": "team", "name": "payments", "alias": null,
             "description": "Move payments to Stripe", "members": ["m-api", "m-web"],
             "mode": {"mentions_only": true, "replies_to_group": false, "panel_sees_agents": false},
         }])
@@ -2929,6 +2929,104 @@ async fn agents_are_told_when_their_groups_change() {
             .all(|(_, g, t)| g.as_deref() == Some("payments") && t.contains("Ship by Friday."))
     );
 
+    // An alias: the panel shows it, the bridges get it, the group keeps
+    // its name, and the members are told only when asked.
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/groups",
+        json!({"namespace": "team", "name": "ops"}),
+    )
+    .await;
+    let alias = "/api/v1/admin/groups/team:payments/alias";
+    let r = put(&api, &s, alias, json!({"alias": "  Billing  "})).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(sent().is_empty(), "not asked to tell");
+    let listed = get(&api, &s, "/api/v1/admin/groups").await;
+    let payments = listed
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["name"] == "payments")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (&payments["id"], &payments["alias"]),
+        (&json!("team:payments"), &json!("Billing"))
+    );
+    let retained = api.group_bus.get("team").unwrap().unwrap();
+    assert_eq!(retained.find("billing").unwrap().name.as_str(), "payments");
+    for (uri, text, status) in [
+        (alias, "OPS", StatusCode::CONFLICT),
+        (
+            "/api/v1/admin/groups/team:ops/alias",
+            "billing",
+            StatusCode::CONFLICT,
+        ),
+        (alias, "two\nlines", StatusCode::BAD_REQUEST),
+        (
+            "/api/v1/admin/groups/team:nope/alias",
+            "x",
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let r = put(&api, &s, uri, json!({"alias": text})).await;
+        assert_eq!(r.status, status, "{uri} {text}: {:?}", r.body);
+    }
+    let r = put(
+        &api,
+        &s,
+        alias,
+        json!({"alias": "Payments team", "notify": true}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let got = sent();
+    let to: Vec<&str> = got.iter().map(|(to, _, _)| to.as_str()).collect();
+    assert_eq!(to, ["m-api", "m-web"]);
+    assert!(got.iter().all(|(_, g, t)| g.as_deref() == Some("payments")
+        && t.contains("shown as \"Payments team\"")
+        && t.contains("name stays `payments`")));
+    // The same alias again tells nobody; clearing it does, when asked.
+    put(
+        &api,
+        &s,
+        alias,
+        json!({"alias": "Payments team", "notify": true}),
+    )
+    .await;
+    assert!(sent().is_empty());
+    put(&api, &s, alias, json!({"alias": "", "notify": true})).await;
+    let got = sent();
+    assert_eq!(got.len(), 2);
+    assert!(
+        got[0].2.contains("shown by its name `payments`"),
+        "{}",
+        got[0].2
+    );
+    let audit = get(&api, &s, "/api/v1/admin/audit?limit=3").await;
+    let subjects: Vec<_> = audit
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["action"].as_str().unwrap(),
+                e["subject"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        subjects,
+        [
+            ("group_alias_changed", "team:payments"),
+            ("group_alias_changed", "team:payments Payments team"),
+            ("group_alias_changed", "team:payments Billing"),
+        ]
+    );
+
     // An agent removed is told the group no longer concerns it.
     let r = delete(&api, &s.write(), &member("m-web")).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT);
@@ -2950,7 +3048,7 @@ async fn agents_are_told_when_their_groups_change() {
     assert!(got[0].2.contains("was deleted"));
     // Each notice shows in the agent's conversation.
     let conv = get(&api, &s, "/api/v1/admin/conversations/team:m-api").await;
-    assert_eq!(conv.body["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(conv.body["messages"].as_array().unwrap().len(), 5);
 }
 
 /// A multipart form with `text` and one `to` field per agent.

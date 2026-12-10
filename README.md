@@ -195,6 +195,15 @@ send. Files sent to a group can be downloaded by whoever is a member when they
 download them, and by the panel; with `--s3-endpoint` this check does not
 apply, since every agent with the bucket keys reads every file.
 
+**Rename group** gives a group a name for the panel. The group keeps its
+own name in messages, tasks and files, so nothing in flight breaks. Its
+members see both in `list_groups` and in their instructions, and `broadcast`
+and `list_agents` accept either. No two groups of a namespace can have the
+same name, by name or panel name, ignoring case and outer spaces. **Tell the
+members** sends each connected member one message about the change, which
+starts a turn; it is off by default. An empty name shows the group's own
+again.
+
 Each group has a **mode** that decides how messages flow:
 
 | Setting | Economy (default) | Conversation |
@@ -233,7 +242,7 @@ The bridge gives the agent these MCP tools:
 | Tool | What it does |
 |---|---|
 | `list_agents` | Agents of the namespace, with alias, client, host, whether they are online and their groups; `group` lists one group's members. |
-| `list_groups` | Working groups of the namespace: what each works on, its members, its mode, and whether you are one. |
+| `list_groups` | Working groups of the namespace: what each works on, its members, its mode, whether you are one, and the name the panel shows for it, if any. |
 | `send` / `reply` / `broadcast` | Direct message, answer to a message, or message to everyone (or, with `group`, to a group's members); `files` attaches local files. |
 | `wait_reply` | Waits for the answer to a sent message (up to 150 s). |
 | `get_message` | Claims a stored wake message by ID once. Available with `--on-wake`. |

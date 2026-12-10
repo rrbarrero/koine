@@ -75,6 +75,8 @@ pub enum GroupChange<'a> {
     Added(&'a AgentId),
     /// The description changed.
     Described,
+    /// The name the panel shows for the group changed.
+    Aliased,
     /// This agent left.
     Removed(&'a AgentId),
     /// The group was deleted.
@@ -467,6 +469,23 @@ impl Operator {
                     purpose = self.purpose(group),
                     members = self.members(ns, group),
                 ),
+                true,
+            ),
+            GroupChange::Aliased => (
+                group.members.clone(),
+                match &group.alias {
+                    Some(alias) => format!(
+                        "Your working group `{name}` (namespace {ns}) is now shown as \"{alias}\" \
+                         in the panel. Its name stays `{name}`; when someone calls it \"{alias}\", \
+                         they mean this group. `broadcast` accepts either.",
+                        name = group.name,
+                    ),
+                    None => format!(
+                        "Your working group `{name}` (namespace {ns}) is shown by its name \
+                         `{name}` in the panel again; it no longer has another name.",
+                        name = group.name,
+                    ),
+                },
                 true,
             ),
             GroupChange::Removed(agent) => (

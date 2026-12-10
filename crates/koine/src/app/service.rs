@@ -363,9 +363,14 @@ impl BridgeService {
                 d if d.ends_with(['.', '!', '?']) => d.to_owned(),
                 d => format!("{d}."),
             };
+            let shown = g
+                .alias
+                .as_ref()
+                .map(|a| format!(" (shown as \"{a}\" in the panel)"))
+                .unwrap_or_default();
             let _ = write!(
                 text,
-                "\n- `{}`: {purpose} Members: {}.",
+                "\n- `{}`{shown}: {purpose} Members: {}.",
                 g.name,
                 members.join(", ")
             );
@@ -427,12 +432,12 @@ impl BridgeService {
             .collect())
     }
 
+    /// The group called `name`, or shown as `name` in the panel.
     fn find_group<'g>(&self, groups: &'g Groups, name: &str) -> Result<&'g Group, ServiceError> {
-        let name = GroupName::parse(name.trim())
-            .map_err(|e| ServiceError::InvalidParams(e.to_string()))?;
-        groups.get(&name).ok_or_else(|| {
+        groups.find(name).ok_or_else(|| {
             ServiceError::InvalidParams(format!(
-                "no group `{name}` in this namespace; list_groups shows them"
+                "no group `{}` in this namespace; list_groups shows them",
+                name.trim()
             ))
         })
     }
@@ -459,10 +464,14 @@ impl BridgeService {
                         })
                     })
                     .collect();
-                json!({
+                let mut v = json!({
                     "name": g.name, "description": g.description,
                     "member": g.has(me), "members": members, "mode": g.mode,
-                })
+                });
+                if let Some(alias) = &g.alias {
+                    v["alias"] = json!(alias);
+                }
+                v
             })
             .collect();
         json!(list)
@@ -1177,7 +1186,7 @@ mod tests {
             vec![card("me"), card("bob"), card("carol"), card("dave")],
         ));
         *bus.groups.lock().unwrap() = groups(
-            r#"{"groups":[{"name":"payments","description":"Stripe","members":["bob","carol","me"]},{"name":"solo","members":["me"]}]}"#,
+            r#"{"groups":[{"name":"payments","alias":"Billing team","description":"Stripe","members":["bob","carol","me"]},{"name":"solo","members":["me"]}]}"#,
         );
         let target: Arc<dyn TargetAdapter> = Arc::new(FakeTarget::pull());
         let key = SigningKey::from_bytes(&[9; 32]);
@@ -1217,6 +1226,21 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ServiceError::InvalidParams(m) if m.contains("list_groups")));
         assert_eq!(bus.published().len(), 2);
+
+        // The name the panel shows reaches the same group, under its name.
+        svc.broadcast("again".into(), vec![], Some("billing team"))
+            .await
+            .unwrap();
+        let published = bus.published();
+        assert_eq!(published.len(), 4);
+        assert!(
+            published[2..]
+                .iter()
+                .all(|e| e.group.as_ref().unwrap().as_str() == "payments")
+        );
+        let listed = svc.list_groups().await;
+        assert_eq!(listed[0]["alias"], "Billing team");
+        assert!(listed[1].get("alias").is_none());
     }
 
     #[tokio::test]
@@ -1252,13 +1276,15 @@ mod tests {
         let (svc, bus) = service_with(FakeTarget::pull(), false);
         assert!(!svc.common_instructions().contains("working groups. Take"));
         *bus.groups.lock().unwrap() = groups(
-            r#"{"groups":[{"name":"payments","description":"Stripe","members":["bob"]},{"name":"ops","description":"Deploy on Fridays.","members":["bob","me"]},{"name":"quiet","members":["me"]}]}"#,
+            r#"{"groups":[{"name":"payments","description":"Stripe","members":["bob"]},{"name":"ops","alias":"Platform","description":"Deploy on Fridays.","members":["bob","me"]},{"name":"quiet","members":["me"]}]}"#,
         );
         svc.load_my_groups(Duration::ZERO).await;
         let text = svc.common_instructions();
         assert!(text.contains("You are in these working groups"), "{text}");
         assert!(
-            text.contains("- `ops`: Deploy on Fridays. Members: "),
+            text.contains(
+                "- `ops` (shown as \"Platform\" in the panel): Deploy on Fridays. Members: "
+            ),
             "{text}"
         );
         assert!(text.contains("Members: bob, self (me, you)."), "{text}");

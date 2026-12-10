@@ -174,6 +174,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         )
         .route("/api/v1/admin/groups/{id}/mode", put(api_groups::set_mode))
         .route(
+            "/api/v1/admin/groups/{id}/alias",
+            put(api_groups::set_alias),
+        )
+        .route(
             "/api/v1/admin/groups/{id}/conversation",
             get(api_groups::conversation),
         )

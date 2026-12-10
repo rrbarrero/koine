@@ -159,7 +159,8 @@ pub struct ListAgentsArgs {
     /// Only list agents that are online right now. Default false (all agents).
     #[serde(default)]
     pub online_only: Option<bool>,
-    /// Only list the members of this working group (see list_groups).
+    /// Only list the members of this working group (see list_groups), by
+    /// its name or the name the panel shows for it.
     #[serde(default)]
     pub group: Option<String>,
     #[serde(flatten)]
@@ -214,8 +215,9 @@ pub struct BroadcastArgs {
     /// Local file paths to attach (see send).
     #[serde(default)]
     pub files: Vec<String>,
-    /// Send only to the members of this working group (see list_groups):
-    /// each gets its own copy, which names the group.
+    /// Send only to the members of this working group (see list_groups),
+    /// by its name or the name the panel shows for it: each gets its own
+    /// copy, which names the group.
     #[serde(default)]
     pub group: Option<String>,
     #[serde(flatten)]
@@ -447,7 +449,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "List the working groups of this namespace: what each works on (description), its members (alias, id, online) and whether you are one of them. A group is a set of agents working on the same initiative; write to all its members with broadcast and `group`."
+        description = "List the working groups of this namespace: what each works on (description), its members (alias, id, online), whether you are one of them and, as alias, the name the panel shows for it when the operator gave it one (the operator may call the group by it). A group is a set of agents working on the same initiative; write to all its members with broadcast and `group`."
     )]
     async fn list_groups(
         &self,

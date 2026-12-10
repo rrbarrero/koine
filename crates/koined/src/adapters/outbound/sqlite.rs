@@ -185,6 +185,8 @@ ALTER TABLE attachments ADD COLUMN group_name TEXT;
     sqlite_reserves::OVERRIDES_MIGRATION,
     sqlite_host_labels::MIGRATION,
     sqlite_tasks::MIGRATION,
+    // A name the panel shows for a group instead of its own.
+    "ALTER TABLE work_groups ADD COLUMN alias TEXT;",
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -1071,6 +1073,50 @@ impl Store for SqliteStore {
         })
     }
 
+    fn set_group_alias(
+        &self,
+        ns: &Namespace,
+        name: &GroupName,
+        alias: Option<&str>,
+    ) -> Result<(), StoreError> {
+        use koine_protocol::group::alias_key;
+        self.with(|c| {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let others: Vec<(String, Option<String>)> = {
+                let mut stmt = tx
+                    .prepare("SELECT name, alias FROM work_groups WHERE namespace = ?1")
+                    .map_err(backend)?;
+                let rows = stmt
+                    .query_map([ns.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(backend)?;
+                rows.collect::<Result<_, _>>().map_err(backend)?
+            };
+            if !others.iter().any(|(n, _)| n == name.as_str()) {
+                return Err(StoreError::NotFound(format!("group {ns}:{name}")));
+            }
+            // Its own name means no alias.
+            let alias = alias.filter(|a| alias_key(a) != name.as_str());
+            if let Some(a) = alias {
+                let key = alias_key(a);
+                let taken = others.iter().any(|(n, other)| {
+                    n != name.as_str()
+                        && (*n == key || other.as_deref().is_some_and(|o| alias_key(o) == key))
+                });
+                if taken {
+                    return Err(StoreError::Conflict(format!("a group of {ns} called {a}")));
+                }
+            }
+            tx.execute(
+                "UPDATE work_groups SET alias = ?3 WHERE namespace = ?1 AND name = ?2",
+                params![ns.as_str(), name.as_str(), alias],
+            )
+            .map_err(backend)?;
+            tx.commit().map_err(backend)
+        })
+    }
+
     fn set_group_mode(
         &self,
         ns: &Namespace,
@@ -1173,7 +1219,7 @@ impl Store for SqliteStore {
             let mut stmt = c
                 .prepare(
                     "SELECT g.namespace, g.name, g.description, m.agent,
-                            g.mentions_only, g.replies_to_group, g.panel_sees_agents
+                            g.mentions_only, g.replies_to_group, g.panel_sees_agents, g.alias
                      FROM work_groups g
                      LEFT JOIN work_group_members m ON m.namespace = g.namespace AND m.group_name = g.name
                      ORDER BY g.namespace, g.name, m.agent",
@@ -1191,12 +1237,13 @@ impl Store for SqliteStore {
                             replies_to_group: r.get(5)?,
                             panel_sees_agents: r.get(6)?,
                         },
+                        r.get::<_, Option<String>>(7)?,
                     ))
                 })
                 .map_err(backend)?;
             let mut out: Vec<(Namespace, Group)> = Vec::new();
             for row in rows {
-                let (ns, name, description, agent, mode) = row.map_err(backend)?;
+                let (ns, name, description, agent, mode, alias) = row.map_err(backend)?;
                 let ns = Namespace::parse(ns).map_err(backend)?;
                 let name = GroupName::parse(name).map_err(backend)?;
                 if !out.last().is_some_and(|(n, g)| *n == ns && g.name == name) {
@@ -1205,6 +1252,7 @@ impl Store for SqliteStore {
                         Group {
                             mode,
                             name,
+                            alias,
                             description,
                             members: Vec::new(),
                         },
@@ -1894,6 +1942,48 @@ mod tests {
         assert!(s.list_machines().unwrap().is_empty());
         assert!(matches!(
             s.delete_machine(&id),
+            Err(StoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn a_group_alias_is_unique_in_its_namespace() {
+        let s = store();
+        let ns = team();
+        let name = |n: &str| GroupName::parse(n).unwrap();
+        for g in ["ops", "web"] {
+            s.create_group(&ns, &name(g), "", now()).unwrap();
+        }
+        let alias_of = |g: &str| {
+            s.groups()
+                .unwrap()
+                .into_iter()
+                .find(|(_, x)| x.name.as_str() == g)
+                .unwrap()
+                .1
+                .alias
+        };
+        s.set_group_alias(&ns, &name("ops"), Some("Backend"))
+            .unwrap();
+        assert_eq!(alias_of("ops").as_deref(), Some("Backend"));
+        for taken in ["backend ", "OPS"] {
+            assert!(
+                matches!(
+                    s.set_group_alias(&ns, &name("web"), Some(taken)),
+                    Err(StoreError::Conflict(_))
+                ),
+                "{taken}"
+            );
+        }
+        // Its own name, in any case, means no alias.
+        s.set_group_alias(&ns, &name("ops"), Some("OPS")).unwrap();
+        assert_eq!(alias_of("ops"), None);
+        s.set_group_alias(&ns, &name("web"), Some("Backend"))
+            .unwrap();
+        s.set_group_alias(&ns, &name("web"), None).unwrap();
+        assert_eq!(alias_of("web"), None);
+        assert!(matches!(
+            s.set_group_alias(&ns, &name("nope"), Some("x")),
             Err(StoreError::NotFound(_))
         ));
     }

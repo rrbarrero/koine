@@ -472,6 +472,35 @@
   </div>
 </dialog>
 
+<dialog id="group-rename-dialog" class="dialog" aria-labelledby="group-rename-heading">
+  <div class="w-[min(28rem,calc(100vw-2rem))] max-w-none!">
+    <form id="group-rename-form" class="grid gap-4">
+      <header>
+        <h2 id="group-rename-heading">Rename group</h2>
+        <p>The panel shows the new name. The group keeps its name, <code id="group-rename-name" class="wrap-anywhere"></code>, in messages, tasks and files. Its members see both and can write to it by either.</p>
+      </header>
+      <section class="grid gap-1.5">
+        <label class="label" for="group-rename-label">Name shown</label>
+        <input class="input" id="group-rename-label" name="alias" maxlength="48" autocomplete="off" spellcheck="false" aria-describedby="group-rename-hint group-rename-error">
+        <p id="group-rename-hint" class="text-muted-foreground text-xs">Letters, digits, spaces and - _ . , : ' ( ) &amp; + / # @. No two groups of a namespace can have the same name.</p>
+        <p id="group-rename-error" class="text-destructive text-sm empty:hidden" role="alert"></p>
+      </section>
+      <label class="flex items-start gap-2 text-sm">
+        <input id="group-rename-notify" type="checkbox" class="input mt-0.5" aria-describedby="group-rename-notify-hint">
+        <span class="grid gap-0.5">
+          <span class="font-medium">Tell the members</span>
+          <span id="group-rename-notify-hint" class="text-muted-foreground text-xs">Each connected member gets one message, which starts a turn. Without it they see the new name when they next list their groups.</span>
+        </span>
+      </label>
+      <footer class="flex flex-wrap justify-end gap-2">
+        <button id="group-rename-reset" class="btn me-auto" data-variant="ghost" type="button">Use its own name</button>
+        <button class="btn" data-variant="outline" type="button" data-close-dialog>Cancel</button>
+        <button id="group-rename-save" class="btn" type="submit">Save</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
 <dialog id="host-rename-dialog" class="dialog" aria-labelledby="host-rename-heading">
   <div class="w-[min(28rem,calc(100vw-2rem))] max-w-none!">
     <form id="host-rename-form" class="grid gap-4">

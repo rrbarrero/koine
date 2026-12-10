@@ -130,6 +130,28 @@ impl WorkingGroups {
         Ok(())
     }
 
+    /// Sets the name the panel shows for group `id`; an empty text (or its
+    /// own name) shows the name again. `false` if it was already so.
+    pub fn set_alias(&self, by: &str, id: &str, text: &str) -> Result<bool, GroupError> {
+        let (ns, group) = self.get(id)?;
+        let alias = koine_protocol::group::alias(text).map_err(GroupError::Invalid)?;
+        let kept = alias.filter(|a| koine_protocol::group::alias_key(a) != group.name.as_str());
+        if group.alias.as_deref() == kept {
+            return Ok(false);
+        }
+        self.store.set_group_alias(&ns, &group.name, kept)?;
+        let subject = format!("{ns}:{}", group.name);
+        self.audit(
+            by,
+            AuditAction::GroupAliasChanged,
+            match kept {
+                Some(a) => format!("{subject} {a}"),
+                None => subject,
+            },
+        );
+        Ok(true)
+    }
+
     /// Replaces how messages flow in group `id`. `false` if it was already so.
     pub fn set_mode(&self, by: &str, id: &str, mode: GroupMode) -> Result<bool, GroupError> {
         let (ns, group) = self.get(id)?;

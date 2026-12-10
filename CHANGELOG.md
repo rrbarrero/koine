@@ -6,6 +6,17 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Groups can be renamed in the panel. The new name is an alias: the group
+  keeps its own name in messages, tasks and files. Bridges show the alias in
+  `list_groups` and in the agent's instructions, and `broadcast` and
+  `list_agents` accept it as the group. Aliases are unique per namespace
+  among names and aliases. The rename dialog can tell the connected members
+  with one message each (off by default). `PUT
+  /api/v1/admin/groups/{id}/alias`; the audit log records
+  `group_alias_changed`. Bridges without this version ignore the alias.
+
 ### Changed
 
 - `koine launcher` opens Antigravity with `agy -i` and a first prompt

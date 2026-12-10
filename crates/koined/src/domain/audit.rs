@@ -61,6 +61,9 @@ pub enum AuditAction {
     GroupCreated,
     /// A working group's description changed.
     GroupUpdated,
+    /// A working group's alias changed (subject: `<ns>:<group> <alias>`,
+    /// no alias when it was cleared).
+    GroupAliasChanged,
     /// A working group was deleted.
     GroupDeleted,
     /// An agent joined a working group (subject: `<ns>:<group> <agent_id>`).
@@ -138,7 +141,7 @@ pub enum AuditAction {
     SubtaskResumed,
 }
 
-const ACTIONS: [(AuditAction, &str); 55] = [
+const ACTIONS: [(AuditAction, &str); 56] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -162,6 +165,7 @@ const ACTIONS: [(AuditAction, &str); 55] = [
     (AuditAction::LoggedOut, "logout"),
     (AuditAction::GroupCreated, "group_created"),
     (AuditAction::GroupUpdated, "group_updated"),
+    (AuditAction::GroupAliasChanged, "group_alias_changed"),
     (AuditAction::GroupDeleted, "group_deleted"),
     (AuditAction::GroupMemberAdded, "group_member_added"),
     (AuditAction::GroupMemberRemoved, "group_member_removed"),
