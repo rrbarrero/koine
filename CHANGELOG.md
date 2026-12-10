@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-10
+
 ### Added
 
 - Panel: a host with nothing connected has a "Remove host" action. It
