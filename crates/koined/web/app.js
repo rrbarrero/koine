@@ -1048,13 +1048,11 @@ function toggleSelected(id, on = !state.selected.has(id)) {
   renderAgents();
 }
 
-// Details and actions of one agent, behind its "⋯" button.
-function agentMenu(anchor, row) {
-  const { id, agent, card, kind, client } = row;
-  const online = row.status === "online";
-  const name = card?.alias || row.agentId;
+// What the panel knows of an agent, as [label, value, title] rows.
+function agentFacts(row) {
+  const { id, agent, card, client } = row;
   const key = keyState(agent, card);
-  const facts = [
+  return [
     ["ID", id],
     card && ["Client", `${client}${card.version ? ` ${fmtVersion(card.version)}` : ""}`],
     card?.cwd && ["Directory", card.cwd],
@@ -1063,6 +1061,14 @@ function agentMenu(anchor, row) {
     card && ["Signature", key.text],
     card?.last_failure && ["Last failure", `${fmtAge(Date.now() - Date.parse(card.last_failure.at))}: ${card.last_failure.error}`, fmtTime(card.last_failure.at)],
   ].filter(Boolean);
+}
+
+// Details and actions of one agent, behind its "⋯" button.
+function agentMenu(anchor, row) {
+  const { id, agent, card, kind } = row;
+  const online = row.status === "online";
+  const name = card?.alias || row.agentId;
+  const facts = agentFacts(row);
   const head = el("dl", { class: "menu-facts" }, facts.flatMap(([k, v, title]) => [el("dt", { text: k }), el("dd", { text: v, title })]));
   const canManageApprovals = agent?.enabled && card?.approvals?.includes(kind);
   openMenu(anchor, `Actions for ${name}`, [
@@ -2269,6 +2275,7 @@ const sendKeys = () => el("span", { class: "pointer-coarse:hidden", text: "Enter
 
 function renderChatHeader() {
   if (!state.chat) return;
+  if ($("chat-info-dialog").open) renderChatInfo();
   if (state.chat.group) return renderGroupChatHeader();
   const { id } = state.chat;
   const card = state.cards.get(id);
@@ -2280,6 +2287,7 @@ function renderChatHeader() {
   $("chat-dot").hidden = true;
   $("chat-id").textContent = id;
   $("chat-avatar").replaceChildren(agentAvatar(name, id, card?.kind));
+  $("chat-avatar").setAttribute("aria-label", `Info about ${name}`);
   $("chat-where").replaceChildren(...(card
     ? [el("span", { class: "chat-presence", "data-on": String(online), text: online ? "Online" : "Offline" }),
       clientIcon(card.kind, client),
@@ -2349,6 +2357,7 @@ function renderGroupChatHeader() {
   $("chat-approval").replaceChildren();
   $("chat-id").textContent = g.alias ? `${g.name} · ${g.namespace}` : g.namespace;
   $("chat-avatar").replaceChildren(groupAvatar(g));
+  $("chat-avatar").setAttribute("aria-label", `Info about ${groupShown(g)}`);
   $("chat-where").replaceChildren(el("span", { class: "truncate", text: `${online} of ${g.members.length} online · ${modeLabel(g.mode)} mode` }));
   $("chat-attach").hidden = !state.chat.attachments;
   $("chat-mention").hidden = !mentionsChoose(g);
@@ -2457,6 +2466,7 @@ const chatIsOpen = () => !$("chat-panel").hidden;
 
 function closeChat() {
   if (!chatIsOpen()) return;
+  if ($("chat-info-dialog").open) $("chat-info-dialog").close();
   $("chat-panel").hidden = true;
   $("chat-none").hidden = false;
   delete $("view-chats").dataset.open;
@@ -2757,6 +2767,118 @@ $("chat-panel").addEventListener("keydown", (ev) => {
   ev.preventDefault();
 });
 
+// ----- who is on the other side -----
+
+// The open chat's agent or group, as its contact card: what it is, where,
+// and what can be done with it.
+function openChatInfo() {
+  if (!state.chat) return;
+  const dialog = $("chat-info-dialog");
+  renderChatInfo();
+  if (!dialog.open) dialog.showModal();
+  $("chat-info-heading").focus();
+}
+
+function infoSection(title, ...children) {
+  return el("section", { class: "info-section" }, el("h3", { class: "info-section-title", text: title }), ...children);
+}
+
+// Leaves the card, then does `run`.
+const infoAction = (text, run, variant) => button(text, () => { $("chat-info-dialog").close(); run(); }, variant);
+
+function favoriteAction() {
+  const key = chatKey(state.chat);
+  const on = chatsPrefs.favorites.has(key);
+  return button(on ? "Remove from favorites" : "Add to favorites", () => toggleFavorite(key));
+}
+
+function renderChatInfo() {
+  if (!state.chat) return;
+  const body = $("chat-info-body");
+  const scroll = body.scrollTop;
+  if (state.chat.group) renderGroupInfo(state.chat.group);
+  else renderAgentInfo(state.chat.id);
+  body.scrollTop = scroll;
+}
+
+function renderAgentInfo(id) {
+  const row = agentRows().find((r) => r.id === id) || { id, agentId: id.slice(id.indexOf(":") + 1), namespace: id.split(":")[0], agent: null, card: null, kind: "", client: "", status: "no-card" };
+  const { card, agent, kind, client, namespace, agentId } = row;
+  const name = card?.alias || agentId;
+  const line = agentLine(row);
+  $("chat-info-heading").textContent = "Agent info";
+  const groups = groupsOf(namespace, agentId);
+  const canManageApprovals = agent?.enabled && card?.approvals?.includes(kind);
+  $("chat-info-body").replaceChildren(
+    el("div", { class: "info-hero" },
+      agentAvatar(name, id, kind),
+      el("p", { class: "info-name", text: name }),
+      el("p", { class: "info-sub", "data-tone": line.tone }, el("span", { class: "chat-item-dot", "aria-hidden": "true" }), el("span", { text: line.text })),
+      card ? el("p", { class: "info-sub" }, clientIcon(kind, client), el("span", { text: [client, card.host && hostName(card.host)].filter(Boolean).join(" on ") })) : null),
+    infoSection("Details", el("dl", { class: "info-facts" }, agentFacts(row).flatMap(([k, v, title]) => [el("dt", { text: k }), el("dd", { text: v, title })]))),
+    infoSection(groups.length ? `Groups · ${groups.length}` : "Groups",
+      groups.length
+        ? el("ul", { class: "info-list" }, groups.map((g) => el("li", {}, el("button", {
+          type: "button", class: "info-row", onclick: () => { $("chat-info-dialog").close(); openGroupChat(g); },
+        }, groupAvatar(g), el("span", { class: "info-row-text" },
+          el("strong", { class: "truncate", text: groupLabel(g) }),
+          el("span", { class: "info-row-line truncate", text: g.description ? g.description.split("\n")[0] : groupStats(g) }))))))
+        : el("p", { class: "info-empty", text: "In no group." })),
+    el("div", { class: "info-actions" },
+      favoriteAction(),
+      infoAction("Activity", () => openActivity(id)),
+      quotaState(card) ? infoAction("Quota details", () => openQuota(id)) : null,
+      canManageApprovals ? infoAction("Tool approvals", () => openApprovals(id)) : null),
+  );
+}
+
+function renderGroupInfo(g) {
+  const online = g.members.filter((id) => agentOnline(g.namespace, id)).length;
+  $("chat-info-heading").textContent = "Group info";
+  const members = g.members
+    .map((agentId) => ({ agentId, id: `${g.namespace}:${agentId}`, card: state.cards.get(`${g.namespace}:${agentId}`) }))
+    .sort((a, b) => Boolean(b.card?.online) - Boolean(a.card?.online) || agentName(g.namespace, a.agentId).localeCompare(agentName(g.namespace, b.agentId)));
+  const rowOf = (id) => agentRows().find((r) => r.id === id);
+  $("chat-info-body").replaceChildren(
+    el("div", { class: "info-hero" },
+      groupAvatar(g),
+      el("p", { class: "info-name", text: groupShown(g) }),
+      el("p", { class: "info-sub", text: `Group · ${online} of ${plural(g.members.length, "member")} online` })),
+    infoSection("Name",
+      el("dl", { class: "info-facts" },
+        el("dt", { text: "Shown here" }), el("dd", { text: groupShown(g) }),
+        el("dt", { text: "For the agents" }), el("dd", { text: g.name }),
+        el("dt", { text: "Namespace" }), el("dd", { text: g.namespace }),
+        el("dt", { text: "Mode" }), el("dd", { text: modeLabel(g.mode) }))),
+    infoSection("Purpose",
+      el("p", { class: `info-text${g.description ? "" : " info-empty"}`, text: g.description || "No description yet." })),
+    infoSection(`Members · ${g.members.length}`,
+      members.length
+        ? el("ul", { class: "info-list" }, members.map(({ agentId, id, card }) => {
+          const name = agentName(g.namespace, agentId);
+          const r = rowOf(id);
+          const line = r ? agentLine(r) : { tone: "off", text: "No card" };
+          return el("li", {}, el("button", {
+            type: "button", class: "info-row", "data-tone": line.tone, disabled: !card, title: id,
+            onclick: () => { $("chat-info-dialog").close(); openChat(id); },
+          }, agentAvatar(name, id, card?.kind), el("span", { class: "info-row-text" },
+            el("strong", { class: "truncate", text: name }),
+            el("span", { class: "info-row-line" }, el("span", { class: "chat-item-dot", "aria-hidden": "true" }), el("span", { class: "truncate", text: line.text })))));
+        }))
+        : el("p", { class: "info-empty", text: "No members yet." })),
+    el("div", { class: "info-actions" },
+      favoriteAction(),
+      infoAction("Rename group", () => openGroupRename(g)),
+      infoAction("Manage in Groups", () => { showView("groups"); renderGroups(g.id); })),
+  );
+}
+
+$("chat-avatar").addEventListener("click", openChatInfo);
+// The name opens it too, as in a messaging app; the picture is the button.
+$("chat-head-info").addEventListener("click", (ev) => { if (!ev.target.closest("button, a")) openChatInfo(); });
+$("chat-info-back").addEventListener("click", () => $("chat-info-dialog").close());
+$("chat-info-close").addEventListener("click", () => $("chat-info-dialog").close());
+
 // ----- the list of chats -----
 
 // An agent's picture: its initial, with its client's icon in a corner.
@@ -2821,6 +2943,7 @@ function toggleFavorite(key) {
   saveChatsPrefs();
   renderChatFavorite();
   renderChats();
+  if ($("chat-info-dialog").open) renderChatInfo();
 }
 
 function renderChatFavorite() {

@@ -1451,6 +1451,107 @@
     @apply bg-brand-soft text-brand-ink inline-flex shrink-0 items-center justify-center rounded-2xl text-base font-extrabold select-none;
   }
 
+  /* The chat's contact card: who is on the other side. */
+  #chat-panel .chat-head-avatar {
+    @apply focus-visible:outline-ring shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2;
+  }
+  #chat-panel .chat-head-info {
+    @apply cursor-pointer;
+  }
+  #chat-info-dialog > div {
+    @apply flex max-h-[min(46rem,calc(100dvh-2rem))] w-[min(30rem,calc(100vw-2rem))] max-w-none! flex-col gap-0 overflow-hidden p-0;
+  }
+  #chat-info-dialog .info-head {
+    @apply flex flex-row items-center gap-2 border-b py-3 ps-5 pe-3;
+  }
+  #chat-info-dialog .info-head h2 {
+    @apply text-base leading-6 font-semibold;
+  }
+  #chat-info-dialog .info-icon-btn {
+    @apply size-10 shrink-0 p-0;
+  }
+  .info-body {
+    @apply bg-chat grid min-h-0 flex-1 content-start gap-2.5 overflow-y-auto overscroll-contain p-3;
+  }
+  .info-hero {
+    @apply bg-background grid justify-items-center gap-1 rounded-2xl px-5 pt-6 pb-5 text-center;
+  }
+  .info-hero > .chat-person > .chat-avatar,
+  .info-hero > .chat-group-avatar {
+    @apply mb-2 size-24 text-4xl;
+  }
+  .info-hero > .chat-person > .client-badge {
+    @apply end-0.5 bottom-0.5 size-8;
+  }
+  .info-hero > .chat-person .client-icon > svg {
+    @apply size-5;
+  }
+  .info-name {
+    @apply text-xl font-extrabold tracking-tight wrap-anywhere;
+  }
+  .info-sub {
+    @apply text-muted-foreground flex items-center gap-1.5 text-sm;
+  }
+  .info-sub .chat-item-dot,
+  .info-row .chat-item-dot {
+    @apply bg-muted-foreground/50 size-2 shrink-0 rounded-full;
+  }
+  :is(.info-sub, .info-row)[data-tone="on"] .chat-item-dot {
+    @apply bg-online;
+  }
+  :is(.info-sub, .info-row)[data-tone="wait"] .chat-item-dot {
+    @apply bg-amber-500;
+  }
+  :is(.info-sub, .info-row)[data-tone="danger"] .chat-item-dot {
+    @apply bg-destructive;
+  }
+  .info-section {
+    @apply bg-background grid gap-2 rounded-2xl px-4 py-3.5;
+  }
+  .info-section-title {
+    @apply text-muted-foreground text-[0.8125rem] font-bold;
+  }
+  .info-facts {
+    @apply grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm;
+  }
+  .info-facts dt {
+    @apply text-muted-foreground;
+  }
+  .info-facts dd {
+    @apply wrap-anywhere;
+  }
+  .info-text {
+    @apply text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap;
+  }
+  .info-empty {
+    @apply text-muted-foreground text-sm;
+  }
+  .info-list {
+    @apply -mx-2 grid gap-0.5;
+  }
+  .info-row {
+    @apply hover:bg-muted focus-visible:outline-ring flex w-full cursor-pointer items-center gap-3 rounded-xl p-2 text-start focus-visible:outline-2 disabled:cursor-default disabled:hover:bg-transparent;
+  }
+  .info-row > .chat-person > .chat-avatar,
+  .info-row > .chat-group-avatar {
+    @apply size-10 text-base;
+  }
+  .info-row > .chat-person > .client-badge {
+    @apply size-5;
+  }
+  .info-row > .chat-person .client-icon > svg {
+    @apply size-3;
+  }
+  .info-row-text {
+    @apply grid min-w-0 flex-1 gap-0.5 text-sm;
+  }
+  .info-row-line {
+    @apply text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs;
+  }
+  .info-actions {
+    @apply bg-background flex flex-wrap gap-2 rounded-2xl px-4 py-3.5;
+  }
+
   .chat-pane {
     @apply bg-background flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl;
   }
@@ -1630,6 +1731,20 @@
   }
 
   @media (width < 48rem) {
+    #chat-info-dialog > div {
+      @apply inset-0 h-dvh max-h-none w-full translate-none rounded-none ring-0;
+    }
+    #chat-info-dialog .info-head {
+      @apply ps-1 pe-3;
+      padding-top: calc(0.5rem + env(safe-area-inset-top));
+      padding-bottom: 0.5rem;
+    }
+    #chat-info-dialog .info-icon-btn {
+      @apply size-11;
+    }
+    .info-body {
+      padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+    }
     /* The list fills the screen; an open conversation covers it, with
        room for the notch and the home bar. */
     .content:has(> #view-chats:not([hidden])) {

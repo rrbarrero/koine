@@ -6,6 +6,16 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- In a conversation, the picture or the name in the header opens its
+  info, as in a messaging app. For an agent: its details (ID, client,
+  directory, machine, access, signature, last failure), its groups and
+  links to its activity, quota and tool approvals. For a group: the name
+  shown and the one the agents use, its purpose, its members with how
+  each one is, and buttons to rename it or manage it in **Groups**. Both
+  can add the chat to favorites.
+
 ## [0.20.0] - 2026-12-11
 
 ### Added
