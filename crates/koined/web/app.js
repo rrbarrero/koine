@@ -2495,6 +2495,7 @@ function showChat(chat, placeholder) {
   log.replaceChildren(el("p", { "data-empty": "", class: "text-muted-foreground m-auto py-6 text-center text-sm", text: "Loading…" }));
   renderChatFiles();
   renderChatHeader();
+  renderChatFavorite();
   panel.hidden = false;
   $("chat-none").hidden = true;
   $("view-chats").dataset.open = "";
@@ -2795,17 +2796,66 @@ function chatItem({ key, active, waiting, avatarNode, name, line, tone, right, u
     unread ? el("span", { class: "chat-item-unread tabular-nums", "aria-label": plural(unread, "unread message"), text: unread > 99 ? "99+" : String(unread) }) : null));
 }
 
-function chatSection(title, items, open = true) {
+// What the list keeps in this browser: the favourite chats and the folded
+// sections.
+const CHATS_PREFS_KEY = "koine.chats.v1";
+const chatsPrefs = (() => {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(CHATS_PREFS_KEY)); } catch { /* use defaults */ }
+  return {
+    favorites: new Set(Array.isArray(saved?.favorites) ? saved.favorites : []),
+    folded: new Set(Array.isArray(saved?.folded) ? saved.folded : ["offline"]),
+  };
+})();
+
+function saveChatsPrefs() {
+  try {
+    localStorage.setItem(CHATS_PREFS_KEY, JSON.stringify({ favorites: [...chatsPrefs.favorites], folded: [...chatsPrefs.folded] }));
+  } catch { /* kept until the page reloads */ }
+}
+
+const chatKey = (chat) => (chat.group ? `group:${chat.group.id}` : `agent:${chat.id}`);
+
+function toggleFavorite(key) {
+  if (!chatsPrefs.favorites.delete(key)) chatsPrefs.favorites.add(key);
+  saveChatsPrefs();
+  renderChatFavorite();
+  renderChats();
+}
+
+function renderChatFavorite() {
+  const on = Boolean(state.chat) && chatsPrefs.favorites.has(chatKey(state.chat));
+  const btn = $("chat-favorite");
+  btn.setAttribute("aria-pressed", String(on));
+  btn.setAttribute("aria-label", on ? "Remove from favorites" : "Add to favorites");
+  btn.title = btn.getAttribute("aria-label");
+}
+
+$("chat-favorite").addEventListener("click", () => {
+  if (state.chat) toggleFavorite(chatKey(state.chat));
+});
+
+// A section of the list. Most fold, and stay as the reader left them; while
+// searching they all show.
+function chatSection(id, title, items, { foldable = true, searching = false } = {}) {
   if (!items.length) return null;
   const list = el("ul", { class: "chat-section-list" }, items);
-  if (open) return el("section", { class: "chat-section" }, el("h2", { class: "chat-section-title", text: title }), list);
-  // Folded until opened; it stays as the reader left it.
+  if (!foldable) return el("section", { class: "chat-section" }, el("h2", { class: "chat-section-title", text: title }), list);
   return el("details", {
-    class: "chat-section", open: chatsOfflineOpen,
-    ontoggle: (ev) => { chatsOfflineOpen = ev.currentTarget.open; },
-  }, el("summary", { class: "chat-section-title" }, `${title} · ${items.length}`), list);
+    class: "chat-section", "data-section": id, open: searching || !chatsPrefs.folded.has(id),
+    ontoggle: (ev) => {
+      if (searching || !ev.currentTarget.isConnected) return;
+      const open = ev.currentTarget.open;
+      if (open === !chatsPrefs.folded.has(id)) return;
+      if (open) chatsPrefs.folded.delete(id);
+      else chatsPrefs.folded.add(id);
+      saveChatsPrefs();
+    },
+  }, el("summary", { class: "chat-section-title" },
+    el("span", { class: "chat-section-chevron", "aria-hidden": "true" }),
+    el("span", { text: title }),
+    el("span", { class: "chat-section-count tabular-nums", text: String(items.length) })), list);
 }
-let chatsOfflineOpen = false;
 
 function renderChats() {
   const list = $("chats-list");
@@ -2835,31 +2885,41 @@ function renderChats() {
     });
   };
   const byName = (a, b) => nameOf(a).localeCompare(nameOf(b));
+  const fav = (key) => chatsPrefs.favorites.has(key);
   const waiting = rows.filter((r) => pending.has(r.id)).map((r) => agentEntry(r, pending.get(r.id)));
   const rest = rows.filter((r) => !pending.has(r.id));
   const online = rest.filter((r) => r.status === "online")
     .sort((a, b) => (state.unread.get(b.id) || 0) - (state.unread.get(a.id) || 0) || byName(a, b));
   const offline = rest.filter((r) => r.status !== "online").sort(byName);
-  const groups = state.groups.filter((g) => match(groupShown(g), g.name, g.description, ...g.members.map((id) => agentName(g.namespace, id))))
-    .map((g) => {
-      const here = g.members.filter((id) => agentOnline(g.namespace, id)).length;
-      return chatItem({
-        key: `group:${g.id}`,
-        active: state.chat?.group?.id === g.id,
-        avatarNode: groupAvatar(g),
-        name: groupLabel(g),
-        line: [`${here} of ${g.members.length} online`, g.description].filter(Boolean).join(" · "),
-        onclick: () => openGroupChat(g),
-      });
+  const groupEntry = (g) => {
+    const here = g.members.filter((id) => agentOnline(g.namespace, id)).length;
+    return chatItem({
+      key: `group:${g.id}`,
+      active: state.chat?.group?.id === g.id,
+      avatarNode: groupAvatar(g),
+      name: groupLabel(g),
+      line: [`${here} of ${g.members.length} online`, g.description].filter(Boolean).join(" · "),
+      onclick: () => openGroupChat(g),
     });
+  };
+  const groups = state.groups.filter((g) => match(groupShown(g), g.name, g.description, ...g.members.map((id) => agentName(g.namespace, id))))
+    .sort((a, b) => groupShown(a).localeCompare(groupShown(b)));
+  // A favourite shows only among the favourites, unless it is waiting.
+  const favorites = [
+    ...groups.filter((g) => fav(`group:${g.id}`)).map(groupEntry),
+    ...online.filter((r) => fav(`agent:${r.id}`)).map((r) => agentEntry(r)),
+    ...offline.filter((r) => fav(`agent:${r.id}`)).map((r) => agentEntry(r)),
+  ];
+  const searching = Boolean(query);
   const scroll = list.scrollTop;
   // Drawing the list again keeps the focus on the same chat.
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   list.replaceChildren(...[
-    chatSection("Waiting for you", waiting),
-    chatSection("Groups", groups),
-    chatSection("Agents", online.map((r) => agentEntry(r))),
-    chatSection("Offline", offline.map((r) => agentEntry(r)), Boolean(query) && offline.length > 0),
+    chatSection("waiting", "Waiting for you", waiting, { foldable: false }),
+    chatSection("favorites", "Favorites", favorites, { searching }),
+    chatSection("groups", "Groups", groups.filter((g) => !fav(`group:${g.id}`)).map(groupEntry), { searching }),
+    chatSection("agents", "Agents", online.filter((r) => !fav(`agent:${r.id}`)).map((r) => agentEntry(r)), { searching }),
+    chatSection("offline", "Offline", offline.filter((r) => !fav(`agent:${r.id}`)).map((r) => agentEntry(r)), { searching }),
   ].filter(Boolean));
   list.scrollTop = scroll;
   if (focused) list.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });

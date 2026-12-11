@@ -6,6 +6,13 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Chats can be marked as favorites with the star in the conversation's
+  header. Favorites show in their own section at the top of the list.
+  Every section of the list but "Waiting for you" folds and unfolds. The
+  browser keeps both choices.
+
 ## [0.19.0] - 2026-12-11
 
 ### Changed

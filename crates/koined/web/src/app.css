@@ -1359,7 +1359,25 @@
     @apply text-muted-foreground px-2.5 pt-3 pb-1 text-[0.8125rem] font-bold;
   }
   summary.chat-section-title {
-    @apply hover:text-foreground cursor-pointer list-none rounded-lg;
+    @apply hover:text-foreground focus-visible:outline-ring flex cursor-pointer list-none items-center gap-1.5 rounded-lg focus-visible:outline-2;
+  }
+  summary.chat-section-title::-webkit-details-marker {
+    display: none;
+  }
+  .chat-section-chevron {
+    @apply size-1.5 shrink-0 -rotate-45 border-e-2 border-b-2 border-current transition-transform motion-reduce:transition-none;
+  }
+  details[open] > summary .chat-section-chevron {
+    @apply rotate-45;
+  }
+  .chat-section-count {
+    @apply bg-muted ms-auto rounded-full px-2 text-xs font-semibold;
+  }
+  #chat-panel .chat-favorite[aria-pressed="true"] {
+    @apply text-amber-500;
+  }
+  .chat-favorite[aria-pressed="true"] svg {
+    fill: currentColor;
   }
   .chat-section-list {
     @apply grid gap-0.5;
