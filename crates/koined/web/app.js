@@ -266,7 +266,10 @@ function showView(name) {
     tab.setAttribute("aria-selected", String(tab.dataset.view === name));
   }
   window.scrollTo({ top: 0 });
-  for (const v of ["agents", "groups", "tasks", "activity", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
+  $("content").scrollTo?.({ top: 0 });
+  document.body.dataset.view = name;
+  for (const v of ["chats", "agents", "groups", "tasks", "activity", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
+  if (name === "chats") renderChats();
   if (name === "activity") { loadSummary(); loadUsage(); }
   if (name === "connect") loadInvites();
   if (name === "groups") { loadGroups(); loadTasks(); }
@@ -2271,12 +2274,17 @@ function renderChatHeader() {
   const card = state.cards.get(id);
   const agentId = id.slice(id.indexOf(":") + 1);
   const online = Boolean(card && card.online);
-  $("chat-name").textContent = card?.alias || agentId;
-  $("chat-dot").className = `dot shrink-0${online ? " on" : ""}`;
+  const name = card?.alias || agentId;
+  const client = card ? clientNames.get(card.kind) || card.kind : "";
+  $("chat-name").textContent = name;
+  $("chat-dot").hidden = true;
   $("chat-id").textContent = id;
-  $("chat-where").textContent = card
-    ? [online ? "online" : "offline", clientNames.get(card.kind) || card.kind, hostName(card.host)].filter(Boolean).join(" · ")
-    : "no card";
+  $("chat-avatar").replaceChildren(agentAvatar(name, id, card?.kind));
+  $("chat-where").replaceChildren(...(card
+    ? [el("span", { class: "chat-presence", "data-on": String(online), text: online ? "Online" : "Offline" }),
+      clientIcon(card.kind, client),
+      el("span", { class: "truncate", text: [client, hostName(card.host)].filter(Boolean).join(" on ") })]
+    : ["No card"]));
   renderChatQuota(id, card);
   renderChatApproval(id);
   $("chat-send").disabled = !online;
@@ -2340,7 +2348,8 @@ function renderGroupChatHeader() {
   $("chat-approval").hidden = true;
   $("chat-approval").replaceChildren();
   $("chat-id").textContent = g.alias ? `${g.name} · ${g.namespace}` : g.namespace;
-  $("chat-where").textContent = `${online} of ${g.members.length} online · ${modeLabel(g.mode)} mode`;
+  $("chat-avatar").replaceChildren(groupAvatar(g));
+  $("chat-where").replaceChildren(el("span", { class: "truncate", text: `${online} of ${g.members.length} online · ${modeLabel(g.mode)} mode` }));
   $("chat-attach").hidden = !state.chat.attachments;
   $("chat-mention").hidden = !mentionsChoose(g);
   renderChatNote(sendKeys(), mentionsChoose(g) ? "@name writes only to that member. " : "Every member gets each message. ",
@@ -2424,9 +2433,9 @@ function autosize() {
 // On a phone the panel follows the visible viewport, so the on-screen
 // keyboard never covers the box.
 function fitChat() {
-  const panel = $("chat-dialog").firstElementChild;
+  const panel = $("chat-panel");
   const vv = window.visualViewport;
-  if (!$("chat-dialog").open || !phoneWidth.matches || !vv) {
+  if (!chatIsOpen() || !phoneWidth.matches || !vv) {
     panel.style.height = panel.style.top = "";
     return;
   }
@@ -2443,14 +2452,33 @@ phoneWidth.addEventListener("change", fitChat);
 let chatOpener = null;
 let chatOpenerFallback = null;
 
+// The conversation shows beside the list of chats; on a phone it covers it.
+const chatIsOpen = () => !$("chat-panel").hidden;
+
+function closeChat() {
+  if (!chatIsOpen()) return;
+  $("chat-panel").hidden = true;
+  $("chat-none").hidden = false;
+  delete $("view-chats").dataset.open;
+  state.chat = null;
+  hideMentions();
+  closeAside(false);
+  fitChat();
+  renderChats();
+  const back = chatOpener?.isConnected ? chatOpener : chatOpenerFallback && document.querySelector(chatOpenerFallback);
+  back?.focus();
+  chatOpener = chatOpenerFallback = null;
+}
+
 function showChat(chat, placeholder) {
   state.chat = { ...chat, attachments: false, files: [], entries: new Map(), byId: new Map(), round: null, lastSent: null };
   chatOpener = document.activeElement;
-  // The group's card may be drawn again while the chat is open.
-  chatOpenerFallback = chat.group ? `#group-entry-${CSS.escape(chat.group.id)} > summary` : null;
-  const dialog = $("chat-dialog");
+  // The list may be drawn again while the chat is open.
+  chatOpenerFallback = `#chats-list [data-key="${CSS.escape(chat.group ? `group:${chat.group.id}` : `agent:${chat.id}`)}"]`;
+  if ($("view-chats").hidden) showView("chats");
+  const panel = $("chat-panel");
   const group = Boolean(chat.group);
-  dialog.toggleAttribute("data-group", group);
+  panel.toggleAttribute("data-group", group);
   closeAside(false);
   $("chat-aside").hidden = !group;
   $("chat-members-toggle").hidden = !group;
@@ -2467,7 +2495,10 @@ function showChat(chat, placeholder) {
   log.replaceChildren(el("p", { "data-empty": "", class: "text-muted-foreground m-auto py-6 text-center text-sm", text: "Loading…" }));
   renderChatFiles();
   renderChatHeader();
-  dialog.showModal();
+  panel.hidden = false;
+  $("chat-none").hidden = true;
+  $("view-chats").dataset.open = "";
+  renderChats();
   autosize();
   fitChat();
   // On a touch screen, focusing the box would open the keyboard at once.
@@ -2507,7 +2538,7 @@ async function openGroupChat(g) {
 }
 
 function onMessage(m) {
-  const open = $("chat-dialog").open ? state.chat : null;
+  const open = chatIsOpen() ? state.chat : null;
   const g = open?.group;
   if (g && m.group === g.name && m.peer.startsWith(`${g.namespace}:`)) {
     const peer = m.peer.slice(g.namespace.length + 1);
@@ -2524,7 +2555,7 @@ function onMessage(m) {
   if (m.direction !== "received") return;
   state.unread.set(m.peer, (state.unread.get(m.peer) || 0) + 1);
   const card = state.cards.get(m.peer);
-  flash(`New message from ${card?.alias || m.peer}.`);
+  if ($("view-chats").hidden) flash(`New message from ${card?.alias || m.peer}.`);
   renderAgents();
 }
 
@@ -2553,9 +2584,9 @@ $("chat-members-toggle").addEventListener("click", () => {
 });
 $("chat-back").addEventListener("click", () => {
   if ($("chat-aside").hasAttribute("data-open")) closeAside();
-  else $("chat-dialog").close();
+  else closeChat();
 });
-$("chat-close").addEventListener("click", () => $("chat-dialog").close());
+$("chat-close").addEventListener("click", () => closeChat());
 $("chat-round").addEventListener("click", () => { if (state.chat?.round) jumpTo(state.chat.round.m.id); });
 $("chat-jump").addEventListener("click", () => {
   const log = $("chat-log");
@@ -2716,22 +2747,130 @@ $("chat-form").addEventListener("submit", async (ev) => {
   }
 });
 
-$("chat-dialog").addEventListener("cancel", (ev) => {
+$("chat-panel").addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape" || ev.defaultPrevented) return;
   // On a phone, Escape (or the back gesture) first closes the members sheet.
-  if (phoneWidth.matches && $("chat-aside").hasAttribute("data-open")) {
-    ev.preventDefault();
-    closeAside();
+  if (phoneWidth.matches && $("chat-aside").hasAttribute("data-open")) closeAside();
+  else if (phoneWidth.matches) closeChat();
+  else return;
+  ev.preventDefault();
+});
+
+// ----- the list of chats -----
+
+// An agent's picture: its initial, with its client's icon in a corner.
+function agentAvatar(name, seed, kind) {
+  const icon = clientIcon(kind, clientNames.get(kind) || kind);
+  return el("span", { class: "chat-person" }, avatar(name, seed), icon ? el("span", { class: "client-badge" }, icon) : null);
+}
+
+function groupAvatar(g) {
+  const words = groupShown(g).split(/[\s_.-]+/).filter(Boolean);
+  const letters = (words.length > 1 ? words[0][0] + words[1][0] : groupShown(g).slice(0, 2)).toUpperCase();
+  return el("span", { class: "chat-group-avatar", "aria-hidden": "true", text: letters });
+}
+
+// How an agent is, in a few words, for the list.
+function agentLine(row) {
+  const { agent, card } = row;
+  const project = card?.cwd ? projectName(card.cwd) : "";
+  if (agent && !agent.enabled) return { tone: "danger", text: "Disabled" };
+  if (card?.online && card.quota_pause) return { tone: "wait", text: "Paused: quota reserve reached" };
+  if (card?.online) return { tone: "on", text: project ? `Online · ${project}` : "Online" };
+  return { tone: "off", text: project ? `Offline · ${project}` : "Offline" };
+}
+
+function chatItem({ key, active, waiting, avatarNode, name, line, tone, right, unread, onclick, title }) {
+  return el("li", {},
+    el("button", {
+      type: "button", class: "chat-item", "aria-current": active ? "true" : undefined, "data-tone": tone,
+      "data-waiting": waiting ? "" : undefined, "data-key": key, title, onclick,
+    },
+    avatarNode,
+    el("span", { class: "chat-item-text" },
+      el("span", { class: "chat-item-top" }, el("strong", { class: "chat-item-name", text: name }), right || null),
+      el("span", { class: "chat-item-line" },
+        tone ? el("span", { class: "chat-item-dot", "aria-hidden": "true" }) : null,
+        el("span", { class: "truncate", text: line }))),
+    unread ? el("span", { class: "chat-item-unread tabular-nums", "aria-label": plural(unread, "unread message"), text: unread > 99 ? "99+" : String(unread) }) : null));
+}
+
+function chatSection(title, items, open = true) {
+  if (!items.length) return null;
+  const list = el("ul", { class: "chat-section-list" }, items);
+  if (open) return el("section", { class: "chat-section" }, el("h2", { class: "chat-section-title", text: title }), list);
+  // Folded until opened; it stays as the reader left it.
+  return el("details", {
+    class: "chat-section", open: chatsOfflineOpen,
+    ontoggle: (ev) => { chatsOfflineOpen = ev.currentTarget.open; },
+  }, el("summary", { class: "chat-section-title" }, `${title} · ${items.length}`), list);
+}
+let chatsOfflineOpen = false;
+
+function renderChats() {
+  const list = $("chats-list");
+  if (!list) return;
+  const query = $("chats-search").value.trim().toLowerCase();
+  const match = (...texts) => !query || texts.some((t) => t && t.toLowerCase().includes(query));
+  const now = Date.now();
+  const rows = agentRows().filter((r) => r.card && match(r.card.alias, r.agentId, r.host && hostName(r.host), r.client, r.card.cwd && projectName(r.card.cwd)));
+  const pending = new Map();
+  for (const a of activeApprovals(now)) if (!pending.has(a.agent)) pending.set(a.agent, a);
+  const nameOf = (r) => r.card?.alias || r.agentId;
+  const agentEntry = (r, waiting) => {
+    const name = nameOf(r);
+    const line = waiting ? { tone: "wait", text: `Asks to run ${waiting.tool}: ${waiting.summary}` } : agentLine(r);
+    return chatItem({
+      key: `${waiting ? "wait" : "agent"}:${r.id}`, waiting: Boolean(waiting),
+      active: state.chat && !state.chat.group && state.chat.id === r.id,
+      avatarNode: agentAvatar(name, r.id, r.kind),
+      name, line: line.text, tone: line.tone,
+      title: `${name} · ${r.id}`,
+      right: waiting
+        ? el("span", { class: "chat-item-time tabular-nums", "data-approval-expires": waiting.expires_at, "data-approval-format": "short",
+          text: fmtApprovalCountdown(Math.max(0, approvalExpiresMs(waiting) - now)) })
+        : null,
+      unread: state.unread.get(r.id) || 0,
+      onclick: () => openChat(r.id),
+    });
+  };
+  const byName = (a, b) => nameOf(a).localeCompare(nameOf(b));
+  const waiting = rows.filter((r) => pending.has(r.id)).map((r) => agentEntry(r, pending.get(r.id)));
+  const rest = rows.filter((r) => !pending.has(r.id));
+  const online = rest.filter((r) => r.status === "online")
+    .sort((a, b) => (state.unread.get(b.id) || 0) - (state.unread.get(a.id) || 0) || byName(a, b));
+  const offline = rest.filter((r) => r.status !== "online").sort(byName);
+  const groups = state.groups.filter((g) => match(groupShown(g), g.name, g.description, ...g.members.map((id) => agentName(g.namespace, id))))
+    .map((g) => {
+      const here = g.members.filter((id) => agentOnline(g.namespace, id)).length;
+      return chatItem({
+        key: `group:${g.id}`,
+        active: state.chat?.group?.id === g.id,
+        avatarNode: groupAvatar(g),
+        name: groupLabel(g),
+        line: [`${here} of ${g.members.length} online`, g.description].filter(Boolean).join(" · "),
+        onclick: () => openGroupChat(g),
+      });
+    });
+  const scroll = list.scrollTop;
+  // Drawing the list again keeps the focus on the same chat.
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  list.replaceChildren(...[
+    chatSection("Waiting for you", waiting),
+    chatSection("Groups", groups),
+    chatSection("Agents", online.map((r) => agentEntry(r))),
+    chatSection("Offline", offline.map((r) => agentEntry(r)), Boolean(query) && offline.length > 0),
+  ].filter(Boolean));
+  list.scrollTop = scroll;
+  if (focused) list.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  const nothing = !state.cards.size && !state.groups.length;
+  $("chats-empty").hidden = !(nothing && state.agentsLoaded);
+  if (!list.children.length && !nothing) {
+    list.replaceChildren(el("p", { class: "chat-list-none", text: query ? "No chats match." : "Nobody online yet." }));
   }
-});
-$("chat-dialog").addEventListener("close", () => {
-  state.chat = null;
-  hideMentions();
-  closeAside(false);
-  fitChat();
-  const back = chatOpener?.isConnected ? chatOpener : chatOpenerFallback && document.querySelector(chatOpenerFallback);
-  back?.focus();
-  chatOpener = chatOpenerFallback = null;
-});
+}
+
+$("chats-search").addEventListener("input", renderChats);
 
 // ---------- groups ----------
 
@@ -3455,9 +3594,10 @@ function renderApprovalBanner(now = Date.now()) {
 
 function renderApprovalIndicators(now = Date.now()) {
   renderApprovalBanner(now);
-  if ($("chat-dialog").open && state.chat && !state.chat.group) {
+  if (chatIsOpen() && state.chat && !state.chat.group) {
     renderChatApproval(state.chat.id, now);
   }
+  renderChats();
 }
 
 function approvalNotifyEnabled() {
@@ -4269,7 +4409,7 @@ setInterval(() => { if (state.csrf && !$("view-agents").hidden) loadAgents(); },
 setInterval(() => {
   if (!state.csrf || document.hidden) return;
   if ($("quota-dialog").open) renderQuotaDialog();
-  if ($("chat-dialog").open) renderChatHeader();
+  if (chatIsOpen()) renderChatHeader();
 }, 60000);
 setInterval(() => { if (state.csrf && (!$("view-agents").hidden || sessionsDialog.open)) loadLaunchers(); }, 10000);
 // The feed brings each change; this read is the fallback.

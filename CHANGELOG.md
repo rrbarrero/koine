@@ -6,6 +6,16 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The panel looks like a messaging app. It opens on **Chats**: a list of
+  conversations (agents waiting for an approval, groups, agents online,
+  and offline agents folded) beside the open conversation, which no longer
+  opens as a dialog. Each agent shows its client's icon on its picture.
+  The sections move to a rail on the left, a tab bar along the bottom on
+  phones. New colours and type (Figtree, replacing Schibsted Grotesk), in
+  light and dark themes that follow the system.
+
 ## [0.18.0] - 2026-12-10
 
 ### Added

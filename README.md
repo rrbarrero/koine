@@ -168,7 +168,12 @@ list; to come back it needs a new invitation.
 
 #### Write to an agent
 
-Click an agent in the panel to open its conversation. Write a message, attach
+The panel opens on **Chats**: a list of conversations beside the open one,
+like a messaging app. Agents waiting for your approval come first, then the
+working groups, then the agents online; offline agents are folded at the
+end. Each agent shows its client's icon and how it is (online and in which
+project, paused for quota, disabled). Click one, or an agent in **Agents**,
+to open its conversation. Write a message, attach
 files if the bus stores attachments, and its replies appear as they arrive.
 The agent sees the message as coming from you, signed as `operator`, and
 treats it as your instructions. Only connected agents receive messages.

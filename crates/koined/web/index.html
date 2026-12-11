@@ -67,32 +67,27 @@
   </section>
 </main>
 
-<div id="app-view" hidden>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <strong class="wordmark">koine<span id="feed-state" class="feed-state" role="status"><span class="feed-dot" aria-hidden="true"></span><span id="feed-label">connecting…</span></span></strong>
-      <nav id="sections" class="tabs" aria-label="Sections">
-        <div role="tablist" data-variant="line">
-          <button type="button" role="tab" data-view="agents" aria-selected="true" class="gap-1.5"><span>Agents</span><span id="nav-approvals-badge" class="nav-approval-badge tabular-nums" hidden></span></button>
-          <button type="button" role="tab" data-view="groups" aria-selected="false">Groups</button>
-          <button type="button" role="tab" data-view="tasks" aria-selected="false" class="gap-1.5"><span>Tasks</span><span id="nav-review-badge" class="nav-approval-badge tabular-nums" title="Tasks to review" hidden></span></button>
-          <button type="button" role="tab" data-view="activity" aria-selected="false">Activity</button>
-        </div>
-      </nav>
-      <div class="ms-auto flex items-center gap-1.5">
-        <button id="connect-open" type="button" class="btn max-md:hidden" data-size="sm" title="Connect a machine">
-          <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-          <span class="max-sm:sr-only">Connect machine</span>
-        </button>
-        <button id="user-menu-open" type="button" class="btn user-btn" data-variant="ghost" data-size="sm" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu">
-          <span id="who-initial" class="user-initial" aria-hidden="true"></span>
-          <span id="who" class="max-md:sr-only"></span>
-          <svg class="size-3.5 text-muted-foreground max-sm:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
-        </button>
-      </div>
+<div id="app-view" class="shell" hidden>
+  <nav class="rail" aria-label="Sections">
+    <strong class="rail-logo" title="koine">k<span id="feed-state" class="feed-state" role="status"><span class="feed-dot" aria-hidden="true"></span><span id="feed-label" class="sr-only">connecting…</span></span></strong>
+    <div id="sections" class="rail-tabs" role="tablist" aria-orientation="vertical">
+      <button type="button" role="tab" data-view="chats" aria-selected="true" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="rail-label">Chats</span><span id="nav-approvals-badge" class="nav-approval-badge tabular-nums" hidden></span></button>
+      <button type="button" role="tab" data-view="agents" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 5h16v11H4z"/><path d="M8 20h8"/><path d="M12 16v4"/></svg><span class="rail-label">Agents</span></button>
+      <button type="button" role="tab" data-view="groups" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span class="rail-label">Groups</span></button>
+      <button type="button" role="tab" data-view="tasks" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span class="rail-label">Tasks</span><span id="nav-review-badge" class="nav-approval-badge tabular-nums" title="Tasks to review" hidden></span></button>
+      <button type="button" role="tab" data-view="activity" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="rail-label">Activity</span></button>
     </div>
-    <div id="approval-banner" class="approval-banner" role="region" aria-label="Pending tool approvals" hidden></div>
-  </header>
+    <div class="rail-end">
+      <button id="connect-open" type="button" class="rail-btn" title="Connect a machine" aria-label="Connect a machine"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button>
+      <button id="user-menu-open" type="button" class="rail-user" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu">
+        <span id="who-initial" class="user-initial" aria-hidden="true"></span>
+        <span id="who" class="sr-only"></span>
+      </button>
+    </div>
+  </nav>
+
+  <div class="shell-main">
+  <div id="approval-banner" class="approval-banner" role="region" aria-label="Pending tool approvals" hidden></div>
 
   <div id="user-menu" class="menu" role="menu" aria-label="Account" popover>
     <button type="button" role="menuitem" class="menu-item md:hidden" data-view="connect">Connect a machine</button>
@@ -105,8 +100,100 @@
 
   <div id="flash" class="alert fixed right-4 bottom-4 z-50 w-auto max-w-md shadow-lg max-md:left-4" role="status" hidden></div>
 
-  <main class="mx-auto max-w-6xl px-4 pt-5 pb-28 sm:px-6">
-    <section id="view-agents" class="grid gap-4" aria-labelledby="agents-heading">
+  <main id="content" class="content">
+    <section id="view-chats" class="chats" aria-labelledby="chats-heading">
+      <aside class="chat-list-pane" aria-labelledby="chats-heading">
+        <div class="chat-list-head">
+          <h1 id="chats-heading" class="chat-list-title">Chats</h1>
+          <div class="search">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="chats-search" class="input" type="search" placeholder="Search" aria-label="Search chats" autocomplete="off">
+          </div>
+        </div>
+        <div id="chats-list" class="chat-list"></div>
+        <div id="chats-empty" class="chat-list-empty" hidden>
+          <p>No agents yet. Connect a machine: its agents appear here on their own.</p>
+          <button type="button" class="btn" data-size="sm" data-open-connect>Connect machine</button>
+        </div>
+      </aside>
+      <div id="chat-pane" class="chat-pane">
+        <div id="chat-none" class="chat-none">
+          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <p>Choose an agent or a group to talk to it.</p>
+        </div>
+        <div id="chat-panel" class="chat-panel" aria-labelledby="chat-title" hidden>
+          <header class="chat-head">
+            <button id="chat-back" type="button" class="btn chat-icon-btn md:hidden" data-variant="ghost" aria-label="Back">
+              <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <span id="chat-avatar" class="chat-head-avatar" aria-hidden="true"></span>
+            <div class="grid min-w-0 flex-1 gap-0.5">
+              <h2 id="chat-title" class="flex min-w-0 items-center gap-2 outline-none" tabindex="-1"><span id="chat-dot" class="dot shrink-0"></span><span id="chat-name" class="truncate"></span></h2>
+              <p class="chat-sub"><span id="chat-where" class="chat-where"></span><span class="chat-id-sep" aria-hidden="true">·</span><span id="chat-id" class="chat-id"></span></p>
+            </div>
+            <button id="chat-members-toggle" type="button" class="btn chat-icon-btn md:hidden" data-variant="ghost" aria-expanded="false" aria-controls="chat-aside" aria-label="Members and mode" hidden>
+              <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            </button>
+            <button id="chat-close" type="button" class="btn chat-icon-btn max-md:hidden" data-variant="ghost" aria-label="Close">
+              <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+          </header>
+          <div id="chat-quota" class="chat-quota" hidden></div>
+          <div id="chat-approval" class="chat-approval" hidden></div>
+          <div class="chat-body">
+            <div class="chat-main">
+              <div class="relative flex min-h-0 flex-1 flex-col">
+                <section id="chat-log" class="chat-log" role="log" aria-live="polite" aria-relevant="additions" aria-label="Messages"></section>
+                <button id="chat-jump" type="button" class="btn chat-jump" data-variant="outline" data-size="sm" hidden>
+                  <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>New messages
+                </button>
+              </div>
+              <button id="chat-round" type="button" class="chat-round" hidden></button>
+              <form id="chat-form" class="chat-compose">
+                <div id="chat-recipients" class="chat-recipients" aria-live="polite" hidden></div>
+                <ul id="chat-files" class="flex flex-wrap gap-1.5 empty:hidden" aria-label="Files to send"></ul>
+                <div class="chat-box">
+                  <label id="chat-attach" class="btn chat-icon-btn" data-variant="ghost" title="Attach files">
+                    <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                    <span class="sr-only">Attach files</span><input id="chat-file-input" type="file" multiple class="sr-only">
+                  </label>
+                  <button id="chat-mention" type="button" class="btn chat-icon-btn" data-variant="ghost" aria-label="Mention a member" title="Mention a member" hidden>
+                    <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>
+                  </button>
+                  <div class="relative min-w-0 flex-1">
+                    <textarea id="chat-text" name="text" rows="1" class="chat-input" placeholder="Write to the agent…" aria-label="Message" aria-describedby="chat-note" aria-autocomplete="list" aria-controls="chat-mentions"></textarea>
+                    <ul id="chat-mentions" class="chat-mentions" role="listbox" aria-label="Group members" hidden></ul>
+                  </div>
+                  <button id="chat-send" class="btn chat-send" type="submit">
+                    <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z"/><path d="M6 12h16"/></svg>
+                    <span class="max-md:sr-only">Send</span>
+                  </button>
+                </div>
+                <p id="chat-note" class="text-muted-foreground text-xs"></p>
+              </form>
+            </div>
+            <aside id="chat-aside" class="chat-aside" aria-labelledby="chat-members-heading" hidden>
+              <section class="grid gap-2">
+                <h3 id="chat-members-heading" class="text-sm font-semibold outline-none" tabindex="-1">Members <span id="chat-members-count" class="text-muted-foreground font-normal"></span></h3>
+                <ul id="chat-members" class="grid gap-0.5"></ul>
+                <p id="chat-members-hint" class="text-muted-foreground text-xs">Choose a member to mention them.</p>
+              </section>
+              <section class="grid gap-2 border-t pt-4">
+                <label for="chat-mode" class="text-sm font-semibold">Mode</label>
+                <select id="chat-mode" class="select w-full">
+                  <option value="economy">Economy</option>
+                  <option value="conversation">Conversation</option>
+                  <option value="custom">Custom</option>
+                </select>
+                <p id="chat-mode-help" class="text-muted-foreground text-xs leading-relaxed"></p>
+              </section>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-agents" class="grid gap-4" hidden aria-labelledby="agents-heading">
       <h1 id="agents-heading" class="sr-only">Agents</h1>
       <div id="flood" class="alert" data-variant="destructive" role="alert" hidden>
         <h2>Storm guard</h2>
@@ -392,6 +479,7 @@
       </section>
     </section>
   </main>
+  </div>
 </div>
 
 <dialog id="group-create-dialog" class="dialog" aria-labelledby="group-create-heading">
@@ -536,77 +624,6 @@
     <footer>
       <form method="dialog"><button class="btn">Done</button></form>
     </footer>
-  </div>
-</dialog>
-
-<dialog id="chat-dialog" class="dialog" aria-labelledby="chat-title">
-  <div>
-    <header class="chat-head">
-      <button id="chat-back" type="button" class="btn chat-icon-btn md:hidden" data-variant="ghost" aria-label="Back">
-        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6"/></svg>
-      </button>
-      <div class="grid min-w-0 flex-1 gap-0.5">
-        <h2 id="chat-title" class="flex min-w-0 items-center gap-2 outline-none" tabindex="-1"><span id="chat-dot" class="dot shrink-0"></span><span id="chat-name" class="truncate"></span></h2>
-        <p class="text-muted-foreground truncate text-xs"><span id="chat-id" class="font-mono"></span> · <span id="chat-where"></span></p>
-      </div>
-      <button id="chat-members-toggle" type="button" class="btn chat-icon-btn md:hidden" data-variant="ghost" aria-expanded="false" aria-controls="chat-aside" aria-label="Members and mode" hidden>
-        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-      </button>
-      <button id="chat-close" type="button" class="btn chat-icon-btn max-md:hidden" data-variant="ghost" aria-label="Close">
-        <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-      </button>
-    </header>
-    <div id="chat-quota" class="chat-quota" hidden></div>
-    <div id="chat-approval" class="chat-approval" hidden></div>
-    <div class="chat-body">
-      <div class="chat-main">
-        <div class="relative flex min-h-0 flex-1 flex-col">
-          <section id="chat-log" class="chat-log" role="log" aria-live="polite" aria-relevant="additions" aria-label="Messages"></section>
-          <button id="chat-jump" type="button" class="btn chat-jump" data-variant="outline" data-size="sm" hidden>
-            <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>New messages
-          </button>
-        </div>
-        <button id="chat-round" type="button" class="chat-round" hidden></button>
-        <form id="chat-form" class="chat-compose">
-          <div id="chat-recipients" class="chat-recipients" aria-live="polite" hidden></div>
-          <ul id="chat-files" class="flex flex-wrap gap-1.5 empty:hidden" aria-label="Files to send"></ul>
-          <div class="chat-box">
-            <label id="chat-attach" class="btn chat-icon-btn" data-variant="ghost" title="Attach files">
-              <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-              <span class="sr-only">Attach files</span><input id="chat-file-input" type="file" multiple class="sr-only">
-            </label>
-            <button id="chat-mention" type="button" class="btn chat-icon-btn" data-variant="ghost" aria-label="Mention a member" title="Mention a member" hidden>
-              <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>
-            </button>
-            <div class="relative min-w-0 flex-1">
-              <textarea id="chat-text" name="text" rows="1" class="chat-input" placeholder="Write to the agent…" aria-label="Message" aria-describedby="chat-note" aria-autocomplete="list" aria-controls="chat-mentions"></textarea>
-              <ul id="chat-mentions" class="chat-mentions" role="listbox" aria-label="Group members" hidden></ul>
-            </div>
-            <button id="chat-send" class="btn chat-send" type="submit">
-              <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z"/><path d="M6 12h16"/></svg>
-              <span class="max-md:sr-only">Send</span>
-            </button>
-          </div>
-          <p id="chat-note" class="text-muted-foreground text-xs"></p>
-        </form>
-      </div>
-      <aside id="chat-aside" class="chat-aside" aria-labelledby="chat-members-heading" hidden>
-        <section class="grid gap-2">
-          <h3 id="chat-members-heading" class="text-sm font-semibold outline-none" tabindex="-1">Members <span id="chat-members-count" class="text-muted-foreground font-normal"></span></h3>
-          <ul id="chat-members" class="grid gap-0.5"></ul>
-          <p id="chat-members-hint" class="text-muted-foreground text-xs">Choose a member to mention them.</p>
-        </section>
-        <section class="grid gap-2 border-t pt-4">
-          <label for="chat-mode" class="text-sm font-semibold">Mode</label>
-          <select id="chat-mode" class="select w-full">
-            <option value="economy">Economy</option>
-            <option value="conversation">Conversation</option>
-            <option value="custom">Custom</option>
-          </select>
-          <p id="chat-mode-help" class="text-muted-foreground text-xs leading-relaxed"></p>
-        </section>
-      </aside>
-    </div>
   </div>
 </dialog>
 

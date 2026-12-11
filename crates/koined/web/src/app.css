@@ -8,9 +8,9 @@
 
 /* Fonts served by koined itself (SIL Open Font License, see web/fonts). */
 @font-face {
-  font-family: "Schibsted Grotesk";
-  src: url("/fonts/schibsted-grotesk.woff2") format("woff2");
-  font-weight: 400 900;
+  font-family: "Figtree";
+  src: url("/fonts/figtree.woff2") format("woff2");
+  font-weight: 300 900;
   font-style: normal;
   font-display: swap;
 }
@@ -23,56 +23,69 @@
   font-display: swap;
 }
 
-/* A cool slate palette; green means online and amber means waiting for you. */
+/* A friendly blue on cool greys; green means online and amber means
+   waiting for you. */
 :root {
-  --radius: 0.5rem;
-  --canvas: #eef1f5;
+  --radius: 0.75rem;
+  --canvas: #e9edf7;
   --background: #ffffff;
-  --foreground: #1b2130;
+  --foreground: #172033;
   --card: #ffffff;
-  --card-foreground: #1b2130;
+  --card-foreground: #172033;
   --popover: #ffffff;
-  --popover-foreground: #1b2130;
-  --primary: #22314a;
-  --primary-foreground: #f5f7fa;
-  --secondary: #e7ebf1;
-  --secondary-foreground: #2b3a52;
-  --muted: #eef1f5;
-  --muted-foreground: #5a6475;
-  --accent: #e5eaf2;
-  --accent-foreground: #1b2130;
-  --border: #dce1e9;
-  --input: #d0d7e1;
-  --ring: #7c93bd;
+  --popover-foreground: #172033;
+  --primary: #2f5bea;
+  --primary-foreground: #ffffff;
+  --secondary: #eef1f8;
+  --secondary-foreground: #26324d;
+  --muted: #f1f3f9;
+  --muted-foreground: #56607a;
+  --accent: #eef2ff;
+  --accent-foreground: #172033;
+  --border: #e3e7f0;
+  --input: #d5dbe8;
+  --ring: #2f5bea;
   --online: #16936a;
+  --chat: #fafbfe;
+  --brand: #2f5bea;
+  --brand-soft: #dde6ff;
+  --brand-ink: #2f5bea;
 }
 .dark {
-  --canvas: #0f131a;
-  --background: #161b24;
-  --foreground: #e4e9f1;
-  --card: #161b24;
-  --card-foreground: #e4e9f1;
-  --popover: #1b212c;
-  --popover-foreground: #e4e9f1;
-  --primary: #d6deea;
-  --primary-foreground: #141922;
-  --secondary: #232b38;
-  --secondary-foreground: #cbd4e1;
-  --muted: #1d232e;
-  --muted-foreground: #8d97a9;
-  --accent: #263041;
-  --accent-foreground: #e4e9f1;
-  --border: #262e3b;
-  --input: #2f3847;
-  --ring: #5e7499;
+  --canvas: #0b0f19;
+  --background: #151b2a;
+  --foreground: #e6e9f2;
+  --card: #151b2a;
+  --card-foreground: #e6e9f2;
+  --popover: #1b2233;
+  --popover-foreground: #e6e9f2;
+  --primary: #3d6bff;
+  --primary-foreground: #ffffff;
+  --secondary: #1f2738;
+  --secondary-foreground: #cbd3e4;
+  --muted: #1f2738;
+  --muted-foreground: #98a1b8;
+  --accent: #1e2a4a;
+  --accent-foreground: #e6e9f2;
+  --border: #232b3d;
+  --input: #2a3348;
+  --ring: #5b7fff;
   --online: #34c38a;
+  --chat: #10151f;
+  --brand: #3d6bff;
+  --brand-soft: #22305a;
+  --brand-ink: #9db4ff;
 }
 
 @theme inline {
-  --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "Figtree", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "Martian Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --color-canvas: var(--canvas);
   --color-online: var(--online);
+  --color-chat: var(--chat);
+  --color-brand: var(--brand);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-ink: var(--brand-ink);
 }
 
 @layer base {
@@ -91,47 +104,65 @@
 
 /* The frame: top bar, menus, toolbars and empty states. */
 @layer components {
-  .topbar {
-    @apply bg-background/90 sticky top-0 z-20 border-b backdrop-blur;
+  /* The frame: a rail of sections on the left (a tab bar on phones)
+     and the page beside it. */
+  body {
+    @apply text-foreground;
   }
-  .topbar-inner {
-    @apply mx-auto flex h-14 max-w-6xl items-center gap-x-6 px-4 sm:px-6 max-sm:gap-x-1.5 max-sm:px-2.5;
+  .shell {
+    @apply flex min-h-dvh;
   }
-  .wordmark {
-    @apply flex items-center gap-2 text-[1.35rem] leading-none font-[800] tracking-[-0.035em];
+  .rail {
+    @apply sticky top-0 flex h-dvh w-[5.5rem] shrink-0 flex-col items-center gap-2 py-4;
   }
-  .feed-state {
-    @apply text-muted-foreground inline-flex items-center gap-1.5 text-xs font-medium tracking-normal;
+  .rail-logo {
+    @apply bg-brand relative grid size-11 place-items-center rounded-2xl text-xl leading-none font-extrabold text-white select-none;
   }
-  .feed-dot {
-    @apply bg-muted-foreground/60 size-1.5 rounded-full;
+  .rail-logo .feed-state {
+    @apply absolute -end-1 -bottom-1;
   }
-  .feed-state[data-live="true"] .feed-dot {
+  .rail-logo .feed-dot {
+    @apply bg-muted-foreground ring-canvas block size-3 rounded-full ring-[3px];
+  }
+  .rail-logo .feed-state[data-live="true"] .feed-dot {
     @apply bg-online;
   }
-  .feed-state[data-live="true"] > span:last-child {
-    @apply sr-only;
+  .rail-tabs {
+    @apply mt-5 flex flex-col gap-1.5;
   }
-  /* On a narrow screen the tabs scroll rather than push the page wider. */
-  #sections {
-    @apply h-full min-w-0 self-stretch overflow-x-auto;
-    scrollbar-width: none;
+  .rail-tab {
+    @apply text-muted-foreground hover:text-foreground focus-visible:outline-ring relative flex w-[4.5rem] cursor-pointer flex-col items-center gap-1 rounded-2xl px-1 py-2 text-[0.6875rem] font-semibold transition-colors hover:bg-background/60 focus-visible:outline-2;
   }
-  .wordmark,
-  .topbar-inner > .ms-auto {
-    @apply shrink-0;
+  .rail-tab[aria-selected="true"] {
+    @apply bg-background text-brand-ink shadow-sm;
   }
-  #sections > [role="tablist"] {
-    @apply h-full gap-1 bg-transparent p-0;
+  .rail-tab .nav-approval-badge {
+    @apply absolute top-0.5 end-2.5;
   }
-  #sections [role="tab"] {
-    @apply h-full px-2.5 text-sm font-semibold;
+  .rail-end {
+    @apply mt-auto flex flex-col items-center gap-3;
   }
-  .user-btn {
-    @apply gap-2 ps-1.5;
+  .rail-btn {
+    @apply bg-background text-foreground hover:text-brand-ink focus-visible:outline-ring grid size-11 cursor-pointer place-items-center rounded-full shadow-sm focus-visible:outline-2;
+  }
+  .rail-user {
+    @apply focus-visible:outline-ring cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2;
   }
   .user-initial {
-    @apply bg-primary text-primary-foreground grid size-6 shrink-0 place-items-center rounded-full text-[0.6875rem] font-bold;
+    @apply bg-foreground text-background grid size-10 shrink-0 place-items-center rounded-full text-sm font-bold;
+  }
+  .shell-main {
+    @apply flex min-w-0 flex-1 flex-col;
+  }
+  .content {
+    @apply mx-auto w-full max-w-6xl px-4 pt-5 pb-28 sm:px-6;
+  }
+  /* Chats fill the window; their lists scroll inside. */
+  .shell-main:has(#view-chats:not([hidden])) {
+    @apply h-dvh;
+  }
+  .content:has(> #view-chats:not([hidden])) {
+    @apply flex min-h-0 max-w-none flex-1 flex-col py-3 ps-0 pe-3;
   }
 
   /* Popovers placed by script next to the button that opened them. */
@@ -1087,24 +1118,39 @@
 /* Phones (below md). */
 @layer components {
   @media (width < 48rem) {
-    #sections [role="tab"] {
-      @apply shrink-0 gap-0.5 px-0.5 text-[0.8125rem];
+    /* The rail becomes a tab bar along the bottom. */
+    .rail {
+      @apply bg-background fixed inset-x-0 top-auto bottom-0 z-30 h-auto w-full flex-row justify-around gap-0 border-t px-1 pt-1;
+      padding-bottom: calc(0.25rem + env(safe-area-inset-bottom));
     }
-    #sections .nav-approval-badge {
-      @apply h-4 min-w-4 px-1 text-[0.625rem];
+    .rail-logo,
+    #connect-open {
+      @apply hidden;
     }
-    /* Only the initial: the tabs need the room. */
-    #app-view .user-btn.btn[data-size] {
-      @apply size-8 justify-center p-0;
+    .rail-tabs {
+      @apply mt-0 flex-1 flex-row justify-around gap-0;
     }
-    .wordmark {
-      @apply gap-1 text-[1.2rem];
+    .rail-tab {
+      @apply w-auto min-w-14 flex-1 py-1.5;
     }
-    #sections > [role="tablist"] {
-      @apply gap-0;
+    .rail-tab[aria-selected="true"] {
+      @apply bg-accent shadow-none;
     }
-    #app-view #connect-open.btn {
-      @apply px-2.5;
+    .rail-end {
+      @apply mt-0 ms-1 flex-row;
+    }
+    .user-initial {
+      @apply size-9;
+    }
+    .shell-main:has(#view-chats:not([hidden])) {
+      height: calc(100dvh - 4rem - env(safe-area-inset-bottom));
+    }
+    /* Above the tab bar. */
+    .selection-bar {
+      bottom: 4.75rem;
+    }
+    #flash {
+      bottom: calc(4.75rem + env(safe-area-inset-bottom));
     }
     /* Bigger targets for fingers. */
     #app-view .btn[data-size="sm"] {
@@ -1281,208 +1327,354 @@
   }
 }
 
-/* The conversation dialog: a header, the messages, the box, and for a
-   group a column with its members and mode. Ids beat Basecoat's dialog
-   rules. */
+/* The chats: the list of conversations and, beside it, the open one: a
+   header, the messages, the box, and for a group a column with its
+   members and mode. */
 @layer components {
-  #chat-dialog > div {
-    @apply h-[min(52rem,calc(100dvh-2rem))] w-[min(64rem,calc(100vw-2rem))] max-w-none! gap-0 overflow-hidden p-0;
+  .chats {
+    @apply flex min-h-0 flex-1 gap-3;
   }
-  #chat-dialog:not([data-group]) > div {
-    @apply w-[min(44rem,calc(100vw-2rem))];
+  .chat-list-pane {
+    @apply bg-background flex min-h-0 w-[22rem] shrink-0 flex-col overflow-hidden rounded-3xl;
   }
-  #chat-dialog .chat-head {
-    @apply flex flex-row items-center gap-2 border-b py-3 ps-5 pe-3;
+  .chat-list-head {
+    @apply grid gap-3 px-5 pt-5 pb-3;
   }
-  #chat-dialog .chat-head h2 {
-    @apply text-base leading-6;
+  .chat-list-title {
+    @apply text-2xl font-extrabold tracking-tight;
   }
-  #chat-dialog .chat-icon-btn {
+  .chat-list-head .search .input {
+    @apply bg-muted rounded-xl border-transparent;
+  }
+  .chat-list {
+    @apply min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pb-3;
+  }
+  .chat-list-empty {
+    @apply text-muted-foreground grid justify-items-center gap-3 px-6 py-10 text-center text-sm;
+  }
+  .chat-list-none {
+    @apply text-muted-foreground px-3 py-8 text-center text-sm;
+  }
+  .chat-section-title {
+    @apply text-muted-foreground px-2.5 pt-3 pb-1 text-[0.8125rem] font-bold;
+  }
+  summary.chat-section-title {
+    @apply hover:text-foreground cursor-pointer list-none rounded-lg;
+  }
+  .chat-section-list {
+    @apply grid gap-0.5;
+  }
+  .chat-item {
+    @apply hover:bg-muted focus-visible:outline-ring flex w-full cursor-pointer items-center gap-3 rounded-2xl p-2.5 text-start focus-visible:outline-2;
+  }
+  .chat-item[aria-current="true"] {
+    @apply bg-accent;
+  }
+  .chat-item[data-waiting] {
+    @apply bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/45 dark:hover:bg-amber-950/70;
+  }
+  .chat-item-text {
+    @apply grid min-w-0 flex-1 gap-0.5;
+  }
+  .chat-item-top {
+    @apply flex min-w-0 items-baseline justify-between gap-2;
+  }
+  .chat-item-name {
+    @apply truncate text-[0.9375rem] font-bold;
+  }
+  .chat-item-line {
+    @apply text-muted-foreground flex min-w-0 items-center gap-1.5 text-sm;
+  }
+  .chat-item-dot {
+    @apply bg-muted-foreground/50 size-2 shrink-0 rounded-full;
+  }
+  .chat-item[data-tone="on"] .chat-item-dot {
+    @apply bg-online;
+  }
+  .chat-item[data-tone="wait"] .chat-item-dot {
+    @apply bg-amber-500;
+  }
+  .chat-item[data-tone="danger"] .chat-item-dot {
+    @apply bg-destructive;
+  }
+  .chat-item[data-waiting] .chat-item-line {
+    @apply text-amber-900 dark:text-amber-200;
+  }
+  .chat-item-time {
+    @apply shrink-0 text-xs font-bold text-amber-800 dark:text-amber-300;
+  }
+  .chat-item-unread {
+    @apply bg-primary text-primary-foreground shrink-0 rounded-full px-2 py-0.5 text-xs font-bold;
+  }
+
+  .chat-avatar {
+    @apply inline-flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white select-none;
+  }
+  .chat-person {
+    @apply relative inline-flex shrink-0;
+  }
+  .chat-person > .chat-avatar,
+  .chat-group-avatar {
+    @apply size-12 text-lg font-bold;
+  }
+  .client-badge {
+    @apply bg-background ring-background absolute -end-1 -bottom-1 grid size-[1.375rem] place-items-center rounded-full ring-2;
+  }
+  .client-badge .client-icon > svg {
+    @apply size-3.5;
+  }
+  .chat-item[aria-current="true"] .client-badge {
+    @apply ring-accent;
+  }
+  .chat-item[data-waiting] .client-badge {
+    @apply ring-amber-50 dark:ring-amber-950;
+  }
+  .chat-group-avatar {
+    @apply bg-brand-soft text-brand-ink inline-flex shrink-0 items-center justify-center rounded-2xl text-base font-extrabold select-none;
+  }
+
+  .chat-pane {
+    @apply bg-background flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl;
+  }
+  .chat-none {
+    @apply text-muted-foreground m-auto grid justify-items-center gap-3 p-6 text-center text-sm;
+  }
+  .chat-none > svg {
+    @apply size-10 opacity-60;
+  }
+  #chat-panel {
+    @apply flex min-h-0 flex-1 flex-col;
+  }
+  #chat-panel .chat-head-avatar .chat-person > .chat-avatar,
+  #chat-panel .chat-head-avatar .chat-group-avatar {
+    @apply size-11 text-base;
+  }
+  #chat-panel .chat-sub {
+    @apply text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs;
+  }
+  #chat-panel .chat-where {
+    @apply flex min-w-0 items-center gap-1.5;
+  }
+  #chat-panel .chat-where .client-icon > svg {
+    @apply size-3.5;
+  }
+  #chat-panel .chat-presence {
+    @apply shrink-0 font-semibold;
+  }
+  #chat-panel .chat-presence[data-on="true"] {
+    @apply text-online;
+  }
+  #chat-panel .chat-id {
+    @apply truncate font-mono max-sm:hidden;
+  }
+  #chat-panel .chat-id-sep {
+    @apply max-sm:hidden;
+  }
+  #chat-panel .chat-head {
+    @apply flex flex-row items-center gap-3 border-b py-3 ps-5 pe-3;
+  }
+  #chat-panel .chat-head h2 {
+    @apply text-lg leading-6 font-extrabold;
+  }
+  #chat-panel .chat-icon-btn {
     @apply size-10 shrink-0 p-0;
   }
-  #chat-dialog .chat-body {
+  #chat-panel .chat-body {
     @apply flex min-h-0 flex-1;
   }
-  #chat-dialog .chat-main {
+  #chat-panel .chat-main {
     @apply flex min-h-0 min-w-0 flex-1 flex-col;
   }
-  #chat-dialog .chat-log {
-    @apply flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 pt-2 pb-4;
+  #chat-panel .chat-log {
+    @apply bg-chat flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6 pt-2 pb-4;
   }
-  #chat-dialog .chat-jump {
+  #chat-panel .chat-jump {
     @apply absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md;
   }
-  #chat-dialog .chat-day {
+  #chat-panel .chat-day {
     @apply text-muted-foreground mt-5 mb-1 flex items-center gap-3 text-xs font-medium before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border;
   }
 
-  #chat-dialog .chat-msg {
+  #chat-panel .chat-msg {
     @apply mt-4 flex max-w-[min(85%,40rem)] items-start gap-2.5 self-start rounded-2xl outline-none;
   }
-  #chat-dialog .chat-msg[data-kind="mine"] {
+  #chat-panel .chat-msg[data-kind="mine"] {
     @apply self-end;
   }
-  #chat-dialog .chat-msg[data-cont] {
+  #chat-panel .chat-msg[data-cont] {
     @apply mt-1;
   }
-  #chat-dialog .chat-msg[data-cont] > .chat-avatar {
+  #chat-panel .chat-msg[data-cont] > .chat-avatar {
     @apply invisible h-0;
   }
-  #chat-dialog .chat-msg[data-cont] .chat-meta {
+  #chat-panel .chat-msg[data-cont] .chat-meta {
     @apply sr-only;
   }
-  #chat-dialog .chat-avatar {
-    @apply inline-flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white select-none;
-  }
-  #chat-dialog .chat-col {
+  #chat-panel .chat-col {
     @apply grid min-w-0 grid-cols-[minmax(0,1fr)] justify-items-start gap-1;
   }
-  #chat-dialog .chat-msg[data-kind="mine"] .chat-col {
+  #chat-panel .chat-msg[data-kind="mine"] .chat-col {
     @apply justify-items-end;
   }
-  #chat-dialog .chat-meta {
+  #chat-panel .chat-meta {
     @apply text-muted-foreground flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs;
   }
-  #chat-dialog .chat-meta strong {
+  #chat-panel .chat-meta strong {
     @apply text-foreground font-semibold;
   }
-  #chat-dialog .chat-bubble {
-    @apply bg-muted grid max-w-full gap-1.5 rounded-2xl rounded-tl-md px-3.5 py-2 text-sm leading-relaxed transition-shadow;
+  #chat-panel .chat-bubble {
+    @apply bg-background grid max-w-full gap-1.5 rounded-[1.25rem] rounded-tl-md border px-4 py-2.5 text-[0.9375rem] leading-relaxed transition-shadow;
   }
-  #chat-dialog .chat-msg[data-cont] .chat-bubble {
-    @apply rounded-tl-2xl;
+  #chat-panel .chat-msg[data-cont] .chat-bubble {
+    @apply rounded-tl-[1.25rem];
   }
-  #chat-dialog .chat-msg[data-kind="mine"] .chat-bubble {
-    @apply bg-primary text-primary-foreground rounded-tl-2xl rounded-tr-md;
+  #chat-panel .chat-msg[data-kind="mine"] .chat-bubble {
+    @apply bg-primary text-primary-foreground rounded-tl-[1.25rem] rounded-tr-md border-transparent;
   }
-  #chat-dialog .chat-msg[data-kind="fyi"] .chat-bubble {
+  #chat-panel .chat-msg[data-kind="fyi"] .chat-bubble {
     @apply text-muted-foreground border border-dashed bg-transparent;
   }
-  #chat-dialog .chat-msg[data-flash] .chat-bubble {
+  #chat-panel .chat-msg[data-flash] .chat-bubble {
     @apply ring-ring ring-offset-popover ring-2 ring-offset-2;
   }
-  #chat-dialog .chat-bubble p {
+  #chat-panel .chat-bubble p {
     @apply wrap-anywhere whitespace-pre-wrap;
   }
-  #chat-dialog .chat-file {
+  #chat-panel .chat-file {
     @apply bg-background text-foreground flex max-w-full items-center gap-2 rounded-md border px-2 py-1.5 text-xs hover:underline;
   }
-  #chat-dialog .chat-ref {
+  #chat-panel .chat-ref {
     @apply text-muted-foreground hover:text-foreground flex max-w-full items-center gap-1.5 rounded-md border-s-2 bg-muted/50 px-2 py-1 text-start text-xs enabled:cursor-pointer;
   }
-  #chat-dialog .chat-status {
+  #chat-panel .chat-status {
     @apply text-muted-foreground text-xs;
   }
-  #chat-dialog .chat-status[data-done="false"] {
+  #chat-panel .chat-status[data-done="false"] {
     @apply text-amber-700 dark:text-amber-400;
   }
 
-  #chat-dialog .chat-round {
+  #chat-panel .chat-round {
     @apply mx-5 flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-start text-xs text-amber-900 ring-1 ring-amber-900/10 dark:bg-amber-950/50 dark:text-amber-200 dark:ring-amber-200/15;
   }
-  #chat-dialog .chat-round[data-done="true"] {
+  #chat-panel .chat-round[data-done="true"] {
     @apply bg-muted text-muted-foreground ring-0;
   }
 
-  #chat-dialog .chat-compose {
-    @apply grid gap-2 px-5 pt-3 pb-4;
+  #chat-panel .chat-compose {
+    @apply grid gap-2 border-t px-5 pt-3 pb-4;
   }
-  #chat-dialog .chat-recipients {
+  #chat-panel .chat-recipients {
     @apply flex min-w-0 flex-wrap items-center gap-1.5 text-xs;
   }
-  #chat-dialog .chat-chip {
+  #chat-panel .chat-chip {
     @apply bg-muted inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium;
   }
-  #chat-dialog .chat-chip-x {
+  #chat-panel .chat-chip-x {
     @apply text-muted-foreground hover:text-foreground -me-1.5 inline-flex size-6 items-center justify-center rounded-full text-base leading-none;
   }
-  #chat-dialog .chat-box {
-    @apply bg-background flex items-end gap-1 rounded-xl border p-1 shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50;
+  #chat-panel .chat-box {
+    @apply bg-muted flex items-end gap-1 rounded-3xl border border-transparent p-1 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/30;
   }
-  #chat-dialog .chat-input {
+  #chat-panel .chat-input {
     @apply placeholder:text-muted-foreground block max-h-48 min-h-10 w-full resize-none border-0 bg-transparent px-2 py-2 text-sm leading-6 outline-none;
   }
-  #chat-dialog .chat-send {
-    @apply h-10 shrink-0 gap-1.5 px-3;
+  #chat-panel .chat-send {
+    @apply h-10 shrink-0 gap-1.5 rounded-full px-4;
   }
-  #chat-dialog .chat-mentions {
+  #chat-panel .chat-mentions {
     @apply bg-popover text-popover-foreground absolute inset-x-0 bottom-full z-10 mb-2 grid max-h-64 gap-0.5 overflow-y-auto rounded-lg border p-1 shadow-md;
   }
-  #chat-dialog .chat-mention {
+  #chat-panel .chat-mention {
     @apply flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1 text-sm aria-selected:bg-accent aria-selected:text-accent-foreground;
   }
-  #chat-dialog .chat-mention .chat-avatar,
-  #chat-dialog .chat-member .chat-avatar {
+  #chat-panel .chat-mention .chat-avatar,
+  #chat-panel .chat-member .chat-avatar {
     @apply size-7;
   }
 
-  #chat-dialog .chat-aside {
+  #chat-panel .chat-aside {
     @apply bg-muted/40 grid w-72 shrink-0 content-start gap-4 overflow-y-auto border-s p-4;
   }
-  #chat-dialog .chat-member {
+  #chat-panel .chat-member {
     @apply flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-start text-sm;
   }
-  #chat-dialog button.chat-member {
+  #chat-panel button.chat-member {
     @apply hover:bg-accent focus-visible:outline-ring cursor-pointer focus-visible:outline-2;
   }
-  #chat-dialog .chat-answer {
+  #chat-panel .chat-answer {
     @apply shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium;
   }
-  #chat-dialog .chat-answer[data-state="done"] {
+  #chat-panel .chat-answer[data-state="done"] {
     @apply bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300;
   }
-  #chat-dialog .chat-answer[data-state="wait"] {
+  #chat-panel .chat-answer[data-state="wait"] {
     @apply bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300;
   }
 
   @media (width < 48rem) {
-    /* Full screen, with room for the notch and the home bar. */
-    #chat-dialog > div {
-      @apply inset-0 h-dvh max-h-none w-full translate-none rounded-none ring-0;
+    /* The list fills the screen; an open conversation covers it, with
+       room for the notch and the home bar. */
+    .content:has(> #view-chats:not([hidden])) {
+      @apply p-0;
     }
-    #chat-dialog .chat-head {
+    .chats {
+      @apply gap-0;
+    }
+    .chat-list-pane {
+      @apply w-full rounded-none;
+    }
+    .chat-list-head {
+      padding-top: calc(1rem + env(safe-area-inset-top));
+    }
+    .chat-pane {
+      @apply hidden;
+    }
+    #view-chats[data-open] > .chat-pane {
+      @apply fixed inset-0 z-40 flex rounded-none;
+    }
+    #chat-panel .chat-head {
       @apply ps-1 pe-1;
       padding-top: calc(0.5rem + env(safe-area-inset-top));
       padding-bottom: 0.5rem;
     }
-    #chat-dialog .chat-icon-btn {
+    #chat-panel .chat-icon-btn {
       @apply size-11;
     }
-    #chat-dialog .chat-log {
+    #chat-panel .chat-log {
       @apply px-3;
     }
-    #chat-dialog .chat-msg {
+    #chat-panel .chat-msg {
       @apply max-w-[90%];
     }
-    #chat-dialog .chat-round {
+    #chat-panel .chat-round {
       @apply mx-3 min-h-11;
     }
-    #chat-dialog .chat-compose {
+    #chat-panel .chat-compose {
       @apply px-3 pt-2;
       padding-bottom: calc(0.5rem + env(safe-area-inset-bottom));
     }
     /* 16 px keeps iOS from zooming in on focus. */
-    #chat-dialog .chat-input {
+    #chat-panel .chat-input {
       @apply min-h-11 py-2.5 text-base;
     }
-    #chat-dialog .chat-send {
+    #chat-panel .chat-send {
       @apply size-11 p-0;
     }
-    #chat-dialog .chat-mention {
+    #chat-panel .chat-mention {
       @apply min-h-11;
     }
-    #chat-dialog .chat-chip-x {
+    #chat-panel .chat-chip-x {
       @apply size-8;
     }
     /* The members column becomes a sheet over the messages. */
-    #chat-dialog .chat-aside {
+    #chat-panel .chat-aside {
       @apply bg-popover w-full border-s-0 px-4;
       padding-bottom: calc(1rem + env(safe-area-inset-bottom));
     }
-    #chat-dialog .chat-aside:not([data-open]) {
+    #chat-panel .chat-aside:not([data-open]) {
       display: none;
     }
-    #chat-dialog .chat-body:has(> .chat-aside[data-open]) > .chat-main {
+    #chat-panel .chat-body:has(> .chat-aside[data-open]) > .chat-main {
       display: none;
     }
   }

@@ -10,7 +10,7 @@ const INDEX: &str = include_str!("../../../web/index.html");
 const SCRIPT: &str = include_str!("../../../web/app.js");
 const STYLE: &str = include_str!("../../../web/app.css");
 /// The panel's typefaces (SIL Open Font License, licences next to them).
-const SANS: &[u8] = include_bytes!("../../../web/fonts/schibsted-grotesk.woff2");
+const SANS: &[u8] = include_bytes!("../../../web/fonts/figtree.woff2");
 const MONO: &[u8] = include_bytes!("../../../web/fonts/martian-mono.woff2");
 
 /// Content Security Policy of every panel response.
@@ -49,7 +49,7 @@ pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
             get(|| async { asset("text/css; charset=utf-8", STYLE) }),
         )
         .route(
-            "/fonts/schibsted-grotesk.woff2",
+            "/fonts/figtree.woff2",
             get(|| async { asset("font/woff2", SANS) }),
         )
         .route(
