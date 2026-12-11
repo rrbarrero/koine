@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-11
+
 ### Added
 
 - Chats can be marked as favorites with the star in the conversation's
