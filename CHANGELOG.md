@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-11
+
 ### Changed
 
 - The panel looks like a messaging app. It opens on **Chats**: a list of
