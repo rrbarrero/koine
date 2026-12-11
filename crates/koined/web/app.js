@@ -709,9 +709,11 @@ function quotaWindowView(w, stale, now) {
   const disabled = Boolean(w.disabled);
   const resetPassed = !disabled && remaining < 1 && hasReset && resetMs <= now;
   const exhausted = !disabled && pct === 0;
+  // A window of models the agent is not using now does not pause it.
+  const otherModel = !disabled && Boolean(w.other_model);
   let tone = "ok";
   if (disabled) tone = "disabled";
-  else if (stale || resetPassed) tone = "stale";
+  else if (stale || resetPassed || otherModel) tone = "stale";
   else if (pct < 20) tone = "low";
   else if (pct <= 50) tone = "warn";
 
@@ -739,6 +741,8 @@ function quotaWindowView(w, stale, now) {
     resetState = "muted";
   }
 
+  if (otherModel) resetLong = `Another model's, does not pause · ${resetLong}`;
+
   return {
     label,
     id: w.id,
@@ -751,6 +755,7 @@ function quotaWindowView(w, stale, now) {
     resetState,
     resetLong,
     resetsAt: w.resets_at,
+    otherModel,
   };
 }
 
@@ -967,10 +972,11 @@ function renderQuotaDialog() {
       const v = quotaWindowView(w, stale, now);
       const title = group.name ? cadenceTitle(cadence, v.label) : v.label;
       const statusBadge = v.disabled ? quotaStatusPill("Disabled", "offline")
-        : v.resetPassed ? quotaStatusPill("Reset passed", "expired")
-          : v.exhausted ? quotaStatusPill("Exhausted", "low")
-            : null;
-      return el("li", { class: `quota-win${stale || v.resetPassed || v.disabled ? " is-muted" : ""}` },
+        : v.otherModel ? quotaStatusPill("Other model", "offline")
+          : v.resetPassed ? quotaStatusPill("Reset passed", "expired")
+            : v.exhausted ? quotaStatusPill("Exhausted", "low")
+              : null;
+      return el("li", { class: `quota-win${stale || v.resetPassed || v.disabled || v.otherModel ? " is-muted" : ""}` },
         el("div", { class: "quota-win-head" },
           el("span", { class: "quota-win-title", text: title }),
           el("span", { class: "quota-win-value" },

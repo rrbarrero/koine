@@ -16,17 +16,58 @@ const KNOWN_BUCKETS: [(&str, &str, u64); 4] = [
 ];
 
 /// Allowlisted top-level fields from `agy`'s `statusLine` JSON.
-/// Fields like `cwd`, `workspace`, `conversation_id`, `session_id`, `model`,
-/// and `context_window` are intentionally absent and never deserialized.
-/// `email` is read only to hash it into the account key.
+/// Fields like `cwd`, `workspace`, `conversation_id`, `session_id` and
+/// `context_window` are intentionally absent and never deserialized.
+/// `email` is read only to hash it into the account key, and `model` only
+/// to know which buckets it spends: neither is kept.
 #[derive(Debug, Deserialize)]
 struct AgyStatusline {
     #[serde(default)]
     email: Option<String>,
     #[serde(default)]
+    model: Option<AgyModel>,
+    #[serde(default)]
     plan_tier: Option<String>,
     #[serde(default)]
     quota: BTreeMap<String, AgyQuotaBucket>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyModel {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+/// The bucket family a model spends: `gemini` for Google's models, `3p` for
+/// the third-party ones (Claude, GPT). `None` when it cannot be told.
+fn model_family(model: &AgyModel) -> Option<&'static str> {
+    let name = [model.id.as_deref(), model.display_name.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if name.contains("gemini") {
+        Some("gemini")
+    } else if ["claude", "sonnet", "opus", "haiku", "gpt"]
+        .iter()
+        .any(|n| name.contains(n))
+    {
+        Some("3p")
+    } else {
+        None
+    }
+}
+
+/// Whether bucket `id` belongs to another family than `family`. Buckets of
+/// no known family always count.
+fn other_family(id: &str, family: Option<&str>) -> bool {
+    let Some(family) = family else { return false };
+    ["gemini", "3p"]
+        .into_iter()
+        .any(|f| f != family && id.starts_with(&format!("{f}-")))
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,6 +110,11 @@ pub fn parse_statusline(bytes: &[u8], now: DateTime<Utc>) -> Option<AgentQuota> 
         if let Some(w) = to_window(id, None, secs, bucket, now) {
             windows.push(w);
         }
+    }
+
+    let family = input.model.as_ref().and_then(model_family);
+    for w in &mut windows {
+        w.other_model = other_family(&w.id, family);
     }
 
     AgentQuota {
@@ -199,6 +245,10 @@ mod tests {
 
         assert_eq!(quota.windows[3].id, "3p-weekly");
         assert_eq!(quota.windows[3].label.as_deref(), Some("3P 7d"));
+        // On a Gemini model, the third-party buckets are another model's.
+        assert!(!quota.windows[0].other_model && !quota.windows[1].other_model);
+        assert!(quota.windows[2].other_model && quota.windows[3].other_model);
+        assert!(!quota.windows[4].other_model);
 
         // Unknown future bucket falls back to reset_in_seconds and inferred duration.
         assert_eq!(quota.windows[4].id, "future-5h");
@@ -227,6 +277,93 @@ mod tests {
                 "leaked `{forbidden}` in {serialized}"
             );
         }
+    }
+
+    /// A statusLine with Gemini's weekly bucket nearly spent and the
+    /// third-party ones full, from `model`.
+    fn lamp(model: serde_json::Value) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "model": model,
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.9, "reset_time": "2026-12-11T15:00:00Z"},
+                "gemini-weekly": {"remaining_fraction": 0.03, "reset_time": "2026-12-13T10:09:00Z"},
+                "3p-5h": {"remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z"},
+                "3p-weekly": {"remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z"},
+                "future-5h": {"remaining_fraction": 0.5, "reset_in_seconds": 3600}
+            }
+        }))
+        .unwrap()
+    }
+
+    fn other_models(quota: &AgentQuota) -> Vec<&str> {
+        quota
+            .windows
+            .iter()
+            .filter(|w| w.other_model)
+            .map(|w| w.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn marks_the_buckets_of_the_models_not_in_use() {
+        let now = ts("2026-12-11T12:00:00Z");
+        let parse = |model| parse_statusline(&lamp(model), now).unwrap();
+        let gemini = parse(serde_json::json!({"id": "gemini-4", "display_name": "Gemini 4"}));
+        assert_eq!(other_models(&gemini), ["3p-5h", "3p-weekly"]);
+        let sonnet = parse(
+            serde_json::json!({"id": "claude-sonnet-4-6", "display_name": "Claude Sonnet 4.6"}),
+        );
+        assert_eq!(other_models(&sonnet), ["gemini-5h", "gemini-weekly"]);
+        let gpt = parse(serde_json::json!({"display_name": "GPT-OSS 120B"}));
+        assert_eq!(other_models(&gpt), ["gemini-5h", "gemini-weekly"]);
+        // A model it cannot tell, or none: every bucket counts.
+        assert!(other_models(&parse(serde_json::json!({"id": "mystery-1"}))).is_empty());
+        assert!(other_models(&parse(serde_json::Value::Null)).is_empty());
+        // Switching models changes the snapshot, so the file is rewritten.
+        assert!(!gemini.semantically_similar(&sonnet, 0.001, 60));
+        // The mark survives the trip through the quota file and the card.
+        let back: AgentQuota =
+            serde_json::from_slice(&serde_json::to_vec(&sonnet).unwrap()).unwrap();
+        assert_eq!(back.normalized().unwrap(), sonnet);
+    }
+
+    /// lamp was paused for `gemini-weekly` and stayed paused after switching
+    /// to Sonnet, whose buckets were full.
+    #[test]
+    fn switching_to_a_model_with_quota_left_ends_the_pause() {
+        use crate::app::reserve::{GateSettings, QuotaGate};
+        use koine_protocol::QuotaReserve;
+        let gate = QuotaGate::new(
+            QuotaReserve {
+                short: 0.15,
+                long: 0.05,
+            },
+            GateSettings {
+                margin: 0.02,
+                max_age: Duration::minutes(10),
+            },
+        );
+        let now = ts("2026-12-11T12:00:00Z");
+        let gemini = parse_statusline(&lamp(serde_json::json!({"id": "gemini-4"})), now).unwrap();
+        gate.observe(&gemini, now);
+        let pause = gate
+            .pause_at(now)
+            .expect("Gemini's weekly bucket is below the reserve");
+        assert_eq!(pause.windows, ["gemini-weekly"]);
+
+        let later = now + Duration::minutes(1);
+        let sonnet =
+            parse_statusline(&lamp(serde_json::json!({"id": "claude-sonnet-4-6"})), later).unwrap();
+        gate.observe(&sonnet, later);
+        assert_eq!(gate.pause_at(later), None);
+
+        // Back on Gemini, the pause comes back.
+        let after = later + Duration::minutes(1);
+        gate.observe(
+            &parse_statusline(&lamp(serde_json::json!({"id": "gemini-4"})), after).unwrap(),
+            after,
+        );
+        assert_eq!(gate.pause_at(after).unwrap().windows, ["gemini-weekly"]);
     }
 
     #[test]

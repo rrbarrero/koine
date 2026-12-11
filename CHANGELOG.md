@@ -6,6 +6,15 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- An Antigravity agent paused for quota stayed paused after switching to a
+  model with quota left: the pause counted every bucket, Gemini's and the
+  other models' alike. Only the buckets of the model in use count now.
+  Each quota window says whether it belongs to another model
+  (`other_model`); the panel shows those greyed out, and the coordinator
+  does not use them to choose members.
+
 ## [0.21.0] - 2026-12-11
 
 ### Added

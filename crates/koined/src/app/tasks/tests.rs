@@ -815,6 +815,7 @@ fn quota_card(
                 resets_at: None,
                 window_secs: Some(18_000),
                 disabled: false,
+                other_model: false,
             },
             QuotaWindow {
                 id: "7d".into(),
@@ -823,6 +824,7 @@ fn quota_card(
                 resets_at: None,
                 window_secs: Some(604_800),
                 disabled: false,
+                other_model: false,
             },
         ],
         account: None,

@@ -55,7 +55,7 @@ fn short_window(world: &World, ns: &Namespace, id: &AgentId) -> f64 {
         .and_then(|q| {
             q.windows
                 .iter()
-                .filter(|w| !w.disabled)
+                .filter(|w| !w.disabled && !w.other_model)
                 .min_by_key(|w| w.window_secs.unwrap_or(u64::MAX))
         })
         .map_or(0.0, |w| w.remaining)

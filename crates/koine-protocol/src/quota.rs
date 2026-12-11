@@ -65,6 +65,11 @@ pub struct QuotaWindow {
     /// Whether the client reports this window as disabled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
+    /// Whether the window counts other models than the one the client uses
+    /// now (Antigravity keeps one for Gemini and one for the others). It
+    /// is shown, but does not pause the agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_model: bool,
 }
 
 impl QuotaWindow {
@@ -91,6 +96,7 @@ impl QuotaWindow {
             resets_at,
             window_secs,
             disabled,
+            other_model: false,
         })
     }
 
@@ -120,6 +126,7 @@ impl QuotaWindow {
         self.id == other.id
             && self.label == other.label
             && self.disabled == other.disabled
+            && self.other_model == other.other_model
             && self.window_secs == other.window_secs
             && (self.remaining - other.remaining).abs() < remaining_epsilon
             && match (self.resets_at, other.resets_at) {
@@ -153,7 +160,10 @@ impl AgentQuota {
                 w.disabled,
             ) && seen.insert(norm.id.clone())
             {
-                windows.push(norm);
+                windows.push(QuotaWindow {
+                    other_model: w.other_model,
+                    ..norm
+                });
             }
         }
         if windows.is_empty() {
@@ -292,6 +302,7 @@ mod tests {
                 resets_at: None,
                 window_secs: None,
                 disabled: false,
+                other_model: false,
             });
         }
         let quota = AgentQuota {

@@ -515,7 +515,11 @@ longer ones, such as the weekly one, 5 %. A window without a known length
 counts as short. Agents of the same client share the setting.
 
 When any window falls below its reserve plus a margin (2 points by default,
-`--quota-margin`), the bridge pauses:
+`--quota-margin`), the bridge pauses. Only the windows of the model in use
+count: Antigravity keeps Gemini's apart from the other models' (Claude,
+GPT), so switching to a model with quota left ends the pause at its next
+status line. The panel shows the other model's windows greyed out.
+While paused:
 
 - It starts no turns for other agents' messages. They wait in the inbox, as
   over the turn limit. The operator's messages always go through.

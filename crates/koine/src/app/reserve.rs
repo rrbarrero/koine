@@ -5,6 +5,8 @@
 //!
 //! Rules:
 //! - Any window below its threshold pauses, from a fresh or a stale reading.
+//!   Disabled windows and those of models the client is not using do not
+//!   count.
 //!   A stale reading's window whose reset time has passed is ignored: its
 //!   value is no longer true.
 //! - Only a fresh reading with every window above its threshold resumes. A
@@ -205,7 +207,7 @@ impl QuotaGate {
         let low: Vec<(&QuotaWindow, f64)> = quota
             .windows
             .iter()
-            .filter(|w| !w.disabled)
+            .filter(|w| !w.disabled && !w.other_model)
             .filter(|w| !(stale && w.resets_at.is_some_and(|r| r <= now)))
             .map(|w| (w, self.threshold(&state.reserve, w)))
             .filter(|(w, threshold)| w.remaining < *threshold)
@@ -232,10 +234,14 @@ impl QuotaGate {
                 }
             }
         } else if !stale && let Some(pause) = state.pause.take() {
+            // The window that let it resume: one that paused it, or, after a
+            // switch of model, one of the model in use.
+            let counts = |w: &&QuotaWindow| !w.disabled && !w.other_model;
             let window = pause
                 .windows
                 .iter()
-                .find_map(|id| quota.windows.iter().find(|w| &w.id == id))
+                .find_map(|id| quota.windows.iter().filter(counts).find(|w| &w.id == id))
+                .or_else(|| quota.windows.iter().find(counts))
                 .or_else(|| quota.windows.first());
             if let Some(window) = window {
                 let threshold = self.threshold(&state.reserve, window);

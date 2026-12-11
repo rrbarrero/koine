@@ -2367,6 +2367,7 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
         "cwd": "/work/secret-e2e-dir",
         "conversation_id": "conv-e2e-secret-42",
         "plan_tier": "Google AI Pro",
+        "model": {"id": "claude-sonnet-e2e-model", "display_name": "Claude Sonnet E2E Model"},
         "quota": {
             "gemini-5h": {
                 "remaining_fraction": 0.743,
@@ -2474,10 +2475,17 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
         windows[2].get("resets_at").is_none(),
         "epoch 0 reset stripped"
     );
+    // On a Claude model, Gemini's buckets are another model's: shown, but
+    // they do not pause the agent.
+    assert_eq!(windows[0]["other_model"], true);
+    assert_eq!(windows[1]["other_model"], true);
+    assert!(windows[2].get("other_model").is_none());
     for pii in [
         "e2e-user@example.com",
         "secret-e2e-dir",
         "conv-e2e-secret-42",
+        "claude-sonnet-e2e-model",
+        "Claude Sonnet E2E Model",
     ] {
         assert!(!raw_sse.contains(pii), "PII `{pii}` leaked into SSE event");
     }
