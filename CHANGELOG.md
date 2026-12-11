@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-11
+
 ### Fixed
 
 - An Antigravity agent paused for quota stayed paused after switching to a
