@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-12
+
 ### Added
 
 - `koine configure <client>` (`claude`, `codex`, `antigravity`, `opencode`)
