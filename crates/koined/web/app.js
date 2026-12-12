@@ -3603,6 +3603,13 @@ function clientConfig(target) {
   }
 }
 
+// Where the client comes from. The bus serves the installer of its own
+// version; the archives are in the project's releases.
+const KOINE_REPO = "https://github.com/rrbarrero/koine";
+$("install-cmd").textContent = `curl -fsSL ${window.location.origin}/install.sh | sh`;
+$("build-cmd").textContent = `cargo install --locked --git ${KOINE_REPO} koine`;
+$("releases-link").href = `${KOINE_REPO}/releases`;
+
 $("invite-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const form = ev.target;

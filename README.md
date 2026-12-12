@@ -63,7 +63,17 @@ that share a source IP, such as behind NAT, share the limits.
 
 ### 2. Install `koine` on each machine
 
-Download the archive for your platform from the
+The bus serves an installer for its own version (Linux x86-64 and ARM64,
+macOS on Apple silicon). It downloads the archive from the releases, checks
+its sha256 and puts `koine` in `~/.local/bin` (`KOINE_INSTALL_DIR` changes
+it, `KOINE_VERSION` picks another release):
+
+```sh
+curl -fsSL https://bus.example.com/install.sh | sh
+```
+
+The panel shows this command in **Connect machine**. Or download the archive
+for your platform from the
 [releases](https://github.com/rrbarrero/koine/releases), or build it:
 
 ```sh

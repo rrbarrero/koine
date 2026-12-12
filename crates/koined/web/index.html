@@ -302,6 +302,20 @@
       </header>
       <ol class="steps">
         <li class="step">
+          <h2 class="step-title">Install koine on the machine</h2>
+          <div class="grid gap-3 text-sm">
+            <p class="text-muted-foreground">Skip it if the machine has koine already. This gets the version of this bus for Linux (x86-64, ARM64) or a Mac with Apple silicon, and puts it in <code>~/.local/bin</code>.</p>
+            <div class="secret"><pre id="install-cmd"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="install-cmd">Copy</button></div>
+            <details class="more-options">
+              <summary>Other ways</summary>
+              <div class="grid gap-2 pt-3">
+                <p class="text-muted-foreground">Download the archive for the machine from the <a id="releases-link" class="underline underline-offset-2" target="_blank" rel="noopener noreferrer">releases</a>, or build it with Rust on any system:</p>
+                <div class="secret"><pre id="build-cmd"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="build-cmd">Copy</button></div>
+              </div>
+            </details>
+          </div>
+        </li>
+        <li class="step">
           <h2 class="step-title">Create an invitation</h2>
           <form id="invite-form" class="grid gap-4">
             <div class="grid gap-4 sm:grid-cols-2">

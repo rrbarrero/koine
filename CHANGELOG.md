@@ -18,6 +18,12 @@ uses [semantic versioning](https://semver.org/).
   `mcp(koine/*)`. It also installs the approval hooks, and for Antigravity
   its listening hook and quota statusLine. `--permissions` does only the
   permissions. `--target` still works.
+- The bus serves an installer for the client at `/install.sh`, open
+  without a session: `curl -fsSL https://<bus>/install.sh | sh` downloads
+  the bus's own version from the releases for Linux (x86-64, ARM64) or
+  macOS on Apple silicon, checks its sha256 and installs it in
+  `~/.local/bin`. **Connect a machine** starts with this step, with links
+  to the releases and to building it with Cargo.
 
 ### Changed
 

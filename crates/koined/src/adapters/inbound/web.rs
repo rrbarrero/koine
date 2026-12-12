@@ -12,6 +12,14 @@ const STYLE: &str = include_str!("../../../web/app.css");
 /// The panel's typefaces (SIL Open Font License, licences next to them).
 const SANS: &[u8] = include_bytes!("../../../web/fonts/figtree.woff2");
 const MONO: &[u8] = include_bytes!("../../../web/fonts/martian-mono.woff2");
+/// The client's installer (`curl -fsSL <bus>/install.sh | sh`).
+const INSTALL: &str = include_str!("../../../web/install.sh");
+
+/// The installer, pinned to this bus's version: a client of the same
+/// release.
+fn installer() -> String {
+    INSTALL.replace("@VERSION@", env!("CARGO_PKG_VERSION"))
+}
 
 /// Content Security Policy of every panel response.
 pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
@@ -56,6 +64,11 @@ pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
             "/fonts/martian-mono.woff2",
             get(|| async { asset("font/woff2", MONO) }),
         )
+        // Open to anyone: a machine runs it before it has any credential.
+        .route(
+            "/install.sh",
+            get(|| async { asset("text/x-shellscript; charset=utf-8", installer()) }),
+        )
         // Browsers ask for it; there is none.
         .route(
             "/favicon.ico",
@@ -66,6 +79,39 @@ pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_installer_is_pinned_to_this_version_and_knows_every_released_platform() {
+        let script = installer();
+        assert!(!script.contains("@VERSION@"));
+        assert!(script.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+        let status = std::process::Command::new("sh")
+            .args(["-n", "-c", &script])
+            .status()
+            .unwrap();
+        assert!(status.success(), "install.sh is not valid sh");
+        // Every archive the release publishes is one the script can pick.
+        let release = include_str!("../../../../../.github/workflows/release.yml");
+        let mut targets: Vec<&str> = release
+            .split("target: ")
+            .skip(1)
+            .filter_map(|rest| rest.split([',', ' ', '\n']).next())
+            .filter(|t| t.contains('-'))
+            .collect();
+        targets.extend(
+            release
+                .split("TARGET: ")
+                .skip(1)
+                .filter_map(|r| r.split_whitespace().next()),
+        );
+        assert!(targets.len() >= 3, "{targets:?}");
+        for target in targets {
+            assert!(
+                script.contains(&format!("target={target} ")),
+                "install.sh misses {target}"
+            );
+        }
+    }
 
     #[test]
     fn the_panel_has_no_inline_code_or_external_resources() {
