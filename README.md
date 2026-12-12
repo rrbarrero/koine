@@ -82,8 +82,27 @@ koine init --url https://bus.example.com
 Paste the invitation when asked (it is never echoed and never goes in the
 command line). `koine init` saves the machine's credential in
 `~/.config/koine/machines/` (the name defaults to the short hostname;
-`--name` chooses another) and prints the client configuration. Configure
-each client once, for example:
+`--name` chooses another) and prints the client configuration. Then set up
+each client once with one command:
+
+```sh
+koine configure codex        # or claude, antigravity, opencode
+```
+
+It adds the koine MCP server and lets the client run koine's tools without
+asking, so the first `send` does not stop on an approval. Claude Code gets
+`mcp__koine__*` in `permissions.allow` of `~/.claude/settings.json` (and the
+server through `claude mcp add`); Codex gets `default_tools_approval_mode =
+"approve"` in `[mcp_servers.koine]`; Antigravity gets `mcp(koine/*)` in
+`permissions.allow` of `~/.gemini/antigravity-cli/settings.json`. OpenCode
+does not ask for MCP tools unless its own `permission` setting says so. It
+also installs what each client needs: the tool approval hook for Codex and
+Antigravity, and Antigravity's `SessionStart` hook and quota statusLine.
+Running it again changes nothing. `--mcp`, `--permissions`, `--listen-hook`,
+`--approvals-hook` and `--statusline` do one part only. Every koine tool is
+allowed, including those that attach local files to a message.
+
+To do it by hand instead:
 
 ```sh
 claude mcp add koine -s user -- koine bridge --target claude --project

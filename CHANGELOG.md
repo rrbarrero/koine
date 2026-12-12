@@ -6,6 +6,24 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `koine configure <client>` (`claude`, `codex`, `antigravity`, `opencode`)
+  sets up everything the client needs in one go, and running it again
+  changes nothing. It adds the MCP server and lets the client run koine's
+  tools without asking, so the first message no longer waits for an
+  approval. Claude Code gets `mcp__koine__*` in its allowed permissions
+  (and the server through `claude mcp add`), Codex
+  `default_tools_approval_mode = "approve"`, and Antigravity
+  `mcp(koine/*)`. It also installs the approval hooks, and for Antigravity
+  its listening hook and quota statusLine. `--permissions` does only the
+  permissions. `--target` still works.
+
+### Changed
+
+- The Codex configuration that `koine init` prints or writes includes
+  `default_tools_approval_mode = "approve"`.
+
 ## [0.22.0] - 2026-12-11
 
 ### Fixed

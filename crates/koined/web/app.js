@@ -3574,7 +3574,7 @@ function clientConfig(target) {
         "claude --dangerously-load-development-channels server:koine";
     case "codex":
       return `# ~/.codex/config.toml\n[mcp_servers.koine]\ncommand = "koine"\nargs = [${quoted}]\n` +
-        'required = true\nstartup_readiness = "connection"\nstartup_timeout_sec = 30';
+        'required = true\nstartup_readiness = "connection"\nstartup_timeout_sec = 30\ndefault_tools_approval_mode = "approve"';
     case "opencode":
       return "// opencode.json\n" + JSON.stringify({
         mcp: { servers: { koine: {
@@ -3620,6 +3620,11 @@ $("invite-form").addEventListener("submit", async (ev) => {
     $("init-cmd").textContent = init;
     $("init-cmd-file").textContent = `${init} --invite-token-file ./invite.tok`;
     $("client-config").textContent = clientConfig(target);
+    // `koine configure` sets up every client but these, which run by hand.
+    const configurable = !["zeroclaw", "generic"].includes(target);
+    $("configure-step").hidden = !configurable;
+    $("configure-cmd").textContent = `koine configure ${target}`;
+    $("client-config-more").open = !configurable;
     $("invite-result").hidden = false;
     $("invite-client").hidden = false;
     $("invite-result").scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "start" });

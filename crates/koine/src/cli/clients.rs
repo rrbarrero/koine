@@ -35,7 +35,8 @@ const ANTIGRAVITY_HOOK: &str = "koine-autolisten";
 
 /// The bridge uses (or, through the enrolled machine, creates) the agent of
 /// the project it starts in.
-fn bridge_args(target: Target) -> Vec<String> {
+/// The bridge command's arguments for `target`.
+pub fn bridge_args(target: Target) -> Vec<String> {
     ["bridge", "--target", target.as_str(), "--project"]
         .map(str::to_owned)
         .to_vec()
@@ -73,10 +74,14 @@ fn toml_list(items: &[String]) -> String {
     format!("[{}]", quoted.join(", "))
 }
 
+/// Codex runs every koine tool without asking for approval.
+const CODEX_TOOLS_APPROVAL: &str = "default_tools_approval_mode = \"approve\"";
+
 fn codex_block() -> String {
     format!(
         "[mcp_servers.{SERVER}]\ncommand = \"koine\"\nargs = {}\n\
-         required = true\nstartup_readiness = \"connection\"\nstartup_timeout_sec = 30\n",
+         required = true\nstartup_readiness = \"connection\"\nstartup_timeout_sec = 30\n\
+         {CODEX_TOOLS_APPROVAL}\n",
         toml_list(&bridge_args(Target::Codex))
     )
 }
@@ -205,6 +210,140 @@ pub fn write_config(target: Target, home: &Path) -> anyhow::Result<PathBuf> {
         Target::Claude | Target::Zeroclaw | Target::Generic => unreachable!("no config file"),
     }
     Ok(file)
+}
+
+/// Adds the koine MCP server to `target`'s file, unless it is already
+/// there. The edited file, or `None` when it was.
+pub fn ensure_config(target: Target, home: &Path) -> anyhow::Result<Option<PathBuf>> {
+    let Some(file) = config_file(target, home) else {
+        bail!(
+            "{} has no configuration file koine can edit",
+            target.as_str()
+        );
+    };
+    let present = match target {
+        Target::Codex => std::fs::read_to_string(&file).is_ok_and(|t| {
+            t.lines()
+                .any(|l| l.trim() == format!("[mcp_servers.{SERVER}]"))
+        }),
+        Target::Antigravity => read_json(&file)?["mcpServers"].get(SERVER).is_some(),
+        Target::Opencode => read_json(&file)?["mcp"]["servers"].get(SERVER).is_some(),
+        _ => unreachable!("no config file"),
+    };
+    if present {
+        return Ok(None);
+    }
+    write_config(target, home).map(Some)
+}
+
+/// The rule that lets `target` run every koine tool without asking, and
+/// the file that keeps it. `None` for clients that do not ask (OpenCode
+/// allows MCP tools unless told otherwise) or that koine does not set up.
+pub fn permissions_file(target: Target, home: &Path) -> Option<PathBuf> {
+    match target {
+        Target::Claude => Some(home.join(".claude/settings.json")),
+        Target::Codex => config_file(target, home),
+        Target::Antigravity => Some(home.join(".gemini/antigravity-cli/settings.json")),
+        Target::Opencode | Target::Zeroclaw | Target::Generic => None,
+    }
+}
+
+/// Lets `target` run every koine tool without asking: Claude Code's
+/// `permissions.allow` gets `mcp__koine__*`, Antigravity's `mcp(koine/*)`,
+/// and Codex's `[mcp_servers.koine]` gets `default_tools_approval_mode =
+/// "approve"`. The edited file, or `None` when it already allowed them.
+pub fn allow_tools(target: Target, home: &Path) -> anyhow::Result<Option<PathBuf>> {
+    let Some(file) = permissions_file(target, home) else {
+        bail!("{} needs no permission for koine's tools", target.as_str());
+    };
+    match target {
+        Target::Claude => add_to_list(
+            &file,
+            &["permissions", "allow"],
+            &format!("mcp__{SERVER}__*"),
+        ),
+        Target::Antigravity => add_to_list(
+            &file,
+            &["permissions", "allow"],
+            &format!("mcp({SERVER}/*)"),
+        ),
+        Target::Codex => allow_codex_tools(&file),
+        _ => unreachable!("no permissions file"),
+    }
+}
+
+/// Adds `item` to the JSON list at `path_keys` unless it is there.
+fn add_to_list(file: &Path, path_keys: &[&str], item: &str) -> anyhow::Result<Option<PathBuf>> {
+    let mut root = read_json(file)?;
+    let mut node = &mut root;
+    for key in path_keys {
+        let obj = node
+            .as_object_mut()
+            .with_context(|| format!("{}: `{key}` is not inside an object", file.display()))?;
+        let last = key == path_keys.last().expect("non-empty path");
+        node = obj
+            .entry(*key)
+            .or_insert_with(|| if last { json!([]) } else { json!({}) });
+    }
+    let list = node.as_array_mut().with_context(|| {
+        format!(
+            "{}: `{}` is not a list",
+            file.display(),
+            path_keys.join(".")
+        )
+    })?;
+    if list.iter().any(|v| v == item) {
+        return Ok(None);
+    }
+    list.push(json!(item));
+    let mut text = pretty(&root).into_bytes();
+    text.push(b'\n');
+    write_private(file, &text)?;
+    Ok(Some(file.to_owned()))
+}
+
+/// Sets `default_tools_approval_mode = "approve"` in Codex's
+/// `[mcp_servers.koine]`, replacing another mode. Other lines are kept.
+fn allow_codex_tools(file: &Path) -> anyhow::Result<Option<PathBuf>> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+    };
+    let header = format!("[mcp_servers.{SERVER}]");
+    let mut lines: Vec<&str> = text.lines().collect();
+    let Some(start) = lines.iter().position(|l| l.trim() == header) else {
+        bail!(
+            "{} has no {header}: add the MCP server first",
+            file.display()
+        );
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .map_or(lines.len(), |i| start + 1 + i);
+    let current = (start + 1..end).find(|&i| {
+        lines[i]
+            .split('=')
+            .next()
+            .is_some_and(|k| k.trim() == "default_tools_approval_mode")
+    });
+    match current {
+        Some(i) if lines[i].trim() == CODEX_TOOLS_APPROVAL => return Ok(None),
+        Some(i) => lines[i] = CODEX_TOOLS_APPROVAL,
+        // Right after the server's own keys, before any blank line.
+        None => {
+            let mut at = end;
+            while at > start + 1 && lines[at - 1].trim().is_empty() {
+                at -= 1;
+            }
+            lines.insert(at, CODEX_TOOLS_APPROVAL);
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    write_private(file, out.as_bytes())?;
+    Ok(Some(file.to_owned()))
 }
 
 /// Adds the Antigravity `SessionStart` hook that asks the agent to start
@@ -483,6 +622,7 @@ mod tests {
         assert!(text.contains(
             "[mcp_servers.koine]\ncommand = \"koine\"\nargs = [\"bridge\", \"--target\", \"codex\", \"--project\"]\n"
         ));
+        assert!(text.contains("default_tools_approval_mode = \"approve\"\n"));
         assert!(write_config(Target::Codex, home.path()).is_err());
         assert!(write_config(Target::Claude, home.path()).is_err());
     }

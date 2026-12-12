@@ -133,15 +133,24 @@ pub enum HookClient {
     },
 }
 
-/// Options of `koine configure`.
+/// Options of `koine configure`. Without any of `--mcp`, `--permissions`,
+/// `--listen-hook`, `--approvals-hook` or `--statusline`, it sets up
+/// everything the client needs. Running it again changes nothing.
 #[derive(Debug, Args)]
 pub struct ConfigureArgs {
-    /// Client to configure.
-    #[arg(long, value_enum)]
-    pub target: Target,
+    /// Client to configure (`koine configure codex`).
+    #[arg(value_enum, required_unless_present = "target")]
+    pub client: Option<Target>,
+    /// Client to configure, as an option.
+    #[arg(long, value_enum, conflicts_with = "client")]
+    pub target: Option<Target>,
     /// Add the koine MCP server to the client's configuration.
     #[arg(long)]
     pub mcp: bool,
+    /// Let the client run koine's tools without asking (Claude Code, Codex,
+    /// Antigravity).
+    #[arg(long)]
+    pub permissions: bool,
     /// Antigravity: the SessionStart hook that starts listening.
     #[arg(long)]
     pub listen_hook: bool,
@@ -151,6 +160,22 @@ pub struct ConfigureArgs {
     /// Antigravity: the quota statusLine.
     #[arg(long)]
     pub statusline: bool,
+}
+
+impl ConfigureArgs {
+    /// The client, given either way.
+    pub fn client(&self) -> Target {
+        self.client.or(self.target).expect("clap requires one")
+    }
+
+    /// Whether nothing in particular was chosen: everything then.
+    pub fn everything(&self) -> bool {
+        !(self.mcp
+            || self.permissions
+            || self.listen_hook
+            || self.approvals_hook
+            || self.statusline)
+    }
 }
 
 /// Options of `koine init`. The invitation token is never an argument:
@@ -811,6 +836,36 @@ mod tests {
         assert_eq!(b.verify_mode(), VerifyMode::Warn);
         let b = bridge(&["--target", "generic", "--verify-signatures", "strict"]).unwrap();
         assert_eq!(b.verify_mode(), VerifyMode::Strict);
+    }
+
+    #[test]
+    fn configure_takes_the_client_as_an_argument_or_an_option() {
+        let parse = |argv: &[&str]| match Cli::try_parse_from(argv).map(|c| c.command) {
+            Ok(Command::Configure(a)) => Ok((a.client(), a.everything())),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e),
+        };
+        assert_eq!(
+            parse(&["koine", "configure", "codex"]).unwrap(),
+            (Target::Codex, true)
+        );
+        assert_eq!(
+            parse(&["koine", "configure", "agy"]).unwrap(),
+            (Target::Antigravity, true)
+        );
+        assert_eq!(
+            parse(&[
+                "koine",
+                "configure",
+                "--target",
+                "codex",
+                "--approvals-hook"
+            ])
+            .unwrap(),
+            (Target::Codex, false)
+        );
+        assert!(parse(&["koine", "configure"]).is_err(), "which client?");
+        assert!(parse(&["koine", "configure", "codex", "--target", "claude"]).is_err());
     }
 
     #[test]

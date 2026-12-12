@@ -225,12 +225,24 @@ pub async fn run(args: &InitArgs, mut m: Host<'_>) -> anyhow::Result<ProfileRef>
             let file = clients::write_config(target, &m.home)?;
             writeln!(out, "Added the koine MCP server to {}", file.display())?;
         }
-        Some(target) => {
+        Some(target @ (Target::Zeroclaw | Target::Generic)) => {
             writeln!(out, "Configure {} once:\n", target.as_str())?;
             writeln!(out, "{}", clients::snippet(target).trim_end())?;
         }
+        Some(target) => {
+            writeln!(
+                out,
+                "Set up {0} once with `koine configure {0}`, or by hand:\n",
+                target.as_str()
+            )?;
+            writeln!(out, "{}", clients::snippet(target).trim_end())?;
+        }
         None => {
-            writeln!(out, "Configure each client once, for example:\n")?;
+            writeln!(
+                out,
+                "Set up each client once with `koine configure <client>` (claude, codex, \
+                 antigravity, opencode), or by hand, for example:\n"
+            )?;
             for target in [Target::Claude, Target::Codex] {
                 writeln!(out, "{}\n", clients::snippet(target).trim_end())?;
             }
@@ -271,34 +283,87 @@ pub fn configure(
     home: &std::path::Path,
     out: &mut dyn Write,
 ) -> anyhow::Result<()> {
-    let antigravity = args.target == Target::Antigravity;
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"));
+    configure_with(
+        args,
+        dirs,
+        home,
+        &codex_home,
+        std::ffi::OsStr::new("claude"),
+        out,
+    )
+}
+
+/// [`configure`] with Codex's hooks in `codex_home`, running `claude`
+/// (Claude Code's CLI) to add its MCP server.
+pub fn configure_with(
+    args: &crate::config::ConfigureArgs,
+    dirs: &ProfileDir,
+    home: &std::path::Path,
+    codex_home: &std::path::Path,
+    claude: &std::ffi::OsStr,
+    out: &mut dyn Write,
+) -> anyhow::Result<()> {
+    let target = args.client();
+    let antigravity = target == Target::Antigravity;
     if !antigravity && (args.listen_hook || args.statusline) {
-        bail!("--listen-hook and --statusline only apply to --target antigravity");
+        bail!("--listen-hook and --statusline only apply to antigravity");
     }
-    if args.approvals_hook && !matches!(args.target, Target::Antigravity | Target::Codex) {
-        bail!("--approvals-hook requires --target antigravity or --target codex");
+    if args.approvals_hook && !matches!(target, Target::Antigravity | Target::Codex) {
+        bail!("--approvals-hook only applies to antigravity or codex");
     }
-    if !(args.mcp || args.listen_hook || args.approvals_hook || args.statusline) {
-        bail!("choose what to configure: --mcp, --listen-hook, --approvals-hook or --statusline");
+    if args.permissions && clients::permissions_file(target, home).is_none() {
+        bail!("{} needs no permission for koine's tools", target.as_str());
     }
-    if args.mcp {
-        let file = clients::write_config(args.target, home)?;
-        writeln!(out, "Added the koine MCP server to {}", file.display())?;
+    let all = args.everything();
+    if all && matches!(target, Target::Zeroclaw | Target::Generic) {
+        bail!(
+            "koine cannot configure {} on its own: `koine init --target {}` prints its setup",
+            target.as_str(),
+            target.as_str()
+        );
     }
-    if args.listen_hook {
+    let mcp = args.mcp || all;
+    let permissions =
+        args.permissions || (all && clients::permissions_file(target, home).is_some());
+    let listen_hook = args.listen_hook || (all && antigravity);
+    let approvals_hook =
+        args.approvals_hook || (all && matches!(target, Target::Antigravity | Target::Codex));
+    let statusline = args.statusline || (all && antigravity);
+
+    if mcp {
+        if target == Target::Claude {
+            claude_mcp(claude, out)?;
+        } else {
+            match clients::ensure_config(target, home)? {
+                Some(file) => writeln!(out, "Added the koine MCP server to {}", file.display())?,
+                None => writeln!(out, "The koine MCP server is already configured")?,
+            }
+        }
+    }
+    if permissions {
+        match clients::allow_tools(target, home)? {
+            Some(file) => writeln!(
+                out,
+                "Allowed koine's tools without asking in {}",
+                file.display()
+            )?,
+            None => writeln!(out, "koine's tools already run without asking")?,
+        }
+    }
+    if listen_hook {
         match clients::install_antigravity_hook(home)? {
             Some(file) => writeln!(out, "Added the SessionStart hook to {}", file.display())?,
             None => writeln!(out, "The SessionStart hook is already installed")?,
         }
     }
-    if args.approvals_hook {
+    if approvals_hook {
         let installed = if antigravity {
             clients::install_antigravity_approvals_hook(home)?
         } else {
-            let codex_home = std::env::var_os("CODEX_HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| home.join(".codex"));
-            clients::install_codex_approvals_hook(&codex_home)?
+            clients::install_codex_approvals_hook(codex_home)?
         };
         match installed {
             Some(file) => writeln!(out, "Wrote the tool approval hook to {}", file.display())?,
@@ -312,12 +377,63 @@ pub fn configure(
             )?;
         }
     }
-    if args.statusline {
+    if statusline {
         match clients::install_antigravity_statusline(home, dirs.root())? {
             Some(file) => writeln!(out, "Configured quota statusLine in {}", file.display())?,
             None => writeln!(out, "The quota statusLine is already installed")?,
         }
     }
+    if target == Target::Claude && mcp {
+        writeln!(
+            out,
+            "Start Claude Code with `claude --dangerously-load-development-channels server:{}` \
+             so messages reach it on their own.",
+            clients::SERVER
+        )?;
+    }
+    Ok(())
+}
+
+/// Adds the koine MCP server to Claude Code for every project, with its
+/// own CLI, unless it has it already.
+fn claude_mcp(claude: &std::ffi::OsStr, out: &mut dyn Write) -> anyhow::Result<()> {
+    use std::process::{Command, Stdio};
+    let run = |args: &[&str]| {
+        Command::new(claude)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+    };
+    let present = run(&["mcp", "get", clients::SERVER]).with_context(|| {
+        format!(
+            "running `{}` (Claude Code); add the server by hand: {}",
+            claude.to_string_lossy(),
+            clients::snippet(Target::Claude)
+                .lines()
+                .next()
+                .unwrap_or_default()
+        )
+    })?;
+    if present.status.success() {
+        writeln!(out, "Claude Code already has the koine MCP server")?;
+        return Ok(());
+    }
+    let mut add = vec!["mcp", "add", clients::SERVER, "-s", "user", "--", "koine"];
+    let bridge = clients::bridge_args(Target::Claude);
+    add.extend(bridge.iter().map(String::as_str));
+    let added = run(&add)?;
+    if !added.status.success() {
+        bail!(
+            "`claude mcp add` failed: {}",
+            String::from_utf8_lossy(&added.stderr).trim()
+        );
+    }
+    writeln!(
+        out,
+        "Added the koine MCP server to Claude Code (user scope)"
+    )?;
     Ok(())
 }
 

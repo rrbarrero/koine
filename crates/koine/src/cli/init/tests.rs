@@ -335,33 +335,204 @@ async fn write_config_and_url_rules() {
     assert!(api_base("http://127.0.0.1:8080").is_ok());
 }
 
-#[test]
-fn configure_writes_local_setup_without_an_invitation() {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
-    let dirs = ProfileDir::new(tmp.path().join("config"));
-    let args = |approvals_hook, mcp| crate::config::ConfigureArgs {
-        target: Target::Antigravity,
-        mcp,
+fn configure_args(client: Target) -> crate::config::ConfigureArgs {
+    crate::config::ConfigureArgs {
+        client: Some(client),
+        target: None,
+        mcp: false,
+        permissions: false,
         listen_hook: false,
-        approvals_hook,
+        approvals_hook: false,
         statusline: false,
-    };
-    let mut out = Vec::new();
-    configure(&args(true, true), &dirs, &home, &mut out).unwrap();
-    let text = String::from_utf8(out).unwrap();
-    assert!(text.contains("tool approval hook"), "{text}");
-    assert!(home.join(".gemini/config/hooks.json").exists());
+    }
+}
+
+struct Setup {
+    _tmp: tempfile::TempDir,
+    home: std::path::PathBuf,
+    codex_home: std::path::PathBuf,
+    dirs: ProfileDir,
+    claude: std::path::PathBuf,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let codex_home = tmp.path().join("codex-home");
+        let dirs = ProfileDir::new(tmp.path().join("config"));
+        // A Claude Code CLI that remembers the servers added.
+        let claude = tmp.path().join("claude");
+        let added = tmp.path().join("claude-added");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{log}'\n\
+                 if [ \"$2\" = get ]; then test -f '{added}'; exit $?; fi\n\
+                 if [ \"$2\" = add ]; then touch '{added}'; fi\n",
+                log = tmp.path().join("claude-log").display(),
+                added = added.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self {
+            _tmp: tmp,
+            home,
+            codex_home,
+            dirs,
+            claude,
+        }
+    }
+
+    fn run(&self, args: &crate::config::ConfigureArgs) -> anyhow::Result<String> {
+        let mut out = Vec::new();
+        configure_with(
+            args,
+            &self.dirs,
+            &self.home,
+            &self.codex_home,
+            self.claude.as_os_str(),
+            &mut out,
+        )?;
+        Ok(String::from_utf8(out).unwrap())
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.home.join(path)).unwrap()
+    }
+
+    fn claude_log(&self) -> String {
+        std::fs::read_to_string(self.claude.with_file_name("claude-log")).unwrap_or_default()
+    }
+}
+
+#[test]
+fn configure_codex_sets_up_everything_once() {
+    let s = Setup::new();
+    let text = s.run(&configure_args(Target::Codex)).unwrap();
+    assert!(text.contains("Added the koine MCP server"), "{text}");
+    let config = s.read(".codex/config.toml");
+    assert!(config.contains("[mcp_servers.koine]"), "{config}");
     assert!(
-        configure(&args(false, false), &dirs, &home, &mut Vec::new()).is_err(),
-        "nothing chosen"
+        config.contains("default_tools_approval_mode = \"approve\""),
+        "{config}"
     );
-    let opencode = crate::config::ConfigureArgs {
-        target: Target::Opencode,
-        ..args(true, false)
+    assert!(s.codex_home.join("hooks.json").exists());
+    // Again: nothing changes and nothing fails.
+    let again = s.run(&configure_args(Target::Codex)).unwrap();
+    assert!(again.contains("already configured"), "{again}");
+    assert!(again.contains("already run without asking"), "{again}");
+    assert!(again.contains("hook is already installed"), "{again}");
+    assert_eq!(s.read(".codex/config.toml"), config);
+}
+
+#[test]
+fn configure_codex_permissions_fixes_an_older_setup() {
+    let s = Setup::new();
+    let file = s.home.join(".codex/config.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "[mcp_servers.koine]\ncommand = \"koine\"\nrequired = true\n\n[mcp_servers.other]\ncommand = \"x\"\n",
+    )
+    .unwrap();
+    let args = crate::config::ConfigureArgs {
+        permissions: true,
+        ..configure_args(Target::Codex)
     };
-    assert!(
-        configure(&opencode, &dirs, &home, &mut Vec::new()).is_err(),
-        "requires an approval-capable client"
+    s.run(&args).unwrap();
+    assert_eq!(
+        s.read(".codex/config.toml"),
+        "[mcp_servers.koine]\ncommand = \"koine\"\nrequired = true\ndefault_tools_approval_mode = \"approve\"\n\n[mcp_servers.other]\ncommand = \"x\"\n"
     );
+    assert!(
+        !s.codex_home.join("hooks.json").exists(),
+        "only what was asked"
+    );
+}
+
+#[test]
+fn configure_antigravity_sets_up_everything() {
+    let s = Setup::new();
+    let text = s.run(&configure_args(Target::Antigravity)).unwrap();
+    for done in [
+        "MCP server",
+        "Allowed koine's tools",
+        "SessionStart hook",
+        "tool approval hook",
+        "statusLine",
+    ] {
+        assert!(text.contains(done), "{done}: {text}");
+    }
+    let settings: serde_json::Value =
+        serde_json::from_str(&s.read(".gemini/antigravity-cli/settings.json")).unwrap();
+    assert_eq!(
+        settings["permissions"]["allow"],
+        serde_json::json!(["mcp(koine/*)"])
+    );
+    assert!(
+        s.read(".gemini/config/mcp_config.json")
+            .contains("\"koine\"")
+    );
+    assert!(s.run(&configure_args(Target::Antigravity)).is_ok(), "again");
+}
+
+#[test]
+fn configure_claude_adds_the_server_with_its_cli_and_allows_the_tools() {
+    let s = Setup::new();
+    let settings = s.home.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        r#"{"permissions":{"allow":["Bash(ls:*)"]},"theme":"dark"}"#,
+    )
+    .unwrap();
+    let text = s.run(&configure_args(Target::Claude)).unwrap();
+    assert!(
+        text.contains("Added the koine MCP server to Claude Code"),
+        "{text}"
+    );
+    assert!(
+        text.contains("--dangerously-load-development-channels server:koine"),
+        "{text}"
+    );
+    assert!(
+        s.claude_log()
+            .contains("mcp add koine -s user -- koine bridge --target claude --project"),
+        "{}",
+        s.claude_log()
+    );
+    let v: serde_json::Value = serde_json::from_str(&s.read(".claude/settings.json")).unwrap();
+    assert_eq!(
+        v["permissions"]["allow"],
+        serde_json::json!(["Bash(ls:*)", "mcp__koine__*"])
+    );
+    assert_eq!(v["theme"], "dark");
+    let again = s.run(&configure_args(Target::Claude)).unwrap();
+    assert!(
+        again.contains("already has the koine MCP server"),
+        "{again}"
+    );
+    assert_eq!(s.claude_log().matches("mcp add").count(), 1);
+}
+
+#[test]
+fn configure_refuses_what_does_not_apply() {
+    let s = Setup::new();
+    assert!(
+        s.run(&configure_args(Target::Generic)).is_err(),
+        "nothing to write"
+    );
+    let opencode = |f: fn(&mut crate::config::ConfigureArgs)| {
+        let mut a = configure_args(Target::Opencode);
+        f(&mut a);
+        s.run(&a)
+    };
+    assert!(opencode(|a| a.approvals_hook = true).is_err());
+    assert!(opencode(|a| a.permissions = true).is_err());
+    let text = opencode(|_| {}).unwrap();
+    assert!(text.contains("MCP server"), "{text}");
+    assert!(!text.contains("tools"), "OpenCode does not ask: {text}");
 }

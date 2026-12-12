@@ -355,8 +355,17 @@
         <li id="invite-client" class="step" hidden>
           <h2 class="step-title">Set up the client, once</h2>
           <div class="grid gap-3 text-sm">
-            <p class="text-muted-foreground"><code>koine init</code> prints this too.</p>
-            <div class="secret"><pre id="client-config"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="client-config">Copy</button></div>
+            <div id="configure-step" class="grid gap-2">
+              <p class="text-muted-foreground">On that machine, run this. It adds koine to the client and lets it use koine's tools without asking.</p>
+              <div class="secret"><pre id="configure-cmd"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="configure-cmd">Copy</button></div>
+            </div>
+            <details id="client-config-more" class="more-options">
+              <summary>By hand</summary>
+              <div class="grid gap-2 pt-3">
+                <p class="text-muted-foreground"><code>koine init</code> prints this too.</p>
+                <div class="secret"><pre id="client-config"></pre><button type="button" class="btn" data-variant="outline" data-size="sm" data-copy="client-config">Copy</button></div>
+              </div>
+            </details>
           </div>
         </li>
       </ol>
