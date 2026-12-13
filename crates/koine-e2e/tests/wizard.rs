@@ -510,7 +510,7 @@ async fn agent_of(config: &Path, root: &Path) -> String {
 #[ignore = "needs the docker compose dev stack (make test-e2e)"]
 async fn removing_the_old_host_of_a_renamed_machine_keeps_its_connected_agents() {
     let admin = Admin::login().await;
-    let ns = unique("rehost");
+    let ns = unique("machine");
     admin
         .post("/api/v1/admin/namespaces", json!({"name": ns}))
         .await;
