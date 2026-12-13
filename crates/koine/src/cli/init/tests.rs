@@ -536,3 +536,62 @@ fn configure_refuses_what_does_not_apply() {
     assert!(text.contains("MCP server"), "{text}");
     assert!(!text.contains("tools"), "OpenCode does not ask: {text}");
 }
+
+#[test]
+fn configure_opencode_keeps_the_bridge_running_in_idle_directories() {
+    let s = Setup::new();
+    let text = s.run(&configure_args(Target::Opencode)).unwrap();
+    assert!(
+        text.contains("Set experimental.location_idle_timeout to false"),
+        "{text}"
+    );
+    let file = ".config/opencode/opencode.json";
+    let written = s.read(file);
+    let v: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(v["experimental"]["location_idle_timeout"], false);
+    assert_eq!(v["mcp"]["servers"]["koine"]["type"], "local");
+
+    let again = s.run(&configure_args(Target::Opencode)).unwrap();
+    assert!(
+        again.contains("already keeps the bridge running"),
+        "{again}"
+    );
+    assert_eq!(s.read(file), written);
+
+    // A value the user chose stays, with a warning.
+    let chosen = written.replace(
+        "\"location_idle_timeout\": false",
+        "\"location_idle_timeout\": \"2 hours\"",
+    );
+    std::fs::write(s.home.join(file), &chosen).unwrap();
+    let warned = s.run(&configure_args(Target::Opencode)).unwrap();
+    assert!(
+        warned.contains("Warning:") && warned.contains("\"2 hours\"; left as it is"),
+        "{warned}"
+    );
+    assert_eq!(s.read(file), chosen);
+}
+
+#[test]
+fn configure_opencode_never_rewrites_a_jsonc_file_with_comments() {
+    let s = Setup::new();
+    let file = ".config/opencode/opencode.jsonc";
+    let original = "{\n  // my models\n  \"theme\": \"dark\",\n}\n";
+    std::fs::create_dir_all(s.home.join(".config/opencode")).unwrap();
+    std::fs::write(s.home.join(file), original).unwrap();
+    let text = s.run(&configure_args(Target::Opencode)).unwrap();
+    assert!(
+        text.contains("opencode.jsonc has comments or trailing commas"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Add this by hand at the top level of the object:\n\n\"mcp\": {"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"experimental\": {\n  \"location_idle_timeout\": false\n}"),
+        "{text}"
+    );
+    assert_eq!(s.read(file), original);
+    assert!(!s.home.join(".config/opencode/opencode.json").exists());
+}

@@ -132,10 +132,29 @@ Antigravity it also adds the `SessionStart` hook to
 (`--install-hook` adds just the hook). Ready-made snippets for every client
 are in [`examples/`](examples/).
 
-OpenCode needs no extra setting: the bridge uses the v2 service when
+The bridge uses the OpenCode v2 service when
 `~/.local/state/opencode/service.json` exists (or under `$XDG_STATE_HOME`)
 and the v1 server otherwise. `--opencode-url` forces v1 and
 `--opencode-service-file` forces v2.
+
+OpenCode 2.x unloads a directory's services, its MCP servers included,
+after 60 minutes without session activity; an open TUI does not count. That
+closes the bridge, and the agent stays offline, receiving nothing from the
+bus, until the session is used again. So `koine configure opencode` (and
+`--write-config`) also sets `"experimental": { "location_idle_timeout":
+false }`, next to whatever else `experimental` holds. The cost: OpenCode never unloads any directory it
+opened, koine's or not, so their MCP servers and other services keep their
+memory until the OpenCode service restarts. A value you set yourself (a
+duration such as `"8 hours"`) is kept, with a warning: the bridge then
+stops after that long without activity. The setting needs OpenCode 2.1.2
+or later.
+
+OpenCode reads both `~/.config/opencode/opencode.json` and
+`opencode.jsonc`, the second overriding the first. koine looks at both,
+writes to `opencode.jsonc` when it exists (where OpenCode itself saves its
+settings) and creates `opencode.json` otherwise. It never rewrites a file
+with comments or trailing commas, which would lose them: it prints the
+exact lines to add by hand, and where.
 
 That is all. The first time a client starts in a project (the Git worktree,
 or the working directory outside Git), its bridge asks the bus for an agent

@@ -13,5 +13,8 @@
         "codemode": false
       }
     }
+  },
+  "experimental": {
+    "location_idle_timeout": false
   }
 }

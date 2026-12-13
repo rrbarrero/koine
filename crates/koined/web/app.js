@@ -3728,6 +3728,7 @@ function clientConfig(target) {
           command: ["koine", ...bridge],
           codemode: false,
         } } },
+        experimental: { location_idle_timeout: false },
       }, null, 2);
     case "antigravity": {
       const tools = {};

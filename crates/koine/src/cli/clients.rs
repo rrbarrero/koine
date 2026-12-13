@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use crate::adapters::profiles::write_private;
 use crate::config::Target;
 
+pub mod opencode;
+
 /// MCP server name used in every client.
 pub const SERVER: &str = "koine";
 
@@ -97,7 +99,10 @@ pub fn snippet(target: Target) -> String {
         Target::Codex => format!("# ~/.codex/config.toml\n{}", codex_block()),
         Target::Opencode => format!(
             "// opencode.json\n{}",
-            pretty(&json!({ "mcp": { "servers": { SERVER: opencode_entry() } } }))
+            pretty(&json!({
+                "mcp": { "servers": { SERVER: opencode_entry() } },
+                "experimental": { opencode::IDLE_KEY: false },
+            }))
         ),
         Target::Antigravity => format!(
             "// ~/.gemini/config/mcp_config.json\n{}",
@@ -204,9 +209,16 @@ pub fn write_config(target: Target, home: &Path) -> anyhow::Result<PathBuf> {
         Target::Antigravity => {
             insert_json(&file, &["mcpServers", SERVER], antigravity_entry())?;
         }
-        Target::Opencode => {
-            insert_json(&file, &["mcp", "servers", SERVER], opencode_entry())?;
-        }
+        Target::Opencode => match opencode::ensure_mcp(home)? {
+            opencode::Edit::Written(written) => return Ok(written),
+            opencode::Edit::ByHand(file, how) => bail!(
+                "{} has comments or trailing commas, which koine does not rewrite; add {how}",
+                file.display()
+            ),
+            _ => bail!(
+                "OpenCode's configuration already has `mcp.servers.{SERVER}`; remove it or edit it by hand"
+            ),
+        },
         Target::Claude | Target::Zeroclaw | Target::Generic => unreachable!("no config file"),
     }
     Ok(file)
@@ -227,7 +239,16 @@ pub fn ensure_config(target: Target, home: &Path) -> anyhow::Result<Option<PathB
                 .any(|l| l.trim() == format!("[mcp_servers.{SERVER}]"))
         }),
         Target::Antigravity => read_json(&file)?["mcpServers"].get(SERVER).is_some(),
-        Target::Opencode => read_json(&file)?["mcp"]["servers"].get(SERVER).is_some(),
+        Target::Opencode => {
+            return match opencode::ensure_mcp(home)? {
+                opencode::Edit::Written(file) => Ok(Some(file)),
+                opencode::Edit::ByHand(file, how) => bail!(
+                    "{} has comments or trailing commas, which koine does not rewrite; add {how}",
+                    file.display()
+                ),
+                _ => Ok(None),
+            };
+        }
         _ => unreachable!("no config file"),
     };
     if present {

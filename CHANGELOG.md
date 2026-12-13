@@ -6,6 +6,23 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- An OpenCode agent went offline about an hour after its session was last
+  used, with the session still open: OpenCode 2.x unloads an idle
+  directory's services after 60 minutes and closes its MCP servers, the
+  bridge among them, until the session is used again. `koine configure
+  opencode` and `koine init --write-config` now set
+  `experimental.location_idle_timeout` to `false` in OpenCode's global
+  configuration, merged into `experimental`. A value the user already set is
+  kept, with a warning. OpenCode then never unloads a directory, so every
+  directory it opened keeps its services in memory until OpenCode restarts.
+- `koine configure opencode` and `koine init --write-config` ignored
+  `~/.config/opencode/opencode.jsonc`, which OpenCode reads after
+  `opencode.json` and lets win. They now look at both files and write to
+  `opencode.jsonc` when it exists. A file with comments or trailing commas
+  is never rewritten: the output gives the exact lines to add, and where.
+
 ## [0.24.1] - 2026-12-13
 
 ### Fixed

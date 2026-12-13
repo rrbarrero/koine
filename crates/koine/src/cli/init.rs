@@ -221,6 +221,7 @@ pub async fn run(args: &InitArgs, mut m: Host<'_>) -> anyhow::Result<ProfileRef>
         machine.name
     )?;
     match args.target {
+        Some(Target::Opencode) if args.write_config => opencode_setup(&m.home, out)?,
         Some(target) if args.write_config => {
             let file = clients::write_config(target, &m.home)?;
             writeln!(out, "Added the koine MCP server to {}", file.display())?;
@@ -336,6 +337,8 @@ pub fn configure_with(
     if mcp {
         if target == Target::Claude {
             claude_mcp(claude, out)?;
+        } else if target == Target::Opencode {
+            opencode_setup(home, out)?;
         } else {
             match clients::ensure_config(target, home)? {
                 Some(file) => writeln!(out, "Added the koine MCP server to {}", file.display())?,
@@ -390,6 +393,58 @@ pub fn configure_with(
              so messages reach it on their own.",
             clients::SERVER
         )?;
+    }
+    Ok(())
+}
+
+/// Adds the koine MCP server to OpenCode and keeps OpenCode from closing
+/// the bridge of an idle directory, and says what it did. A file with
+/// comments is never rewritten: the output says what to add by hand.
+fn opencode_setup(home: &std::path::Path, out: &mut dyn Write) -> anyhow::Result<()> {
+    use clients::opencode::{self, Edit};
+    let by_hand = |out: &mut dyn Write, file: &std::path::Path, how: &str| {
+        writeln!(
+            out,
+            "{} has comments or trailing commas, which koine does not rewrite. \
+             Add this by hand {how}\n",
+            file.display()
+        )
+    };
+    match opencode::ensure_mcp(home)? {
+        Edit::Written(file) => writeln!(out, "Added the koine MCP server to {}", file.display())?,
+        Edit::ByHand(file, how) => by_hand(out, &file, &how)?,
+        Edit::Present | Edit::Kept(..) => {
+            writeln!(out, "The koine MCP server is already configured")?;
+        }
+    }
+    match opencode::keep_loaded(home)? {
+        Edit::Written(file) => writeln!(
+            out,
+            "Set experimental.location_idle_timeout to false in {}, so OpenCode keeps the \
+             bridge running in idle directories",
+            file.display()
+        )?,
+        Edit::ByHand(file, how) => {
+            writeln!(
+                out,
+                "OpenCode closes the bridge after 60 minutes without session activity."
+            )?;
+            by_hand(out, &file, &how)?;
+        }
+        Edit::Present => {
+            writeln!(
+                out,
+                "OpenCode already keeps the bridge running in idle directories"
+            )?;
+        }
+        Edit::Kept(file, value) => writeln!(
+            out,
+            "Warning: {} sets experimental.location_idle_timeout to {value}; left as it is. \
+             OpenCode closes the bridge after that long without session activity, and the \
+             agent stays offline until the session is used again. Set it to false to keep it \
+             online.",
+            file.display()
+        )?,
     }
     Ok(())
 }
