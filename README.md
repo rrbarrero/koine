@@ -411,12 +411,17 @@ native approval policy and sandbox enabled. Enable dashboard management for
 the agent or the individual conversation when you want to review requests
 remotely. Each decision applies to one request. When there is no verified
 decision, including on timeout, Codex continues its native approval flow.
+Network-access prompts arrive marked `[network access to <target>]`; a
+command Codex wants to run outside its sandbox shows the agent's reason
+below it. Patches, MCP tools and commands that look like they carry a
+secret stay in Codex's terminal. Each call leaves one line in
+`<state>/logs/hooks/codex.log` saying how it ended, never the command.
 
 The bridge advertises support when its private socket opens, under
 `approvals/codex/` with a hash of the Codex home and project. The installed
 hook and its trust setting take effect in Codex itself. The bridge checks
 that a loaded local CLI thread owns the request. The dashboard path is for
-ordinary Bash confirmations and uses the existing signed approval API.
+Bash confirmations and uses the existing signed approval API.
 `--no-approvals` disables the socket on the bridge.
 
 ### Wake a pull client

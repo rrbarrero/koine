@@ -38,7 +38,8 @@ fn filters_tools_and_bounds_arguments_without_splitting_unicode() {
 async fn absent_socket_and_unmanaged_scope_are_silent() {
     let dir = directory();
     let request = || LocalRequest::from_hook(input("run_command"), &[], &[], 1).unwrap();
-    assert_eq!(ask_socket(dir.path(), request()).await, None);
+    let absent = ask_socket(dir.path(), request()).await.unwrap_err();
+    assert!(absent.starts_with("bridge not reachable"), "{absent}");
 
     let local = ApprovalSocket::bind(dir.path()).unwrap();
     assert!(ApprovalSocket::bind(dir.path()).is_err());
@@ -55,7 +56,7 @@ async fn absent_socket_and_unmanaged_scope_are_silent() {
         // An unmanaged bridge closes its side without a decision.
     };
     let (answer, ()) = tokio::join!(ask_socket(dir.path(), request()), marker);
-    assert_eq!(answer, None);
+    assert_eq!(answer, Ok(None));
 }
 
 #[tokio::test]
@@ -63,7 +64,10 @@ async fn bridge_timeout_leaves_the_native_policy_in_control() {
     let dir = directory();
     let _local = ApprovalSocket::bind(dir.path()).unwrap();
     let request = LocalRequest::from_hook(input("run_command"), &[], &[], 1).unwrap();
-    assert_eq!(ask_socket(dir.path(), request).await, None);
+    assert_eq!(
+        ask_socket(dir.path(), request).await,
+        Err("no decision within 1s".into())
+    );
 }
 
 #[tokio::test]
@@ -108,7 +112,7 @@ async fn truncated_hooks_stay_local_and_eligible_hooks_share_a_management_lookup
     for payload in [command, cwd] {
         let req = LocalRequest::from_hook(payload, &[], &[], 2).unwrap();
         assert!(req.truncated);
-        assert_eq!(ask_socket(dir.path(), req).await, None);
+        assert_eq!(ask_socket(dir.path(), req).await, Ok(None));
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
@@ -117,7 +121,7 @@ async fn truncated_hooks_stay_local_and_eligible_hooks_share_a_management_lookup
         ask_socket(dir.path(), eligible()),
         ask_socket(dir.path(), eligible()),
     );
-    assert_eq!((a, b), (None, None));
+    assert_eq!((a, b), (Ok(None), Ok(None)));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     http.abort();
 }

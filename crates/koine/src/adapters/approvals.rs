@@ -264,13 +264,18 @@ fn answer_line(decision: Option<&HookDecision>) -> String {
     format!("{value}\n")
 }
 
-/// The hook's own log, `<state>/logs/hooks/antigravity.log`: one line per
+/// The Antigravity hook's own log, `<state>/logs/hooks/antigravity.log`.
+fn hook_log(state_dir: Option<&Path>, line: &str) {
+    client_hook_log(state_dir, "antigravity", line);
+}
+
+/// A client hook's own log, `<state>/logs/hooks/<client>.log`: one line per
 /// call saying how it ended, since the client shows none of it. Never the
 /// command or file contents.
-fn hook_log(state_dir: Option<&Path>, line: &str) {
+fn client_hook_log(state_dir: Option<&Path>, client: &str, line: &str) {
     use crate::adapters::logs::{LOG_FILES, MAX_LOG_BYTES, RotatingFile};
     let Some(state) = state_dir else { return };
-    let path = state.join("logs/hooks/antigravity.log");
+    let path = state.join(format!("logs/hooks/{client}.log"));
     if let Ok(mut file) = RotatingFile::open(&path, MAX_LOG_BYTES, LOG_FILES) {
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let _ = writeln!(file, "{now} {line}");
@@ -423,12 +428,18 @@ async fn traced_hook(
     }
 }
 
-async fn ask_socket(state_dir: &Path, req: LocalRequest) -> Option<HookDecision> {
+/// One request to the bridge, waiting at most its `wait_seconds`; `Err`
+/// says why the bridge could not be asked.
+async fn ask_socket(state_dir: &Path, req: LocalRequest) -> Result<Option<HookDecision>, String> {
     let wait = req.wait_seconds;
-    timeout(Duration::from_secs(wait), exchange(state_dir, req))
-        .await
-        .ok()?
-        .ok()?
+    match timeout(Duration::from_secs(wait), exchange(state_dir, req)).await {
+        Ok(Ok(decision)) => Ok(decision),
+        Ok(Err(e)) => Err(format!(
+            "bridge not reachable at {}: {e:#}",
+            state_dir.display()
+        )),
+        Err(_) => Err(format!("no decision within {wait}s")),
+    }
 }
 
 /// One request over the bridge's socket. `Ok(None)` when it answers with
@@ -669,9 +680,13 @@ impl ApprovalBridge {
         let result = timeout(wait, async {
             match (scope, request.codex.as_ref()) {
                 (Some(scope), Some(context)) => {
-                    if request.tool != "Bash"
-                        || !scope.matches(&request.conversation, context).await
-                    {
+                    if request.tool != "Bash" {
+                        return Ok(None);
+                    }
+                    if let Err(why) = scope.verify(&request.conversation, context).await {
+                        tracing::info!(
+                            "approval request for {tool} in conversation {conversation}: {why}"
+                        );
                         return Ok(None);
                     }
                 }

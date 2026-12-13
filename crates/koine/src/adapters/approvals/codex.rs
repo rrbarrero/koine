@@ -36,21 +36,36 @@ impl Scope {
             .join(hex::encode(&hash.finalize()[..8]))
     }
 
-    pub(super) async fn matches(&self, session: &str, context: &RequestContext) -> bool {
-        if !identifier(&context.turn_id)
-            || !context.session_cwd.is_absolute()
-            || !project_root(&context.session_cwd).is_ok_and(|root| root == self.root)
-        {
-            return false;
+    /// Whether a loaded local CLI thread of this project owns the request,
+    /// or why not (for the bridge's log).
+    pub(super) async fn verify(
+        &self,
+        session: &str,
+        context: &RequestContext,
+    ) -> Result<(), String> {
+        if !identifier(&context.turn_id) || !context.session_cwd.is_absolute() {
+            return Err("malformed request context".into());
+        }
+        if !project_root(&context.session_cwd).is_ok_and(|root| root == self.root) {
+            return Err("the session is in another project".into());
         }
         let verify = async {
             let mut rpc = Rpc::connect(&self.home).await?;
             rpc.call("thread/read", json!({"threadId": session})).await
         };
-        let Ok(Ok(response)) = timeout(LOCAL_IO_TIMEOUT, verify).await else {
-            return false;
+        let response = match timeout(LOCAL_IO_TIMEOUT, verify).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(e)) => return Err(format!("Codex app-server could not read the thread: {e:#}")),
+            Err(_) => return Err("Codex app-server did not answer in time".into()),
         };
-        matches_cli_thread(&response["thread"], session, &context.session_cwd)
+        if matches_cli_thread(&response["thread"], session, &context.session_cwd) {
+            return Ok(());
+        }
+        let thread = &response["thread"];
+        Err(format!(
+            "not a local interactive thread of this session (source {}, originator {}, parent {})",
+            thread["source"], thread["originator"], thread["parentThreadId"]
+        ))
     }
 }
 
@@ -89,54 +104,101 @@ fn identifier(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+/// Words that mark a command as carrying a secret. Such a command stays
+/// with Codex: a redacted one would no longer show what is being approved.
+const SECRET_WORDS: [&str; 6] = [
+    "authorization:",
+    "bearer ",
+    "api_key",
+    "api-key",
+    "password",
+    "token=",
+];
+
+fn mentions_secret(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    SECRET_WORDS.iter().any(|secret| lower.contains(secret))
+}
+
 impl HookInput {
-    fn into_request(self, session_cwd: PathBuf, wait_seconds: u64) -> Option<LocalRequest> {
-        if self.hook_event_name != "PermissionRequest"
-            || self.tool_name != "Bash"
-            || self.permission_mode != "default"
-            || !identifier(&self.turn_id)
-            || !identifier(&self.session_id)
-            || !self.cwd.is_absolute()
-        {
-            return None;
+    /// A short head for the hook's log line. Never the command.
+    fn head(&self) -> String {
+        format!(
+            "{} {} conversation {}",
+            self.hook_event_name, self.tool_name, self.session_id
+        )
+    }
+
+    /// The panel request, or why this prompt stays in Codex's terminal.
+    fn into_request(self, session_cwd: PathBuf, wait_seconds: u64) -> Result<LocalRequest, String> {
+        if self.hook_event_name != "PermissionRequest" {
+            return Err("not a PermissionRequest: left to Codex".into());
         }
-        // Codex 0.174 uses the same Bash hook for network approvals and
-        // distinguishes those via the native description.
-        match self.tool_input.get("description") {
-            Some(Value::String(reason)) if reason.starts_with("network-access ") => return None,
-            Some(Value::String(_) | Value::Null) | None => {}
-            Some(_) => return None,
+        if self.tool_name != "Bash" {
+            return Err("only shell commands go to the panel: left to Codex".into());
         }
-        let command = self.tool_input["command"].as_str()?;
-        let lower = command.to_ascii_lowercase();
-        if command.trim().is_empty()
-            || [
-                "authorization:",
-                "bearer ",
-                "api_key",
-                "api-key",
-                "password",
-                "token=",
-            ]
-            .iter()
-            .any(|secret| lower.contains(secret))
-        {
-            // A redacted command would no longer show the action being approved.
-            return None;
+        if self.permission_mode != "default" {
+            return Err(format!(
+                "permission mode {:?}: left to Codex",
+                self.permission_mode
+            ));
         }
+        if !identifier(&self.turn_id) || !identifier(&self.session_id) || !self.cwd.is_absolute() {
+            return Err("malformed session, turn or directory: left to Codex".into());
+        }
+        let command = self.tool_input["command"]
+            .as_str()
+            .filter(|command| !command.trim().is_empty())
+            .ok_or("no command: left to Codex")?;
+        if mentions_secret(command) {
+            return Err("the command looks like it carries a secret: left to Codex".into());
+        }
+        // Codex 0.174 sends its reason as `description`: "network-access
+        // <target>" for network access, the agent's justification when it
+        // asks to run outside the sandbox.
+        let summary = match self.tool_input.get("description") {
+            Some(Value::String(reason)) => match reason.strip_prefix("network-access ") {
+                Some(target) => format!("[network access to {target}]\n{command}"),
+                None if reason.trim().is_empty() || mentions_secret(reason) => command.to_owned(),
+                None => {
+                    let full = format!("{command}\n[outside the sandbox: {}]", reason.trim());
+                    if full.len() <= MAX_SUMMARY {
+                        full
+                    } else {
+                        command.to_owned()
+                    }
+                }
+            },
+            Some(Value::Null) | None => command.to_owned(),
+            Some(_) => return Err("unexpected description: left to Codex".into()),
+        };
+        if summary.len() > MAX_SUMMARY {
+            return Err(format!(
+                "command longer than {MAX_SUMMARY} bytes: left to Codex"
+            ));
+        }
+        let cwd = self
+            .cwd
+            .to_str()
+            .ok_or("directory is not UTF-8: left to Codex")?
+            .to_owned();
         let request = LocalRequest {
             tool: self.tool_name,
             conversation: self.session_id,
-            summary: command.to_owned(),
+            summary,
             truncated: false,
-            cwd: self.cwd.to_str()?.to_owned(),
+            cwd,
             wait_seconds,
             codex: Some(RequestContext {
                 session_cwd,
                 turn_id: self.turn_id,
             }),
         };
-        request.valid().then_some(request)
+        if request.valid() {
+            Ok(request)
+        } else {
+            Err("request out of limits: left to Codex".into())
+        }
     }
 }
 
@@ -171,49 +233,85 @@ fn quota_refusal(
 
 /// Handles one Codex hook: `PermissionRequest` asks the operator about a
 /// Bash command, `PreToolUse` refuses tools while the agent is paused for
-/// quota. Empty stdout delegates to Codex.
+/// quota. Empty stdout delegates to Codex. Each call leaves one line in
+/// `<state>/logs/hooks/codex.log`.
 pub async fn hook(wait_seconds: u64) {
-    let input = {
-        let stdin = io::stdin().lock().take(MAX_HOOK_BYTES);
-        HookInput::deserialize(&mut serde_json::Deserializer::from_reader(stdin)).ok()
+    let mut bytes = Vec::new();
+    let _ = io::stdin()
+        .lock()
+        .take(MAX_HOOK_BYTES)
+        .read_to_end(&mut bytes);
+    let state = crate::adapters::quota::default_state_dir();
+    let log = |line: &str| client_hook_log(state.as_deref(), "codex", line);
+    let input = match serde_json::from_slice::<HookInput>(&bytes) {
+        Ok(input) => input,
+        Err(e) => {
+            log(&format!(
+                "unreadable payload ({e}); fields: {}",
+                payload_fields(&bytes)
+            ));
+            return;
+        }
     };
-    let Some(input) = input else { return };
+    let head = input.head();
+    let (answer, why) = traced_hook(input, state.as_deref(), wait_seconds).await;
+    log(&format!("{head}: {why}"));
+    if let Some(answer) = answer {
+        let _ = serde_json::to_writer(io::stdout().lock(), &answer);
+        let _ = io::stdout().write_all(b"\n");
+    }
+}
+
+/// The hook's answer, and why it gave that one (for its log).
+async fn traced_hook(
+    input: HookInput,
+    state: Option<&Path>,
+    wait_seconds: u64,
+) -> (Option<Value>, String) {
     // Codex puts the action's effective cwd in the payload, but launches
     // the hook in the session's cwd. Route by the latter.
     let Ok(session_cwd) = std::env::current_dir().and_then(|cwd| cwd.canonicalize()) else {
-        return;
+        return (None, "no working directory: left to Codex".into());
+    };
+    let Some(state) = state else {
+        return (None, "no state directory: left to Codex".into());
+    };
+    let Some(home) = codex_home() else {
+        return (None, "no Codex home: left to Codex".into());
+    };
+    let Ok(root) = project_root(&session_cwd) else {
+        return (
+            None,
+            format!("{} is in no project: left to Codex", session_cwd.display()),
+        );
+    };
+    let dir = match Scope::new(home, root) {
+        Ok(scope) => scope.socket_dir(state),
+        Err(e) => return (None, format!("Codex home unreadable ({e}): left to Codex")),
     };
     if input.hook_event_name == "PreToolUse" {
-        let dir = (|| {
-            let state = crate::adapters::quota::default_state_dir()?;
-            let scope = Scope::new(codex_home()?, project_root(&session_cwd).ok()?).ok()?;
-            Some(scope.socket_dir(&state))
-        })();
-        if let Some(answer) = dir.and_then(|dir| quota_refusal(&input, &dir, chrono::Utc::now())) {
-            let _ = serde_json::to_writer(io::stdout().lock(), &answer);
-            let _ = io::stdout().write_all(b"\n");
-        }
-        return;
+        return match quota_refusal(&input, &dir, chrono::Utc::now()) {
+            Some(answer) => (Some(answer), "refused: paused for quota".into()),
+            None => (None, "not paused: left to Codex".into()),
+        };
     }
-    let Some(request) = input.into_request(session_cwd, wait_seconds) else {
-        return;
+    let request = match input.into_request(session_cwd, wait_seconds) {
+        Ok(request) => request,
+        Err(why) => return (None, why),
     };
-    let Some(context) = request.codex.as_ref() else {
-        return;
-    };
-    let Some(state) = crate::adapters::quota::default_state_dir() else {
-        return;
-    };
-    let Some(home) = codex_home() else { return };
-    let Ok(root) = project_root(&context.session_cwd) else {
-        return;
-    };
-    let Ok(scope) = Scope::new(home, root) else {
-        return;
-    };
-    if let Some(decision) = ask_socket(&scope.socket_dir(&state), request).await {
-        let _ = serde_json::to_writer(io::stdout().lock(), &response(decision));
-        let _ = io::stdout().write_all(b"\n");
+    match ask_socket(&dir, request).await {
+        Ok(Some(decision)) => {
+            let verdict = match decision {
+                HookDecision::AutoApprove => "approved in the panel",
+                HookDecision::Deny { .. } => "denied in the panel",
+            };
+            (Some(response(decision)), verdict.into())
+        }
+        Ok(None) => (
+            None,
+            "the bridge gave no decision (unmanaged, unverified thread or panel unavailable; see the bridge log): left to Codex".into(),
+        ),
+        Err(why) => (None, format!("{why}: left to Codex")),
     }
 }
 
@@ -294,6 +392,7 @@ mod tests {
         serde_json::from_value::<HookInput>(value)
             .unwrap()
             .into_request("/workspace/project".into(), 10)
+            .ok()
     }
 
     #[test]
@@ -317,10 +416,7 @@ mod tests {
             ("session_id", json!("")),
             ("turn_id", json!("")),
             ("cwd", json!("relative")),
-            (
-                "tool_input",
-                json!({"command": "pwd", "description": "network-access example.test"}),
-            ),
+            ("tool_input", json!({"command": "pwd", "description": 7})),
             (
                 "tool_input",
                 json!({"command": "x".repeat(MAX_SUMMARY + 1)}),
@@ -331,6 +427,55 @@ mod tests {
             payload[field] = replacement;
             assert!(parse(payload).is_none(), "{field}");
         }
+    }
+
+    #[test]
+    fn network_and_sandbox_escalation_prompts_go_to_the_panel_marked() {
+        // Codex 0.174 reuses the Bash payload for both: `description` is
+        // "network-access <target>" or the agent's justification.
+        let mut network = input();
+        network["tool_input"] = json!({"command": "curl https://example.test", "description": "network-access https://example.test:443"});
+        assert_eq!(
+            parse(network).unwrap().summary,
+            "[network access to https://example.test:443]\ncurl https://example.test"
+        );
+        let mut escalation = input();
+        escalation["tool_input"] =
+            json!({"command": "cargo build", "description": "needs to write ~/.cargo"});
+        assert_eq!(
+            parse(escalation).unwrap().summary,
+            "cargo build\n[outside the sandbox: needs to write ~/.cargo]"
+        );
+        let mut long = input();
+        long["tool_input"] =
+            json!({"command": "cargo build", "description": "x".repeat(MAX_SUMMARY)});
+        assert_eq!(parse(long).unwrap().summary, "cargo build");
+    }
+
+    #[test]
+    fn says_why_a_prompt_stays_in_codex_without_the_command() {
+        let why = |field: &str, value: Value| {
+            let mut payload = input();
+            payload[field] = value;
+            serde_json::from_value::<HookInput>(payload)
+                .unwrap()
+                .into_request("/workspace/project".into(), 10)
+                .unwrap_err()
+        };
+        assert_eq!(
+            why("tool_name", json!("apply_patch")),
+            "only shell commands go to the panel: left to Codex"
+        );
+        assert_eq!(
+            why("permission_mode", json!("bypassPermissions")),
+            "permission mode \"bypassPermissions\": left to Codex"
+        );
+        let secret = why(
+            "tool_input",
+            json!({"command": "curl -H 'Authorization: x' example.test"}),
+        );
+        assert!(!secret.contains("curl"), "{secret}");
+        assert!(secret.contains("secret"), "{secret}");
     }
 
     #[test]
