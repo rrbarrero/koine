@@ -58,33 +58,62 @@ impl Scope {
             Ok(Err(e)) => return Err(format!("Codex app-server could not read the thread: {e:#}")),
             Err(_) => return Err("Codex app-server did not answer in time".into()),
         };
-        if matches_cli_thread(&response["thread"], session, &context.session_cwd) {
-            return Ok(());
-        }
-        let thread = &response["thread"];
-        Err(format!(
-            "not a local interactive thread of this session (source {}, originator {}, parent {})",
-            thread["source"], thread["originator"], thread["parentThreadId"]
-        ))
+        check_cli_thread(&response["thread"], session, &context.session_cwd)
     }
 }
 
-fn matches_cli_thread(thread: &Value, session: &str, session_cwd: &Path) -> bool {
+/// Whether `thread` is the root interactive CLI thread `session`, local,
+/// in `session_cwd`, or which of those it is not.
+fn check_cli_thread(thread: &Value, session: &str, session_cwd: &Path) -> Result<(), String> {
     // Codex 0.174's TUI also uses the local app-server transport, whose
     // session source is "vscode". Its originator still identifies the TUI.
     let interactive = thread["source"] == "cli"
         || (thread["source"] == "vscode" && thread["originator"] == "codex-tui");
-    thread["id"] == session
-        && thread["sessionId"] == session
-        && interactive
-        && thread["parentThreadId"].is_null()
-        && matches!(thread["environments"].as_array().map(Vec::as_slice),
-            Some([environment]) if environment["environmentId"] == "local")
-        && thread["cwd"].as_str().is_some_and(|cwd| {
-            Path::new(cwd)
-                .canonicalize()
-                .is_ok_and(|cwd| cwd == session_cwd)
-        })
+    if thread["id"] != session || thread["sessionId"] != session {
+        return Err(format!(
+            "thread id {} / session {} is not {session}",
+            thread["id"], thread["sessionId"]
+        ));
+    }
+    if !interactive {
+        return Err(format!(
+            "not an interactive CLI thread (source {}, originator {})",
+            thread["source"], thread["originator"]
+        ));
+    }
+    if !thread["parentThreadId"].is_null() {
+        return Err(format!(
+            "a subagent thread (parent {})",
+            thread["parentThreadId"]
+        ));
+    }
+    // A TUI with its own in-process app-server (Codex 0.177) has the thread
+    // loaded there, not in the shared one: this one reads it from disk,
+    // without environments. Only a thread loaded elsewhere is refused.
+    let local = match &thread["environments"] {
+        Value::Null => true,
+        Value::Array(environments) => {
+            matches!(environments.as_slice(), [environment] if environment["environmentId"] == "local")
+        }
+        _ => false,
+    };
+    if !local {
+        return Err(format!(
+            "not a local thread (environments {})",
+            thread["environments"]
+        ));
+    }
+    let cwd = thread["cwd"]
+        .as_str()
+        .map(|cwd| Path::new(cwd).canonicalize());
+    match cwd {
+        Some(Ok(cwd)) if cwd == session_cwd => Ok(()),
+        _ => Err(format!(
+            "thread directory {} is not {}",
+            thread["cwd"],
+            session_cwd.display()
+        )),
+    }
 }
 
 #[derive(Deserialize)]
@@ -486,23 +515,38 @@ mod tests {
             "id": "a", "sessionId": "a", "source": "cli", "cwd": cwd,
             "parentThreadId": null, "environments": [{"environmentId": "local"}]
         });
-        assert!(matches_cli_thread(&thread, "a", &cwd));
-        assert!(!matches_cli_thread(&thread, "b", &cwd));
-        assert!(!matches_cli_thread(&thread, "a", Path::new("/other")));
-        for (field, value) in [
-            ("source", json!("exec")),
-            ("parentThreadId", json!("root")),
-            ("environments", json!([{"environmentId": "remote"}])),
+        assert_eq!(check_cli_thread(&thread, "a", &cwd), Ok(()));
+        let why = |thread: &Value, session: &str, cwd: &Path| {
+            check_cli_thread(thread, session, cwd).unwrap_err()
+        };
+        assert!(why(&thread, "b", &cwd).starts_with("thread id"));
+        assert!(why(&thread, "a", Path::new("/other")).starts_with("thread directory"));
+        for (field, value, reason) in [
+            ("source", json!("exec"), "not an interactive"),
+            ("parentThreadId", json!("root"), "a subagent"),
+            (
+                "environments",
+                json!([{"environmentId": "remote"}]),
+                "not a local",
+            ),
+            ("environments", json!([]), "not a local"),
         ] {
             let mut wrong = thread.clone();
             wrong[field] = value;
-            assert!(!matches_cli_thread(&wrong, "a", &cwd));
+            let reason_given = why(&wrong, "a", &cwd);
+            assert!(reason_given.starts_with(reason), "{field}: {reason_given}");
         }
-        let mut tui = thread;
+        let mut tui = thread.clone();
         tui["source"] = json!("vscode");
-        assert!(!matches_cli_thread(&tui, "a", &cwd));
+        assert!(check_cli_thread(&tui, "a", &cwd).is_err());
         tui["originator"] = json!("codex-tui");
-        assert!(matches_cli_thread(&tui, "a", &cwd));
+        assert_eq!(check_cli_thread(&tui, "a", &cwd), Ok(()));
+        // Codex 0.177's TUI loads the thread in its own process: the shared
+        // app-server reads it from disk, with no environments.
+        let mut unloaded = thread;
+        unloaded["environments"] = Value::Null;
+        unloaded["originator"] = json!("codex-tui");
+        assert_eq!(check_cli_thread(&unloaded, "a", &cwd), Ok(()));
     }
 
     #[test]

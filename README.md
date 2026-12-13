@@ -423,7 +423,10 @@ secret stay in Codex's terminal. Each call leaves one line in
 The bridge advertises support when its private socket opens, under
 `approvals/codex/` with a hash of the Codex home and project. The installed
 hook and its trust setting take effect in Codex itself. The bridge checks
-that a loaded local CLI thread owns the request. The dashboard path is for
+that the request's thread is a local interactive CLI thread of the
+project, read through Codex's shared app-server. A TUI running its own
+in-process app-server (Codex 0.177) still qualifies: the shared one reads
+its thread from disk. The dashboard path is for
 Bash confirmations and uses the existing signed approval API.
 `--no-approvals` disables the socket on the bridge.
 
