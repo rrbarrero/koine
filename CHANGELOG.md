@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Messages waiting for an agent when its client started were delivered
+  as soon as the bridge answered the MCP handshake, before the client said
+  it was initialized; Claude Code could drop those channel notifications,
+  leaving them only in `inbox`. The bridge now waits for
+  `notifications/initialized` (at most 10 seconds) before delivering them.
+
 ## [0.24.0] - 2026-12-13
 
 ### Added

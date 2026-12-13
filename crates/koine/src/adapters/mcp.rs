@@ -10,7 +10,7 @@ use rmcp::model::{
     CallToolResult, ContentBlock, ExperimentalCapabilities, Implementation, JsonObject,
     ServerCapabilities, ServerConfig,
 };
-use rmcp::service::{RequestContext, RoleServer};
+use rmcp::service::{NotificationContext, RequestContext, RoleServer};
 use rmcp::{ErrorData as McpError, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -304,6 +304,8 @@ pub struct BindArgs {
 pub struct McpServer {
     service: BridgeService,
     tool_router: ToolRouter<McpServer>,
+    /// Set once the client says it is initialized.
+    initialized: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 fn ok(text: impl Into<String>) -> Result<CallToolResult, McpError> {
@@ -414,7 +416,14 @@ impl McpServer {
         Self {
             service,
             tool_router,
+            initialized: Arc::new(tokio::sync::watch::channel(false).0),
         }
+    }
+
+    /// Becomes true when the client sends `notifications/initialized`. The
+    /// handshake itself ends before that, when the server has answered.
+    pub fn initialized(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.initialized.subscribe()
     }
 
     /// Names of the tools this server exposes.
@@ -968,6 +977,11 @@ impl ServerHandler for McpServer {
         ServerConfig::new(caps)
             .with_server_info(Implementation::new("koine", crate::config::VERSION))
             .with_instructions(self.instructions())
+    }
+
+    async fn on_initialized(&self, _context: NotificationContext<RoleServer>) {
+        tracing::info!("client initialized");
+        self.initialized.send_replace(true);
     }
 }
 

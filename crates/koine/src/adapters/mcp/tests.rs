@@ -29,6 +29,7 @@ struct Client {
     /// Envelopes "arriving from the broker".
     incoming: mpsc::Sender<crate::ports::Received>,
     _server: tokio::task::JoinHandle<()>,
+    initialized: tokio::sync::watch::Receiver<bool>,
 }
 
 struct Setup {
@@ -82,6 +83,7 @@ impl Setup {
         )
         .with_tasks(self.tasks);
         let server = McpServer::new(service);
+        let initialized = server.initialized();
         let (client_io, server_io) = tokio::io::duplex(1 << 20);
         let handle = tokio::spawn(async move {
             let running = server.serve(server_io).await.unwrap();
@@ -96,6 +98,7 @@ impl Setup {
             blobs,
             incoming: bus_tx,
             _server: handle,
+            initialized,
         }
     }
 }
@@ -750,4 +753,17 @@ async fn task_tools_come_with_koined_and_go_to_it() {
     *fake.answer.lock().unwrap() = Some(crate::ports::TaskApiError::Unsupported);
     let (_, message) = c.err_code("list_tasks", json!({})).await;
     assert!(message.contains("update koined"), "{message}");
+}
+
+#[tokio::test]
+async fn the_server_knows_when_the_client_is_initialized() {
+    let mut c = Setup::new(Arc::new(generic::GenericTarget)).connect().await;
+    c.initialize().await;
+    // The handshake has ended, but the client has not said it is ready.
+    assert!(!*c.initialized.borrow());
+    c.notify("notifications/initialized", json!({})).await;
+    tokio::time::timeout(Duration::from_secs(5), c.initialized.wait_for(|done| *done))
+        .await
+        .expect("initialized")
+        .unwrap();
 }

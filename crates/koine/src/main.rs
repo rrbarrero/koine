@@ -724,14 +724,27 @@ async fn bridge(
     match args.http_listen {
         Some(listen) => serve_http(server, listen, wake.as_ref()).await?,
         None => {
+            let mut initialized = server.initialized();
             let running = server
                 .serve(stdio())
                 .await
                 .context("MCP handshake failed")?;
+            // The handshake ends when the server answers; a client may
+            // drop notifications sent before it says it is initialized, so
+            // the waiting messages go only then.
+            if tokio::time::timeout(INITIALIZED_WAIT, initialized.wait_for(|done| *done))
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    "the client did not confirm its initialization within {}s; delivering anyway",
+                    INITIALIZED_WAIT.as_secs()
+                );
+            }
             if let Some(peer) = &built.claude_peer {
                 let _ = peer.set(running.peer().clone());
             }
-            // Messages that arrived during the handshake.
+            // Messages that arrived before the client was ready.
             inbox.flush().await;
             let worker = wake.as_ref().map(Wake::start);
             let result = running.waiting().await;
@@ -762,6 +775,9 @@ async fn bridge(
 /// How long the bridge waits for the working groups before the MCP
 /// handshake (they never come without koined).
 const GROUPS_WAIT: Duration = Duration::from_secs(2);
+/// How long the bridge waits for the client's `notifications/initialized`
+/// before delivering what arrived during the handshake.
+const INITIALIZED_WAIT: Duration = Duration::from_secs(10);
 
 /// One bus connection serves any number of MCP HTTP sessions.
 async fn serve_http(
