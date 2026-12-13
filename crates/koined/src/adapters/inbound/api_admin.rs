@@ -60,6 +60,13 @@ fn error(e: &AdminError) -> Response {
         AdminError::Store(StoreError::Conflict(_)) | AdminError::Online => {
             (StatusCode::CONFLICT, e.to_string())
         }
+        AdminError::AgentsOnline(online) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": e.to_string(), "online": online })),
+            )
+                .into_response();
+        }
         AdminError::Broker(_) => {
             tracing::warn!("admin operation failed: {e}");
             (StatusCode::BAD_GATEWAY, "broker unavailable".to_owned())
@@ -453,18 +460,33 @@ pub async fn list_machines(State(state): State<Arc<PublicState>>, headers: Heade
     }
 }
 
+/// Body of the machine actions that cut agents: the connected ones the
+/// administrator saw and agreed to cut. Optional.
+#[derive(Debug, Default, Deserialize)]
+pub struct Disconnect {
+    #[serde(default)]
+    disconnect: Vec<String>,
+}
+
 /// `POST /api/v1/admin/machines/{id}/disable`: also disables every agent
-/// the machine created.
+/// the machine created. `409` with `online` while any of them is connected
+/// and not named in `disconnect`.
 pub async fn disable_machine(
     State(state): State<Arc<PublicState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    body: Option<Json<Option<Disconnect>>>,
 ) -> Response {
     let by = match session(&state, &headers, true).await {
         Ok(s) => s,
         Err(e) => return error(&e),
     };
-    match state.admin.disable_machine(&by, &id).await {
+    let body = body.and_then(|Json(b)| b).unwrap_or_default();
+    match state
+        .admin
+        .disable_machine(&by, &id, &body.disconnect)
+        .await
+    {
         Ok(()) => {
             super::api_groups::publish(&state).await;
             StatusCode::NO_CONTENT.into_response()
@@ -474,7 +496,8 @@ pub async fn disable_machine(
 }
 
 /// `DELETE /api/v1/admin/machines/{id}`: deletes a disabled machine and
-/// every agent it created.
+/// every agent it created. `409`, deleting nothing, if one of them was
+/// reactivated since.
 pub async fn delete_machine(
     State(state): State<Arc<PublicState>>,
     Path(id): Path<String>,

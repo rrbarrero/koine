@@ -86,6 +86,32 @@ impl Admin {
         r.json().await.unwrap_or(Value::Null)
     }
 
+    async fn get(&self, path: &str) -> Value {
+        let r = self
+            .http
+            .get(format!("{API}{path}"))
+            .header("cookie", &self.cookie)
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{path}: {}", r.status());
+        r.json().await.unwrap()
+    }
+
+    /// `POST` that may fail: its status and body.
+    async fn try_post(&self, path: &str, body: Value) -> (reqwest::StatusCode, Value) {
+        let r = self
+            .http
+            .post(format!("{API}{path}"))
+            .header("cookie", &self.cookie)
+            .header("x-koine-csrf", &self.csrf)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (r.status(), r.json().await.unwrap_or(Value::Null))
+    }
+
     async fn delete(&self, path: &str) {
         let r = self
             .http
@@ -170,6 +196,20 @@ impl Feed {
             cards
                 .iter()
                 .any(|c| c["namespace"] == ns && c["id"] == id && c["online"] == true)
+        })
+        .await;
+    }
+
+    /// Waits until `ns:id` shows up offline.
+    async fn wait_offline(&mut self, ns: &str, id: &str) {
+        self.wait(&format!("{ns}:{id} offline"), |_, data| {
+            let cards = match data {
+                Value::Array(list) => list.clone(),
+                card => vec![card.clone()],
+            };
+            cards
+                .iter()
+                .any(|c| c["namespace"] == ns && c["id"] == id && c["online"] == false)
         })
         .await;
     }
@@ -434,17 +474,152 @@ async fn an_enrolled_machine_brings_each_project_online_without_invitations() {
     bridges[0] = bridge("first", 2);
     Feed::open(&admin).await.wait_online(&ns, &ids[0]).await;
 
-    // Disabling the machine takes its agents off the bus.
+    // Disabling the machine takes its agents off the bus, once the
+    // administrator names the connected ones.
     let mut feed = Feed::open(&admin).await;
+    let connected: Vec<String> = ids.iter().map(|id| format!("{ns}:{id}")).collect();
     admin
         .post(
             &format!("/api/v1/admin/machines/{ns}:e2e/disable"),
-            Value::Null,
+            json!({ "disconnect": connected }),
         )
         .await;
     for id in &ids {
         feed.wait_removed(&ns, id).await;
     }
+}
+
+/// The agent a `--project` bridge created in `root`.
+async fn agent_of(config: &Path, root: &Path) -> String {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(r) = ProfileDir::new(config.to_path_buf())
+                .project_binding(Target::Codex, &project_root(root).unwrap())
+                .unwrap()
+            {
+                return r.agent_id.to_string();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the bridge never created its agent")
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn removing_the_old_host_of_a_renamed_machine_keeps_its_connected_agents() {
+    let admin = Admin::login().await;
+    let ns = unique("rehost");
+    admin
+        .post("/api/v1/admin/namespaces", json!({"name": ns}))
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    let home = tmp.path().join("home");
+    let invite = admin
+        .post("/api/v1/admin/invites", json!({"namespace": ns}))
+        .await;
+    let init = koine(&config)
+        .env("HOME", &home)
+        .env("KOINE_INVITE_TOKEN", invite["token"].as_str().unwrap())
+        .args(["init", "--name", "e2e", "--url", API, "--ca-cert"])
+        .arg(ca())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    // The same machine before and after its hostname changed: the bridge
+    // reports what `hostname -s` says.
+    let bridge = |parent: &str, host: &str| {
+        let bin = tmp.path().join(format!("bin-{host}"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("hostname");
+        std::fs::write(&fake, format!("#!/bin/sh\necho {host}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let root = tmp.path().join(parent).join("app");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let log = std::fs::File::create(tmp.path().join(format!("{parent}.log"))).unwrap();
+        let child = koine(&config)
+            .env("HOME", &home)
+            .env("PATH", path)
+            .current_dir(&root)
+            .args(["bridge", "--target", "codex", "--project"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        (child, root)
+    };
+
+    let mut feed = Feed::open(&admin).await;
+    let (mut old, old_root) = bridge("old", "e2e-old-host");
+    let old_id = agent_of(&config, &old_root).await;
+    feed.wait_online(&ns, &old_id).await;
+    old.kill().await.unwrap();
+    feed.wait_offline(&ns, &old_id).await;
+    let (_new, new_root) = bridge("new", "e2e-new-host");
+    let new_id = agent_of(&config, &new_root).await;
+    feed.wait_online(&ns, &new_id).await;
+
+    // Disabling the machine from the old host would cut the connected
+    // agent on the new one: the bus refuses and says which.
+    let (status, body) = admin
+        .try_post(
+            &format!("/api/v1/admin/machines/{ns}:e2e/disable"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["online"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["online"][0]["id"], format!("{ns}:{new_id}"));
+    assert_eq!(body["online"][0]["host"], "e2e-new-host");
+
+    // What Remove host does on the old host now: only the agents there go,
+    // the machine and the connected agent stay.
+    admin
+        .post(
+            &format!("/api/v1/admin/agents/{ns}:{old_id}/disable"),
+            Value::Null,
+        )
+        .await;
+    admin
+        .delete(&format!("/api/v1/admin/agents/{ns}:{old_id}"))
+        .await;
+    let agents = admin.get("/api/v1/admin/agents").await;
+    let ids: Vec<&str> = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["namespace"] == ns.as_str())
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    assert_eq!(ids, [format!("{ns}:{new_id}").as_str()], "{agents}");
+    let machines = admin.get("/api/v1/admin/machines").await;
+    assert!(
+        machines
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == format!("{ns}:e2e") && m["enabled"] == true),
+        "{machines}"
+    );
+    Feed::open(&admin).await.wait_online(&ns, &new_id).await;
 }
 
 #[tokio::test]

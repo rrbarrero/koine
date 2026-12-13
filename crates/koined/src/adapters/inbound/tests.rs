@@ -1777,16 +1777,54 @@ async fn a_machine_enrolls_once_and_creates_its_own_agents() {
         StatusCode::CONFLICT,
         "only a disabled machine is deleted"
     );
-    let off = call(
-        &api.public,
-        "POST",
-        "/api/v1/admin/machines/ns:ser5/disable",
-        p,
-        &s.write(),
-        Value::Null,
-    )
-    .await;
+    // Its agent is connected from another host (the hostname changed):
+    // disabling the machine says so, and cuts nothing, until it is named.
+    let mut moved = panel_card("ns", "ser5-claude-koine", true);
+    moved.host = "ser5-new".into();
+    let moved_id = moved.identity();
+    api.cards
+        .cards
+        .lock()
+        .unwrap()
+        .insert(moved_id.clone(), moved);
+    api.cards.alive.lock().unwrap().insert(moved_id.clone());
+    let disable = |body: Value| {
+        call(
+            &api.public,
+            "POST",
+            "/api/v1/admin/machines/ns:ser5/disable",
+            p,
+            &write,
+            body,
+        )
+    };
+    let held = disable(Value::Null).await;
+    assert_eq!(held.status, StatusCode::CONFLICT);
+    assert_eq!(
+        held.body["online"],
+        json!([{"id": "ns:ser5-claude-koine", "alias": "faro", "host": "ser5-new"}])
+    );
+    let held = disable(json!({"disconnect": ["ns:ser5-manual"]})).await;
+    assert_eq!(
+        held.status,
+        StatusCode::CONFLICT,
+        "naming another agent is not enough"
+    );
+    let store = &api.world.store;
+    let id = |s: &str| koine_protocol::AgentIdentity::parse(s).unwrap();
+    assert!(store.machine(&id("ns:ser5")).unwrap().unwrap().enabled);
+    assert!(
+        acc.authenticate("ns:ser5-claude-koine", &renewed, "ns:ser5-claude-koine")
+            .await,
+        "nothing is cut while it is refused"
+    );
+    // A broker that cannot be asked refuses too.
+    *api.cards.broken.lock().unwrap() = true;
+    assert_eq!(disable(Value::Null).await.status, StatusCode::BAD_GATEWAY);
+    *api.cards.broken.lock().unwrap() = false;
+    let off = disable(json!({"disconnect": ["ns:ser5-claude-koine"]})).await;
     assert_eq!(off.status, StatusCode::NO_CONTENT);
+    api.cards.alive.lock().unwrap().remove(&moved_id);
     assert!(
         !acc.authenticate("ns:ser5-claude-koine", &renewed, "ns:ser5-claude-koine")
             .await,
@@ -1809,10 +1847,45 @@ async fn a_machine_enrolls_once_and_creates_its_own_agents() {
     .await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
 
+    // An agent reactivated after the machine was disabled may be connected
+    // again: deleting the machine names it and deletes nothing.
+    let back = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/agents/ns:ser5-claude-koine/rotate-token",
+        p,
+        &write,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(back.status, StatusCode::OK);
+    api.cards.alive.lock().unwrap().insert(moved_id.clone());
+    let held = remove().await;
+    assert_eq!(held.status, StatusCode::CONFLICT);
+    assert!(
+        held.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("ns:ser5-claude-koine"),
+        "{:?}",
+        held.body
+    );
+    assert!(store.agent(&id("ns:ser5-claude-koine")).unwrap().is_some());
+    assert!(store.machine(&id("ns:ser5")).unwrap().is_some());
+    let cut = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/agents/ns:ser5-claude-koine/disable",
+        p,
+        &write,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(cut.status, StatusCode::NO_CONTENT);
+    api.cards.alive.lock().unwrap().remove(&moved_id);
+
     // Deleting it takes the agents it created, and nothing else.
     assert_eq!(remove().await.status, StatusCode::NO_CONTENT);
-    let store = &api.world.store;
-    let id = |s: &str| koine_protocol::AgentIdentity::parse(s).unwrap();
     assert!(store.machine(&id("ns:ser5")).unwrap().is_none());
     assert!(store.agent(&id("ns:ser5-claude-koine")).unwrap().is_none());
     assert!(store.agent(&id("ns:ser5-manual")).unwrap().is_some());

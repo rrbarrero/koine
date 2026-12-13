@@ -85,10 +85,14 @@ const badge = (text, variant = "secondary") => el("span", { class: "badge", "dat
 const actionsCell = (...buttons) => el("td", { class: "actions" }, el("div", {}, ...buttons));
 
 // Asks in a modal; resolves to true when the administrator confirms.
-function ask(title, text, action, destructive = true) {
+// `details`, if given, goes under the text: what exactly the action takes.
+function ask(title, text, action, destructive = true, details = null) {
   const dialog = $("confirm-dialog");
   $("confirm-title").textContent = title;
   $("confirm-text").textContent = text;
+  const box = $("confirm-details");
+  box.replaceChildren(...(details ? [details] : []));
+  box.hidden = !details;
   const ok = $("confirm-ok");
   ok.textContent = action;
   ok.dataset.variant = destructive ? "destructive" : "primary";
@@ -115,7 +119,7 @@ function flash(message, isError) {
 }
 
 class ApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, data = null) { super(message); this.status = status; this.data = data; }
 }
 
 async function api(method, path, body) {
@@ -138,7 +142,7 @@ async function api(method, path, body) {
   if (text) { try { data = JSON.parse(text); } catch { data = null; } }
   if (!resp.ok) {
     const msg = (data && data.error) || `${resp.status} ${resp.statusText}`;
-    throw new ApiError(resp.status, msg);
+    throw new ApiError(resp.status, msg, data);
   }
   return data;
 }
@@ -633,12 +637,55 @@ async function restorePair(p) {
   loadAgents();
 }
 
-async function disableMachine(m) {
-  if (!await ask(`Disable machine ${m.name}?`,
-    "Every agent it created is disconnected at once and cannot reconnect.", "Disable machine")) return;
+// The agents the machine created, on any host: its hostname may have
+// changed since some of them last connected.
+const machineAgentRows = (m) => agentRows().filter((r) => r.agent?.machine === m.name && r.namespace === m.namespace);
+
+// The hosts the machine's agents report, but `host`.
+const machineOtherHosts = (m, host) => [...new Set(machineAgentRows(m).map((r) => r.host))].filter((h) => h !== host);
+
+// One line per agent an action takes: its name, host and state.
+function affectedAgents(items) {
+  return el("ul", { class: "confirm-agents" }, items.map((a) => el("li", { class: "confirm-agent", "data-state": a.online ? "online" : "offline" },
+    el("span", { class: "confirm-agent-dot", "aria-hidden": "true" }),
+    el("span", { class: "confirm-agent-name", title: a.id, text: a.name }),
+    el("span", { class: "confirm-agent-meta", text: `${hostName(a.host) || "Unknown host"} · ${a.online ? "Online" : "Offline"}` }))));
+}
+
+const affectedRow = (r) => ({ id: r.id, name: r.card?.alias || r.agentId, host: r.host, online: r.status === "online" });
+
+// Disables the machine, cutting the connected agents named in
+// `disconnect`. The bus refuses while another one is connected and says
+// which: those need a second, explicit yes.
+async function cutMachine(m, disconnect) {
+  const path = `/api/v1/admin/machines/${encodeURIComponent(m.id)}/disable`;
   try {
-    await api("POST", `/api/v1/admin/machines/${encodeURIComponent(m.id)}/disable`);
-    flash(`Machine ${m.name} disabled.`);
+    await api("POST", path, { disconnect });
+    return true;
+  } catch (e) {
+    if (e.status !== 409 || !Array.isArray(e.data?.online)) throw e;
+    const more = e.data.online;
+    if (!await ask(`${plural(more.length, "agent")} of ${m.name} still connected`,
+      "The bus found them connected. Disabling the machine disconnects them too, and they cannot reconnect.",
+      "Disconnect and disable", true,
+      affectedAgents(more.map((a) => ({ id: a.id, name: a.alias || a.id.split(":").pop(), host: a.host, online: true }))))) return false;
+    await api("POST", path, { disconnect: [...disconnect, ...more.map((a) => a.id)] });
+    return true;
+  }
+}
+
+async function disableMachine(m) {
+  const rows = machineAgentRows(m).filter((r) => r.agent.enabled);
+  const online = rows.filter((r) => r.status === "online");
+  const hosts = new Set(rows.map((r) => r.host));
+  const where = hosts.size > 1 ? `, on ${hosts.size} hosts,` : "";
+  const text = rows.length
+    ? `Its ${plural(rows.length, "enabled agent")}${where} ${rows.length === 1 ? "is" : "are"} disconnected at once and cannot reconnect${online.length ? `; ${online.length} ${online.length === 1 ? "is" : "are"} online now` : ""}.`
+    : "It has no enabled agents. Its bridges cannot create new ones.";
+  if (!await ask(`Disable machine ${m.name}?`, text, "Disable machine", true,
+    rows.length ? affectedAgents(rows.map(affectedRow)) : null)) return;
+  try {
+    if (await cutMachine(m, online.map((r) => r.id))) flash(`Machine ${m.name} disabled.`);
     loadAgents();
   } catch (e) { if (e.status !== 401) flash(`Disable failed: ${e.message}`, true); }
 }
@@ -1159,10 +1206,12 @@ function hostSections(all, shown) {
   };
   for (const r of all) add(r.host).all.push(r);
   for (const r of shown) byHost.get(r.host).shown.push(r);
+  // A machine belongs to every host its agents report: after a hostname
+  // change it has agents under both names. One with no agents yet goes
+  // under its own name.
   for (const m of state.machines) {
-    const owner = [...byHost.values()].find((s) => s.host === m.name
-      || s.all.some((r) => r.agent?.machine === m.name && r.namespace === m.namespace));
-    (owner || add(m.name)).machines.add(m);
+    const mine = [...byHost.values()].filter((s) => s.all.some((r) => r.agent?.machine === m.name && r.namespace === m.namespace));
+    for (const s of mine.length ? mine : [byHost.get(m.name) || add(m.name)]) s.machines.add(m);
   }
   for (const l of state.launchers) if (l.host) add(l.host);
   return [...byHost.values()].sort((a, b) => (a.host === "") - (b.host === "")
@@ -1305,16 +1354,21 @@ function hostMenu(anchor, section) {
   const name = hostName(host);
   const launcher = state.launchers.find((l) => l.host === host);
   const online = all.filter((r) => r.status === "online" && r.card).map((r) => r.id);
+  // Every namespace, not only the one in view.
+  const anyOnline = agentRows().some((r) => r.host === host && r.status === "online");
   const machines = [...section.machines];
   const facts = machines.flatMap((m) => {
     const created = state.agents.filter((a) => a.namespace === m.namespace && a.machine === m.name);
     const prefix = machines.length > 1 ? `${m.name}: ` : "";
+    const elsewhere = machineOtherHosts(m, host).map((h) => hostName(h) || "an unknown host");
     return [
       [`${prefix}Access`, m.enabled ? "Enabled" : "Disabled"],
+      ["Machine", m.name],
+      elsewhere.length && ["Also on", elsewhere.join(", ")],
       ["Namespace", m.namespace],
       ["Agents", `${created.filter((a) => a.enabled).length} of ${created.length} enabled`],
       ["Connected", fmtTime(m.created_at)],
-    ].flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]);
+    ].filter(Boolean).flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]);
   });
   if (host && name !== host) facts.unshift(el("dt", { text: "Detected as" }), el("dd", { text: host }));
   openMenu(anchor, `Actions for ${name || "unknown host"}`, [
@@ -1327,32 +1381,46 @@ function hostMenu(anchor, section) {
     })),
     "-",
     // Only a host with nothing connected can go.
-    !online.length && !launcher && { label: "Remove host", run: () => removeHost(section), danger: true },
+    !anyOnline && !launcher && { label: "Remove host", run: () => removeHost(section), danger: true },
   ], facts.length ? el("dl", { class: "menu-facts" }, facts) : null);
 }
 
-// Removes everything that keeps a host in the list: its machines, its
-// agents and their cards. Each step goes on when another fails.
+// Removes everything that keeps a host in the list: its agents, their
+// cards, and the machines whose agents are all here. A machine with agents
+// on another host (its hostname changed) stays, with those agents: only
+// its agents here go. Each step goes on when another fails.
 async function removeHost(section) {
   const name = hostName(section.host) || "this host";
-  const machines = [...section.machines];
-  const fromMachine = (r) => machines.some((m) => r.agent?.machine === m.name && r.namespace === m.namespace);
-  const agents = section.all.filter((r) => r.agent);
+  const rows = agentRows();
+  const here = rows.filter((r) => r.host === section.host);
+  if (here.some((r) => r.status === "online")) {
+    flash(`${name} has agents online; disconnect them first.`, true);
+    return;
+  }
+  const ofMachine = (m) => (r) => r.agent?.machine === m.name && r.namespace === m.namespace;
+  const machines = [...section.machines].filter((m) => rows.filter(ofMachine(m)).every((r) => r.host === section.host));
+  const kept = [...section.machines].filter((m) => !machines.includes(m));
+  const fromMachine = (r) => machines.some((m) => ofMachine(m)(r));
+  const agents = here.filter((r) => r.agent);
   const rest = agents.filter((r) => !fromMachine(r));
-  const cards = section.all.filter((r) => r.card && !fromMachine(r));
+  const cards = here.filter((r) => r.card && !fromMachine(r));
   const parts = [
     machines.length && plural(machines.length, "machine"),
     agents.length && plural(agents.length, "agent"),
     cards.length && plural(cards.length, "card"),
   ].filter(Boolean);
   const what = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] || "nothing";
+  const stays = kept.map((m) => `Machine ${m.name} stays, with its agents on ${machineOtherHosts(m, section.host).map((h) => hostName(h) || "an unknown host").join(", ")}.`);
   if (!await ask(`Remove ${name}?`,
-    `Deletes ${what}. ${machines.length ? "To come back, the host needs a new invitation." : "An agent that connects again brings it back."} The audit trail keeps its history.`,
-    "Remove host")) return;
+    [`Deletes ${what}.`, ...stays,
+      machines.length ? "To come back, the host needs a new invitation." : "An agent that connects again brings it back.",
+      "The audit trail keeps its history."].join(" "),
+    "Remove host", true, agents.length ? affectedAgents(agents.map(affectedRow)) : null)) return;
   const path = encodeURIComponent;
   const steps = [
     ...machines.map((m) => async () => {
-      if (m.enabled) await api("POST", `/api/v1/admin/machines/${path(m.id)}/disable`);
+      // Nothing here is online: a connected agent makes the bus refuse.
+      if (m.enabled) await api("POST", `/api/v1/admin/machines/${path(m.id)}/disable`, { disconnect: [] });
       await api("DELETE", `/api/v1/admin/machines/${path(m.id)}`);
     }),
     ...rest.map((r) => async () => {
@@ -1384,6 +1452,7 @@ function renderHost(section, showNamespace, filtered) {
   const open = !dormant && !agentView.collapsedHosts.has(host);
   const listId = `host-${host || "unknown"}`.replace(/[^\w-]/g, "_");
   const disabledMachine = [...section.machines].some((m) => !m.enabled);
+  const sameMachine = [...new Set([...section.machines].flatMap((m) => machineOtherHosts(m, host)))].map((h) => hostName(h) || "an unknown host");
   const summary = [
     online ? `${online} online` : "Nothing online",
     offline ? `${offline} offline` : "",
@@ -1413,6 +1482,8 @@ function renderHost(section, showNamespace, filtered) {
         hostSystem(hostPlatform(section)),
         el("span", { class: "host-summary", text: dormant && filtered ? "No matches" : summary }),
         disabledMachine ? el("span", { class: "flag", "data-tone": "danger", text: "Machine disabled" }) : null,
+        sameMachine.length ? el("span", { class: "flag", title: "Its machine also has agents there: the hostname changed, or more than one computer uses it.",
+          text: `Same machine as ${sameMachine.join(", ")}` }) : null,
         pending && !open ? el("span", { class: "host-approval-badge tabular-nums" },
           el("span", { class: "approval-pulse", "aria-hidden": "true" }), `${pending} pending`) : null)),
       moreButton(`Machine actions for ${name || "unknown host"}`, (btn) => hostMenu(btn, section))),

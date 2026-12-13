@@ -199,6 +199,30 @@
   .menu-facts dd {
     @apply wrap-anywhere;
   }
+  .confirm-details {
+    @apply max-h-64 overflow-y-auto;
+  }
+  .confirm-agents {
+    @apply grid gap-1 text-sm;
+  }
+  .confirm-agent {
+    @apply flex min-w-0 items-center gap-2;
+  }
+  .confirm-agent-dot {
+    @apply ring-muted-foreground/50 inline-block size-2 shrink-0 rounded-full ring-[1.5px] ring-inset;
+  }
+  .confirm-agent[data-state="online"] .confirm-agent-dot {
+    @apply bg-online ring-0;
+  }
+  .confirm-agent[data-state="online"] .confirm-agent-meta {
+    @apply text-foreground font-medium;
+  }
+  .confirm-agent-name {
+    @apply truncate font-medium;
+  }
+  .confirm-agent-meta {
+    @apply text-muted-foreground ml-auto shrink-0 text-xs;
+  }
   .menu-empty {
     @apply text-muted-foreground px-2.5 py-1.5 text-sm;
   }

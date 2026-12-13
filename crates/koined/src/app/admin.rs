@@ -68,6 +68,10 @@ pub enum AdminError {
     /// The broker could not be reached.
     #[error("broker unavailable: {0}")]
     Broker(String),
+    /// Agents the operation would cut answer a liveness probe, and the
+    /// request did not name them all in `disconnect`.
+    #[error("{} still connected: {}; name them in disconnect to go on", plural_agents(.0.len()), .0.iter().map(|a| a.id.as_str()).collect::<Vec<_>>().join(", "))]
+    AgentsOnline(Vec<ConnectedAgent>),
     /// Storage refused.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -77,6 +81,17 @@ impl From<InviteError> for AdminError {
     fn from(e: InviteError) -> Self {
         Self::Invalid(e.to_string())
     }
+}
+
+/// An agent that answered a liveness probe, as its card shows it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ConnectedAgent {
+    /// `<ns>:<id>`.
+    pub id: String,
+    /// The name it shows, if it has one.
+    pub alias: Option<String>,
+    /// The host its card reports (empty without a card).
+    pub host: String,
 }
 
 /// A logged-in administrator.
@@ -511,27 +526,80 @@ impl Admin {
         Ok(self.store.list_machines()?)
     }
 
+    /// The agents the machine created, which disabling or deleting it
+    /// takes with it.
+    fn agents_of(&self, machine: &Machine) -> Result<Vec<Agent>, AdminError> {
+        Ok(self
+            .store
+            .list_agents()?
+            .into_iter()
+            .filter(|a| {
+                a.identity.namespace() == &machine.namespace
+                    && a.machine.as_ref() == Some(&machine.name)
+            })
+            .collect())
+    }
+
+    /// Refuses to cut an agent that answers a liveness probe unless
+    /// `disconnect` names it: a machine can have agents on more than one
+    /// host (its hostname changed), and an action meant for an old, idle
+    /// host must not take the connected ones with it. The probes run at
+    /// once; a broker that cannot be asked refuses too.
+    async fn check_connected(
+        &self,
+        agents: &[Agent],
+        disconnect: &[String],
+    ) -> Result<(), AdminError> {
+        let probes = agents.iter().filter(|a| a.enabled).map(|a| async {
+            let alive = self.cards.alive(&a.identity).await;
+            (a.identity.clone(), alive)
+        });
+        let broker = |e: anyhow::Error| AdminError::Broker(format!("{e:#}"));
+        let mut online = Vec::new();
+        for (identity, alive) in futures_util::future::join_all(probes).await {
+            if alive.map_err(broker)? && !disconnect.contains(&identity.to_string()) {
+                online.push(identity);
+            }
+        }
+        if online.is_empty() {
+            return Ok(());
+        }
+        let mut shown = Vec::new();
+        for identity in online {
+            let card = self.cards.card(&identity).await.map_err(broker)?;
+            shown.push(ConnectedAgent {
+                id: identity.to_string(),
+                alias: card
+                    .as_ref()
+                    .and_then(|c| c.alias.as_ref())
+                    .map(|a| a.as_str().to_owned()),
+                host: card.map(|c| c.host).unwrap_or_default(),
+            });
+        }
+        shown.sort_by(|a, b| a.id.cmp(&b.id));
+        Err(AdminError::AgentsOnline(shown))
+    }
+
     /// Disables the machine `identity` (`<ns>:<name>`) and every agent it
-    /// created, cutting their sessions.
+    /// created, cutting their sessions. Connected agents must be named in
+    /// `disconnect` ([`AdminError::AgentsOnline`] lists them otherwise).
     pub async fn disable_machine(
         &self,
         by: &AdminSession,
         identity: &str,
+        disconnect: &[String],
     ) -> Result<(), AdminError> {
         let identity = parse_identity(identity)?;
         let mut machine = self
             .store
             .machine(&identity)?
             .ok_or_else(|| StoreError::NotFound(format!("machine {identity}")))?;
+        let agents = self.agents_of(&machine)?;
+        self.check_connected(&agents, disconnect).await?;
         machine.disable();
         self.store.save_machine(&machine)?;
         self.audit(by, AuditAction::MachineDisabled, identity.to_string());
-        let created = self.store.list_agents()?.into_iter().filter(|a| {
-            a.enabled
-                && a.identity.namespace() == &machine.namespace
-                && a.machine.as_ref() == Some(&machine.name)
-        });
-        for agent in created {
+        for agent in agents.into_iter().filter(|a| a.enabled) {
             self.access
                 .revoke(&agent.identity, Revocation::Disable)
                 .await?;
@@ -542,7 +610,8 @@ impl Admin {
     }
 
     /// Deletes the disabled machine `identity` (`<ns>:<name>`) and every
-    /// agent it created, which were disabled with it. Its bridges need a new
+    /// agent it created, which were disabled with it. An agent reactivated
+    /// since stops it before anything is deleted. Its bridges need a new
     /// invitation to come back; the audit trail keeps its history.
     pub async fn delete_machine(
         &self,
@@ -557,10 +626,19 @@ impl Admin {
         if machine.enabled {
             return Err(StoreError::Conflict(format!("enabled machine {identity}")).into());
         }
-        let created = self.store.list_agents()?.into_iter().filter(|a| {
-            a.identity.namespace() == &machine.namespace
-                && a.machine.as_ref() == Some(&machine.name)
-        });
+        let created = self.agents_of(&machine)?;
+        let enabled: Vec<_> = created
+            .iter()
+            .filter(|a| a.enabled)
+            .map(|a| a.identity.to_string())
+            .collect();
+        if !enabled.is_empty() {
+            return Err(StoreError::Conflict(format!(
+                "agents of machine {identity} reactivated since it was disabled: {}; disable them first",
+                enabled.join(", ")
+            ))
+            .into());
+        }
         for agent in created {
             self.access.delete(&agent.identity).await?;
             self.clear_card(&agent.identity).await;
@@ -635,6 +713,14 @@ impl Admin {
     /// The latest `limit` audit events, newest first.
     pub fn audit_trail(&self, limit: u32) -> Result<Vec<AuditEvent>, AdminError> {
         Ok(self.store.recent_events(limit)?)
+    }
+}
+
+fn plural_agents(n: usize) -> String {
+    if n == 1 {
+        "1 agent".to_owned()
+    } else {
+        format!("{n} agents")
     }
 }
 

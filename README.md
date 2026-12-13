@@ -182,8 +182,13 @@ tokens and cards keep it. A renamed host keeps its colour and shape; its two
 letters come from the new name. No two hosts can show the same name, ignoring
 case and outer spaces; an empty name goes back to the detected one. Each
 host's and each agent's **⋯** menu shows its details and these
-actions. **Disable machine** disables every agent the machine created and
-disconnects them at once. **Disable** on an agent cuts only that one;
+actions. **Disable machine** disables every agent the machine created, on
+any host, and disconnects them at once; its confirmation lists each of them
+with its host and whether it is online. The bus refuses to disable a
+machine while one of its agents is connected unless the request names it
+(`POST /api/v1/admin/machines/{id}/disable` with `{"disconnect": ["<ns>:<id>",
+…]}`); the refusal (`409`) lists the connected ones with their alias and
+host, and the panel asks again for those. **Disable** on an agent cuts only that one;
 **Reactivate** gives it a new token to put in its profile. **Delete** removes
 a disabled agent from the list; the audit trail keeps its history. If its
 machine created it, the next bridge in that project creates it again, with a
@@ -191,9 +196,27 @@ new token and signing key. To keep a project off the bus, leave its agent
 disabled instead. Likewise, if a machine loses an agent's profile, the next
 bridge in that project gets the same agent back with a new token and signing
 key.
-**Remove host**, offered once nothing on the host is connected, deletes its
-machines, the agents they created and their cards, so an old host leaves the
-list; to come back it needs a new invitation.
+**Remove host**, offered once nothing on the host is connected, deletes the
+agents on it and their cards, so an old host leaves the list; its
+confirmation lists each agent it deletes. A machine goes too only when all
+its agents are on that host; to come back it then needs a new invitation.
+When a machine's hostname changes, its agents show under both names, each
+marked **Same machine as** the other: removing the old name deletes only
+the agents left there, and the machine and its connected agents stay.
+
+Deleting cannot be undone. A deleted machine comes back like this:
+
+1. In **Connect machine**, create an invitation into the same namespace with
+   the same machine name.
+2. On the machine, run `koine init --url https://bus.example.com --name
+   <machine>` and paste it. The old credential is moved aside
+   (`*.bak-<time>`).
+3. Start the clients again. Each bridge finds its agent gone and creates it
+   again with the same id (`<machine>-<client>-<directory>`), a new token and
+   a new signing key.
+4. Add the agents to their working groups again and set again who manages
+   their approvals: those went with them. The conversations in the panel and
+   the audit trail stay.
 
 #### Write to an agent
 

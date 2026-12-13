@@ -28,6 +28,23 @@ uses [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- **Remove host** could delete agents that were connected. When a
+  machine's hostname changed, the panel showed the machine under its old,
+  idle host; removing that host disabled and deleted the whole machine and
+  every agent it created, on any host, including the connected ones, and the
+  confirmation counted only the agents of the old host. Now the machine
+  shows under every host its agents report, marked **Same machine as** the
+  other; removing a host deletes the machine only when all its agents are
+  there, and otherwise only the agents on that host; and every confirmation
+  lists each agent it takes, with its host and whether it is online.
+- The bus no longer disables a machine while one of its agents is
+  connected unless the request names it: `POST
+  /api/v1/admin/machines/{id}/disable` answers `409` with the connected
+  agents (`online`: id, alias, host) until `{"disconnect": […]}` lists them
+  all, and `502` if the broker cannot be asked. Deleting a machine refuses,
+  deleting nothing, while an agent of it was reactivated since it was
+  disabled. Clients that disable machines with connected agents must now
+  send `disconnect`.
 - On a phone, an open conversation covered the bar of pending tool
   approvals, so a request from another agent did not show until the chat
   was closed. Every open conversation now shows it, and the panel reads

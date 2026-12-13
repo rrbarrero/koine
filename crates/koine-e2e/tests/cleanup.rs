@@ -66,15 +66,51 @@ impl Admin {
     }
 
     async fn send(&self, method: reqwest::Method, path: &str) {
-        let r = self
+        let r = self.request(method, path, None).await;
+        assert!(r.status().is_success(), "{path}: {}", r.status());
+    }
+
+    async fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> reqwest::Response {
+        let mut r = self
             .http
             .request(method, format!("{API}{path}"))
             .header("cookie", &self.cookie)
-            .header("x-koine-csrf", &self.csrf)
-            .send()
-            .await
-            .unwrap();
-        assert!(r.status().is_success(), "{path}: {}", r.status());
+            .header("x-koine-csrf", &self.csrf);
+        if let Some(body) = body {
+            r = r.json(body);
+        }
+        r.send().await.unwrap()
+    }
+
+    /// Disables a machine, cutting the agents of it still connected: the
+    /// bus names them on the first attempt.
+    async fn disable_machine(&self, id: &str) {
+        let path = format!("/api/v1/admin/machines/{id}/disable");
+        let first = self.request(reqwest::Method::POST, &path, None).await;
+        if first.status() != reqwest::StatusCode::CONFLICT {
+            assert!(first.status().is_success(), "{path}: {}", first.status());
+            return;
+        }
+        let refused: Value = first.json().await.unwrap();
+        let online: Vec<&Value> = refused["online"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{path}: {refused}"))
+            .iter()
+            .map(|a| &a["id"])
+            .collect();
+        let again = self
+            .request(
+                reqwest::Method::POST,
+                &path,
+                Some(&serde_json::json!({ "disconnect": online })),
+            )
+            .await;
+        assert!(again.status().is_success(), "{path}: {}", again.status());
     }
 
     /// The enabled entries of `list` in a suite's namespace, by `id`.
@@ -102,12 +138,7 @@ async fn delete_what_the_suites_created() {
     // A namespace is deleted once nothing in it is enabled; disabling a
     // machine disables its agents.
     for id in admin.enabled_in_suites("/api/v1/admin/machines").await {
-        admin
-            .send(
-                reqwest::Method::POST,
-                &format!("/api/v1/admin/machines/{id}/disable"),
-            )
-            .await;
+        admin.disable_machine(&id).await;
     }
     for id in admin.enabled_in_suites("/api/v1/admin/agents").await {
         admin
