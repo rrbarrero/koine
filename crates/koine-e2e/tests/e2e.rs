@@ -1836,17 +1836,36 @@ impl OpencodeServer {
             _home: home,
             _child: child,
         };
+        let mut last = String::from("no answer");
         for _ in 0..100 {
-            if server
-                .call(reqwest::Method::GET, "/api/info", None)
-                .await
-                .is_ok()
-            {
-                return Some(server);
+            let probe = server
+                .request(reqwest::Method::GET, "/api/info")
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await;
+            match probe {
+                Ok(response) if response.status().is_success() => {
+                    let kind = response
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("no content type")
+                        .to_owned();
+                    // OpenCode 1.x serves its web app on every unknown path.
+                    assert!(
+                        kind.starts_with("application/json"),
+                        "OpenCode {} answers /api/info with {kind}: it has no v2 API \
+                         (set KOINE_E2E_OPENCODE to an OpenCode 2 binary)",
+                        String::from_utf8_lossy(&version.stdout).trim()
+                    );
+                    return Some(server);
+                }
+                Ok(response) => last = format!("status {}", response.status()),
+                Err(e) => last = e.to_string(),
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        panic!("opencode serve did not start");
+        panic!("opencode serve did not start: {last}");
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -1861,7 +1880,7 @@ impl OpencodeServer {
         path: &str,
         body: Option<Value>,
     ) -> anyhow::Result<Value> {
-        let mut request = self.request(method, path);
+        let mut request = self.request(method, path).timeout(Duration::from_secs(30));
         if let Some(body) = body {
             request = request.json(&body);
         }
