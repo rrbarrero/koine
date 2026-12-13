@@ -77,6 +77,7 @@ pub async fn conversation(
 
 /// `GET /api/v1/admin/conversations`: when each chat last had a message,
 /// and how many the operator has not read, for the panel's list of chats.
+/// A message of a group counts for the group, not for its agent.
 pub async fn activity(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return admin_error(&e);
@@ -88,6 +89,7 @@ pub async fn activity(State(state): State<Arc<PublicState>>, headers: HeaderMap)
             })).collect::<Vec<_>>(),
             "groups": groups.iter().map(|g| json!({
                 "namespace": g.namespace, "name": g.group, "last_at": g.last_at,
+                "unread": g.unread,
             })).collect::<Vec<_>>(),
         }))
         .into_response(),

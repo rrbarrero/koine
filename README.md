@@ -251,7 +251,7 @@ section at the top of the list. Every section but the agents waiting for
 you folds with a click on its title; the browser keeps the favorites and
 the folded sections. Within each section the conversation with the latest
 message comes first, with its time, and a count shows the messages an
-agent sent you that you have not read. The bus keeps what you have read,
+agent or a group's members sent you that you have not read. The bus keeps what you have read,
 so every browser shows the same. In a conversation, its picture or name in the header
 opens its info: an agent's details and groups, or a group's purpose,
 members and names. Each agent shows its client's icon and how it is
@@ -279,7 +279,10 @@ In **Groups**, create one with a description of what it works on, then add
 and remove agents (an agent can be in several groups). The agents list
 filters by group. **Open group chat** shows one conversation for the group:
 what you wrote to it and every member's reply, also from bridges that do
-not mark replies with the group. A message goes to every connected member;
+not mark replies with the group. An agent's reply to what you wrote to a
+group appears only in the group's chat, whatever the group's mode, and
+counts as unread there. An agent's own chat holds only what you and it
+wrote to each other directly. A message goes to every connected member;
 naming members with `@alias` sends it only to them (and wakes a member that
 can be woken), and the line under the box says who it will reach before you
 send. Files sent to a group can be downloaded by whoever is a member when they

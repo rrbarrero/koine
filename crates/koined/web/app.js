@@ -25,6 +25,7 @@ const state = {
   namespaces: [],
   chat: null,          // open conversation: { id, group, attachments, files }; group: the group whose chat it is
   unread: new Map(),   // "<ns>:<id>" -> replies not seen yet
+  groupUnread: new Map(), // "<ns>:<group>" -> replies in the group not seen yet
   lastAt: new Map(),   // "agent:<ns>:<id>" or "group:<ns>:<name>" -> ms of its latest message
   groups: [],          // working groups: { id, namespace, name, description, members }
   groupsLoaded: false,
@@ -2624,6 +2625,8 @@ async function openChat(id) {
 // The chat of working group `g`: what was written to it and every reply.
 async function openGroupChat(g) {
   showChat({ id: g.id, group: g }, mentionsChoose(g) ? "Write to the group… @name writes only to them" : "Write to the group…");
+  markGroupRead(g);
+  renderChats();
   await fillChat(`${groupUrl(g)}/conversation`, () => state.chat?.group?.id === g.id, "the group's messages");
 }
 
@@ -2633,13 +2636,19 @@ async function loadChatActivity() {
   try {
     const r = await api("GET", "/api/v1/admin/conversations");
     const open = chatIsOpen() && !state.chat.group ? state.chat.id : null;
+    const openGroup = chatIsOpen() ? state.chat.group : null;
     state.lastAt = new Map();
     state.unread = new Map();
+    state.groupUnread = new Map();
     for (const c of r.agents) {
       state.lastAt.set(`agent:${c.peer}`, Date.parse(c.last_at));
       if (c.peer === open) { if (c.unread) markRead(open); } else if (c.unread) state.unread.set(c.peer, c.unread);
     }
-    for (const g of r.groups) state.lastAt.set(`group:${g.namespace}:${g.name}`, Date.parse(g.last_at));
+    for (const g of r.groups) {
+      const id = `${g.namespace}:${g.name}`;
+      state.lastAt.set(`group:${id}`, Date.parse(g.last_at));
+      if (openGroup?.id === id) { if (g.unread) markGroupRead(openGroup); } else if (g.unread) state.groupUnread.set(id, g.unread);
+    }
     renderAgents();
     renderChats();
   } catch (e) {
@@ -2653,11 +2662,17 @@ function markRead(id) {
   api("POST", `/api/v1/admin/conversations/${encodeURIComponent(id)}/read`).catch(() => { /* counted again on the next load */ });
 }
 
+// The group's chat is read up to its latest message, here and on the bus.
+function markGroupRead(g) {
+  state.groupUnread.delete(g.id);
+  api("POST", `${groupUrl(g)}/conversation/read`).catch(() => { /* counted again on the next load */ });
+}
+
+// What belongs to a group moves the group's chat, not the agent's.
 function noteActivity(m) {
   const at = Date.parse(m.at) || Date.now();
   const bump = (key) => { if (!(state.lastAt.get(key) >= at)) state.lastAt.set(key, at); };
-  bump(`agent:${m.peer}`);
-  if (m.group) bump(`group:${m.peer.split(":")[0]}:${m.group}`);
+  bump(m.group ? `group:${m.peer.split(":")[0]}:${m.group}` : `agent:${m.peer}`);
 }
 
 function onMessage(m) {
@@ -2675,7 +2690,20 @@ function onMessage(m) {
     // A copy of our own send: the send's answer shows it with every member.
     const shown = m.direction === "sent" && $("chat-log").querySelector(`[data-key="${CSS.escape(`sent:${m.id}:`)}"]`);
     if (!shown) appendMessage({ ...m, peers: [peer] });
-    seen();
+    if (m.direction === "received" && !m.fyi && !state.groupUnread.get(g.id)) markGroupRead(g);
+    renderChats();
+    return;
+  }
+  // A message of a group belongs to the group's chat, never the agent's.
+  if (m.group) {
+    if (m.direction === "received" && !m.fyi) {
+      const id = `${m.peer.split(":")[0]}:${m.group}`;
+      state.groupUnread.set(id, (state.groupUnread.get(id) || 0) + 1);
+      const group = state.groups.find((x) => x.id === id);
+      const card = state.cards.get(m.peer);
+      if ($("view-chats").hidden) flash(`New message from ${card?.alias || m.peer} in ${group ? groupShown(group) : m.group}.`);
+    }
+    renderChats();
     return;
   }
   if (open && !g && open.id === m.peer) {
@@ -3175,6 +3203,7 @@ function renderChats() {
       name: groupLabel(g),
       line: [`${here} of ${g.members.length} online`, g.description].filter(Boolean).join(" · "),
       right: lastMessageTime(groupLast(g)),
+      unread: state.groupUnread.get(g.id) || 0,
       onclick: () => openGroupChat(g),
     });
   };

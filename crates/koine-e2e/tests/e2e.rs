@@ -1090,6 +1090,130 @@ async fn conversation_round(members: usize) -> Vec<(usize, usize)> {
 
 #[tokio::test]
 #[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn an_answer_to_the_panels_group_message_shows_in_the_group() {
+    use koine::app::service::BridgeService;
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let group = format!("{ns}:ask");
+    // The default mode: no copies to the panel or to other members.
+    admin
+        .post(
+            "/api/v1/admin/groups",
+            json!({"namespace": ns, "name": "ask", "description": "e2e"}),
+        )
+        .await;
+    let (token, key) = admin.enroll(&ns, "m0").await;
+    let id = AgentId::parse(agent_id("m0")).unwrap();
+    let r = admin
+        .http
+        .put(format!("{API}/api/v1/admin/groups/{group}/members/{id}"))
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    let identity = AgentIdentity::new(ns.clone(), id);
+    let agent = connect_agent_with_wake(identity.clone(), token, key, false, true);
+    let target = Arc::new(GenericTarget);
+    let inbox = Inbox::new(target.clone(), None, None);
+    let (tx, rx) = mpsc::channel(16);
+    let intake = Intake::new(identity.agent_id().clone(), vec![], VerifyMode::Strict);
+    let tasks = [
+        tokio::spawn(intake.run(agent.bus.clone(), agent.rx, tx)),
+        tokio::spawn(inbox.clone().run(rx)),
+    ];
+    let svc = BridgeService::new(
+        agent.bus.clone(),
+        inbox,
+        target,
+        None,
+        None,
+        Some(agent.key),
+    );
+    let sent: Value = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let response = admin
+                .http
+                .post(format!("{API}/api/v1/admin/groups/{group}/messages"))
+                .header("cookie", &admin.cookie)
+                .header("x-koine-csrf", &admin.csrf)
+                .header("content-type", "multipart/form-data; boundary=koine-test")
+                .body("--koine-test\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n¿listo?\r\n--koine-test--\r\n")
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let body: Value = response.json().await.unwrap_or(Value::Null);
+            if status.is_success() && body["sent"].as_array().is_some_and(|s| s.len() == 1) {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("koined saw the member online");
+    let question = sent["message_id"].as_str().unwrap().to_owned();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while svc.inbox().status().await.pending == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the question arrived");
+    let reply = svc.reply(&question, "listo".into(), vec![]).await.unwrap();
+    assert!(reply.copies.is_empty(), "no copies in the default mode");
+
+    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let conv = admin
+                .get(&format!("/api/v1/admin/groups/{group}/conversation"))
+                .await;
+            if let Some(m) = conv["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["direction"] == "received")
+            {
+                return m.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the answer reached the group's conversation");
+    assert_eq!(answer["text"], "listo");
+    assert_eq!(answer["in_reply_to"], question.as_str());
+    let direct = admin
+        .get(&format!("/api/v1/admin/conversations/{identity}"))
+        .await;
+    assert_eq!(direct["messages"], json!([]), "nothing in the 1:1 chat");
+    let activity = admin.get("/api/v1/admin/conversations").await;
+    assert!(
+        !activity["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["peer"] == identity.to_string().as_str()),
+        "{activity}"
+    );
+    let chat = activity["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["namespace"] == ns.as_str() && g["name"] == "ask")
+        .cloned()
+        .expect("the group's chat moved");
+    assert_eq!(chat["unread"], 1);
+    for t in tasks {
+        t.abort();
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
 async fn a_conversation_round_sends_two_messages_per_pair_of_members() {
     let cuts_before = metric("koined_mqtt_pair_cuts_total");
     for members in [3, 5] {

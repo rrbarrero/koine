@@ -187,6 +187,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             get(api_groups::conversation),
         )
         .route(
+            "/api/v1/admin/groups/{id}/conversation/read",
+            post(api_groups::mark_read),
+        )
+        .route(
             "/api/v1/admin/groups/{id}/messages",
             post(api_groups::send).layer(DefaultBodyLimit::disable()),
         )

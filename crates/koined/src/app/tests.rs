@@ -163,6 +163,9 @@ impl Store for CountingStore {
     fn mark_read(&self, peer: &AgentIdentity) -> Result<(), StoreError> {
         self.inner.mark_read(peer)
     }
+    fn mark_group_read(&self, namespace: &Namespace, group: &GroupName) -> Result<(), StoreError> {
+        self.inner.mark_group_read(namespace, group)
+    }
     fn sent_group(
         &self,
         peer: &AgentIdentity,

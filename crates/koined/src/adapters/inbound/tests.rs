@@ -2609,9 +2609,9 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
     let op = koine_protocol::AgentIdentity::parse("team:operator").unwrap();
     let key = api.live.get(&op).unwrap().public_key.unwrap();
     assert_eq!(key.verify(env), Ok(()));
-    // The message shows in the member's conversation.
+    // The message belongs to the group, not to the member's 1:1 chat.
     let conv = get(&api, &s, "/api/v1/admin/conversations/team:m-api").await;
-    assert_eq!(conv.body["messages"][0]["group"], "payments");
+    assert_eq!(conv.body["messages"], json!([]));
     let audit = get(&api, &s, "/api/v1/admin/audit").await;
     assert_eq!(audit.body[0]["action"], "group_message_sent");
     assert_eq!(audit.body[0]["subject"], "team:payments");
@@ -2645,11 +2645,25 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
     assert_eq!(messages[1]["direction"], "received");
     assert_eq!(messages[1]["peers"], json!(["m-api"]));
     assert_eq!(messages[1]["group"], "payments");
+    // Nor does the reply show in the 1:1 chat: it is unread in the group.
     let conv = get(&api, &s, "/api/v1/admin/conversations/team:m-api").await;
-    assert_eq!(
-        conv.body["messages"][1]["group"], "payments",
-        "and in the 1:1 chat"
-    );
+    assert_eq!(conv.body["messages"], json!([]));
+    let activity = get(&api, &s, "/api/v1/admin/conversations").await;
+    assert_eq!(activity.body["agents"], json!([]));
+    assert_eq!(activity.body["groups"][0]["name"], "payments");
+    assert_eq!(activity.body["groups"][0]["unread"], 1);
+    let read = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/groups/team:payments/conversation/read",
+        "203.0.113.1",
+        &write,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::NO_CONTENT);
+    let activity = get(&api, &s, "/api/v1/admin/conversations").await;
+    assert_eq!(activity.body["groups"][0]["unread"], 0);
 
     // Mentions: only the members named, and only members.
     let mention = |to: &'static [&'static str]| {
@@ -3150,9 +3164,17 @@ async fn agents_are_told_when_their_groups_change() {
     assert_eq!(got.len(), 1, "m-ops is not connected: {got:?}");
     assert_eq!(got[0].0, "m-api");
     assert!(got[0].2.contains("was deleted"));
-    // Each notice shows in the agent's conversation.
+    // Notices of a group show in its conversation; the one saying it was
+    // deleted, in the agent's.
     let conv = get(&api, &s, "/api/v1/admin/conversations/team:m-api").await;
-    assert_eq!(conv.body["messages"].as_array().unwrap().len(), 5);
+    let messages = conv.body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("was deleted")
+    );
 }
 
 /// A multipart form with `text` and one `to` field per agent.

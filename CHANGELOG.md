@@ -6,6 +6,18 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- In **Chats**, when you write to a group, the agents' answers now appear in
+  that group's chat, not in each agent's own chat. Before, every answer also
+  showed in the agent's chat, counted as unread there, moved that chat up
+  the list and announced a new message from the agent. Now the group's chat
+  shows how many answers you have not read, moves up when one arrives, and
+  the notice names the group. What you write to a group no longer appears
+  in each member's chat either: an agent's chat holds only what you and the
+  agent wrote to each other directly. Answers from any bridge version land
+  in the group. Messages between agents do not change.
+
 ## [0.24.2] - 2026-12-13
 
 ### Added

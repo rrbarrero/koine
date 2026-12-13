@@ -129,6 +129,9 @@ pub struct GroupActivity {
     pub group: GroupName,
     /// When its latest message was sent or received.
     pub last_at: DateTime<Utc>,
+    /// Messages received in it since the operator last read it;
+    /// informative copies do not count.
+    pub unread: u32,
 }
 
 /// A message of a group's conversation. A message sent to the group is

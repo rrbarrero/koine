@@ -761,6 +761,12 @@ impl Operator {
         Ok(self.store.mark_read(&peer)?)
     }
 
+    /// Marks the conversation of `group` in `ns` read up to its latest
+    /// message.
+    pub fn mark_group_read(&self, ns: &Namespace, group: &GroupName) -> Result<(), OperatorError> {
+        Ok(self.store.mark_group_read(ns, group)?)
+    }
+
     /// The latest entries of the conversation of `group` in `ns`, oldest
     /// first.
     pub fn group_conversation(

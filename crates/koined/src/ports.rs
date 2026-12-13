@@ -381,18 +381,21 @@ pub trait Store: Send + Sync {
     /// Keeps a message of the operator (old ones may be pruned). `false` if
     /// it was already kept (a redelivery).
     fn record_message(&self, message: &OperatorMessage) -> Result<bool, StoreError>;
-    /// The latest `limit` messages between the operator and `peer`, oldest
-    /// first.
+    /// The latest `limit` direct messages between the operator and `peer`,
+    /// oldest first: what belongs to a group is in the group's conversation.
     fn conversation(
         &self,
         peer: &AgentIdentity,
         limit: u32,
     ) -> Result<Vec<OperatorMessage>, StoreError>;
     /// Each agent and working group the operator has messages with: when
-    /// the latest was, and for agents how many are unread.
+    /// the latest was and how many are unread. A message of a group counts
+    /// for the group, not for its agent.
     fn activity(&self) -> Result<(Vec<ChatActivity>, Vec<GroupActivity>), StoreError>;
     /// Marks every message received from `peer` so far as read.
     fn mark_read(&self, peer: &AgentIdentity) -> Result<(), StoreError>;
+    /// Marks every message of the conversation of `group` so far as read.
+    fn mark_group_read(&self, namespace: &Namespace, group: &GroupName) -> Result<(), StoreError>;
     /// The working group of the message `message_id` the operator sent to
     /// `peer`, if it was sent to a group.
     fn sent_group(

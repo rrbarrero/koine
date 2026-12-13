@@ -309,6 +309,26 @@ pub async fn conversation(
     }
 }
 
+/// `POST /api/v1/admin/groups/{id}/conversation/read`: the operator has
+/// read the group's conversation up to its latest message.
+pub async fn mark_read(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, true).await {
+        return admin_error(&e);
+    }
+    let (ns, group) = match state.groups.get(&id) {
+        Ok(g) => g,
+        Err(e) => return group_error(&e),
+    };
+    match state.operator.mark_group_read(&ns, &group.name) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => operator_error(&e),
+    }
+}
+
 /// `POST /api/v1/admin/groups/{id}/messages`: writes to every connected
 /// member (multipart `text` and `file` fields, like a conversation), or,
 /// with `to` fields (agent ids), only to those members. The answer lists
