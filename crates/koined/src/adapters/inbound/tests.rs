@@ -2100,6 +2100,35 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
     .await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["attachments"], json!(true));
+    // The list of chats: bob's two replies are unread until marked read.
+    let unread = |body: &Value| {
+        body["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["peer"] == "team:m-bob")
+            .map(|c| c["unread"].clone())
+    };
+    let chats = get(&api, &s, "/api/v1/admin/conversations").await;
+    assert_eq!(chats.status, StatusCode::OK);
+    assert_eq!(unread(&chats.body), Some(json!(2)));
+    let read = "/api/v1/admin/conversations/team:m-bob/read";
+    let r2 = call(
+        &api.public,
+        "POST",
+        read,
+        PANEL_PEER,
+        &s.read(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(r2.status, StatusCode::FORBIDDEN, "CSRF is required");
+    assert_eq!(
+        post(&api, &s, read, Value::Null).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let chats = get(&api, &s, "/api/v1/admin/conversations").await;
+    assert_eq!(unread(&chats.body), Some(json!(0)));
     let messages = r.body["messages"].as_array().unwrap();
     let seen: Vec<_> = messages
         .iter()

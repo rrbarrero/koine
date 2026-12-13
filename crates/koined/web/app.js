@@ -25,6 +25,7 @@ const state = {
   namespaces: [],
   chat: null,          // open conversation: { id, group, attachments, files }; group: the group whose chat it is
   unread: new Map(),   // "<ns>:<id>" -> replies not seen yet
+  lastAt: new Map(),   // "agent:<ns>:<id>" or "group:<ns>:<name>" -> ms of its latest message
   groups: [],          // working groups: { id, namespace, name, description, members }
   groupsLoaded: false,
   groupMsg: null,      // circular being written: { to: [ids], files }
@@ -315,6 +316,8 @@ function startFeed() {
     setFeedState("live", true);
     renderAgents();
     updateGroupPresence();
+    // What arrived while the feed was down.
+    loadChatActivity();
   });
   feed.addEventListener("card", (ev) => {
     const card = JSON.parse(ev.data);
@@ -2543,7 +2546,7 @@ async function fillChat(url, current, what) {
 
 async function openChat(id) {
   showChat({ id, group: null }, "Write to the agent…");
-  state.unread.delete(id);
+  markRead(id);
   renderAgents();
   await fillChat(`/api/v1/admin/conversations/${encodeURIComponent(id)}`, () => state.chat?.id === id && !state.chat.group, "the conversation");
 }
@@ -2554,22 +2557,68 @@ async function openGroupChat(g) {
   await fillChat(`${groupUrl(g)}/conversation`, () => state.chat?.group?.id === g.id, "the group's messages");
 }
 
+// When each chat last had a message, and what the operator has not read:
+// kept on the bus, so every browser shows the same.
+async function loadChatActivity() {
+  try {
+    const r = await api("GET", "/api/v1/admin/conversations");
+    const open = chatIsOpen() && !state.chat.group ? state.chat.id : null;
+    state.lastAt = new Map();
+    state.unread = new Map();
+    for (const c of r.agents) {
+      state.lastAt.set(`agent:${c.peer}`, Date.parse(c.last_at));
+      if (c.peer === open) { if (c.unread) markRead(open); } else if (c.unread) state.unread.set(c.peer, c.unread);
+    }
+    for (const g of r.groups) state.lastAt.set(`group:${g.namespace}:${g.name}`, Date.parse(g.last_at));
+    renderAgents();
+    renderChats();
+  } catch (e) {
+    if (e.status !== 401) flash(`Could not load the chats: ${e.message}`, true);
+  }
+}
+
+// The chat with `id` is read up to its latest message, here and on the bus.
+function markRead(id) {
+  state.unread.delete(id);
+  api("POST", `/api/v1/admin/conversations/${encodeURIComponent(id)}/read`).catch(() => { /* counted again on the next load */ });
+}
+
+function noteActivity(m) {
+  const at = Date.parse(m.at) || Date.now();
+  const bump = (key) => { if (!(state.lastAt.get(key) >= at)) state.lastAt.set(key, at); };
+  bump(`agent:${m.peer}`);
+  if (m.group) bump(`group:${m.peer.split(":")[0]}:${m.group}`);
+}
+
 function onMessage(m) {
+  noteActivity(m);
   const open = chatIsOpen() ? state.chat : null;
   const g = open?.group;
+  // A reply shown as it arrives is read; marking it on the bus would also
+  // mark the agent's other unread messages, so only when there are none.
+  const seen = () => {
+    if (m.direction === "received" && !m.fyi && !state.unread.get(m.peer)) markRead(m.peer);
+    renderChats();
+  };
   if (g && m.group === g.name && m.peer.startsWith(`${g.namespace}:`)) {
     const peer = m.peer.slice(g.namespace.length + 1);
     // A copy of our own send: the send's answer shows it with every member.
     const shown = m.direction === "sent" && $("chat-log").querySelector(`[data-key="${CSS.escape(`sent:${m.id}:`)}"]`);
     if (!shown) appendMessage({ ...m, peers: [peer] });
+    seen();
     return;
   }
   if (open && !g && open.id === m.peer) {
     // Our own sends are already shown.
     if (!$("chat-log").querySelector(`[data-id="${CSS.escape(m.id)}"]`)) appendMessage(m);
+    seen();
     return;
   }
-  if (m.direction !== "received") return;
+  // Informative copies move the chat up but ask nothing.
+  if (m.direction !== "received" || m.fyi) {
+    renderChats();
+    return;
+  }
   state.unread.set(m.peer, (state.unread.get(m.peer) || 0) + 1);
   const card = state.cards.get(m.peer);
   if ($("view-chats").hidden) flash(`New message from ${card?.alias || m.peer}.`);
@@ -2909,6 +2958,23 @@ function agentLine(row) {
   return { tone: "off", text: project ? `Offline · ${project}` : "Offline" };
 }
 
+const capitalize = (text) => text.charAt(0).toLocaleUpperCase() + text.slice(1);
+
+// When a chat's latest message was: the time today, then "yesterday", the
+// weekday within a week, else the date, all in the browser's language.
+function lastMessageTime(ms) {
+  if (!ms) return null;
+  const d = new Date(ms);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const days = Math.floor((today - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  const text = days <= 0 ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : days === 1 ? capitalize(new Intl.RelativeTimeFormat([], { numeric: "auto" }).format(-1, "day"))
+    : days < 7 ? d.toLocaleDateString([], { weekday: "short" })
+    : d.toLocaleDateString([], { day: "numeric", month: "short" });
+  return el("time", { class: "chat-item-last tabular-nums", datetime: d.toISOString(), title: d.toLocaleString(), text });
+}
+
 function chatItem({ key, active, waiting, avatarNode, name, line, tone, right, unread, onclick, title }) {
   return el("li", {},
     el("button", {
@@ -2996,8 +3062,10 @@ function renderChats() {
   const pending = new Map();
   for (const a of activeApprovals(now)) if (!pending.has(a.agent)) pending.set(a.agent, a);
   const nameOf = (r) => r.card?.alias || r.agentId;
+  const lastOf = (key) => state.lastAt.get(key) || 0;
   const agentEntry = (r, waiting) => {
     const name = nameOf(r);
+    const last = lastOf(`agent:${r.id}`);
     const line = waiting ? { tone: "wait", text: `Asks to run ${waiting.tool}: ${waiting.summary}` } : agentLine(r);
     return chatItem({
       key: `${waiting ? "wait" : "agent"}:${r.id}`, waiting: Boolean(waiting),
@@ -3008,18 +3076,20 @@ function renderChats() {
       right: waiting
         ? el("span", { class: "chat-item-time tabular-nums", "data-approval-expires": waiting.expires_at, "data-approval-format": "short",
           text: fmtApprovalCountdown(Math.max(0, approvalExpiresMs(waiting) - now)) })
-        : null,
+        : lastMessageTime(last),
       unread: state.unread.get(r.id) || 0,
       onclick: () => openChat(r.id),
     });
   };
   const byName = (a, b) => nameOf(a).localeCompare(nameOf(b));
+  // Latest message first; chats without one by name.
+  const byActivity = (a, b) => lastOf(`agent:${b.id}`) - lastOf(`agent:${a.id}`) || byName(a, b);
   const fav = (key) => chatsPrefs.favorites.has(key);
   const waiting = rows.filter((r) => pending.has(r.id)).map((r) => agentEntry(r, pending.get(r.id)));
   const rest = rows.filter((r) => !pending.has(r.id));
-  const online = rest.filter((r) => r.status === "online")
-    .sort((a, b) => (state.unread.get(b.id) || 0) - (state.unread.get(a.id) || 0) || byName(a, b));
-  const offline = rest.filter((r) => r.status !== "online").sort(byName);
+  const online = rest.filter((r) => r.status === "online").sort(byActivity);
+  const offline = rest.filter((r) => r.status !== "online").sort(byActivity);
+  const groupLast = (g) => lastOf(`group:${g.namespace}:${g.name}`);
   const groupEntry = (g) => {
     const here = g.members.filter((id) => agentOnline(g.namespace, id)).length;
     return chatItem({
@@ -3028,17 +3098,17 @@ function renderChats() {
       avatarNode: groupAvatar(g),
       name: groupLabel(g),
       line: [`${here} of ${g.members.length} online`, g.description].filter(Boolean).join(" · "),
+      right: lastMessageTime(groupLast(g)),
       onclick: () => openGroupChat(g),
     });
   };
   const groups = state.groups.filter((g) => match(groupShown(g), g.name, g.description, ...g.members.map((id) => agentName(g.namespace, id))))
-    .sort((a, b) => groupShown(a).localeCompare(groupShown(b)));
+    .sort((a, b) => groupLast(b) - groupLast(a) || groupShown(a).localeCompare(groupShown(b)));
   // A favourite shows only among the favourites, unless it is waiting.
   const favorites = [
-    ...groups.filter((g) => fav(`group:${g.id}`)).map(groupEntry),
-    ...online.filter((r) => fav(`agent:${r.id}`)).map((r) => agentEntry(r)),
-    ...offline.filter((r) => fav(`agent:${r.id}`)).map((r) => agentEntry(r)),
-  ];
+    ...groups.filter((g) => fav(`group:${g.id}`)).map((g) => [groupLast(g), groupShown(g), groupEntry(g)]),
+    ...rest.filter((r) => fav(`agent:${r.id}`)).map((r) => [lastOf(`agent:${r.id}`), nameOf(r), agentEntry(r)]),
+  ].sort((a, b) => b[0] - a[0] || a[1].localeCompare(b[1])).map(([, , entry]) => entry);
   const searching = Boolean(query);
   const scroll = list.scrollTop;
   // Drawing the list again keeps the focus on the same chat.

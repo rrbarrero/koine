@@ -75,6 +75,42 @@ pub async fn conversation(
     }
 }
 
+/// `GET /api/v1/admin/conversations`: when each chat last had a message,
+/// and how many the operator has not read, for the panel's list of chats.
+pub async fn activity(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    match state.operator.activity() {
+        Ok((chats, groups)) => Json(json!({
+            "agents": chats.iter().map(|c| json!({
+                "peer": c.peer.to_string(), "last_at": c.last_at, "unread": c.unread,
+            })).collect::<Vec<_>>(),
+            "groups": groups.iter().map(|g| json!({
+                "namespace": g.namespace, "name": g.group, "last_at": g.last_at,
+            })).collect::<Vec<_>>(),
+        }))
+        .into_response(),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// `POST /api/v1/admin/conversations/{id}/read`: the operator has read the
+/// chat with the agent `<ns>:<agent_id>` up to its latest message.
+pub async fn mark_read(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, true).await {
+        return admin_error(&e);
+    }
+    match state.operator.mark_read(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => operator_error(&e),
+    }
+}
+
 /// A message as the panel posts it.
 pub(super) struct MessageForm {
     /// `text` field.

@@ -149,6 +149,11 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         )
         .route("/api/v1/admin/flood", get(api_admin::flood))
         .route("/api/v1/admin/flood/restore", post(api_admin::restore_pair))
+        .route("/api/v1/admin/conversations", get(api_operator::activity))
+        .route(
+            "/api/v1/admin/conversations/{id}/read",
+            post(api_operator::mark_read),
+        )
         // The handler keeps each file within the attachment quota.
         .route(
             "/api/v1/admin/conversations/{id}",

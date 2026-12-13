@@ -19,7 +19,7 @@ use crate::domain::host_label::HostLabel;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
-use crate::domain::operator::{GroupEntry, OperatorMessage};
+use crate::domain::operator::{ChatActivity, GroupActivity, GroupEntry, OperatorMessage};
 use crate::domain::telemetry::{EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
 
@@ -388,6 +388,11 @@ pub trait Store: Send + Sync {
         peer: &AgentIdentity,
         limit: u32,
     ) -> Result<Vec<OperatorMessage>, StoreError>;
+    /// Each agent and working group the operator has messages with: when
+    /// the latest was, and for agents how many are unread.
+    fn activity(&self) -> Result<(Vec<ChatActivity>, Vec<GroupActivity>), StoreError>;
+    /// Marks every message received from `peer` so far as read.
+    fn mark_read(&self, peer: &AgentIdentity) -> Result<(), StoreError>;
     /// The working group of the message `message_id` the operator sent to
     /// `peer`, if it was sent to a group.
     fn sent_group(

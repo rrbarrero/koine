@@ -1421,6 +1421,9 @@
   .chat-item-time {
     @apply shrink-0 text-xs font-bold text-amber-800 dark:text-amber-300;
   }
+  .chat-item-last {
+    @apply text-muted-foreground shrink-0 text-xs;
+  }
   .chat-item-unread {
     @apply bg-primary text-primary-foreground shrink-0 rounded-full px-2 py-0.5 text-xs font-bold;
   }

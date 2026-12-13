@@ -23,7 +23,9 @@ use super::audit::record;
 use super::live::LiveCards;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::{AuditAction, AuditEvent};
-use crate::domain::operator::{self, Direction, GroupEntry, OperatorMessage};
+use crate::domain::operator::{
+    self, ChatActivity, Direction, GroupActivity, GroupEntry, OperatorMessage,
+};
 use crate::ports::{ByteStream, Clock, OperatorBus, Random, Store, StoreError};
 
 /// Messages of a conversation the panel shows.
@@ -745,6 +747,18 @@ impl Operator {
     pub fn conversation(&self, peer: &str) -> Result<Vec<OperatorMessage>, OperatorError> {
         let peer = AgentIdentity::parse(peer).map_err(|e| OperatorError::Invalid(e.to_string()))?;
         Ok(self.store.conversation(&peer, CONVERSATION_LIMIT)?)
+    }
+
+    /// Each chat the operator has messages in: when the latest was, and
+    /// what is unread.
+    pub fn activity(&self) -> Result<(Vec<ChatActivity>, Vec<GroupActivity>), OperatorError> {
+        Ok(self.store.activity()?)
+    }
+
+    /// Marks the chat with `peer` read up to its latest message.
+    pub fn mark_read(&self, peer: &str) -> Result<(), OperatorError> {
+        let peer = AgentIdentity::parse(peer).map_err(|e| OperatorError::Invalid(e.to_string()))?;
+        Ok(self.store.mark_read(&peer)?)
     }
 
     /// The latest entries of the conversation of `group` in `ns`, oldest

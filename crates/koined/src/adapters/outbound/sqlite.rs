@@ -18,7 +18,9 @@ use crate::domain::host_label::HostLabel;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
-use crate::domain::operator::{Direction, GroupEntry, OperatorMessage};
+use crate::domain::operator::{
+    ChatActivity, Direction, GroupActivity, GroupEntry, OperatorMessage,
+};
 use crate::domain::task::{Coordinators, Task};
 use crate::domain::telemetry::{Counters, EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
@@ -187,6 +189,16 @@ ALTER TABLE attachments ADD COLUMN group_name TEXT;
     sqlite_tasks::MIGRATION,
     // A name the panel shows for a group instead of its own.
     "ALTER TABLE work_groups ADD COLUMN alias TEXT;",
+    // The last message of each agent the operator has read. What was kept
+    // before counts as read.
+    r"
+CREATE TABLE operator_reads (
+    peer          TEXT PRIMARY KEY,
+    last_read     INTEGER NOT NULL
+);
+INSERT INTO operator_reads (peer, last_read)
+    SELECT peer, MAX(id) FROM operator_messages GROUP BY peer;
+",
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -1687,6 +1699,66 @@ impl Store for SqliteStore {
         })
     }
 
+    fn activity(&self) -> Result<(Vec<ChatActivity>, Vec<GroupActivity>), StoreError> {
+        self.with(|c| {
+            // With MAX(), SQLite takes the other bare columns from the row
+            // holding the maximum: `at` is the latest message's.
+            let mut stmt = c
+                .prepare(
+                    "SELECT m.peer, MAX(m.id), m.at,
+                            SUM(m.direction = 'received' AND m.fyi = 0
+                                AND m.id > COALESCE(r.last_read, 0))
+                     FROM operator_messages m LEFT JOIN operator_reads r ON r.peer = m.peer
+                     GROUP BY m.peer",
+                )
+                .map_err(backend)?;
+            let chats = stmt
+                .query_map([], |row| {
+                    Ok(ChatActivity {
+                        peer: AgentIdentity::parse(&row.get::<_, String>(0)?).map_err(invalid)?,
+                        last_at: parse_ts(&row.get::<_, String>(2)?)?,
+                        unread: row.get(3)?,
+                    })
+                })
+                .map_err(backend)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(backend)?;
+            let mut stmt = c
+                .prepare(
+                    "SELECT group_id, MAX(id), at FROM operator_messages
+                     WHERE group_id IS NOT NULL GROUP BY group_id",
+                )
+                .map_err(backend)?;
+            let groups = stmt
+                .query_map([], |row| {
+                    let id: String = row.get(0)?;
+                    let namespace = id.split_once(':').map_or("", |(ns, _)| ns);
+                    Ok(GroupActivity {
+                        namespace: Namespace::parse(namespace.to_owned()).map_err(invalid)?,
+                        group: group_of(&id)?,
+                        last_at: parse_ts(&row.get::<_, String>(2)?)?,
+                    })
+                })
+                .map_err(backend)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(backend)?;
+            Ok((chats, groups))
+        })
+    }
+
+    fn mark_read(&self, peer: &AgentIdentity) -> Result<(), StoreError> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO operator_reads (peer, last_read)
+                     SELECT ?1, COALESCE(MAX(id), 0) FROM operator_messages WHERE peer = ?1
+                 ON CONFLICT (peer) DO UPDATE SET last_read = excluded.last_read",
+                [peer.to_string()],
+            )
+            .map_err(backend)?;
+            Ok(())
+        })
+    }
+
     fn sent_group(
         &self,
         peer: &AgentIdentity,
@@ -2115,6 +2187,116 @@ mod tests {
             .map(|m| m.envelope.id.to_string())
             .collect();
         assert_eq!(ids, ["old-reply", "new"]);
+    }
+
+    /// A message between the operator and `team:<peer>` at `minute`.
+    fn chat_message(
+        peer: &str,
+        id: &str,
+        direction: Direction,
+        fyi: bool,
+        group: Option<&str>,
+        minute: i64,
+    ) -> OperatorMessage {
+        let at = now() + chrono::Duration::minutes(minute);
+        let group = group.map(|g| GroupName::parse(g).unwrap());
+        OperatorMessage {
+            peer: AgentIdentity::parse(&format!("team:{peer}")).unwrap(),
+            direction,
+            envelope: koine_protocol::Envelope {
+                id: koine_protocol::MessageId::parse(id).unwrap(),
+                from: AgentId::parse(peer).unwrap(),
+                to: Some(AgentId::operator()),
+                group: group.clone(),
+                wake: false,
+                fyi,
+                text: id.into(),
+                in_reply_to: None,
+                hops: 0,
+                sent_at: at,
+                attachments: Vec::new(),
+                signature: None,
+                launch: None,
+            },
+            verified: true,
+            by: None,
+            at,
+            group,
+        }
+    }
+
+    #[test]
+    fn activity_says_when_each_chat_last_moved_and_what_is_unread() {
+        use Direction::{Received, Sent};
+        let s = SqliteStore::in_memory().unwrap();
+        for m in [
+            chat_message("ann", "a1", Sent, false, None, 0),
+            chat_message("ann", "a2", Received, false, None, 1),
+            chat_message("ann", "a3", Received, false, Some("payments"), 2),
+            // A copy of what bob wrote to the group: activity, not unread.
+            chat_message("bob", "b1", Received, true, Some("payments"), 5),
+            chat_message("cid", "c1", Sent, false, None, 3),
+        ] {
+            s.record_message(&m).unwrap();
+        }
+        let chats = |s: &SqliteStore| {
+            let (mut chats, groups) = s.activity().unwrap();
+            chats.sort_by_key(|c| c.peer.to_string());
+            let groups: Vec<_> = groups
+                .iter()
+                .map(|g| (format!("{}:{}", g.namespace, g.group), g.last_at))
+                .collect();
+            let chats: Vec<_> = chats
+                .iter()
+                .map(|c| (c.peer.to_string(), c.last_at, c.unread))
+                .collect();
+            (chats, groups)
+        };
+        let at = |minute| now() + chrono::Duration::minutes(minute);
+        let (list, groups) = chats(&s);
+        assert_eq!(
+            list,
+            [
+                ("team:ann".to_owned(), at(2), 2),
+                ("team:bob".to_owned(), at(5), 0),
+                ("team:cid".to_owned(), at(3), 0),
+            ]
+        );
+        assert_eq!(groups, [("team:payments".to_owned(), at(5))]);
+
+        s.mark_read(&AgentIdentity::parse("team:ann").unwrap())
+            .unwrap();
+        s.record_message(&chat_message("ann", "a4", Received, false, None, 6))
+            .unwrap();
+        assert_eq!(chats(&s).0[0], ("team:ann".to_owned(), at(6), 1));
+        s.mark_read(&AgentIdentity::parse("team:ann").unwrap())
+            .unwrap();
+        assert_eq!(chats(&s).0[0].2, 0);
+    }
+
+    #[test]
+    fn upgrading_counts_the_messages_already_kept_as_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            let before = MIGRATIONS.len() - 1;
+            for sql in &MIGRATIONS[..before] {
+                c.execute_batch(sql).unwrap();
+            }
+            c.pragma_update(None, "user_version", before as i64)
+                .unwrap();
+            c.execute_batch(
+                "INSERT INTO operator_messages (peer, direction, message_id, envelope, verified, at)
+                 VALUES ('team:ann', 'received', 'm1', '{}', 1, '2026-01-01T00:00:00+00:00'),
+                        ('team:ann', 'received', 'm2', '{}', 1, '2026-01-01T00:01:00+00:00');",
+            )
+            .unwrap();
+        }
+        let s = SqliteStore::open(&path).unwrap();
+        let (chats, _) = s.activity().unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].unread, 0);
     }
 
     #[test]

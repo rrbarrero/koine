@@ -106,6 +106,31 @@ pub struct OperatorMessage {
     pub group: Option<GroupName>,
 }
 
+/// The operator's chat with one agent, as the panel's list of chats shows
+/// it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatActivity {
+    /// The agent on the other side.
+    pub peer: AgentIdentity,
+    /// When the latest message with it was sent or received.
+    pub last_at: DateTime<Utc>,
+    /// Messages received from it since the operator last read the chat;
+    /// informative copies do not count.
+    pub unread: u32,
+}
+
+/// When the latest message of a working group's conversation was sent or
+/// received.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupActivity {
+    /// The group's namespace.
+    pub namespace: Namespace,
+    /// The group.
+    pub group: GroupName,
+    /// When its latest message was sent or received.
+    pub last_at: DateTime<Utc>,
+}
+
 /// A message of a group's conversation. A message sent to the group is
 /// one entry with every member it went to; a reply is one entry.
 #[derive(Debug, Clone, PartialEq)]

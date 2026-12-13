@@ -149,6 +149,20 @@ impl Store for CountingStore {
     ) -> Result<Vec<crate::domain::operator::OperatorMessage>, StoreError> {
         self.inner.conversation(peer, limit)
     }
+    fn activity(
+        &self,
+    ) -> Result<
+        (
+            Vec<crate::domain::operator::ChatActivity>,
+            Vec<crate::domain::operator::GroupActivity>,
+        ),
+        StoreError,
+    > {
+        self.inner.activity()
+    }
+    fn mark_read(&self, peer: &AgentIdentity) -> Result<(), StoreError> {
+        self.inner.mark_read(peer)
+    }
     fn sent_group(
         &self,
         peer: &AgentIdentity,
