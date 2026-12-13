@@ -12,6 +12,11 @@ const STYLE: &str = include_str!("../../../web/app.css");
 /// The panel's typefaces (SIL Open Font License, licences next to them).
 const SANS: &[u8] = include_bytes!("../../../web/fonts/figtree.woff2");
 const MONO: &[u8] = include_bytes!("../../../web/fonts/martian-mono.woff2");
+/// The panel's icon, with an ICO fallback (16, 32 and 48 px) for browsers
+/// without SVG icons and a full-bleed PNG for iOS home screens.
+const ICON_SVG: &str = include_str!("../../../web/favicon.svg");
+const ICON_ICO: &[u8] = include_bytes!("../../../web/favicon.ico");
+const ICON_TOUCH: &[u8] = include_bytes!("../../../web/apple-touch-icon.png");
 /// The client's installer (`curl -fsSL <bus>/install.sh | sh`).
 const INSTALL: &str = include_str!("../../../web/install.sh");
 
@@ -69,10 +74,17 @@ pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
             "/install.sh",
             get(|| async { asset("text/x-shellscript; charset=utf-8", installer()) }),
         )
-        // Browsers ask for it; there is none.
+        .route(
+            "/favicon.svg",
+            get(|| async { asset("image/svg+xml", ICON_SVG) }),
+        )
         .route(
             "/favicon.ico",
-            get(|| async { axum::http::StatusCode::NO_CONTENT }),
+            get(|| async { asset("image/x-icon", ICON_ICO) }),
+        )
+        .route(
+            "/apple-touch-icon.png",
+            get(|| async { asset("image/png", ICON_TOUCH) }),
         )
 }
 
@@ -110,6 +122,51 @@ mod tests {
                 script.contains(&format!("target={target} ")),
                 "install.sh misses {target}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_panel_serves_its_icons() {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        for (path, link) in [
+            (
+                "/favicon.svg",
+                r#"<link rel="icon" href="/favicon.svg" type="image/svg+xml">"#,
+            ),
+            (
+                "/favicon.ico",
+                r#"<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">"#,
+            ),
+            (
+                "/apple-touch-icon.png",
+                r#"<link rel="apple-touch-icon" href="/apple-touch-icon.png">"#,
+            ),
+        ] {
+            assert!(INDEX.contains(link), "index.html lacks {link}");
+            let req = axum::http::Request::get(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let resp = router::<()>().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), axum::http::StatusCode::OK, "{path}");
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            let magic: &[u8] = match path {
+                "/favicon.svg" => b"<svg ",
+                "/favicon.ico" => &[0, 0, 1, 0],
+                _ => b"\x89PNG",
+            };
+            assert!(body.starts_with(magic), "{path} is not what it says");
+        }
+        // The icon is plain shapes: nothing for the CSP to load or run.
+        for banned in [
+            "<script",
+            "<style",
+            "style=",
+            "href",
+            "<image",
+            "<foreignObject",
+        ] {
+            assert!(!ICON_SVG.contains(banned), "favicon.svg has {banned}");
         }
     }
 

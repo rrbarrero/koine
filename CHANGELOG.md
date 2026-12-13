@@ -6,6 +6,13 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The panel has an icon: a white "k" on the panel's blue whose arms end
+  in two nodes, one green. koined serves it as `/favicon.svg`, with
+  `/favicon.ico` (16, 32 and 48 px) for browsers without SVG icons and
+  `/apple-touch-icon.png` for iOS home screens.
+
 ### Changed
 
 - **Chats** lists only the agents you have talked to, plus those waiting
