@@ -26,7 +26,7 @@ test:
 # invocation unifies their features), must still start.
 smoke-koined:
 	cargo build --locked -p koine -p koined
-	sh scripts/smoke-koined.sh target/debug/koined
+	sh scripts/smoke-koined.sh "$${CARGO_TARGET_DIR:-target}/debug/koined"
 
 check-deps:
 	@deps="$$(cargo tree -p koine-protocol -e normal --prefix none | cut -d' ' -f1 | sort -u)"; \

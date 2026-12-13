@@ -19,6 +19,9 @@ uses [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- `make smoke-koined` started `target/debug/koined` even with
+  `CARGO_TARGET_DIR` set, so it failed or tested a stale binary. It now
+  starts the binary in `${CARGO_TARGET_DIR:-target}`.
 - An OpenCode agent went offline about an hour after its session was last
   used, with the session still open: OpenCode 2.x unloads an idle
   directory's services after 60 minutes and closes its MCP servers, the
