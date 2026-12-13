@@ -1,5 +1,5 @@
 //! OpenCode's global configuration: `opencode.json` and `opencode.jsonc` in
-//! `~/.config/opencode`. OpenCode 2.x loads both, `.json` first, and reads
+//! its configuration directory (see [`config_dir`]). OpenCode 2.x loads both, `.json` first, and reads
 //! each as JSONC (comments and trailing commas allowed). MCP servers merge by
 //! name and a later file's value wins, so `.jsonc` overrides `.json`. Its own
 //! settings editor writes to the later file that exists, `.jsonc` first.
@@ -7,6 +7,7 @@
 //! koine rewrites a file only when it is plain JSON: comments or trailing
 //! commas would be lost, so for such a file it says what to add by hand.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -42,15 +43,23 @@ struct Doc {
     value: Value,
 }
 
-fn dir(home: &Path) -> PathBuf {
-    home.join(".config/opencode")
+/// OpenCode's configuration directory, as OpenCode finds it:
+/// `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else
+/// `~/.config/opencode`. An empty variable counts as unset.
+pub fn config_dir(home: &Path, env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    let set = |name: &str| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("OPENCODE_CONFIG_DIR").unwrap_or_else(|| {
+        set("XDG_CONFIG_HOME")
+            .unwrap_or_else(|| home.join(".config"))
+            .join("opencode")
+    })
 }
 
-/// The files OpenCode loads, in its order, that exist.
-fn docs(home: &Path) -> anyhow::Result<Vec<Doc>> {
+/// The files OpenCode loads from `dir`, in its order, that exist.
+fn docs(dir: &Path) -> anyhow::Result<Vec<Doc>> {
     let mut docs = Vec::new();
     for name in FILES {
-        let path = dir(home).join(name);
+        let path = dir.join(name);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -70,9 +79,9 @@ fn docs(home: &Path) -> anyhow::Result<Vec<Doc>> {
 
 /// The file koine edits: the one OpenCode's own editor writes to, or a new
 /// `opencode.json`.
-fn target(home: &Path, docs: &[Doc]) -> PathBuf {
+fn target(dir: &Path, docs: &[Doc]) -> PathBuf {
     docs.last()
-        .map_or_else(|| dir(home).join(FILES[0]), |d| d.path.clone())
+        .map_or_else(|| dir.join(FILES[0]), |d| d.path.clone())
 }
 
 fn lookup<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
@@ -129,21 +138,22 @@ fn by_hand(root: &Value, keys: &[&str], value: Value) -> String {
     format!("{place}:\n\n\"{first}\": {}", pretty(&nested))
 }
 
-/// Adds the koine MCP server, unless a file already has it.
-pub fn ensure_mcp(home: &Path) -> anyhow::Result<Edit> {
-    let docs = docs(home)?;
+/// Adds the koine MCP server to the configuration in `dir`, unless a file
+/// already has it.
+pub fn ensure_mcp(dir: &Path) -> anyhow::Result<Edit> {
+    let docs = docs(dir)?;
     let keys = ["mcp", "servers", SERVER];
     if docs.iter().any(|d| lookup(&d.value, &keys).is_some()) {
         return Ok(Edit::Present);
     }
-    set(&target(home, &docs), &docs, &keys, opencode_entry())
+    set(&target(dir, &docs), &docs, &keys, opencode_entry())
 }
 
 /// Sets `experimental.location_idle_timeout` to `false`, so OpenCode never
 /// unloads a directory and closes the bridge with it. Other keys of
 /// `experimental` are kept, and a value the user chose is never replaced.
-pub fn keep_loaded(home: &Path) -> anyhow::Result<Edit> {
-    let docs = docs(home)?;
+pub fn keep_loaded(dir: &Path) -> anyhow::Result<Edit> {
+    let docs = docs(dir)?;
     let keys = ["experimental", IDLE_KEY];
     // The later file wins, as in OpenCode.
     if let Some(doc) = docs
@@ -158,7 +168,7 @@ pub fn keep_loaded(home: &Path) -> anyhow::Result<Edit> {
             Edit::Kept(doc.path.clone(), value)
         });
     }
-    set(&target(home, &docs), &docs, &keys, Value::Bool(false))
+    set(&target(dir, &docs), &docs, &keys, Value::Bool(false))
 }
 
 /// `text` without comments and trailing commas: what OpenCode's JSONC
@@ -244,15 +254,57 @@ fn drop_trailing_commas(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn write(home: &Path, name: &str, text: &str) -> PathBuf {
-        let path = dir(home).join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
         std::fs::write(&path, text).unwrap();
         path
     }
 
     fn read(path: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_directory_is_found_as_opencode_finds_it() {
+        let home = Path::new("/users/me");
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                vars.iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| OsString::from(v))
+            }
+        };
+        assert_eq!(
+            config_dir(home, env(&[])),
+            Path::new("/users/me/.config/opencode")
+        );
+        assert_eq!(
+            config_dir(home, env(&[("XDG_CONFIG_HOME", "/xdg")])),
+            Path::new("/xdg/opencode")
+        );
+        assert_eq!(
+            config_dir(
+                home,
+                env(&[("XDG_CONFIG_HOME", "/xdg"), ("OPENCODE_CONFIG_DIR", "/oc")])
+            ),
+            Path::new("/oc")
+        );
+        assert_eq!(
+            config_dir(
+                home,
+                env(&[("XDG_CONFIG_HOME", ""), ("OPENCODE_CONFIG_DIR", "")])
+            ),
+            Path::new("/users/me/.config/opencode")
+        );
+    }
+
+    #[test]
+    fn an_existing_koine_entry_is_kept_as_it_is() {
+        let home = tempfile::tempdir().unwrap();
+        let original = r#"{"mcp":{"servers":{"other":{"command":["other"]},"koine":{"environment":{"KOINE_OPENCODE_SERVICE_FILE":"/custom/service.json"}}}},"theme":"dark"}"#;
+        let file = write(home.path(), "opencode.json", original);
+        assert_eq!(ensure_mcp(home.path()).unwrap(), Edit::Present);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), original);
     }
 
     #[test]
@@ -268,7 +320,7 @@ mod tests {
     #[test]
     fn a_new_setup_writes_opencode_json_once() {
         let home = tempfile::tempdir().unwrap();
-        let file = dir(home.path()).join("opencode.json");
+        let file = home.path().join("opencode.json");
         assert_eq!(
             ensure_mcp(home.path()).unwrap(),
             Edit::Written(file.clone())
@@ -302,7 +354,7 @@ mod tests {
             keep_loaded(home.path()).unwrap(),
             Edit::Written(file.clone())
         );
-        assert!(!dir(home.path()).join("opencode.json").exists());
+        assert!(!home.path().join("opencode.json").exists());
         let v = read(&file);
         assert_eq!(v["theme"], "dark");
         assert_eq!(
@@ -335,7 +387,7 @@ mod tests {
             "at the top level of the object:\n\n\"experimental\": {\n  \"location_idle_timeout\": false\n}"
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-        assert!(!dir(home.path()).join("opencode.json").exists());
+        assert!(!home.path().join("opencode.json").exists());
     }
 
     #[test]

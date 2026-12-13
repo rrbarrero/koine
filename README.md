@@ -149,8 +149,10 @@ duration such as `"8 hours"`) is kept, with a warning: the bridge then
 stops after that long without activity. The setting needs OpenCode 2.1.2
 or later.
 
-OpenCode reads both `~/.config/opencode/opencode.json` and
-`opencode.jsonc`, the second overriding the first. koine looks at both,
+OpenCode reads both `opencode.json` and `opencode.jsonc`, the second
+overriding the first, from its configuration directory: `$OPENCODE_CONFIG_DIR`,
+else `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`. koine finds it
+the same way. koine looks at both,
 writes to `opencode.jsonc` when it exists (where OpenCode itself saves its
 settings) and creates `opencode.json` otherwise. It never rewrites a file
 with comments or trailing commas, which would lose them: it prints the

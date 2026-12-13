@@ -199,11 +199,13 @@ async fn init(args: &InitArgs) -> anyhow::Result<()> {
     let stdin_is_tty = stdin.is_terminal();
     let mut stdin = stdin.lock();
     let mut prompt = || rpassword::prompt_password("Invitation token (input hidden): ");
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .context("HOME is not set")?;
     let host = init::Host {
         dirs: ProfileDir::from_env()?,
-        home: std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .context("HOME is not set")?,
+        opencode_dir: clients::opencode::config_dir(&home, |name| std::env::var_os(name)),
+        home,
         host: hostname(),
         env_token: std::env::var("KOINE_INVITE_TOKEN")
             .ok()

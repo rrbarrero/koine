@@ -22,6 +22,10 @@ uses [semantic versioning](https://semver.org/).
   `opencode.json` and lets win. They now look at both files and write to
   `opencode.jsonc` when it exists. A file with comments or trailing commas
   is never rewritten: the output gives the exact lines to add, and where.
+- `koine configure opencode` and `koine init --write-config` always used
+  `~/.config/opencode`. They now find OpenCode's configuration directory
+  as OpenCode does: `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`,
+  else `~/.config/opencode`.
 
 ## [0.24.1] - 2026-12-13
 

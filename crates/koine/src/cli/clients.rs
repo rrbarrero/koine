@@ -131,8 +131,8 @@ pub fn config_file(target: Target, home: &Path) -> Option<PathBuf> {
     match target {
         Target::Codex => Some(home.join(".codex/config.toml")),
         Target::Antigravity => Some(home.join(".gemini/config/mcp_config.json")),
-        Target::Opencode => Some(home.join(".config/opencode/opencode.json")),
-        Target::Claude | Target::Zeroclaw | Target::Generic => None,
+        // Two files, in a directory the environment can move: see `opencode`.
+        Target::Opencode | Target::Claude | Target::Zeroclaw | Target::Generic => None,
     }
 }
 
@@ -209,17 +209,9 @@ pub fn write_config(target: Target, home: &Path) -> anyhow::Result<PathBuf> {
         Target::Antigravity => {
             insert_json(&file, &["mcpServers", SERVER], antigravity_entry())?;
         }
-        Target::Opencode => match opencode::ensure_mcp(home)? {
-            opencode::Edit::Written(written) => return Ok(written),
-            opencode::Edit::ByHand(file, how) => bail!(
-                "{} has comments or trailing commas, which koine does not rewrite; add {how}",
-                file.display()
-            ),
-            _ => bail!(
-                "OpenCode's configuration already has `mcp.servers.{SERVER}`; remove it or edit it by hand"
-            ),
-        },
-        Target::Claude | Target::Zeroclaw | Target::Generic => unreachable!("no config file"),
+        Target::Opencode | Target::Claude | Target::Zeroclaw | Target::Generic => {
+            unreachable!("no config file")
+        }
     }
     Ok(file)
 }
@@ -239,16 +231,6 @@ pub fn ensure_config(target: Target, home: &Path) -> anyhow::Result<Option<PathB
                 .any(|l| l.trim() == format!("[mcp_servers.{SERVER}]"))
         }),
         Target::Antigravity => read_json(&file)?["mcpServers"].get(SERVER).is_some(),
-        Target::Opencode => {
-            return match opencode::ensure_mcp(home)? {
-                opencode::Edit::Written(file) => Ok(Some(file)),
-                opencode::Edit::ByHand(file, how) => bail!(
-                    "{} has comments or trailing commas, which koine does not rewrite; add {how}",
-                    file.display()
-                ),
-                _ => Ok(None),
-            };
-        }
         _ => unreachable!("no config file"),
     };
     if present {
@@ -608,23 +590,6 @@ mod tests {
         assert_eq!(keys, ["zeta", "mcpServers", "alpha"], "key order kept");
         let again = write_config(Target::Antigravity, home.path()).unwrap_err();
         assert!(again.to_string().contains("already has"), "{again}");
-
-        let oc = write_config(Target::Opencode, home.path()).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(oc).unwrap()).unwrap();
-        assert_eq!(v["mcp"]["servers"]["koine"]["command"][0], "koine");
-        assert!(v["mcp"]["servers"]["koine"].get("environment").is_none());
-    }
-
-    #[test]
-    fn an_existing_opencode_override_is_preserved() {
-        let home = tempfile::tempdir().unwrap();
-        let file = config_file(Target::Opencode, home.path()).unwrap();
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let original = r#"{"mcp":{"servers":{"other":{"command":["other"]},"koine":{"environment":{"KOINE_OPENCODE_SERVICE_FILE":"/custom/service.json"}}}},"theme":"dark"}"#;
-        std::fs::write(&file, original).unwrap();
-        let error = write_config(Target::Opencode, home.path()).unwrap_err();
-        assert!(error.to_string().contains("already has"));
-        assert_eq!(std::fs::read_to_string(file).unwrap(), original);
     }
 
     #[test]

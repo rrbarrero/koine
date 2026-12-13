@@ -26,6 +26,8 @@ pub struct Host<'a> {
     pub dirs: ProfileDir,
     /// Home directory (client configuration files).
     pub home: PathBuf,
+    /// OpenCode's configuration directory ([`clients::opencode::config_dir`]).
+    pub opencode_dir: PathBuf,
     /// Short hostname (default machine name).
     pub host: String,
     /// `KOINE_INVITE_TOKEN`.
@@ -221,7 +223,7 @@ pub async fn run(args: &InitArgs, mut m: Host<'_>) -> anyhow::Result<ProfileRef>
         machine.name
     )?;
     match args.target {
-        Some(Target::Opencode) if args.write_config => opencode_setup(&m.home, out)?,
+        Some(Target::Opencode) if args.write_config => opencode_setup(&m.opencode_dir, out)?,
         Some(target) if args.write_config => {
             let file = clients::write_config(target, &m.home)?;
             writeln!(out, "Added the koine MCP server to {}", file.display())?;
@@ -292,18 +294,21 @@ pub fn configure(
         dirs,
         home,
         &codex_home,
+        &clients::opencode::config_dir(home, |name| std::env::var_os(name)),
         std::ffi::OsStr::new("claude"),
         out,
     )
 }
 
-/// [`configure`] with Codex's hooks in `codex_home`, running `claude`
-/// (Claude Code's CLI) to add its MCP server.
+/// [`configure`] with Codex's hooks in `codex_home`, OpenCode's
+/// configuration in `opencode_dir`, running `claude` (Claude Code's CLI) to
+/// add its MCP server.
 pub fn configure_with(
     args: &crate::config::ConfigureArgs,
     dirs: &ProfileDir,
     home: &std::path::Path,
     codex_home: &std::path::Path,
+    opencode_dir: &std::path::Path,
     claude: &std::ffi::OsStr,
     out: &mut dyn Write,
 ) -> anyhow::Result<()> {
@@ -338,7 +343,7 @@ pub fn configure_with(
         if target == Target::Claude {
             claude_mcp(claude, out)?;
         } else if target == Target::Opencode {
-            opencode_setup(home, out)?;
+            opencode_setup(opencode_dir, out)?;
         } else {
             match clients::ensure_config(target, home)? {
                 Some(file) => writeln!(out, "Added the koine MCP server to {}", file.display())?,
@@ -400,7 +405,7 @@ pub fn configure_with(
 /// Adds the koine MCP server to OpenCode and keeps OpenCode from closing
 /// the bridge of an idle directory, and says what it did. A file with
 /// comments is never rewritten: the output says what to add by hand.
-fn opencode_setup(home: &std::path::Path, out: &mut dyn Write) -> anyhow::Result<()> {
+fn opencode_setup(dir: &std::path::Path, out: &mut dyn Write) -> anyhow::Result<()> {
     use clients::opencode::{self, Edit};
     let by_hand = |out: &mut dyn Write, file: &std::path::Path, how: &str| {
         writeln!(
@@ -410,14 +415,14 @@ fn opencode_setup(home: &std::path::Path, out: &mut dyn Write) -> anyhow::Result
             file.display()
         )
     };
-    match opencode::ensure_mcp(home)? {
+    match opencode::ensure_mcp(dir)? {
         Edit::Written(file) => writeln!(out, "Added the koine MCP server to {}", file.display())?,
         Edit::ByHand(file, how) => by_hand(out, &file, &how)?,
         Edit::Present | Edit::Kept(..) => {
             writeln!(out, "The koine MCP server is already configured")?;
         }
     }
-    match opencode::keep_loaded(home)? {
+    match opencode::keep_loaded(dir)? {
         Edit::Written(file) => writeln!(
             out,
             "Set experimental.location_idle_timeout to false in {}, so OpenCode keeps the \

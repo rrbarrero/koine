@@ -113,6 +113,7 @@ impl World {
         let m = Host {
             dirs: ProfileDir::new(self.tmp.path().join("config")),
             home: self.tmp.path().join("home"),
+            opencode_dir: self.tmp.path().join("home/.config/opencode"),
             host: "Mac.lan".into(),
             env_token: self.env_token.take(),
             stdin: &mut self.stdin,
@@ -318,6 +319,17 @@ async fn write_config_and_url_rules() {
         hooks
     );
 
+    // OpenCode's goes to its configuration directory, with the idle setting.
+    let mut w = World::new();
+    w.env_token = Some(INVITE.into());
+    w.run(&args(&url, &["--target", "opencode", "--write-config"]))
+        .await
+        .unwrap();
+    let oc =
+        std::fs::read_to_string(w.tmp.path().join("home/.config/opencode/opencode.json")).unwrap();
+    assert!(oc.contains("\"location_idle_timeout\": false"), "{oc}");
+    assert!(oc.contains("\"--target\",\n"), "{oc}");
+
     let mut w = World::new();
     w.env_token = Some(INVITE.into());
     let err = w
@@ -393,6 +405,7 @@ impl Setup {
             &self.dirs,
             &self.home,
             &self.codex_home,
+            &self.home.join(".config/opencode"),
             self.claude.as_os_str(),
             &mut out,
         )?;
