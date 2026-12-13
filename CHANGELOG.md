@@ -6,6 +6,24 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-13
+
+### Fixed
+
+- Route Codex network approval prompts to the panel with the destination in
+  the summary. Include the reason when Codex asks to run a command outside
+  its sandbox.
+- Log the outcome of each Codex hook invocation in
+  `<state>/logs/hooks/codex.log`. The bridge log records why it rejected
+  a thread.
+- Report missing OpenCode v2 API support promptly in the end-to-end test.
+
+### Known issues
+
+- On Codex 0.177.3, the approval bridge can fail to verify a thread from
+  the TUI using its in-process app server. Codex handles the approval in
+  its terminal when that happens.
+
 ## [0.23.0] - 2026-12-12
 
 ### Added
