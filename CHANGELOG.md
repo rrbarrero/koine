@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-13
+
 ### Added
 
 - E2E for `koine configure opencode` with a temporary `HOME`: with no
