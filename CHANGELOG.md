@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.24.3] - 2026-12-13
+
 ### Changed
 
 - In **Chats**, when you write to a group, the agents' answers now appear in
