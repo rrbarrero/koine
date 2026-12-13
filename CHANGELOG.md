@@ -6,6 +6,30 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- In **Chats**, each section lists the conversation with the latest
+  message first and shows when it was. Unread counts are kept on the bus
+  (`GET /api/v1/admin/conversations`, `POST
+  /api/v1/admin/conversations/{id}/read`), so they survive a reload and
+  match across browsers, and count what arrived while the panel was
+  closed. Messages kept before the upgrade count as read; informative
+  copies of a group never count.
+
+### Fixed
+
+- On a phone, an open conversation covered the bar of pending tool
+  approvals, so a request from another agent did not show until the chat
+  was closed. Every open conversation now shows it, and the panel reads
+  the pending list again as soon as it comes back from the background.
+  The bar offers **Notify me** (browser notifications), which was only in
+  the approvals dialog.
+- Codex 0.177's TUI runs its own in-process app-server, so the bridge's
+  check read its thread from disk, without environments, and left every
+  prompt to the terminal (the known issue of 0.23.1). Such a thread now
+  qualifies; one loaded in a non-local environment still does not, and the
+  bridge log says which check failed.
+
 ## [0.23.1] - 2026-12-13
 
 ### Fixed

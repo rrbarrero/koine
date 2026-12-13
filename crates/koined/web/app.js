@@ -2362,8 +2362,7 @@ function renderGroupChatHeader() {
   $("chat-name").textContent = groupShown(g);
   $("chat-quota").hidden = true;
   $("chat-quota").replaceChildren();
-  $("chat-approval").hidden = true;
-  $("chat-approval").replaceChildren();
+  renderChatApproval(null);
   $("chat-id").textContent = g.alias ? `${g.name} · ${g.namespace}` : g.namespace;
   $("chat-avatar").replaceChildren(groupAvatar(g));
   $("chat-avatar").setAttribute("aria-label", `Info about ${groupShown(g)}`);
@@ -3775,29 +3774,31 @@ function approvalRowButton(id, pendingItems) {
     }));
 }
 
+// The approvals of the agent `peer` whose chat is open. Without any, those
+// of other agents: on a phone the open chat covers the banner, so this is
+// the only place they show (wider screens hide it and keep the banner).
 function renderChatApproval(peer, now = Date.now()) {
   const box = $("chat-approval");
-  if (!peer) {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
-  }
-  const items = activeApprovalsForAgent(peer, now);
+  const own = peer ? activeApprovalsForAgent(peer, now) : [];
+  const items = own.length ? own : activeApprovals(now);
   if (!items.length) {
     box.hidden = true;
     box.replaceChildren();
+    delete box.dataset.elsewhere;
     return;
   }
   const oldest = items[0];
   const remaining = Math.max(0, approvalExpiresMs(oldest) - now);
+  if (own.length) delete box.dataset.elsewhere; else box.dataset.elsewhere = "";
+  const who = own.length ? "" : `${peerDisplayName(oldest.agent)} · `;
   const label = items.length === 1
-    ? `Approval needed: ${oldest.tool}`
-    : `${items.length} approvals needed · ${oldest.tool}`;
+    ? `${who}Approval needed: ${oldest.tool}`
+    : `${who}${items.length} approvals needed · ${oldest.tool}`;
   box.replaceChildren(
     el("button", {
       type: "button",
       class: "chat-approval-btn",
-      onclick: () => openApprovals(peer),
+      onclick: () => openApprovals(oldest.agent),
     },
       el("span", { class: "approval-pulse", "aria-hidden": "true" }),
       el("div", { class: "grid min-w-0 flex-1 gap-0.5 text-start" },
@@ -3854,21 +3855,31 @@ function renderApprovalBanner(now = Date.now()) {
               text: `${fmtApprovalCountdown(remaining)} left`,
             })),
           el("p", { class: "approval-banner-cmd font-mono text-xs", text: oldest.summary }))),
-      el("button", {
-        type: "button",
-        class: "btn approval-review-btn",
-        onclick: () => openApprovals(oldest.agent),
-        text: "Review",
-      })));
+      el("div", { class: "approval-banner-actions" },
+        notifyOffered()
+          ? el("button", { type: "button", class: "btn approval-notify-btn", "data-variant": "ghost", "data-size": "sm",
+            onclick: enableApprovalNotifications, text: "Notify me" })
+          : null,
+        el("button", {
+          type: "button",
+          class: "btn approval-review-btn",
+          onclick: () => openApprovals(oldest.agent),
+          text: "Review",
+        }))));
   banner.hidden = false;
 }
 
 function renderApprovalIndicators(now = Date.now()) {
   renderApprovalBanner(now);
-  if (chatIsOpen() && state.chat && !state.chat.group) {
-    renderChatApproval(state.chat.id, now);
-  }
+  if (chatIsOpen() && state.chat) renderChatApproval(state.chat.group ? null : state.chat.id, now);
   renderChats();
+}
+
+// Whether the banner offers notifications: the browser has them, they are
+// off, and the person has not blocked them.
+function notifyOffered() {
+  return "Notification" in window && Notification.permission !== "denied"
+    && !(approvalNotifyEnabled() && Notification.permission === "granted");
 }
 
 function approvalNotifyEnabled() {
@@ -4186,6 +4197,12 @@ $("approval-notify-toggle").addEventListener("click", async () => {
     updateNotifyButton();
     return;
   }
+  await enableApprovalNotifications();
+});
+
+// Asks the browser to show a notification for each new approval while the
+// panel is in the background.
+async function enableApprovalNotifications() {
   let perm = Notification.permission;
   if (perm === "default") {
     try { perm = await Notification.requestPermission(); } catch { perm = "denied"; }
@@ -4194,7 +4211,8 @@ $("approval-notify-toggle").addEventListener("click", async () => {
     try { localStorage.setItem(APPROVAL_NOTIFY_KEY, "1"); } catch { /* ignore */ }
   }
   updateNotifyButton();
-});
+  renderApprovalBanner();
+}
 approvalConversation.addEventListener("input", updateApprovalScope);
 approvalManagement.addEventListener("submit", (event) => event.preventDefault());
 $("approval-managed-toggle").addEventListener("change", async (event) => {
@@ -4685,6 +4703,9 @@ setInterval(() => {
 setInterval(() => { if (state.csrf && (!$("view-agents").hidden || sessionsDialog.open)) loadLaunchers(); }, 10000);
 // The feed brings each change; this read is the fallback.
 setInterval(() => { if (state.csrf) loadApprovals(); }, 30000);
+// A phone suspends a page in the background, feed included: catch up as
+// soon as it shows again.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && state.csrf) loadApprovals(); });
 
 (async () => {
   try {

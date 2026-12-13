@@ -214,7 +214,10 @@ to open its conversation. Write a message, attach
 files if the bus stores attachments, and its replies appear as they arrive.
 The agent sees the message as coming from you, signed as `operator`, and
 treats it as your instructions. Only connected agents receive messages.
-Agents can also write to `operator`; those messages appear in the panel.
+Agents can also write to `operator`; those messages appear in the panel. A pending tool approval also shows in a bar at the top of
+every view and, on a phone, inside whichever conversation is open. **Notify
+me** in that bar has the browser show a notification for each new request
+while the panel is in the background.
 
 To send the same message to several agents (a circular, like "download the
 new release and update"), use **Write to several**, tick the agents (or a
