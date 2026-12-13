@@ -3084,8 +3084,14 @@ function renderChats() {
   // Latest message first; chats without one by name.
   const byActivity = (a, b) => lastOf(`agent:${b.id}`) - lastOf(`agent:${a.id}`) || byName(a, b);
   const fav = (key) => chatsPrefs.favorites.has(key);
+  const searching = Boolean(query);
+  const openId = state.chat && !state.chat.group ? state.chat.id : null;
+  // A chat shows once it has a message, or while it waits for you, is a
+  // favourite or is open; searching finds every agent, to start a chat.
+  const listed = (r) => searching || state.lastAt.has(`agent:${r.id}`) || pending.has(r.id)
+    || fav(`agent:${r.id}`) || r.id === openId;
   const waiting = rows.filter((r) => pending.has(r.id)).map((r) => agentEntry(r, pending.get(r.id)));
-  const rest = rows.filter((r) => !pending.has(r.id));
+  const rest = rows.filter((r) => !pending.has(r.id) && listed(r));
   const online = rest.filter((r) => r.status === "online").sort(byActivity);
   const offline = rest.filter((r) => r.status !== "online").sort(byActivity);
   const groupLast = (g) => lastOf(`group:${g.namespace}:${g.name}`);
@@ -3108,23 +3114,23 @@ function renderChats() {
     ...groups.filter((g) => fav(`group:${g.id}`)).map((g) => [groupLast(g), groupShown(g), groupEntry(g)]),
     ...rest.filter((r) => fav(`agent:${r.id}`)).map((r) => [lastOf(`agent:${r.id}`), nameOf(r), agentEntry(r)]),
   ].sort((a, b) => b[0] - a[0] || a[1].localeCompare(b[1])).map(([, , entry]) => entry);
-  const searching = Boolean(query);
   const scroll = list.scrollTop;
   // Drawing the list again keeps the focus on the same chat.
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   list.replaceChildren(...[
     chatSection("waiting", "Waiting for you", waiting, { foldable: false }),
     chatSection("favorites", "Favorites", favorites, { searching }),
-    chatSection("groups", "Groups", groups.filter((g) => !fav(`group:${g.id}`)).map(groupEntry), { searching }),
     chatSection("agents", "Agents", online.filter((r) => !fav(`agent:${r.id}`)).map((r) => agentEntry(r)), { searching }),
     chatSection("offline", "Offline", offline.filter((r) => !fav(`agent:${r.id}`)).map((r) => agentEntry(r)), { searching }),
+    chatSection("groups", "Groups", groups.filter((g) => !fav(`group:${g.id}`)).map(groupEntry), { searching }),
   ].filter(Boolean));
   list.scrollTop = scroll;
   if (focused) list.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   const nothing = !state.cards.size && !state.groups.length;
   $("chats-empty").hidden = !(nothing && state.agentsLoaded);
   if (!list.children.length && !nothing) {
-    list.replaceChildren(el("p", { class: "chat-list-none", text: query ? "No chats match." : "Nobody online yet." }));
+    list.replaceChildren(el("p", { class: "chat-list-none",
+      text: query ? "No chats match." : "No conversations yet. Search for an agent, or open one from Agents." }));
   }
 }
 

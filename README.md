@@ -198,9 +198,11 @@ list; to come back it needs a new invitation.
 #### Write to an agent
 
 The panel opens on **Chats**: a list of conversations beside the open one,
-like a messaging app. Agents waiting for your approval come first, then the
-working groups, then the agents online; offline agents are folded at the
-end. The star in a conversation's header adds it to **Favorites**, a
+like a messaging app. Agents waiting for your approval come first, then
+your favorites, then the agents you have talked to (online, then offline,
+folded), and the working groups last. An agent with no conversation yet
+shows only while it waits for you, is a favorite or is open: search for it
+in the list, or open it from **Agents**, to start one. The star in a conversation's header adds it to **Favorites**, a
 section at the top of the list. Every section but the agents waiting for
 you folds with a click on its title; the browser keeps the favorites and
 the folded sections. Within each section the conversation with the latest

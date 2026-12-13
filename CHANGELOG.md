@@ -8,6 +8,9 @@ uses [semantic versioning](https://semver.org/).
 
 ### Changed
 
+- **Chats** lists only the agents you have talked to, plus those waiting
+  for your approval and your favorites; the search finds every agent, to
+  start a chat. The working groups now come after the agents.
 - In **Chats**, each section lists the conversation with the latest
   message first and shows when it was. Unread counts are kept on the bus
   (`GET /api/v1/admin/conversations`, `POST
