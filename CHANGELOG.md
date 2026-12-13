@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-13
+
 ### Fixed
 
 - Messages waiting for an agent when its client started were delivered
