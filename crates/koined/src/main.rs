@@ -14,7 +14,7 @@ use koined::adapters::inbound::{PublicState, mqtt_hook, public_router};
 use koined::adapters::outbound::mqtt::{MqttBrokerControl, MqttCards};
 use koined::adapters::outbound::rustfs::RustFs;
 use koined::adapters::outbound::sqlite::SqliteStore;
-use koined::adapters::outbound::{OsRandom, SystemClock};
+use koined::adapters::outbound::{OsRandom, SystemClock, install_crypto_provider};
 use koined::app::admin::{Admin, DEFAULT_LOGIN_FAILURES, reset_totp};
 use koined::app::attachments::Attachments;
 use koined::app::enroll::Enrollment;
@@ -49,6 +49,7 @@ const TASKS_RECONCILE_EVERY: std::time::Duration = std::time::Duration::from_sec
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    install_crypto_provider();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_env("KOINED_LOG").unwrap_or_else(|_| "info".into()))
         .init();

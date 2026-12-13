@@ -13,6 +13,13 @@ uses [semantic versioning](https://semver.org/).
   it was initialized; Claude Code could drop those channel notifications,
   leaving them only in `inbox`. The bridge now waits for
   `notifications/initialized` (at most 10 seconds) before delivering them.
+- The koined images published since the release workflow builds koined
+  together with koine panicked at start ("No rustls crypto provider is
+  configured") when attachments were on: building both crates in one cargo
+  invocation turned on reqwest's `rustls-no-provider` in koined, which
+  installed no provider. koined now installs `ring` at start, and CI and
+  the release start the koined binary and wait for `/healthz` before
+  anything is published.
 
 ## [0.24.0] - 2026-12-13
 

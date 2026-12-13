@@ -13,6 +13,16 @@ use chrono::{DateTime, Utc};
 
 use crate::ports::{Clock, Random};
 
+/// Installs `ring` as the process-wide rustls provider. Idempotent.
+///
+/// koined speaks plain HTTP, but a build together with `koine` (one cargo
+/// invocation, as the release does) unifies reqwest's features and turns on
+/// `rustls-no-provider`: reqwest then panics when it builds a client unless
+/// a provider is installed first.
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// The system clock.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemClock;

@@ -1,7 +1,7 @@
 # Crates the pure domain must never depend on (see the architecture rules).
 FORBIDDEN_DOMAIN_DEPS := tokio rmcp rumqttc reqwest axum hyper rusqlite sqlx
 
-.PHONY: css check-css check fmt clippy test check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password reset-totp
+.PHONY: css check-css check fmt clippy test smoke-koined check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password reset-totp
 
 check: fmt clippy test check-deps
 
@@ -22,6 +22,12 @@ clippy:
 test:
 	cargo test --locked
 
+# koined built together with koine, as the release builds it (one cargo
+# invocation unifies their features), must still start.
+smoke-koined:
+	cargo build --locked -p koine -p koined
+	sh scripts/smoke-koined.sh target/debug/koined
+
 check-deps:
 	@deps="$$(cargo tree -p koine-protocol -e normal --prefix none | cut -d' ' -f1 | sort -u)"; \
 	bad=""; \
@@ -38,7 +44,7 @@ check-deps:
 check-public:
 	sh scripts/check-public.sh
 
-SHELL_SCRIPTS := deploy/scripts/init-secrets.sh deploy/scripts/deploy.sh deploy/rustfs/init.sh scripts/check-public.sh scripts/test-e2e-gitea.sh scripts/tailwind.sh
+SHELL_SCRIPTS := deploy/scripts/init-secrets.sh deploy/scripts/deploy.sh deploy/rustfs/init.sh scripts/check-public.sh scripts/smoke-koined.sh scripts/test-e2e-gitea.sh scripts/tailwind.sh
 
 shellcheck:
 	@if command -v shellcheck >/dev/null; then shellcheck $(SHELL_SCRIPTS); \

@@ -39,6 +39,13 @@ jobs:
           else
             cargo build --release --locked -p koine -p koined --target ${{ matrix.target }}
           fi
+      # The arm64 binary runs under QEMU: no broken koined reaches the image.
+      - if: matrix.arch == 'arm64'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: koined starts
+        run: sh scripts/smoke-koined.sh "target/${{ matrix.target }}/release/koined"
       - name: Package
         shell: bash
         run: |
