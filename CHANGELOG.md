@@ -6,6 +6,17 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- E2E for `koine configure opencode` with a temporary `HOME`: with no
+  configuration it creates `opencode.json` with the koine MCP server and
+  `experimental.location_idle_timeout` set to `false`; a commented
+  `opencode.jsonc` is left as it is, no `opencode.json` is created, and the
+  exact blocks to add are printed; with `OPENCODE_CONFIG_DIR` it writes
+  there. When OpenCode 2.1.2 or later is on the `PATH`, `opencode serve`
+  loads that configuration and starts `koine bridge`; without it the test
+  is skipped with a message. `make test-e2e` runs it first.
+
 ### Fixed
 
 - An OpenCode agent went offline about an hour after its session was last

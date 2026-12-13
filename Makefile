@@ -74,7 +74,10 @@ dev-logs:
 test-e2e: dev-up
 	cargo build --locked -p koine
 	status=0; \
-	cargo test --locked -p koine-e2e --test wizard -- --ignored --test-threads=1 || status=$$?; \
+	cargo test --locked -p koine-e2e --test configure -- --ignored --nocapture || status=$$?; \
+	if [ $$status -eq 0 ]; then \
+		cargo test --locked -p koine-e2e --test wizard -- --ignored --test-threads=1 || status=$$?; \
+	fi; \
 	if [ $$status -eq 0 ]; then \
 		cargo test --locked -p koine-e2e --test e2e -- --ignored --test-threads=1 || status=$$?; \
 	fi; \
