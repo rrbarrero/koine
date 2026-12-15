@@ -4475,6 +4475,7 @@ function renderSessions() {
     el("span", { class: "font-medium", text: `${hostName(l.host)}: ${clientNames.get(s.client) || s.client}` }),
     el("span", { class: "text-muted-foreground font-mono text-xs wrap-anywhere", text: s.project }),
     el("span", { class: "text-muted-foreground text-xs", text: `tmux ${s.name} · ${fmtTime(s.started_at)}` }),
+    l.terminal === "view" || l.terminal === "control" ? button("Terminal", () => openTerminal(l, s)) : null,
     button("Close session", () => closeSession(l, s), "destructive"))));
   $("session-list").replaceChildren(...(items.length ? items : [el("li", { class: "text-muted-foreground text-sm", text: "None." })]));
 }
@@ -4518,6 +4519,208 @@ $("session-start").addEventListener("submit", async (ev) => {
   } finally {
     $("session-submit").disabled = false;
   }
+});
+
+// ---------- terminals ----------
+
+// The screen of a launcher's session, as tmux shows it, and, when the host
+// allows it (`koine launcher --terminal control`), the keys typed into it.
+const terminalDialog = $("terminal-dialog");
+const terminal = { feed: null, launcher: null, session: null, text: "", keys: [], timer: null };
+
+// The 16 ANSI colours, then the 6×6×6 cube and the greys of 256.
+const ANSI = ["#1e1e1e", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5",
+  "#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"];
+function color256(n) {
+  if (n < 16) return ANSI[n];
+  if (n >= 232) { const v = 8 + (n - 232) * 10; return `rgb(${v},${v},${v})`; }
+  const i = n - 16;
+  const c = (x) => (x ? 55 + x * 40 : 0);
+  return `rgb(${c(Math.floor(i / 36))},${c(Math.floor(i / 6) % 6)},${c(i % 6)})`;
+}
+
+// Applies SGR parameters to `st`; returns how many it used.
+function applySgr(st, p, i) {
+  const n = p[i];
+  if (n === 0) Object.assign(st, { fg: null, bg: null, bold: false, dim: false, italic: false, underline: false, inverse: false });
+  else if (n === 1) st.bold = true;
+  else if (n === 2) st.dim = true;
+  else if (n === 3) st.italic = true;
+  else if (n === 4) st.underline = true;
+  else if (n === 7) st.inverse = true;
+  else if (n === 22) { st.bold = false; st.dim = false; }
+  else if (n === 23) st.italic = false;
+  else if (n === 24) st.underline = false;
+  else if (n === 27) st.inverse = false;
+  else if (n >= 30 && n <= 37) st.fg = ANSI[n - 30];
+  else if (n >= 90 && n <= 97) st.fg = ANSI[n - 82];
+  else if (n === 39) st.fg = null;
+  else if (n >= 40 && n <= 47) st.bg = ANSI[n - 40];
+  else if (n >= 100 && n <= 107) st.bg = ANSI[n - 92];
+  else if (n === 49) st.bg = null;
+  else if (n === 38 || n === 48) {
+    const key = n === 38 ? "fg" : "bg";
+    if (p[i + 1] === 5 && p[i + 2] !== undefined) { st[key] = color256(p[i + 2]); return 3; }
+    if (p[i + 1] === 2 && p[i + 4] !== undefined) { st[key] = `rgb(${p[i + 2]},${p[i + 3]},${p[i + 4]})`; return 5; }
+  }
+  return 1;
+}
+
+// One line of a screen as styled runs: [{text, st}], escape sequences
+// other than colours dropped.
+function sgrRuns(line, st) {
+  const runs = [];
+  let text = "";
+  const push = () => { if (text) runs.push({ text, st: { ...st } }); text = ""; };
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] !== "\x1b") { text += line[i]; continue; }
+    const next = line[i + 1];
+    if (next === "[") {
+      let j = i + 2;
+      while (j < line.length && !/[@-~]/.test(line[j])) j++;
+      if (line[j] === "m") {
+        push();
+        const p = line.slice(i + 2, j).split(/[;:]/).map((x) => (x === "" ? 0 : Number(x)));
+        for (let k = 0; k < p.length;) k += applySgr(st, p, k);
+      }
+      i = j;
+    } else if (next === "]") {
+      // OSC (links): up to BEL or ESC \.
+      let j = i + 2;
+      while (j < line.length && line[j] !== "\x07" && !(line[j] === "\x1b" && line[j + 1] === "\\")) j++;
+      i = line[j] === "\x07" ? j : j + 1;
+    } else {
+      i += 1;
+    }
+  }
+  push();
+  return runs;
+}
+
+function styledSpan(text, st, cursor) {
+  const span = el("span", { text });
+  const [fg, bg] = st.inverse ? [st.bg || "#1e1e1e", st.fg || "#e5e5e5"] : [st.fg, st.bg];
+  if (fg) span.style.color = fg;
+  if (bg) span.style.backgroundColor = bg;
+  if (st.bold) span.style.fontWeight = "bold";
+  if (st.dim) span.style.opacity = "0.7";
+  if (st.italic) span.style.fontStyle = "italic";
+  if (st.underline) span.style.textDecoration = "underline";
+  if (cursor) span.className = "term-cursor";
+  return span;
+}
+
+function renderScreen(s) {
+  const lines = s.content.replace(/\n$/, "").split("\n");
+  while (lines.length < s.rows) lines.push("");
+  const st = { fg: null, bg: null };
+  const nodes = [];
+  lines.slice(0, s.rows).forEach((line, y) => {
+    let col = 0;
+    for (const run of sgrRuns(line, st)) {
+      const chars = [...run.text];
+      if (y === s.cursor_y && s.cursor_x >= col && s.cursor_x < col + chars.length) {
+        const at = s.cursor_x - col;
+        if (at) nodes.push(styledSpan(chars.slice(0, at).join(""), run.st));
+        nodes.push(styledSpan(chars[at], run.st, true));
+        if (at + 1 < chars.length) nodes.push(styledSpan(chars.slice(at + 1).join(""), run.st));
+      } else {
+        nodes.push(styledSpan(run.text, run.st));
+      }
+      col += chars.length;
+    }
+    if (y === s.cursor_y && s.cursor_x >= col) {
+      nodes.push(" ".repeat(s.cursor_x - col), styledSpan(" ", {}, true));
+    }
+    nodes.push("\n");
+  });
+  $("terminal-screen").replaceChildren(...nodes);
+}
+
+const terminalUrl = () =>
+  `/api/v1/admin/launchers/${encodeURIComponent(terminal.launcher.id)}/sessions/${encodeURIComponent(terminal.session.name)}`;
+
+function openTerminal(launcher, session) {
+  closeTerminalFeed();
+  Object.assign(terminal, { launcher, session, text: "", keys: [] });
+  const control = launcher.terminal === "control";
+  $("terminal-title").textContent = `${hostName(launcher.host)}: ${clientNames.get(session.client) || session.client}`;
+  $("terminal-status").textContent = `tmux ${session.name} · connecting…`;
+  $("terminal-controls").hidden = !control;
+  $("terminal-screen").replaceChildren();
+  const feed = new EventSource(`${terminalUrl()}/screen`);
+  terminal.feed = feed;
+  feed.addEventListener("screen", (ev) => {
+    const s = JSON.parse(ev.data);
+    $("terminal-status").textContent = `tmux ${session.name} · ${s.cols}×${s.rows}${control ? "" : " · view only"}`;
+    renderScreen(s);
+  });
+  feed.addEventListener("closed", (ev) => {
+    $("terminal-status").textContent = `Stopped: ${ev.data}`;
+    closeTerminalFeed();
+  });
+  feed.onerror = () => {
+    if (feed.readyState === EventSource.CLOSED) {
+      $("terminal-status").textContent = "Not available: the host may not allow it, or the session closed.";
+    }
+  };
+  terminalDialog.showModal();
+  if (control) $("terminal-screen").focus();
+}
+
+function closeTerminalFeed() {
+  terminal.feed?.close();
+  terminal.feed = null;
+}
+terminalDialog.addEventListener("close", () => { flushTerminal(); closeTerminalFeed(); });
+
+// What was typed goes out at most every 100 ms, in order.
+function queueTyped(piece) {
+  if (piece.text !== undefined) {
+    const last = terminal.keys.at(-1);
+    if (last?.text !== undefined) last.text += piece.text; else terminal.keys.push(piece);
+  } else {
+    terminal.keys.push(piece);
+  }
+  terminal.timer ??= setTimeout(flushTerminal, 100);
+}
+
+async function flushTerminal() {
+  clearTimeout(terminal.timer);
+  terminal.timer = null;
+  const input = terminal.keys.splice(0, 64);
+  if (!input.length || !terminal.session) return;
+  try {
+    await api("POST", `${terminalUrl()}/keys`, { input });
+  } catch (e) {
+    if (e.status !== 401) $("terminal-status").textContent = `Not typed: ${e.message}`;
+  }
+  if (terminal.keys.length) terminal.timer ??= setTimeout(flushTerminal, 100);
+}
+
+const terminalKeys = {
+  Enter: "enter", Escape: "escape", Tab: "tab", Backspace: "backspace",
+  ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+};
+$("terminal-screen").addEventListener("keydown", (ev) => {
+  if (terminal.launcher?.terminal !== "control" || ev.metaKey || ev.altKey) return;
+  let piece = null;
+  if (ev.ctrlKey) piece = ev.key.toLowerCase() === "c" ? { key: "ctrl_c" } : null;
+  else if (terminalKeys[ev.key]) piece = { key: terminalKeys[ev.key] };
+  else if (ev.key.length === 1) piece = { text: ev.key };
+  if (!piece) return;
+  ev.preventDefault();
+  queueTyped(piece);
+});
+for (const b of document.querySelectorAll("#terminal-controls [data-key]")) {
+  b.addEventListener("click", () => { queueTyped({ key: b.dataset.key }); $("terminal-screen").focus(); });
+}
+$("terminal-type").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const text = $("terminal-text").value;
+  if (!text) return;
+  queueTyped({ text });
+  $("terminal-text").value = "";
 });
 
 // ---------- group tasks ----------

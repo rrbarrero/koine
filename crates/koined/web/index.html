@@ -754,6 +754,37 @@
   </div>
 </dialog>
 
+<dialog id="terminal-dialog" class="dialog" aria-labelledby="terminal-title">
+  <div class="w-[min(64rem,calc(100vw-1rem))] max-w-none!">
+    <header>
+      <h2 id="terminal-title">Terminal</h2>
+      <p id="terminal-status" class="text-muted-foreground text-sm" role="status"></p>
+    </header>
+    <section class="grid gap-3">
+      <pre id="terminal-screen" class="terminal" tabindex="0" aria-label="Session screen"></pre>
+      <div id="terminal-controls" class="grid gap-2" hidden>
+        <div class="flex flex-wrap gap-1.5" role="group" aria-label="Keys">
+          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="enter">Enter</button>
+          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="escape">Esc</button>
+          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="tab">Tab</button>
+          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="backspace" aria-label="Backspace">⌫</button>
+          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="up" aria-label="Up">↑</button>
+          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="down" aria-label="Down">↓</button>
+          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="left" aria-label="Left">←</button>
+          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="right" aria-label="Right">→</button>
+          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="ctrl_c">Ctrl-C</button>
+        </div>
+        <form id="terminal-type" class="flex gap-2">
+          <input id="terminal-text" class="input min-w-0 flex-1 font-mono" autocomplete="off" spellcheck="false" maxlength="4096" placeholder="Text to type" aria-label="Text to type">
+          <button class="btn" type="submit" data-size="sm">Type</button>
+        </form>
+        <p class="text-muted-foreground text-xs">Click the screen to type into it directly. Enter is a key: press it to send what you typed.</p>
+      </div>
+    </section>
+    <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
+  </div>
+</dialog>
+
 <dialog id="quota-dialog" class="dialog" aria-labelledby="quota-title">
   <div>
     <header class="quota-head">

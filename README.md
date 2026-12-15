@@ -536,6 +536,30 @@ administrator to a few launches per minute and audits every launch and
 close. To run it as a service, see
 [`koine-launcher.service`](examples/koine-launcher.service).
 
+#### Terminals in the panel
+
+With `--terminal view` (or `KOINE_LAUNCHER_TERMINAL=view`), **Terminal** next
+to a session in **Sessions** shows its screen as tmux does, with colours and
+the cursor, updated while it changes. With `--terminal control` you can also
+type into it: click the screen and type, use the key buttons (Enter, Esc,
+Tab, ⌫, arrows, Ctrl-C), or the text box, which suits a phone. That is
+enough to answer a client's own prompt, such as typing `2` and Enter at a
+Codex approval. The default is `off`: the panel only opens and closes
+sessions.
+
+The host decides: the launcher publishes its setting on its card, and
+neither the panel nor koined can raise it. `control` lets whoever holds the
+panel run anything as the launcher's user, since the clients run commands;
+turn it on only where that is acceptable. The launcher reads a screen only
+while someone watches it, at most four times a second, and sends it only
+when it changed; nothing of it is stored. Each keystroke batch travels as a
+command signed by the operator, and the launcher types only into its own
+`koine-` sessions, text without control characters and a fixed set of
+named keys. The audit trail records when someone starts and stops
+watching, and for each batch how many characters were typed and which
+named keys, never the text. Not in this version: scrolling back, the mouse,
+pasting files and resizing (the screen keeps the session's size).
+
 ### Client quota in the panel
 
 Agents whose client exposes rate-limit quotas can publish them on their card

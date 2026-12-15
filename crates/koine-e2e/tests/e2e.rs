@@ -2463,6 +2463,214 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
     mallory.bus.shutdown().await;
 }
 
+/// A terminal that shows a pending approval and echoes what is typed: the
+/// e2e runner has no tmux.
+#[derive(Default)]
+struct EchoTerminals(std::sync::Mutex<String>);
+
+impl koine::app::launcher::Terminals for EchoTerminals {
+    fn capture(&self, _name: &str) -> anyhow::Result<koine::app::launcher::Capture> {
+        let typed = self.0.lock().unwrap().clone();
+        Ok(koine::app::launcher::Capture {
+            cols: 80,
+            rows: 24,
+            cursor_x: 2,
+            cursor_y: 1,
+            content: format!("\u{1b}[1mRun ls?\u{1b}[0m 1 Yes 2 No\n> typed:{typed}"),
+        })
+    }
+    fn send(&self, _name: &str, input: &[koine_protocol::launch::Input]) -> anyhow::Result<()> {
+        use koine_protocol::launch::{Input, NamedKey};
+        let mut typed = self.0.lock().unwrap();
+        for piece in input {
+            match piece {
+                Input::Text(t) => typed.push_str(t),
+                Input::Key(NamedKey::Enter) => typed.push_str("<enter>"),
+                Input::Key(k) => typed.push_str(&format!("<{}>", k.as_str())),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn the_panel_sees_and_types_into_a_launcher_sessions_terminal() {
+    use koine::app::launcher::{Client, Launcher};
+    use koine_protocol::launch::{LAUNCHER_KIND, LauncherInfo, TerminalAccess};
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let (token, key) = admin.enroll(&ns, "term").await;
+    let identity = AgentIdentity::new(ns.clone(), AgentId::parse(agent_id("term")).unwrap());
+    let project = tempfile::tempdir().unwrap();
+    let project_path = project.path().canonicalize().unwrap();
+    let sessions = Arc::new(MemorySessions::default());
+    let terminals = Arc::new(EchoTerminals::default());
+    let launcher = Arc::new(
+        Launcher::new(
+            sessions.clone(),
+            Arc::new(FixedProjects(std::sync::Mutex::new(vec![
+                project_path.clone(),
+            ]))),
+            vec![Client {
+                name: "codex".into(),
+                argv: vec!["/usr/bin/true".into()],
+            }],
+        )
+        .with_terminal(TerminalAccess::Control, terminals.clone()),
+    );
+    let card = AgentCard {
+        id: identity.agent_id().clone(),
+        alias: None,
+        namespace: ns.clone(),
+        kind: AgentKind::Other(LAUNCHER_KIND.into()),
+        host: "e2e".into(),
+        cwd: "/".into(),
+        description: String::new(),
+        online: true,
+        since: chrono::Utc::now(),
+        version: String::new(),
+        public_key: Some(key.public_key()),
+        wake: false,
+        group_modes: false,
+        approvals: Vec::new(),
+        launcher: Some(LauncherInfo {
+            clients: vec!["codex".into()],
+            projects: vec![project_path.display().to_string()],
+            sessions: Vec::new(),
+            terminal: TerminalAccess::Control,
+        }),
+        quota: None,
+        os: None,
+        arch: None,
+        last_failure: None,
+        quota_pause: None,
+    };
+    let (bus, rx) =
+        MqttBus::connect(&connection(&identity, &token), card, BusOptions::default()).unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(koine::cli::launcher::serve(
+        bus.clone(),
+        rx,
+        launcher,
+        key,
+        identity.clone(),
+        Duration::from_secs(1),
+        async {
+            let _ = stop_rx.await;
+        },
+    ));
+
+    // A session is open and listed on the card.
+    let id = identity.to_string();
+    let base = format!("/api/v1/admin/launchers/{id}/sessions");
+    let mut started = false;
+    let mut name = String::new();
+    for _ in 0..100 {
+        let listed = admin.get("/api/v1/admin/launchers").await;
+        let mine = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["id"] == id.as_str())
+            .cloned();
+        if let Some(l) = mine {
+            assert_eq!(l["terminal"], "control");
+            if !started {
+                admin
+                    .post(
+                        &base,
+                        json!({"client": "codex", "project": project_path.display().to_string()}),
+                    )
+                    .await;
+                started = true;
+            }
+            if let Some(s) = l["sessions"].as_array().and_then(|s| s.first()) {
+                name = s["name"].as_str().unwrap().to_owned();
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!name.is_empty(), "the card lists the session");
+
+    // The panel watches it: the screen arrives as an event.
+    let mut screen = admin
+        .http
+        .get(format!("{API}{base}/{name}/screen"))
+        .header("cookie", &admin.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert!(screen.status().is_success(), "{}", screen.status());
+    let mut seen = String::new();
+    let mut wait_for = async |needle: &str| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !seen.contains(needle) {
+                let chunk = screen
+                    .chunk()
+                    .await
+                    .unwrap()
+                    .expect("the stream stays open");
+                seen.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no screen with {needle:?}: {seen}"));
+    };
+    wait_for("Run ls?").await;
+
+    // It answers the approval: `2`, Enter.
+    let r = admin
+        .http
+        .post(format!("{API}{base}/{name}/keys"))
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .json(&json!({"input": [{"text": "2"}, {"key": "enter"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 204);
+    wait_for("typed:2<enter>").await;
+    assert_eq!(*terminals.0.lock().unwrap(), "2<enter>");
+    drop(screen);
+
+    // None of it is a message, and the audit trail has the length, not the text.
+    let conv = admin
+        .get(&format!("/api/v1/admin/conversations/{id}"))
+        .await;
+    assert!(
+        conv["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["text"].as_str().unwrap_or("").starts_with("Open")),
+        "{conv}"
+    );
+    let audit = admin.get("/api/v1/admin/audit?limit=200").await;
+    let subject = format!("{id} {name}");
+    let has = |action: &str, subject: &str| {
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == action && e["subject"] == subject)
+    };
+    assert!(has("terminal_viewed", &subject), "{audit}");
+    assert!(
+        has(
+            "terminal_input",
+            &format!("{subject} 1 character, keys enter")
+        ),
+        "{audit}"
+    );
+
+    let _ = stop_tx.send(());
+    serving.await.unwrap().unwrap();
+    bus.shutdown().await;
+}
+
 /// Capturing Antigravity's statusLine JSON through `koine statusline` writes a
 /// private sanitized quota file, the bridge publishes it on its retained card,
 /// and `koined` delivers it to the admin panel's SSE stream without any PII.

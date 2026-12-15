@@ -1461,6 +1461,17 @@
     @apply bg-primary text-primary-foreground shrink-0 rounded-full px-2 py-0.5 text-xs font-bold;
   }
 
+  /* A launcher session's screen: always dark, like a terminal. */
+  .terminal {
+    @apply max-h-[65vh] min-h-48 overflow-auto rounded-lg p-3 font-mono text-xs leading-tight whitespace-pre outline-none focus-visible:ring-2 focus-visible:ring-ring;
+    background: #1e1e1e;
+    color: #e5e5e5;
+  }
+  .term-cursor {
+    background: #e5e5e5;
+    color: #1e1e1e;
+  }
+
   .chat-avatar {
     @apply inline-flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white select-none;
   }

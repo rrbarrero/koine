@@ -6,6 +6,17 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- You can see and use, from the panel, the terminals of the sessions the
+  panel opened. **Terminal**, next to a session in **Sessions**, shows its
+  screen live, with colours and cursor. If the host allows it, you can also
+  type into it, for example `2` and Enter to answer a Codex approval. Each
+  host decides with `koine launcher --terminal off|view|control`; it is
+  `off` unless you change it, and the panel cannot change it. The audit
+  trail records who watched which session and, for what was typed, only how
+  many characters and which special keys, never the text.
+
 ## [0.24.4] - 2026-12-15
 
 ### Changed

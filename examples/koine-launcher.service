@@ -10,7 +10,8 @@ After=network-online.target
 [Service]
 # Clients and koine itself must be on this PATH.
 Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-# Add --root <dir> to also offer the Git worktrees below a directory.
+# Add --root <dir> to also offer the Git worktrees below a directory, and
+# --terminal view|control to let the panel see (and type into) the sessions.
 ExecStart=%h/.local/bin/koine launcher
 Restart=on-failure
 RestartSec=5
