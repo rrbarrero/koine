@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.24.5] - 2026-12-15
+
 ### Added
 
 - You can see and use, from the panel, the terminals of the sessions the
