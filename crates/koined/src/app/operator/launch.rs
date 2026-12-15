@@ -36,7 +36,7 @@ impl FirstMessage {
     }
 }
 
-fn is_launcher(card: &AgentCard) -> bool {
+pub(super) fn is_launcher(card: &AgentCard) -> bool {
     card.kind.as_str() == LAUNCHER_KIND && card.launcher.is_some()
 }
 

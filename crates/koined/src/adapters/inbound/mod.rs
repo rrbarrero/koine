@@ -141,6 +141,14 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             "/api/v1/admin/launchers/{id}/sessions/{name}",
             delete(api_launch::stop),
         )
+        .route(
+            "/api/v1/admin/launchers/{id}/sessions/{name}/screen",
+            get(api_launch::screen),
+        )
+        .route(
+            "/api/v1/admin/launchers/{id}/sessions/{name}/keys",
+            post(api_launch::keys),
+        )
         .route("/api/v1/quota/reserves", get(api_reserves::for_agent))
         .route("/api/v1/admin/quota-reserves", get(api_reserves::list))
         .route(

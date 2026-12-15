@@ -4130,6 +4130,202 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
 }
 
 #[tokio::test]
+async fn the_panel_watches_and_types_into_a_terminal_only_as_the_host_allows() {
+    use koine_protocol::launch::{
+        Input, LaunchCommand, LaunchedSession, LauncherInfo, NamedKey, Screen, TerminalAccess,
+    };
+    use koine_protocol::{AgentCard, AgentId, AgentKind};
+
+    use crate::app::live::CardChange;
+
+    let api = api();
+    let s = login(&api).await;
+    let session = "koine-codex-x-123456";
+    let launcher = |terminal: TerminalAccess| AgentCard {
+        id: AgentId::parse("cachyos-launcher").unwrap(),
+        alias: None,
+        namespace: koine_protocol::Namespace::parse("default").unwrap(),
+        kind: AgentKind::Other("launcher".into()),
+        host: "cachyos".into(),
+        cwd: "/srv/work".into(),
+        description: String::new(),
+        online: true,
+        since: api.world.clock.now(),
+        version: String::new(),
+        public_key: None,
+        wake: false,
+        group_modes: false,
+        approvals: Vec::new(),
+        launcher: Some(LauncherInfo {
+            clients: vec!["codex".into()],
+            projects: vec!["/srv/work/x".into()],
+            sessions: vec![LaunchedSession {
+                name: session.into(),
+                client: "codex".into(),
+                project: "/srv/work/x".into(),
+                started_at: chrono::DateTime::UNIX_EPOCH,
+            }],
+            terminal,
+        }),
+        quota: None,
+        os: None,
+        arch: None,
+        last_failure: None,
+        quota_pause: None,
+    };
+    let set = |terminal| {
+        api.live
+            .apply(CardChange::Updated(Box::new(launcher(terminal))));
+    };
+    let base = format!("/api/v1/admin/launchers/default:cachyos-launcher/sessions/{session}");
+    let open_screen = |uri: String| {
+        let router = api.public.clone();
+        let cookie = s.cookie.clone();
+        async move {
+            let mut req = Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(
+                "203.0.113.1:40000".parse::<SocketAddr>().unwrap(),
+            ));
+            router.oneshot(req).await.unwrap()
+        }
+    };
+    let type_keys = |input: Value| {
+        let (router, headers, uri) = (api.public.clone(), s.write(), format!("{base}/keys"));
+        async move {
+            call(
+                &router,
+                "POST",
+                &uri,
+                "203.0.113.1",
+                &headers,
+                json!({ "input": input }),
+            )
+            .await
+        }
+    };
+    let delivered = || std::mem::take(&mut *api.operator_bus.delivered.lock().unwrap());
+    let screen = |name: &str, text: &str| {
+        serde_json::to_vec(&Screen {
+            session: name.into(),
+            cols: 80,
+            rows: 24,
+            cursor_x: 1,
+            cursor_y: 0,
+            content: text.into(),
+            at: chrono::DateTime::UNIX_EPOCH,
+        })
+        .unwrap()
+    };
+    let topic = "koine/v1/default/agents/cachyos-launcher/screen";
+
+    // Off: nothing to see, nothing sent.
+    set(TerminalAccess::Off);
+    let r = open_screen(format!("{base}/screen")).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert!(delivered().is_empty());
+
+    // View: the launcher is asked to watch, quietly, and its screens of
+    // that session reach the panel.
+    set(TerminalAccess::View);
+    let listed = get(&api, &s, "/api/v1/admin/launchers").await;
+    assert_eq!(listed.body[0]["terminal"], "view");
+    let r = open_screen(format!("{base}/screen")).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let mut body = r.into_body();
+    let sent = delivered();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].1.launch,
+        Some(LaunchCommand::Watch {
+            session: session.into()
+        })
+    );
+    let not_open =
+        open_screen("/api/v1/admin/launchers/default:cachyos-launcher/sessions/work/screen".into())
+            .await;
+    assert_eq!(not_open.status(), StatusCode::BAD_REQUEST);
+    api.operator
+        .receive_screen(topic, &screen("koine-codex-other-000000", "not shown"));
+    api.operator.receive_screen(
+        "koine/v1/default/agents/cachyos-other/screen",
+        &screen(session, "not its launcher"),
+    );
+    api.operator
+        .receive_screen(topic, &screen(session, "› Run ls? 1 Yes 2 No"));
+    let (event, data) = next_event(&mut body).await.unwrap();
+    assert_eq!(event, "screen");
+    assert_eq!(data["content"], "› Run ls? 1 Yes 2 No");
+    assert_eq!(data["cursor_x"], 1);
+
+    // Typing needs control.
+    let answer = json!([{"text": "2"}, {"key": "enter"}]);
+    let r = type_keys(answer.clone()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    set(TerminalAccess::Control);
+    let r = type_keys(json!([{"text": "ls\n"}])).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "a newline goes as enter");
+    let r = type_keys(answer).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    let sent = delivered();
+    assert_eq!(
+        sent[0].1.launch,
+        Some(LaunchCommand::Keys {
+            session: session.into(),
+            input: vec![Input::Text("2".into()), Input::Key(NamedKey::Enter)],
+        })
+    );
+    let op_key = api
+        .live
+        .snapshot()
+        .into_iter()
+        .find(|c| c.id.is_operator())
+        .and_then(|c| c.public_key)
+        .expect("operator card");
+    assert_eq!(op_key.verify(&sent[0].1), Ok(()));
+
+    // None of it is a message in the launcher's chat.
+    let conv = get(
+        &api,
+        &s,
+        "/api/v1/admin/conversations/default:cachyos-launcher",
+    )
+    .await;
+    assert_eq!(conv.body["messages"], json!([]));
+
+    drop(body);
+    let audit = get(&api, &s, "/api/v1/admin/audit?limit=3").await;
+    let events: Vec<_> = audit
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["action"].as_str().unwrap().to_owned(),
+                e["subject"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let subject = format!("default:cachyos-launcher {session}");
+    assert_eq!(
+        events,
+        [
+            ("terminal_view_ended".into(), subject.clone()),
+            (
+                "terminal_input".into(),
+                format!("{subject} 1 character, keys enter")
+            ),
+            ("terminal_viewed".into(), subject),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn bridges_report_only_about_themselves_and_admins_read_the_events() {
     let api = api();
     let s = login(&api).await;

@@ -1,5 +1,6 @@
 //! Listens on the operator's inbox in every namespace with the internal
-//! account and hands each message to [`Operator`]. The session is
+//! account and hands each message to [`Operator`], and relays the screens
+//! launchers publish. The session is
 //! persistent, so the broker keeps replies that arrive while koined
 //! restarts. Reconnects forever with backoff.
 
@@ -43,6 +44,8 @@ impl OperatorLink {
             koine_protocol::topics::ROOT,
             koine_protocol::OPERATOR_ID
         );
+        // Launchers' screens: only while watched, never queued.
+        let screens = format!("{}/+/agents/+/screen", koine_protocol::topics::ROOT);
         let mut backoff = BACKOFF_MIN;
         loop {
             match eventloop.poll().await {
@@ -50,6 +53,9 @@ impl OperatorLink {
                     backoff = BACKOFF_MIN;
                     if let Err(e) = client.subscribe(filter.clone(), QoS::AtLeastOnce).await {
                         tracing::warn!("operator link could not subscribe: {e}");
+                    }
+                    if let Err(e) = client.subscribe(screens.clone(), QoS::AtMostOnce).await {
+                        tracing::warn!("operator link could not subscribe to screens: {e}");
                     }
                     let operator = operator.clone();
                     tokio::spawn(async move {
@@ -60,7 +66,13 @@ impl OperatorLink {
                         }
                     });
                 }
-                Ok(Event::Incoming(Packet::Publish(p))) => operator.receive(&p.topic, &p.payload),
+                Ok(Event::Incoming(Packet::Publish(p))) => {
+                    if p.topic.ends_with("/screen") {
+                        operator.receive_screen(&p.topic, &p.payload);
+                    } else {
+                        operator.receive(&p.topic, &p.payload);
+                    }
+                }
                 Ok(_) => {}
                 Err(e) => {
                     tracing::warn!("operator link disconnected: {e}; retrying in {backoff:?}");

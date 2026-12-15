@@ -5,6 +5,9 @@
 
 mod approvals;
 mod launch;
+mod terminal;
+
+pub use terminal::{LauncherScreen, Watch};
 
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -45,6 +48,9 @@ pub enum OperatorError {
     /// Bad request data (`400`).
     #[error("{0}")]
     Invalid(String),
+    /// The host does not allow it (`403`).
+    #[error("{0}")]
+    Forbidden(String),
     /// The agent is not connected (`409`).
     #[error("{0} is offline; messages only reach connected agents")]
     Offline(AgentIdentity),
@@ -139,6 +145,8 @@ pub struct Operator {
     approvals: broadcast::Sender<()>,
     /// First messages waiting for sessions opened from the panel.
     first_messages: std::sync::Mutex<Vec<launch::FirstMessage>>,
+    /// Screens of watched launcher sessions, as they arrive.
+    screens: broadcast::Sender<terminal::LauncherScreen>,
 }
 
 impl Operator {
@@ -169,6 +177,7 @@ impl Operator {
             events: broadcast::channel(EVENTS_CAPACITY).0,
             approvals: broadcast::channel(APPROVAL_TICKS).0,
             first_messages: std::sync::Mutex::default(),
+            screens: broadcast::channel(terminal::SCREENS_CAPACITY).0,
         })
     }
 

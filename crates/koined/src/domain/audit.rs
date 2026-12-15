@@ -94,6 +94,15 @@ pub enum AuditAction {
     /// A bridge withdrew its open tool review because the client settled it
     /// (subject: `<agent> <request>`).
     ToolApprovalCancelled,
+    /// An administrator started watching a launcher session's terminal
+    /// (subject: `<launcher> <session>`).
+    TerminalViewed,
+    /// An administrator stopped watching it (subject: `<launcher> <session>`).
+    TerminalViewEnded,
+    /// An administrator typed into a launcher session (subject: `<launcher>
+    /// <session>`, how many characters and which named keys; never the
+    /// text).
+    TerminalInput,
     /// An administrator changed a client's quota reserve (subject: the client).
     QuotaReserveChanged,
     /// An administrator let an agent ignore the quota reserve for a while
@@ -141,7 +150,7 @@ pub enum AuditAction {
     SubtaskResumed,
 }
 
-const ACTIONS: [(AuditAction, &str); 56] = [
+const ACTIONS: [(AuditAction, &str); 59] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -188,6 +197,9 @@ const ACTIONS: [(AuditAction, &str); 56] = [
         AuditAction::ToolApprovalCancelled,
         "tool_approval_cancelled",
     ),
+    (AuditAction::TerminalViewed, "terminal_viewed"),
+    (AuditAction::TerminalViewEnded, "terminal_view_ended"),
+    (AuditAction::TerminalInput, "terminal_input"),
     (AuditAction::QuotaReserveChanged, "quota_reserve_changed"),
     (AuditAction::QuotaOverrideSet, "quota_override_set"),
     (AuditAction::QuotaOverrideCleared, "quota_override_cleared"),

@@ -24,6 +24,13 @@ const LAUNCHES_PER_ADMIN: Rate = Rate {
     burst: 3.0,
 };
 
+/// Typing into launcher terminals: the panel sends what was typed every
+/// 100 ms at most.
+const KEYS_PER_ADMIN: Rate = Rate {
+    per_minute: 900.0,
+    burst: 60.0,
+};
+
 const APPROVALS_PER_AGENT: Rate = Rate {
     per_minute: 30.0,
     burst: 30.0,
@@ -99,6 +106,7 @@ pub struct HttpLimits {
     enroll: Mutex<Limiter>,
     approvals: Mutex<Limiter>,
     launches: Mutex<Limiter>,
+    keys: Mutex<Limiter>,
     trusted: Vec<Cidr>,
     clock: Arc<dyn Clock>,
 }
@@ -111,6 +119,7 @@ impl HttpLimits {
             enroll: Mutex::new(Limiter::new(rate)),
             approvals: Mutex::new(Limiter::new(APPROVALS_PER_AGENT)),
             launches: Mutex::new(Limiter::new(LAUNCHES_PER_ADMIN)),
+            keys: Mutex::new(Limiter::new(KEYS_PER_ADMIN)),
             trusted,
             clock,
         }
@@ -122,6 +131,15 @@ impl HttpLimits {
         let mut limiter = self.approvals.lock().expect("approval limiter");
         limiter.forget_idle(now - chrono::Duration::minutes(2));
         limiter.take(&agent.to_string(), now)
+    }
+
+    /// Takes one request to type into a terminal from the administrator's
+    /// budget. `Err(retry_after_secs)` when exhausted.
+    pub fn take_keys(&self, admin: &str) -> Result<(), u64> {
+        let now = self.clock.now();
+        let mut limiter = self.keys.lock().expect("keys limiter");
+        limiter.forget_idle(now - chrono::Duration::minutes(2));
+        limiter.take(admin, now)
     }
 
     /// Whether the administrator may open another session now.

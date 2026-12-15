@@ -83,7 +83,7 @@ fn error(e: &AdminError) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
-fn cookie(headers: &HeaderMap) -> Option<String> {
+pub(super) fn cookie(headers: &HeaderMap) -> Option<String> {
     headers
         .get_all("cookie")
         .iter()

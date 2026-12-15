@@ -1,17 +1,25 @@
 //! Admin API for client sessions opened through hosts' launchers.
 
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use koine_protocol::launch::LaunchCommand;
+use futures_util::Stream;
+use koine_protocol::launch::{Input, LaunchCommand};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::app::admin::Admin;
+use crate::app::operator::{Operator, Watch};
 use serde::Deserialize;
 use serde_json::json;
 
 use super::PublicState;
-use super::api_admin::{admin_error, session};
+use super::api_admin::{admin_error, cookie, session};
 use super::api_operator::{error, message_json, operator_error};
 
 /// `GET /api/v1/admin/launchers`: online launchers and what they offer.
@@ -29,6 +37,7 @@ pub async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> 
                 "id": c.identity().to_string(), "host": c.host, "version": c.version,
                 "os": c.os, "arch": c.arch,
                 "clients": info.clients, "projects": info.projects, "sessions": info.sessions,
+                "terminal": info.terminal,
             })
         })
         .collect();
@@ -99,6 +108,142 @@ pub async fn stop(
         .await
     {
         Ok(m) => Json(message_json(&m)).into_response(),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// How often a watched terminal asks the launcher to keep publishing, and
+/// checks the administrator is still signed in.
+const WATCH_RENEW: Duration = Duration::from_secs(10);
+
+/// A terminal the panel watches; the audit trail records when it stops.
+struct ScreenFeed {
+    operator: Arc<Operator>,
+    admin: Arc<Admin>,
+    session_id: String,
+    watch: Watch,
+    renew: tokio::time::Interval,
+    /// Set once the feed has said why it ends.
+    done: bool,
+}
+
+impl Drop for ScreenFeed {
+    fn drop(&mut self) {
+        self.operator.end_watch(&self.watch);
+    }
+}
+
+fn screen_feed(feed: ScreenFeed) -> impl Stream<Item = Result<Event, Infallible>> {
+    futures_util::stream::unfold(feed, |mut feed| async move {
+        if feed.done {
+            return None;
+        }
+        loop {
+            tokio::select! {
+                screen = feed.watch.screens.recv() => match screen {
+                    Ok(s) if feed.watch.shows(&s) => {
+                        let event = Event::default()
+                            .event("screen")
+                            .json_data(&s.screen)
+                            .expect("screens serialize");
+                        return Some((Ok(event), feed));
+                    }
+                    // Another terminal's, or skipped: the next one is whole.
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return None,
+                },
+                _ = feed.renew.tick() => {
+                    // Logout or expiry ends the feed.
+                    if feed.admin.authorize(Some(&feed.session_id), None, false).await.is_err() {
+                        return None;
+                    }
+                    if let Err(e) = feed.operator.renew_watch(&feed.watch).await {
+                        feed.done = true;
+                        let event = Event::default().event("closed").data(e.to_string());
+                        return Some((Ok(event), feed));
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// `GET /api/v1/admin/launchers/{id}/sessions/{name}/screen`: server-sent
+/// events with the session's screen (`screen`) each time it changes, while
+/// the panel keeps the stream open; `closed` says why it ended. Needs the
+/// launcher started with `--terminal view` or `control`.
+pub async fn screen(
+    State(state): State<Arc<PublicState>>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, false).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    let Some(session_id) = cookie(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let watch = match state
+        .operator
+        .watch_terminal(&by.username, &id, &name)
+        .await
+    {
+        Ok(w) => w,
+        Err(e) => return operator_error(&e),
+    };
+    let start = tokio::time::Instant::now() + WATCH_RENEW;
+    let mut renew = tokio::time::interval_at(start, WATCH_RENEW);
+    renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let feed = ScreenFeed {
+        operator: state.operator.clone(),
+        admin: state.admin.clone(),
+        session_id,
+        watch,
+        renew,
+        done: false,
+    };
+    Sse::new(screen_feed(feed))
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+/// `POST /api/v1/admin/launchers/{id}/sessions/{name}/keys` body.
+#[derive(Deserialize)]
+pub struct KeysRequest {
+    input: Vec<Input>,
+}
+
+/// `POST /api/v1/admin/launchers/{id}/sessions/{name}/keys`: types into
+/// the session, in order: `{"input": [{"text": "2"}, {"key": "enter"}]}`.
+/// Needs the launcher started with `--terminal control`. The audit trail
+/// records how many characters and which named keys, never the text.
+pub async fn keys(
+    State(state): State<Arc<PublicState>>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<KeysRequest>,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    if let Err(retry) = state.limits.take_keys(&by.username) {
+        return (
+            [(header::RETRY_AFTER, retry.to_string())],
+            error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "typing too fast; wait a moment",
+            ),
+        )
+            .into_response();
+    }
+    match state
+        .operator
+        .type_into(&by.username, &id, &name, req.input)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => operator_error(&e),
     }
 }

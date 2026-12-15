@@ -32,6 +32,7 @@ pub(super) fn operator_error(e: &OperatorError) -> Response {
             error(StatusCode::CONFLICT, e)
         }
         OperatorError::Upload(UploadError::TooLarge) => error(StatusCode::PAYLOAD_TOO_LARGE, e),
+        OperatorError::Forbidden(_) => error(StatusCode::FORBIDDEN, e),
         OperatorError::Broker(_) => {
             tracing::warn!("operator message failed: {e}");
             error(StatusCode::BAD_GATEWAY, e)
