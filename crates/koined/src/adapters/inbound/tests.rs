@@ -4003,6 +4003,7 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
             project: "/srv/work/devel/old".into(),
             started_at: chrono::DateTime::UNIX_EPOCH,
         }],
+        terminal: Default::default(),
     };
     api.live.apply(CardChange::Updated(Box::new(card(
         "cachyos-launcher",

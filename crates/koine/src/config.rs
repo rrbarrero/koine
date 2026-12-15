@@ -103,6 +103,32 @@ pub struct LauncherArgs {
     /// Seconds between refreshes of the launcher's card.
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(5..=3600))]
     pub refresh_secs: u64,
+    /// What the panel may do in the terminals of the sessions: `off`,
+    /// `view` (see their screens) or `control` (also type into them, which
+    /// lets whoever holds the panel run anything as this user).
+    #[arg(long, env = "KOINE_LAUNCHER_TERMINAL", value_enum, default_value_t = TerminalArg::Off)]
+    pub terminal: TerminalArg,
+}
+
+/// `koine launcher --terminal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TerminalArg {
+    /// The panel only opens and closes sessions.
+    Off,
+    /// The panel sees the sessions' screens.
+    View,
+    /// The panel sees and types into the sessions.
+    Control,
+}
+
+impl From<TerminalArg> for koine_protocol::launch::TerminalAccess {
+    fn from(arg: TerminalArg) -> Self {
+        match arg {
+            TerminalArg::Off => Self::Off,
+            TerminalArg::View => Self::View,
+            TerminalArg::Control => Self::Control,
+        }
+    }
 }
 
 /// Client-specific tool approval hooks.

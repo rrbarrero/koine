@@ -6,9 +6,9 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
-use koine_protocol::launch::SESSION_PREFIX;
+use koine_protocol::launch::{Input, NamedKey, SESSION_PREFIX};
 
-use crate::app::launcher::{OpenSession, Sessions};
+use crate::app::launcher::{Capture, OpenSession, Sessions, Terminals};
 
 /// The tmux executable.
 pub struct Tmux {
@@ -94,6 +94,102 @@ impl Sessions for Tmux {
     }
 }
 
+/// The active pane of the session `name`: `=` matches the name exactly.
+fn pane(name: &str) -> String {
+    format!("={name}:")
+}
+
+/// tmux's name for `key`.
+fn key_name(key: NamedKey) -> &'static str {
+    match key {
+        NamedKey::Enter => "Enter",
+        NamedKey::Escape => "Escape",
+        NamedKey::Tab => "Tab",
+        NamedKey::Backspace => "BSpace",
+        NamedKey::Up => "Up",
+        NamedKey::Down => "Down",
+        NamedKey::Left => "Left",
+        NamedKey::Right => "Right",
+        NamedKey::CtrlC => "C-c",
+    }
+}
+
+impl Terminals for Tmux {
+    fn capture(&self, name: &str) -> anyhow::Result<Capture> {
+        let target = pane(name);
+        let out = self.run(&[
+            "display-message".as_ref(),
+            "-p".as_ref(),
+            "-t".as_ref(),
+            target.as_ref(),
+            "#{pane_width} #{pane_height} #{cursor_x} #{cursor_y}".as_ref(),
+        ])?;
+        if !out.status.success() {
+            bail!(
+                "tmux display-message failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let [cols, rows, cursor_x, cursor_y] =
+            parse_geometry(&String::from_utf8_lossy(&out.stdout))
+                .context("tmux gave no pane geometry")?;
+        let out = self.run(&[
+            "capture-pane".as_ref(),
+            "-e".as_ref(),
+            "-p".as_ref(),
+            "-t".as_ref(),
+            target.as_ref(),
+        ])?;
+        if !out.status.success() {
+            bail!(
+                "tmux capture-pane failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(Capture {
+            cols,
+            rows,
+            cursor_x,
+            cursor_y,
+            content: String::from_utf8_lossy(&out.stdout).into_owned(),
+        })
+    }
+
+    fn send(&self, name: &str, input: &[Input]) -> anyhow::Result<()> {
+        let target = pane(name);
+        for piece in input {
+            let mut args: Vec<&std::ffi::OsStr> =
+                vec!["send-keys".as_ref(), "-t".as_ref(), target.as_ref()];
+            match piece {
+                // `-l` types the text literally, never as key names.
+                Input::Text(text) => args.extend::<[&std::ffi::OsStr; 3]>([
+                    "-l".as_ref(),
+                    "--".as_ref(),
+                    text.as_ref(),
+                ]),
+                Input::Key(key) => args.push(key_name(*key).as_ref()),
+            }
+            let out = self.run(&args)?;
+            if !out.status.success() {
+                bail!(
+                    "tmux send-keys failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parse_geometry(out: &str) -> Option<[u16; 4]> {
+    let numbers: Vec<u16> = out
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    numbers.try_into().ok()
+}
+
 fn parse_sessions(out: &str) -> Vec<OpenSession> {
     out.lines()
         .filter_map(|line| {
@@ -122,5 +218,19 @@ mod tests {
         assert_eq!(sessions[0].name, "koine-codex-a-123456");
         assert_eq!(sessions[0].project, "/srv/work/a");
         assert_eq!(sessions[0].started_at.timestamp(), 1_700_000_100);
+    }
+
+    #[test]
+    fn reads_the_pane_geometry() {
+        assert_eq!(parse_geometry("200 50 3 7\n"), Some([200, 50, 3, 7]));
+        assert_eq!(parse_geometry("200 50 3"), None);
+        assert_eq!(parse_geometry("a b c d"), None);
+    }
+
+    #[test]
+    fn targets_the_session_by_its_exact_name() {
+        assert_eq!(pane("koine-codex-a-123456"), "=koine-codex-a-123456:");
+        assert_eq!(key_name(NamedKey::CtrlC), "C-c");
+        assert_eq!(key_name(NamedKey::Backspace), "BSpace");
     }
 }

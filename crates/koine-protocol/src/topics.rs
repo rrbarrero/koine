@@ -29,6 +29,9 @@ pub enum Topic {
     /// `roster`: the ids of the namespace's agents, retained by the control
     /// plane, so a reader can fetch the cards a wildcard read missed.
     Roster,
+    /// `agents/<id>/screen`: screens of a launcher's sessions, for the
+    /// control plane only.
+    Screen(AgentId),
 }
 
 impl Topic {
@@ -43,6 +46,7 @@ impl Topic {
             Self::Broadcast => format!("{ROOT}/{namespace}/broadcast"),
             Self::Groups => format!("{ROOT}/{namespace}/groups"),
             Self::Roster => format!("{ROOT}/{namespace}/roster"),
+            Self::Screen(id) => format!("{ROOT}/{namespace}/agents/{id}/screen"),
         }
     }
 
@@ -64,6 +68,7 @@ impl Topic {
             ["agents", agent, "inbox"] => Self::Inbox(id(agent)?),
             ["agents", agent, "probe"] => Self::Probe(id(agent)?),
             ["agents", agent, "probe", "ack"] => Self::ProbeAck(id(agent)?),
+            ["agents", agent, "screen"] => Self::Screen(id(agent)?),
             _ => return None,
         };
         Some((namespace, parsed))
@@ -125,6 +130,11 @@ impl Topics {
     /// Retained roster of the namespace.
     pub fn roster(&self) -> String {
         Topic::Roster.render(&self.namespace)
+    }
+
+    /// Screens of the launcher `id`.
+    pub fn screen(&self, id: &AgentId) -> String {
+        Topic::Screen(id.clone()).render(&self.namespace)
     }
 
     /// Parses `topic` if it belongs to this namespace.

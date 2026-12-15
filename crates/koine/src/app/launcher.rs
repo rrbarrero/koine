@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use koine_protocol::launch::{
-    LaunchCommand, LaunchedSession, LauncherInfo, MAX_PROJECTS, SESSION_PREFIX,
+    Input, LaunchCommand, LaunchedSession, LauncherInfo, MAX_PROJECTS, SESSION_PREFIX, Screen,
+    TerminalAccess, check_input,
 };
 use sha2::{Digest, Sha256};
 
@@ -19,6 +20,30 @@ pub trait Sessions: Send + Sync {
     fn start(&self, name: &str, project: &Path, argv: &[String]) -> anyhow::Result<()>;
     /// Closes the session `name`.
     fn stop(&self, name: &str) -> anyhow::Result<()>;
+}
+
+/// Reads and types into the screens of the launcher's sessions (tmux in
+/// production).
+pub trait Terminals: Send + Sync {
+    /// The visible screen of the session `name`.
+    fn capture(&self, name: &str) -> anyhow::Result<Capture>;
+    /// Types `input` into the session `name`, in order.
+    fn send(&self, name: &str, input: &[Input]) -> anyhow::Result<()>;
+}
+
+/// A screen as the session manager reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capture {
+    /// Columns.
+    pub cols: u16,
+    /// Rows.
+    pub rows: u16,
+    /// Cursor column, from 0.
+    pub cursor_x: u16,
+    /// Cursor row, from 0.
+    pub cursor_y: u16,
+    /// Visible lines with their SGR colour sequences.
+    pub content: String,
 }
 
 /// A session as the session manager reports it.
@@ -170,6 +195,8 @@ pub struct Launcher {
     sessions: Arc<dyn Sessions>,
     projects: Arc<dyn Projects>,
     clients: Vec<Client>,
+    terminal: TerminalAccess,
+    terminals: Option<Arc<dyn Terminals>>,
 }
 
 impl Launcher {
@@ -183,7 +210,17 @@ impl Launcher {
             sessions,
             projects,
             clients,
+            terminal: TerminalAccess::Off,
+            terminals: None,
         }
+    }
+
+    /// Lets the panel see (`View`) or also type into (`Control`) the
+    /// sessions' terminals through `terminals`.
+    pub fn with_terminal(mut self, access: TerminalAccess, terminals: Arc<dyn Terminals>) -> Self {
+        self.terminal = access;
+        self.terminals = Some(terminals);
+        self
     }
 
     /// What the launcher offers right now, for its card.
@@ -215,7 +252,72 @@ impl Launcher {
                     })
                 })
                 .collect(),
+            terminal: self.terminal_access(),
         }
+    }
+
+    fn terminal_access(&self) -> TerminalAccess {
+        if self.terminals.is_some() {
+            self.terminal
+        } else {
+            TerminalAccess::Off
+        }
+    }
+
+    /// The screen of `session`, if the panel may see it.
+    pub fn capture(&self, session: &str) -> Result<Screen, String> {
+        let terminals = self.terminals(TerminalAccess::can_view, "seeing")?;
+        self.own(session)?;
+        let c = terminals
+            .capture(session)
+            .map_err(|e| format!("could not read {session}: {e:#}"))?;
+        Ok(Screen {
+            session: session.to_owned(),
+            cols: c.cols,
+            rows: c.rows,
+            cursor_x: c.cursor_x,
+            cursor_y: c.cursor_y,
+            content: c.content,
+            at: Utc::now(),
+        })
+    }
+
+    /// Whether the panel may watch `session`.
+    pub fn may_watch(&self, session: &str) -> Result<(), String> {
+        self.terminals(TerminalAccess::can_view, "seeing")?;
+        self.own(session)
+    }
+
+    /// Types `input` into `session`, if the panel may.
+    pub fn type_into(&self, session: &str, input: &[Input]) -> Result<(), String> {
+        let terminals = self.terminals(TerminalAccess::can_type, "typing into")?;
+        check_input(input)?;
+        self.own(session)?;
+        terminals
+            .send(session, input)
+            .map_err(|e| format!("could not type into {session}: {e:#}"))
+    }
+
+    fn terminals(
+        &self,
+        allowed: fn(TerminalAccess) -> bool,
+        what: &str,
+    ) -> Result<&Arc<dyn Terminals>, String> {
+        match &self.terminals {
+            Some(t) if allowed(self.terminal) => Ok(t),
+            _ => Err(format!(
+                "this launcher does not allow {what} terminals (koine launcher --terminal)"
+            )),
+        }
+    }
+
+    /// Refuses a session this launcher does not manage.
+    fn own(&self, session: &str) -> Result<(), String> {
+        let open = self.sessions.list().map_err(|e| format!("{e:#}"))?;
+        if !open.iter().any(|s| s.name == session) || self.client_of(session).is_none() {
+            return Err(format!("{session} is not a session of this launcher"));
+        }
+        Ok(())
     }
 
     fn client_of(&self, session: &str) -> Option<String> {
@@ -232,6 +334,10 @@ impl Launcher {
         match command {
             LaunchCommand::Start { client, project } => self.start(client, project),
             LaunchCommand::Stop { session } => self.stop(session),
+            LaunchCommand::Watch { session } => self.may_watch(session).map(|()| String::new()),
+            LaunchCommand::Keys { session, input } => {
+                self.type_into(session, input).map(|()| String::new())
+            }
         }
     }
 
@@ -265,10 +371,7 @@ impl Launcher {
     }
 
     fn stop(&self, session: &str) -> Result<String, String> {
-        let open = self.sessions.list().map_err(|e| format!("{e:#}"))?;
-        if !open.iter().any(|s| s.name == session) || self.client_of(session).is_none() {
-            return Err(format!("{session} is not a session of this launcher"));
-        }
+        self.own(session)?;
         self.sessions
             .stop(session)
             .map_err(|e| format!("could not close {session}: {e:#}"))?;
@@ -301,6 +404,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use koine_protocol::launch::NamedKey;
 
     #[derive(Default)]
     struct FakeSessions {
@@ -326,6 +430,30 @@ mod tests {
         }
         fn stop(&self, name: &str) -> anyhow::Result<()> {
             self.open.lock().unwrap().retain(|s| s.name != name);
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeTerminals {
+        typed: Mutex<Vec<(String, Vec<Input>)>>,
+    }
+
+    impl Terminals for FakeTerminals {
+        fn capture(&self, name: &str) -> anyhow::Result<Capture> {
+            Ok(Capture {
+                cols: 80,
+                rows: 24,
+                cursor_x: 2,
+                cursor_y: 1,
+                content: format!("\u{1b}[32m{name}\u{1b}[0m\n> "),
+            })
+        }
+        fn send(&self, name: &str, input: &[Input]) -> anyhow::Result<()> {
+            self.typed
+                .lock()
+                .unwrap()
+                .push((name.into(), input.to_vec()));
             Ok(())
         }
     }
@@ -422,6 +550,77 @@ mod tests {
         assert!(launcher.handle(&stop(&name)).is_ok());
         assert!(launcher.info().sessions.is_empty());
         assert_eq!(sessions.open.lock().unwrap().len(), 1, "work is untouched");
+    }
+
+    #[test]
+    fn terminals_are_off_unless_the_host_allows_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (launcher, _) = launcher(dir.path());
+        launcher.handle(&start("codex", dir.path())).unwrap();
+        let name = launcher.info().sessions[0].name.clone();
+        assert_eq!(launcher.info().terminal, TerminalAccess::Off);
+        assert!(launcher.capture(&name).is_err());
+        assert!(launcher.may_watch(&name).is_err());
+        let err = launcher
+            .type_into(&name, &[Input::Text("2".into())])
+            .unwrap_err();
+        assert!(err.contains("--terminal"), "{err}");
+    }
+
+    #[test]
+    fn a_viewer_sees_its_own_sessions_and_types_only_with_control() {
+        let dir = tempfile::tempdir().unwrap();
+        for access in [TerminalAccess::View, TerminalAccess::Control] {
+            let sessions = Arc::new(FakeSessions::default());
+            let terminals = Arc::new(FakeTerminals::default());
+            let launcher = Launcher::new(
+                sessions.clone(),
+                Arc::new(Fixed(vec![dir.path().canonicalize().unwrap()])),
+                vec![Client {
+                    name: "codex".into(),
+                    argv: vec!["/usr/bin/codex".into()],
+                }],
+            )
+            .with_terminal(access, terminals.clone());
+            sessions.open.lock().unwrap().push(OpenSession {
+                name: "work".into(),
+                project: "/".into(),
+                started_at: DateTime::UNIX_EPOCH,
+            });
+            launcher.handle(&start("codex", dir.path())).unwrap();
+            let info = launcher.info();
+            assert_eq!(info.terminal, access);
+            let name = info.sessions[0].name.clone();
+
+            let screen = launcher.capture(&name).unwrap();
+            assert_eq!(
+                (screen.session.as_str(), screen.cols, screen.cursor_y),
+                (name.as_str(), 80, 1)
+            );
+            assert!(launcher.capture("work").is_err(), "not a koine session");
+            assert!(launcher.may_watch(&name).is_ok());
+
+            let answer = [Input::Text("2".into()), Input::Key(NamedKey::Enter)];
+            let typed = launcher.type_into(&name, &answer);
+            assert_eq!(
+                typed.is_ok(),
+                access == TerminalAccess::Control,
+                "{typed:?}"
+            );
+            assert!(launcher.type_into("work", &answer).is_err());
+            assert!(
+                launcher
+                    .type_into(&name, &[Input::Text("rm -rf /\n".into())])
+                    .is_err(),
+                "control characters go as named keys"
+            );
+            let got = terminals.typed.lock().unwrap().clone();
+            if access == TerminalAccess::Control {
+                assert_eq!(got, [(name, answer.to_vec())]);
+            } else {
+                assert!(got.is_empty());
+            }
+        }
     }
 
     #[test]

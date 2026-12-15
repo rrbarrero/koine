@@ -2317,6 +2317,7 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
             clients: vec!["codex".into()],
             projects: vec![project_path.display().to_string()],
             sessions: Vec::new(),
+            terminal: Default::default(),
         }),
         quota: None,
         os: None,

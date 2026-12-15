@@ -59,10 +59,14 @@ pub fn allowed(identity: &AgentIdentity, role: Role, topic: &str, access: Access
                 true
             }
             Topic::Inbox(id) | Topic::Probe(id) | Topic::ProbeAck(id) => &id == me,
+            // Screens are for the control plane alone.
+            Topic::Screen(_) => false,
         },
         (Role::Main, false) => match topic {
             Topic::Inbox(_) | Topic::Broadcast => true,
-            Topic::Card(id) | Topic::Probe(id) | Topic::ProbeAck(id) => &id == me,
+            Topic::Card(id) | Topic::Probe(id) | Topic::ProbeAck(id) | Topic::Screen(id) => {
+                &id == me
+            }
             // Only the control plane (a superuser) writes groups and roster.
             Topic::AllCards | Topic::Groups | Topic::Roster => false,
         },
@@ -111,6 +115,9 @@ mod tests {
             "agents/#",
             "#",
             "agents/b/probe",
+            "agents/a/screen",
+            "agents/b/screen",
+            "agents/+/screen",
         ] {
             assert!(!allowed(&a(), Main, &t(topic), Subscribe), "{topic}");
             assert!(!allowed(&a(), Main, &t(topic), Read), "{topic}");
@@ -127,6 +134,7 @@ mod tests {
             "broadcast",
             "agents/a/probe/ack",
             "agents/a/probe",
+            "agents/a/screen",
         ] {
             assert!(allowed(&a(), Main, &t(ok), Write), "{ok}");
         }
@@ -136,6 +144,7 @@ mod tests {
             "agents/b/probe/ack",
             "groups",
             "roster",
+            "agents/b/screen",
         ] {
             assert!(!allowed(&a(), Main, &t(denied), Write), "{denied}");
             assert!(!allowed(&a(), Probe, &t(denied), Write), "{denied}");

@@ -100,6 +100,11 @@ impl Operator {
                     format!("{to} {session}"),
                 )
             }
+            LaunchCommand::Watch { .. } | LaunchCommand::Keys { .. } => {
+                return Err(OperatorError::Invalid(
+                    "terminal commands are not sent as messages".into(),
+                ));
+            }
         };
         let first = match (&command, first_message.map(|t| t.trim().to_owned())) {
             (LaunchCommand::Start { client, project }, Some(text)) if !text.is_empty() => {

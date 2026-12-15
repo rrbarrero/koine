@@ -622,6 +622,28 @@ impl MqttBus {
         self.card.lock().expect("card lock").clone()
     }
 
+    /// Publishes a launcher session's screen on this agent's screen topic,
+    /// at most once and not retained: a lost screen is replaced by the
+    /// next one.
+    pub async fn publish_screen(
+        &self,
+        screen: &koine_protocol::launch::Screen,
+    ) -> anyhow::Result<()> {
+        let payload = serde_json::to_vec(screen)?;
+        if payload.len() > koine_protocol::envelope::MAX_ENVELOPE_BYTES {
+            bail!("the screen of {} is too large to publish", screen.session);
+        }
+        self.client
+            .publish(
+                self.topics.screen(self.identity.agent_id()),
+                QoS::AtMostOnce,
+                false,
+                payload,
+            )
+            .await
+            .context("publish failed")
+    }
+
     /// Replaces this bridge's card with `change` applied and republishes it,
     /// retained. Its id and namespace never change. The copy is taken in
     /// publish order, so two updates at once never leave the older copy on
