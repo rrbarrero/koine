@@ -962,6 +962,43 @@ function quotaMini(id, card) {
   more > 0 ? el("span", { class: "quota-mini-more", text: `+${more} more` }) : null);
 }
 
+// The window a member is closest to running out of: the lowest among the
+// ones that can pause it (not disabled, not another model's).
+function tightestQuota(info, now) {
+  const views = info.quota.windows.map((w) => ({ w, v: quotaWindowView(w, info.stale, now) }));
+  const live = views.filter(({ v }) => !v.disabled && !v.otherModel);
+  return { views, tight: (live.length ? live : views).reduce((a, b) => (b.v.pct < a.v.pct ? b : a)) };
+}
+
+// Whether a group member is paused for quota or low on it.
+function quotaShort(card, now = Date.now()) {
+  if (card?.online && card.quota_pause) return true;
+  const info = quotaState(card, now);
+  return Boolean(info && !info.stale && tightestQuota(info, now).tight.v.tone === "low");
+}
+
+// A group member's quota in one row: its tightest window; every window in
+// the tooltip; opens the details.
+function memberQuota(id, card, name) {
+  const now = Date.now();
+  const info = quotaState(card, now);
+  if (!info || info.veryOld) return null;
+  const { views, tight: { w, v } } = tightestQuota(info, now);
+  const title = [...views.map(({ v }) => `${v.label}: ${v.disabled ? "off" : `${v.pct}% left`} · ${v.resetLong}`),
+    `Updated ${fmtAge(info.ageMs)}`].join("\n");
+  return el("button", {
+    type: "button",
+    class: `chat-member-quota${info.stale ? " is-stale" : ""}`,
+    title,
+    "aria-label": `Quota details for ${name}: ${v.label} ${v.disabled ? "off" : `${v.pct}% left`}`,
+    onclick: () => openQuota(id),
+  },
+  el("span", { class: "quota-mini-row" },
+    el("span", { class: "quota-mini-label", text: splitQuotaWindow(w).cadence || v.label }),
+    quotaBar(v.pct, v.tone, v.label),
+    el("span", { class: "quota-mini-pct tabular-nums", "data-tone": v.tone, text: v.disabled ? "off" : `${v.pct}%` })));
+}
+
 function renderQuotaDialog() {
   const id = state.quotaPeer;
   if (!id || !$("quota-dialog").open) return;
@@ -2438,7 +2475,13 @@ function renderGroupChatHeader() {
   $("chat-id").textContent = g.alias ? `${g.name} · ${g.namespace}` : g.namespace;
   $("chat-avatar").replaceChildren(groupAvatar(g));
   $("chat-avatar").setAttribute("aria-label", `Info about ${groupShown(g)}`);
-  $("chat-where").replaceChildren(el("span", { class: "truncate", text: `${online} of ${g.members.length} online · ${modeLabel(g.mode)} mode` }));
+  const short = g.members.filter((id) => quotaShort(state.cards.get(`${g.namespace}:${id}`))).length;
+  const shortText = short ? `${short} low on quota` : "";
+  $("chat-where").replaceChildren(el("span", { class: "truncate",
+    text: [`${online} of ${g.members.length} online`, shortText, `${modeLabel(g.mode)} mode`].filter(Boolean).join(" · ") }));
+  const toggle = $("chat-members-toggle");
+  toggle.toggleAttribute("data-alert", short > 0);
+  toggle.setAttribute("aria-label", ["Members and mode", shortText].filter(Boolean).join(" · "));
   $("chat-attach").hidden = !state.chat.attachments;
   $("chat-mention").hidden = !mentionsChoose(g);
   renderChatNote(sendKeys(), mentionsChoose(g) ? "@name writes only to that member. " : "Every member gets each message. ",
@@ -2459,8 +2502,10 @@ function renderMembers() {
   const rows = [...g.members]
     .sort((a, b) => Number(online(b)) - Number(online(a)) || agentName(g.namespace, a).localeCompare(agentName(g.namespace, b)))
     .map((id) => {
-      const card = state.cards.get(`${g.namespace}:${id}`);
+      const key = `${g.namespace}:${id}`;
+      const card = state.cards.get(key);
       const name = agentName(g.namespace, id);
+      const pause = card?.online ? card.quota_pause : null;
       const answer = r?.asked.includes(id) ? (r.replied.includes(id) ? ["replied", "done"] : ["waiting", "wait"]) : null;
       const inner = [
         avatar(name, `${g.namespace}:${id}`),
@@ -2468,13 +2513,16 @@ function renderMembers() {
           el("span", { class: "flex min-w-0 items-center gap-1.5 font-medium" },
             el("span", { class: `dot shrink-0${online(id) ? " on" : ""}`, "aria-hidden": "true" }),
             el("span", { class: "truncate", text: name })),
-          el("span", { class: "text-muted-foreground truncate text-xs",
-            text: [online(id) ? "online" : "offline", clientNames.get(card?.kind) || card?.kind, card && hostName(card.host)].filter(Boolean).join(" · ") })),
+          el("span", { class: "text-muted-foreground truncate text-xs" },
+            pause ? el("span", { class: "chat-member-paused", text: pause.until ? `paused until ${shortTime(pause.until)}` : "paused for quota" }) : null,
+            [pause ? null : online(id) ? "online" : "offline", clientNames.get(card?.kind) || card?.kind, card && hostName(card.host)]
+              .filter(Boolean).map((part, i) => (i || pause ? ` · ${part}` : part)))),
         answer ? el("span", { class: "chat-answer", "data-state": answer[1], text: answer[0] }) : null,
       ];
-      return el("li", {}, choose
+      return el("li", { class: "chat-member-item" }, choose
         ? el("button", { type: "button", class: "chat-member", title: `Mention ${name}`, onclick: () => mentionMember(name) }, inner)
-        : el("div", { class: "chat-member" }, inner));
+        : el("div", { class: "chat-member" }, inner),
+      memberQuota(key, card, name));
     });
   $("chat-members").replaceChildren(...rows);
   $("chat-members-count").textContent = `${g.members.filter(online).length} of ${g.members.length} online`;

@@ -1767,6 +1767,26 @@
   #chat-panel button.chat-member {
     @apply hover:bg-accent focus-visible:outline-ring cursor-pointer focus-visible:outline-2;
   }
+  #chat-panel .chat-member-item {
+    @apply grid;
+  }
+  /* Under the member's name: past the avatar (px-2, size-7, gap-2.5). */
+  #chat-panel .chat-member-quota {
+    @apply -mt-1.5 ms-[2.875rem] me-2 grid cursor-pointer rounded-md px-1.5 py-1 text-start hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring;
+  }
+  #chat-panel .chat-member-quota.is-stale {
+    @apply opacity-60;
+  }
+  #chat-panel .chat-member-paused {
+    @apply font-medium text-amber-700 dark:text-amber-400;
+  }
+  #chat-members-toggle[data-alert] {
+    @apply relative;
+  }
+  #chat-members-toggle[data-alert]::after {
+    @apply absolute top-2 end-2 size-2 rounded-full bg-amber-500 ring-2 ring-background;
+    content: "";
+  }
   #chat-panel .chat-answer {
     @apply shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium;
   }

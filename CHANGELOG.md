@@ -6,6 +6,15 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A group chat shows each member's quota in the Members panel, under its
+  name: a bar with the window closest to running out. Its tooltip lists
+  every window with its reset, and a click opens the quota details. Data
+  older than 15 minutes is dimmed. A member paused for quota says until
+  when. The header counts the members low on quota (under 20% left, or
+  paused), and on a phone the Members button shows an amber dot.
+
 ## [0.24.5] - 2026-12-15
 
 ### Added
