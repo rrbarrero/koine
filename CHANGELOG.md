@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.24.4] - 2026-12-15
+
 ### Changed
 
 - The panel's icon has an orange background (`#ea580c`) instead of blue,
