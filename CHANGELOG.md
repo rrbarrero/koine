@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.24.6] - 2026-12-15
+
 ### Added
 
 - A group chat shows each member's quota in the Members panel, under its
