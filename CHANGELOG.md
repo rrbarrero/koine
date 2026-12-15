@@ -6,6 +6,12 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The panel's icon has an orange background (`#ea580c`) instead of blue,
+  with a cream `k` (`#fff7ed`) and a peach dot (`#fdba74`) from the same
+  range, in `favicon.svg`, `favicon.ico` and `apple-touch-icon.png`.
+
 ## [0.24.3] - 2026-12-13
 
 ### Changed
