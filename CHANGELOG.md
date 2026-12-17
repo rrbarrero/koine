@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.24.7] - 2026-12-17
+
 ### Added
 
 - **Terminal** on an agent's row in **Agents** opens the terminal of the
