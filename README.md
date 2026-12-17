@@ -508,9 +508,9 @@ of `notify_telegram`. See the [migration notes](examples/README.md).
 ### Start sessions from the panel
 
 `koine launcher` runs on a host and lets the panel open a client there:
-**Start a session here** in a host's **⋯** menu picks a client and a
-project, and the
-launcher opens the client in a detached tmux session. Its bridge creates the
+**Start or see open sessions** in a host's **⋯** menu lists the open
+sessions and picks a client and a project for a new one; the launcher opens
+the client in a detached tmux session. Its bridge creates the
 project's agent with the machine token as usual (run `koine init
 --write-config` for that client once), so the agent appears in the list and
 you write to it from the panel. An optional first message is sent as you
@@ -544,9 +544,12 @@ close. To run it as a service, see
 
 #### Terminals in the panel
 
-With `--terminal view` (or `KOINE_LAUNCHER_TERMINAL=view`), **Terminal** next
-to a session in **Sessions** shows its screen as tmux does, with colours and
-the cursor, updated while it changes. With `--terminal control` you can also
+With `--terminal view` (or `KOINE_LAUNCHER_TERMINAL=view`), **Terminal** on
+an agent's row in **Agents**, or next to a session in **Sessions**, shows
+its screen as tmux does, with colours and the cursor, updated while it
+changes. The row has the button while the agent is online and a session of
+its host matches its client and project; if more than one could be its own,
+the button opens **Sessions** instead of guessing. With `--terminal control` you can also
 type into it: click the screen and type, use the key buttons (Enter, Esc,
 Tab, ⌫, arrows, Ctrl-C), or the text box, which suits a phone. That is
 enough to answer a client's own prompt, such as typing `2` and Enter at a

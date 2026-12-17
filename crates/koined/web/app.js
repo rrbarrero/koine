@@ -1182,6 +1182,32 @@ function agentMenu(anchor, row) {
   ], head);
 }
 
+// The launcher sessions an agent may be running in: same host, client and
+// project, on a launcher that shows terminals.
+function agentTerminals({ status, host, kind, card }) {
+  if (status !== "online" || !host || !card.cwd) return [];
+  return state.launchers
+    .filter((l) => l.host === host && (l.terminal === "view" || l.terminal === "control"))
+    .flatMap((launcher) => launcher.sessions
+      .filter((s) => s.client === kind && s.project === card.cwd)
+      .map((session) => ({ launcher, session })));
+}
+
+// Opens the agent's terminal. When several sessions match, or another agent
+// matches the same one, the list of sessions opens instead of a guess.
+function terminalButton(row, displayName) {
+  const found = agentTerminals(row);
+  if (!found.length) return null;
+  const open = () => {
+    const twins = agentRows().filter((r) => r.status === "online" && r.host === row.host && r.kind === row.kind && r.card.cwd === row.card.cwd);
+    if (found.length === 1 && twins.length <= 1) openTerminal(found[0].launcher, found[0].session);
+    else openSessions(found[0].launcher.id);
+  };
+  const btn = button("Terminal", open);
+  btn.setAttribute("aria-label", `Terminal of ${displayName}`);
+  return btn;
+}
+
 function renderAgentRow(row, showNamespace) {
   const { id, namespace, agentId, agent, card, kind, client, status: presence } = row;
   const online = presence === "online";
@@ -1197,6 +1223,7 @@ function renderAgentRow(row, showNamespace) {
     agent && !agent.enabled ? el("span", { class: "flag", "data-tone": "danger", text: "Disabled" }) : null,
     !agent ? el("span", { class: "flag", text: "Not enrolled" }) : null,
     key.odd ? el("span", { class: "flag", "data-tone": "danger", text: "Key differs" }) : null,
+    selecting ? null : terminalButton(row, displayName),
   ].filter(Boolean);
   const pick = selecting
     ? el("input", { type: "checkbox", class: "input agent-pick", "aria-label": `Select ${displayName}`,
@@ -1412,7 +1439,7 @@ function hostMenu(anchor, section) {
   openMenu(anchor, `Actions for ${name || "unknown host"}`, [
     host && { label: "Rename host", run: () => openHostRename(host) },
     host && "-",
-    launcher && { label: "Start a session here", run: () => openSessions(launcher.id) },
+    launcher && { label: "Start or see open sessions", run: () => openSessions(launcher.id) },
     online.length && { label: `Write to its ${plural(online.length, "online agent")}`, run: () => openCircular(online) },
     ...machines.filter((m) => m.enabled).map((m) => ({
       label: machines.length > 1 ? `Disable machine ${m.name}` : "Disable machine", run: () => disableMachine(m), danger: true,
@@ -4497,6 +4524,7 @@ $("group-rename-reset").addEventListener("click", () => saveGroupAlias(""));
 const sessionsDialog = $("sessions-dialog");
 
 async function loadLaunchers() {
+  const before = JSON.stringify(state.launchers);
   try {
     state.launchers = await api("GET", "/api/v1/admin/launchers");
   } catch (e) {
@@ -4504,6 +4532,8 @@ async function loadLaunchers() {
     return;
   }
   if (sessionsDialog.open) renderSessions();
+  // Only on a change: drawing the list again drops the focus in it.
+  if (JSON.stringify(state.launchers) !== before) renderAgents();
 }
 
 function fillSelect(select, values, label = (v) => v) {

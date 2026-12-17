@@ -6,6 +6,18 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Terminal** on an agent's row in **Agents** opens the terminal of the
+  session it runs in, when the panel opened that session and its host allows
+  terminals. If more than one session could be the agent's, it opens the
+  list of sessions.
+
+### Changed
+
+- The host menu entry **Start a session here** is now **Start or see open
+  sessions**: it always listed the open ones too.
+
 ### Fixed
 
 - The first message of a session opened from the panel now arrives when the
