@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::adapters::logs::Journal;
 use crate::adapters::machine;
 use crate::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
+use crate::adapters::opencode_conversations::OpencodeConversations;
 use crate::adapters::profiles::ProfileDir;
 use crate::adapters::tls;
 use crate::adapters::tmux::Tmux;
@@ -57,7 +58,8 @@ pub async fn run(args: &LauncherArgs, journal: &Journal) -> anyhow::Result<()> {
         Box::new(move || known.known_projects().unwrap_or_default()),
         roots,
     ));
-    let mut launcher = Launcher::new(tmux.clone(), projects, clients);
+    let mut launcher = Launcher::new(tmux.clone(), projects, clients)
+        .with_conversations(Arc::new(OpencodeConversations::from_env()));
     if args.terminal != crate::config::TerminalArg::Off {
         tracing::warn!(terminal = ?args.terminal, "the panel may use the sessions' terminals");
         launcher = launcher.with_terminal(args.terminal.into(), tmux);

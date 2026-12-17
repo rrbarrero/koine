@@ -31,6 +31,18 @@ pub trait Terminals: Send + Sync {
     fn send(&self, name: &str, input: &[Input]) -> anyhow::Result<()>;
 }
 
+/// Readies the conversation an OpenCode session opens on. OpenCode creates
+/// none until someone types in its window, and a message has nowhere to go
+/// before that.
+pub trait Conversations: Send + Sync {
+    /// The conversation the client `argv` must open in `project`: a new one
+    /// when the project has none. `None` opens the client as it is.
+    fn ready(&self, argv: &[String], project: &Path) -> anyhow::Result<Option<String>>;
+}
+
+/// The client [`Conversations`] apply to.
+const OPENCODE: &str = "opencode";
+
 /// A screen as the session manager reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capture {
@@ -79,7 +91,7 @@ pub const KNOWN_CLIENTS: [(&str, &str, &[&str]); 4] = [
     ("codex", "codex", &[]),
     ("claude", "claude", &[]),
     ("antigravity", "agy", &["-i", ANTIGRAVITY_LISTEN_PROMPT]),
-    ("opencode", "opencode", &[]),
+    (OPENCODE, "opencode", &[]),
 ];
 
 /// Clients whose executable is in `path` (a `PATH`-style list), resolved
@@ -197,6 +209,7 @@ pub struct Launcher {
     clients: Vec<Client>,
     terminal: TerminalAccess,
     terminals: Option<Arc<dyn Terminals>>,
+    conversations: Option<Arc<dyn Conversations>>,
 }
 
 impl Launcher {
@@ -212,7 +225,14 @@ impl Launcher {
             clients,
             terminal: TerminalAccess::Off,
             terminals: None,
+            conversations: None,
         }
+    }
+
+    /// Opens OpenCode on the conversation `conversations` readies.
+    pub fn with_conversations(mut self, conversations: Arc<dyn Conversations>) -> Self {
+        self.conversations = Some(conversations);
+        self
     }
 
     /// Lets the panel see (`View`) or also type into (`Control`) the
@@ -359,8 +379,12 @@ impl Launcher {
         if open.iter().any(|s| s.name == name) {
             return Err(format!("{} is already open in {name}", client.name));
         }
+        let mut argv = client.argv.clone();
+        if let Some(conversation) = self.conversation(client, &wanted) {
+            argv.extend(["-s".to_owned(), conversation]);
+        }
         self.sessions
-            .start(&name, &wanted, &client.argv)
+            .start(&name, &wanted, &argv)
             .map_err(|e| format!("could not open {}: {e:#}", client.name))?;
         tracing::info!(session = %name, project = %wanted.display(), "opened a session");
         Ok(format!(
@@ -368,6 +392,24 @@ impl Launcher {
             client.name,
             wanted.display()
         ))
+    }
+
+    /// The conversation `client` must open on, if any. Failing to ready one
+    /// does not keep the client from opening.
+    fn conversation(&self, client: &Client, project: &Path) -> Option<String> {
+        if client.name != OPENCODE {
+            return None;
+        }
+        self.conversations
+            .as_ref()?
+            .ready(&client.argv, project)
+            .unwrap_or_else(|e| {
+                tracing::warn!(
+                    project = %project.display(),
+                    "could not ready an OpenCode conversation; messages wait until someone types: {e:#}"
+                );
+                None
+            })
     }
 
     fn stop(&self, session: &str) -> Result<String, String> {
@@ -499,6 +541,38 @@ mod tests {
         assert_eq!(info.sessions[0].client, "codex");
         let again = launcher.handle(&start("codex", dir.path())).unwrap_err();
         assert!(again.contains("already open"), "{again}");
+    }
+
+    struct Readied(anyhow::Result<Option<String>, &'static str>);
+    impl Conversations for Readied {
+        fn ready(&self, _: &[String], _: &Path) -> anyhow::Result<Option<String>> {
+            self.0.clone().map_err(anyhow::Error::msg)
+        }
+    }
+
+    #[test]
+    fn only_opencode_opens_on_a_readied_conversation_and_a_failure_does_not_stop_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let opened = |client: &str, ready| {
+            let sessions = Arc::new(FakeSessions::default());
+            let launcher = Launcher::new(
+                sessions.clone(),
+                Arc::new(Fixed(vec![dir.path().canonicalize().unwrap()])),
+                vec![Client {
+                    name: client.into(),
+                    argv: vec!["exe".into()],
+                }],
+            )
+            .with_conversations(Arc::new(Readied(ready)));
+            launcher.handle(&start(client, dir.path())).unwrap();
+            let started = sessions.started.lock().unwrap();
+            started[0].2.clone()
+        };
+        let ready = || Ok(Some("ses_new".to_owned()));
+        assert_eq!(opened("opencode", ready()), ["exe", "-s", "ses_new"]);
+        assert_eq!(opened("codex", ready()), ["exe"]);
+        assert_eq!(opened("opencode", Ok(None)), ["exe"]);
+        assert_eq!(opened("opencode", Err("no service")), ["exe"]);
     }
 
     #[test]

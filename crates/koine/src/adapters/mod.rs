@@ -12,6 +12,7 @@ pub mod machine;
 pub mod mcp;
 pub mod mqtt;
 pub mod opencode_approvals;
+pub mod opencode_conversations;
 pub mod profiles;
 pub mod quota;
 pub mod quota_reserve;

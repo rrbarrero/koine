@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The first message of a session opened from the panel now arrives when the
+  client is OpenCode and the project had no conversation. OpenCode v2 creates
+  one only when someone types, so the message waited forever. The launcher
+  now creates the conversation before it opens the window, and opens the
+  window on it. Projects with conversations open as before.
+
 ## [0.24.6] - 2026-12-15
 
 ### Added

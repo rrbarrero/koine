@@ -524,8 +524,14 @@ The launcher needs tmux and an enrolled machine. It creates its own agent,
   each started with a fixed command line. `agy` starts with
   `-i "<prompt>"`, a first prompt that tells the agent to call
   `wait_message` in the background, so it listens without anyone writing
-  in the session. That first turn uses Antigravity quota. Sessions you
-  open yourself start as before;
+  in the session. That first turn uses Antigravity quota. OpenCode v2
+  creates a conversation only when someone types in its window, so in a
+  project without one the launcher creates it first (`opencode api`, with
+  the model last used in the window unless your configuration sets one) and
+  opens `opencode -s <id>` on it: messages arrive there and the window shows
+  them. A project that already has conversations opens as usual. Sessions
+  you open yourself start as before: in OpenCode, messages wait until you
+  type the first prompt;
 - **projects** where an agent already ran on this host, plus, with `--root
   <dir>` (repeatable), the Git worktrees below that directory.
 
