@@ -8,6 +8,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 enum class ApprovalActionOutcome {
     Decided,
     AlreadyResolved,
+    TimedOut,
     Failed,
 }
 
@@ -20,6 +21,7 @@ internal class ApprovalActionProcessor(
     private val decideApproval: suspend (id: String, approved: Boolean) -> ApiResult<Unit>,
     private val onCancelNotification: (String) -> Unit,
     private val onShowAlreadyResolved: (String) -> Unit,
+    private val onShowTimedOut: (String) -> Unit,
     private val onShowFailed: (String) -> Unit,
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
 ) {
@@ -40,11 +42,12 @@ internal class ApprovalActionProcessor(
                     }
                 }
             }
-        } ?: ApprovalActionOutcome.Failed
+        } ?: ApprovalActionOutcome.TimedOut
 
         when (outcome) {
             ApprovalActionOutcome.Decided -> onCancelNotification(approvalId)
             ApprovalActionOutcome.AlreadyResolved -> onShowAlreadyResolved(approvalId)
+            ApprovalActionOutcome.TimedOut -> onShowTimedOut(approvalId)
             ApprovalActionOutcome.Failed -> onShowFailed(approvalId)
         }
         return outcome

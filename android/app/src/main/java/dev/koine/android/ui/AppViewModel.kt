@@ -749,12 +749,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 ),
                             )
                         }
-                        runCatching {
-                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(contentUri, mimeType)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (!isBlockedAutoOpenAttachment(displayName, mimeType)) {
+                            runCatching {
+                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(contentUri, mimeType)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                app.startActivity(viewIntent)
                             }
-                            app.startActivity(viewIntent)
                         }
                     } else {
                         _uiState.update {
@@ -1304,5 +1306,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val APPROVAL_REFRESH_INTERVAL_MS = 15_000L
         private const val MAX_ATTACHMENT_BYTES = 25L * 1024L * 1024L
+
+        private val BLOCKED_AUTO_OPEN_EXTENSIONS = setOf(
+            "apk", "apks", "apkm", "xapk", "aab", "dex", "jar",
+            "sh", "bat", "cmd", "exe", "msi", "dmg", "deb", "rpm",
+        )
+        private val BLOCKED_AUTO_OPEN_MIME_TYPES = setOf(
+            "application/vnd.android.package-archive",
+            "application/x-sh",
+            "application/x-shellscript",
+            "application/x-executable",
+            "application/x-msdownload",
+            "application/x-dosexec",
+            "application/java-archive",
+        )
+
+        internal fun isBlockedAutoOpenAttachment(fileName: String, mimeType: String): Boolean {
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            if (ext in BLOCKED_AUTO_OPEN_EXTENSIONS) return true
+            if (mimeType.lowercase() in BLOCKED_AUTO_OPEN_MIME_TYPES) return true
+            return false
+        }
     }
 }

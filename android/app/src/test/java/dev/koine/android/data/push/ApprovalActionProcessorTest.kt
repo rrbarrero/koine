@@ -27,6 +27,7 @@ class ApprovalActionProcessorTest {
             decideApproval = { _, _ -> ApiResult.Success(Unit) },
             onCancelNotification = { events += "cancel:$it" },
             onShowAlreadyResolved = { events += "resolved:$it" },
+            onShowTimedOut = { events += "timeout:$it" },
             onShowFailed = { events += "failed:$it" },
         )
 
@@ -44,6 +45,7 @@ class ApprovalActionProcessorTest {
             decideApproval = { _, _ -> ApiResult.Failure(ApiError.Conflict("already resolved")) },
             onCancelNotification = { events += "cancel:$it" },
             onShowAlreadyResolved = { events += "resolved:$it" },
+            onShowTimedOut = { events += "timeout:$it" },
             onShowFailed = { events += "failed:$it" },
         )
 
@@ -61,6 +63,7 @@ class ApprovalActionProcessorTest {
             decideApproval = { _, _ -> ApiResult.Success(Unit) },
             onCancelNotification = { events += "cancel:$it" },
             onShowAlreadyResolved = { events += "resolved:$it" },
+            onShowTimedOut = { events += "timeout:$it" },
             onShowFailed = { events += "failed:$it" },
         )
 
@@ -78,6 +81,7 @@ class ApprovalActionProcessorTest {
             decideApproval = { _, _ -> ApiResult.Failure(ApiError.Network("no route")) },
             onCancelNotification = { events += "cancel:$it" },
             onShowAlreadyResolved = { events += "resolved:$it" },
+            onShowTimedOut = { events += "timeout:$it" },
             onShowFailed = { events += "failed:$it" },
         )
 
@@ -87,7 +91,7 @@ class ApprovalActionProcessorTest {
     }
 
     @Test
-    fun timeoutShowsFailureFeedback() = runBlocking {
+    fun timeoutShowsTimedOutFeedback() = runBlocking {
         val events = mutableListOf<String>()
         val processor = ApprovalActionProcessor(
             getCurrentSession = { session },
@@ -98,12 +102,13 @@ class ApprovalActionProcessorTest {
             },
             onCancelNotification = { events += "cancel:$it" },
             onShowAlreadyResolved = { events += "resolved:$it" },
+            onShowTimedOut = { events += "timeout:$it" },
             onShowFailed = { events += "failed:$it" },
             timeoutMs = 50L,
         )
 
         val outcome = processor.execute("ap-5", approved = false)
-        assertEquals(ApprovalActionOutcome.Failed, outcome)
-        assertEquals(listOf("failed:ap-5"), events)
+        assertEquals(ApprovalActionOutcome.TimedOut, outcome)
+        assertEquals(listOf("timeout:ap-5"), events)
     }
 }

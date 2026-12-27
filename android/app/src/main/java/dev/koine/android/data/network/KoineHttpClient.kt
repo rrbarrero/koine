@@ -28,10 +28,13 @@ import dev.koine.android.data.model.SessionResponse
 import dev.koine.android.data.model.TotpRequest
 import dev.koine.android.data.storage.SessionStorage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -50,6 +53,8 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 interface KoineApi {
     suspend fun fetchApprovals(): ApiResult<List<ApprovalItem>>
@@ -395,7 +400,7 @@ class KoineHttpClient(
                 .get()
                 .build()
             try {
-                standardClient.newCall(request).execute().use { response ->
+                awaitCall(standardClient.newCall(request)).use { response ->
                     if (!response.isSuccessful) {
                         val rawBody = response.body?.string().orEmpty()
                         return@withContext ApiResult.Failure(mapError(response, rawBody))
@@ -408,6 +413,8 @@ class KoineHttpClient(
                 }
             } catch (e: IOException) {
                 ApiResult.Failure(ApiError.Network(e.message ?: "Network error"))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 ApiResult.Failure(ApiError.Http(0, e.message ?: "Unexpected error"))
             }
@@ -577,18 +584,44 @@ class KoineHttpClient(
         return firstAttempt
     }
 
+    private suspend fun awaitCall(call: Call): Response =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                call.cancel()
+            }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(e)
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isActive) {
+                            cont.resume(response)
+                        } else {
+                            response.close()
+                        }
+                    }
+                },
+            )
+        }
+
     private suspend fun <T> execute(
         request: Request,
         parse: (Response, String) -> T,
     ): ApiResult<T> = withContext(Dispatchers.IO) {
         try {
-            standardClient.newCall(request).execute().use { response ->
+            awaitCall(standardClient.newCall(request)).use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     return@withContext ApiResult.Failure(mapError(response, rawBody))
                 }
                 ApiResult.Success(parse(response, rawBody))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: IOException) {
             ApiResult.Failure(ApiError.Network(e.message ?: "Network error"))
         } catch (e: Exception) {
@@ -598,13 +631,15 @@ class KoineHttpClient(
 
     private suspend fun executeNoContent(request: Request): ApiResult<Unit> = withContext(Dispatchers.IO) {
         try {
-            standardClient.newCall(request).execute().use { response ->
+            awaitCall(standardClient.newCall(request)).use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     return@withContext ApiResult.Failure(mapError(response, rawBody))
                 }
                 ApiResult.Success(Unit)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: IOException) {
             ApiResult.Failure(ApiError.Network(e.message ?: "Network error"))
         } catch (e: Exception) {

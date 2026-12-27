@@ -168,6 +168,7 @@
     <string name="notif_approval_truncated">Command truncated — review on the machine</string>
     <string name="notif_approval_too_long">Long command — open Koine to review in full</string>
     <string name="notif_approval_action_failed">Could not send decision — open Koine</string>
+    <string name="notif_approval_action_timeout">Could not confirm decision — open Koine to check</string>
     <string name="notif_approval_already_resolved">This approval is no longer pending</string>
     <string name="restore_offline_title">Unable to reach server</string>
     <string name="restore_offline_body">Could not verify your session. Check your connection and try again.</string>

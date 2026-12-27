@@ -47,6 +47,13 @@ class ApprovalActionReceiver : BroadcastReceiver() {
                             message = context.getString(R.string.notif_approval_already_resolved),
                         )
                     },
+                    onShowTimedOut = { id ->
+                        KoineNotificationHelper.showApprovalActionFeedbackNotification(
+                            context = context,
+                            approvalId = id,
+                            message = context.getString(R.string.notif_approval_action_timeout),
+                        )
+                    },
                     onShowFailed = { id ->
                         KoineNotificationHelper.showApprovalActionFeedbackNotification(
                             context = context,
