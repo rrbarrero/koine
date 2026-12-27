@@ -355,7 +355,8 @@ pub struct BridgeArgs {
     pub id: Option<String>,
 
     /// Short name other agents can use instead of the id. Default: a word
-    /// derived from the id, kept across restarts.
+    /// derived from the id, kept across restarts. An alias set later with
+    /// the `set_alias` tool wins until this value changes.
     #[arg(long, env = "KOINE_ALIAS")]
     pub alias: Option<String>,
 

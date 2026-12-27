@@ -1,6 +1,7 @@
 //! Adapters: MCP (inbound), the bus, attachments and the coding-agent
 //! clients (outbound).
 
+pub mod alias_file;
 pub mod approval_client;
 #[cfg(unix)]
 pub mod approvals;

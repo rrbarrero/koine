@@ -17,8 +17,13 @@ use serde_json::{Map, Value};
 pub trait BusPort: Send + Sync {
     /// This bridge's `<namespace>:<agent_id>`.
     fn identity(&self) -> &AgentIdentity;
-    /// This bridge's alias.
-    fn alias(&self) -> &Alias;
+    /// This bridge's alias now.
+    fn alias(&self) -> Alias;
+    /// Changes the alias on this bridge's card and republishes it.
+    async fn set_alias(&self, alias: Alias) -> anyhow::Result<()>;
+    /// The cards retained in the namespace, read again from the broker, so
+    /// none it dropped on the way here is missing.
+    async fn read_agents(&self) -> anyhow::Result<Vec<AgentCard>>;
     /// Cards currently retained in this bridge's namespace.
     async fn agents(&self) -> Vec<AgentCard>;
     /// Gets the sender's card, waiting up to `key_wait` for a published key.
@@ -45,6 +50,12 @@ pub trait BusPort: Send + Sync {
     async fn error(&self) -> Option<String>;
     /// Marks the agent offline and disconnects.
     async fn shutdown(&self);
+}
+
+/// Where an alias changed while the agent runs is kept for its next start.
+pub trait AliasStore: Send + Sync {
+    /// Keeps `alias`.
+    fn save(&self, alias: &Alias) -> anyhow::Result<()>;
 }
 
 /// Store for message attachments.

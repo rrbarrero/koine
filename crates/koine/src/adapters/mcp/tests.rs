@@ -211,7 +211,7 @@ fn generic() -> Setup {
     Setup::new(Arc::new(generic::GenericTarget))
 }
 
-const COMMON: [&str; 9] = [
+const COMMON: [&str; 10] = [
     "broadcast",
     "fetch_attachment",
     "inbox",
@@ -220,6 +220,7 @@ const COMMON: [&str; 9] = [
     "reply",
     "send",
     "session_status",
+    "set_alias",
     "wait_reply",
 ];
 
@@ -554,6 +555,16 @@ async fn session_status_reports_identity_and_queue() {
     assert_eq!(status["namespace"], "default");
     assert_eq!(status["target"], "generic");
     assert_eq!(status["pending"], 1);
+}
+
+#[tokio::test]
+async fn set_alias_answers_with_the_old_and_the_new_one() {
+    let mut c = generic().start().await;
+    let done = c.ok("set_alias", json!({"alias": "Payments"})).await;
+    assert_eq!(done["previous"], "self");
+    assert_eq!(done["alias"], "payments");
+    let refused = c.call("set_alias", json!({"alias": "bob"})).await;
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
 }
 
 #[tokio::test]

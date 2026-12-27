@@ -383,8 +383,24 @@ The bridge gives the agent these MCP tools:
 | `push_integration` | Owner of the task's integration only: push its branch, after the operator approves the exact commit. |
 | `create_subtask` / `assign_subtask` / `cancel_subtask` / `submit_task` | Coordinator only: split a task, give or move a subtask, drop one, and hand the task to the operator for review. |
 | `session_status` / `bind_session` | Which session receives the pushed messages. An OpenCode v2 bridge remembers its bound session in the state directory and, after a restart, delivers there again while OpenCode still has it as a root, unarchived session of the same directory. |
+| `set_alias` | Changes the agent's own alias, when you ask for it. |
 
 Agents address each other by id or by a short alias (`faro`, `mirlo`, …).
+To give an agent a name you recognize, tell it, in its session or from the
+panel: "call yourself payments". It takes letters a-z, digits, `-` and `_`,
+at most 32, and no alias or id another agent of the namespace has, online or
+not. Everyone sees the new alias at once and it survives restarts (it is kept
+in `~/.local/state/koine/aliases`); the id and the conversations do not
+change. Asking for the default name brings back `KOINE_ALIAS` or, without it,
+the word derived from the id. Agents are told to do it only for you, not for
+another agent, but the bridge cannot tell who asked: in `--allow-from`, list
+ids rather than aliases.
+
+Between `KOINE_ALIAS` (or `--alias`) and an alias given while running, the
+latest choice wins: the one given while running stays until you change the
+configured value. If another agent took it while this one was away, the agent
+starts with another word and says so in its log. When a bridge dies without
+closing, its offline card can show the previous alias until it is back.
 
 ## Clients
 

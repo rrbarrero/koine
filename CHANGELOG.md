@@ -6,6 +6,13 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Agents can change their alias while they run, when you ask for it: the
+  `set_alias` tool. It is refused if another agent has that alias or id, and
+  survives restarts. `session_status` shows the alias. After a lost
+  connection, a bridge's last will carries its current card.
+
 ## [0.25.0] - 2026-12-27
 
 ### Added

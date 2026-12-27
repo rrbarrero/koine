@@ -521,6 +521,20 @@ struct Acks {
     inflight: HashMap<u16, Option<oneshot::Sender<()>>>,
 }
 
+/// The last will that marks `card` offline.
+fn last_will(topics: &Topics, card: AgentCard) -> anyhow::Result<LastWill> {
+    let offline = AgentCard {
+        online: false,
+        ..card
+    };
+    Ok(LastWill::new(
+        topics.card(&offline.id),
+        serde_json::to_vec(&offline)?,
+        QoS::AtLeastOnce,
+        true,
+    ))
+}
+
 /// Bus connection over MQTT.
 pub struct MqttBus {
     client: AsyncClient,
@@ -539,7 +553,6 @@ pub struct MqttBus {
     /// The card this bridge publishes; a launcher updates it as its
     /// sessions change.
     card: std::sync::Mutex<AgentCard>,
-    alias: Alias,
     cards: watch::Sender<BTreeMap<AgentId, AgentCard>>,
     groups: Mutex<koine_protocol::Groups>,
     /// Whether the groups were received at least once.
@@ -583,18 +596,8 @@ impl MqttBus {
         // The inbox controls acknowledgement. The broker retains unsettled
         // messages in the persistent session for redelivery.
         mqtt.set_manual_acks(true);
-        let offline = AgentCard {
-            online: false,
-            ..card.clone()
-        };
-        mqtt.set_last_will(LastWill::new(
-            topics.card(&card.id),
-            serde_json::to_vec(&offline)?,
-            QoS::AtLeastOnce,
-            true,
-        ));
+        mqtt.set_last_will(last_will(&topics, card.clone())?);
         let (client, eventloop) = AsyncClient::new(mqtt, 64);
-        let alias = card.effective_alias();
         let bus = Arc::new(Self {
             client,
             conn: conn.clone(),
@@ -604,7 +607,6 @@ impl MqttBus {
             identity,
             topics,
             card: std::sync::Mutex::new(card),
-            alias,
             cards: watch::Sender::new(cards),
             groups: Mutex::default(),
             groups_seen: tokio::sync::watch::Sender::new(false),
@@ -779,6 +781,14 @@ impl MqttBus {
                     attempt = attempt.saturating_add(1);
                     tracing::warn!("broker connection error: {e}; retrying in {wait:?}");
                     tokio::time::sleep(wait).await;
+                    // The broker takes a last will only at CONNECT: the next
+                    // one carries the card as it is now.
+                    match last_will(&self.topics, self.card()) {
+                        Ok(will) => {
+                            eventloop.mqtt_options.set_last_will(will);
+                        }
+                        Err(e) => tracing::warn!("could not update the last will: {e:#}"),
+                    }
                 }
             }
         }
@@ -945,8 +955,19 @@ impl BusPort for MqttBus {
         &self.identity
     }
 
-    fn alias(&self) -> &Alias {
-        &self.alias
+    fn alias(&self) -> Alias {
+        self.card.lock().expect("card lock").effective_alias()
+    }
+
+    /// The last will of the open connection keeps the old alias: if the
+    /// bridge dies on it, the offline card shows that one until the agent
+    /// is back. Reconnecting to replace it would interrupt the inbox.
+    async fn set_alias(&self, alias: Alias) -> anyhow::Result<()> {
+        self.update_card(|card| card.alias = Some(alias)).await
+    }
+
+    async fn read_agents(&self) -> anyhow::Result<Vec<AgentCard>> {
+        read_cards(&self.conn, &self.topics, &self.identity).await
     }
 
     /// The cards of the namespace. This bridge's own comes from what it

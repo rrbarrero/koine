@@ -863,3 +863,88 @@ async fn concurrent_card_updates_are_published_in_the_order_they_were_made() {
         last = Some(card);
     }
 }
+
+/// A new alias goes out on the card at once. The last will is fixed at
+/// CONNECT: a bridge that dies on that connection leaves the old alias, and
+/// its next start takes the saved one; after a reconnection the last will
+/// carries the new one.
+#[tokio::test]
+async fn a_changed_alias_survives_a_crash_and_reaches_the_next_last_will() {
+    use crate::adapters::alias_file::{AliasFile, starting_alias};
+    use crate::ports::AliasStore as _;
+
+    let addr = broker().await;
+    let mut proxy = CuttableProxy::start(addr, None).await;
+    let alias = |text: &str| Alias::parse(text).unwrap();
+    let mine = AgentCard {
+        alias: Some(alias("faro")),
+        ..card(&unique("renamed"))
+    };
+    let (bus, _rx) = MqttBus::connect(&plain(proxy.addr), mine, fast()).unwrap();
+    let me = bus.identity.clone();
+    let (peer, _prx) = MqttBus::connect(&plain(addr), card(&unique("peer")), fast()).unwrap();
+    let mut seen = peer.cards.subscribe();
+    let mut wait = async |online: bool, name: &str| {
+        let shown = seen.wait_for(|cards| {
+            cards
+                .get(me.agent_id())
+                .is_some_and(|c| c.online == online && c.alias == Some(alias(name)))
+        });
+        let shown = tokio::time::timeout(Duration::from_secs(10), shown).await;
+        assert!(shown.is_ok(), "no card with online={online} alias={name}");
+        shown
+            .unwrap()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    wait(true, "faro").await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = AliasFile::new(dir.path(), &me, None);
+    bus.set_alias(alias("payments")).await.unwrap();
+    file.save(&alias("payments")).unwrap();
+    assert_eq!(bus.alias(), alias("payments"));
+    wait(true, "payments").await;
+
+    tokio::time::sleep(fast().recent_connection * 2).await;
+    proxy.cut_all();
+    let left = wait(false, "faro").await;
+    assert_eq!(starting_alias(&me, None, None, &left), alias("faro"));
+    assert_eq!(
+        starting_alias(&me, None, Some(&file), &left),
+        alias("payments")
+    );
+
+    // This bridge did not die: it is back with its alias, also in the will.
+    proxy.wait_connections(2).await;
+    wait(true, "payments").await;
+    tokio::time::sleep(fast().recent_connection * 2).await;
+    proxy.cut_all();
+    wait(false, "payments").await;
+}
+
+/// Two agents that take the same alias at once both keep it, shown as a
+/// conflict; nobody loses its card.
+#[tokio::test]
+async fn an_alias_taken_twice_at_once_is_only_a_conflict() {
+    let addr = broker().await;
+    let (a, _ra) = MqttBus::connect(&plain(addr), card(&unique("twin")), fast()).unwrap();
+    let (b, _rb) = MqttBus::connect(&plain(addr), card(&unique("twin")), fast()).unwrap();
+    let same = Alias::parse("same").unwrap();
+    let (x, y) = tokio::join!(a.set_alias(same.clone()), b.set_alias(same.clone()));
+    x.unwrap();
+    y.unwrap();
+    for _ in 0..200 {
+        let cards = a.read_agents().await.unwrap();
+        let conflicts = koine_protocol::alias::conflicts(&cards);
+        if conflicts.contains_key(a.identity.agent_id())
+            && conflicts.contains_key(b.identity.agent_id())
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the conflict never showed");
+}

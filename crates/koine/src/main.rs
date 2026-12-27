@@ -10,6 +10,7 @@ use clap::Parser;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use koine::adapters::alias_file::{AliasFile, starting_alias};
 use koine::adapters::approvals;
 use koine::adapters::blob_http::{HttpBlobStore, default_cache_dir};
 use koine::adapters::blob_s3::{S3BlobStore, S3Location};
@@ -348,16 +349,20 @@ async fn bridge(
         }
         tracing::warn!(%agent_id, "online card present but nobody answered the liveness probe; starting");
     }
-    let alias = match args
+    let configured_alias = args
         .alias
         .as_deref()
         .map(Alias::normalize)
         .transpose()?
-        .flatten()
-    {
-        Some(alias) => alias,
-        None => koine_protocol::alias::choose(&identity, &known),
-    };
+        .flatten();
+    let alias_file = quota::default_state_dir()
+        .map(|dir| AliasFile::new(&dir, &identity, configured_alias.clone()));
+    let alias = starting_alias(
+        &identity,
+        configured_alias.as_ref(),
+        alias_file.as_ref(),
+        &known,
+    );
 
     let built = targets::build(args, &identity.to_string(), &cwd)?;
     let telemetry = match (&api_url, &token) {
@@ -715,6 +720,10 @@ async fn bridge(
         blobs,
         wake.clone(),
         signer,
+    )
+    .with_alias(
+        configured_alias,
+        alias_file.map(|f| Arc::new(f) as Arc<dyn koine::ports::AliasStore>),
     )
     .with_send_limit(args.max_sends_per_min)
     .with_quota_gate(gate.clone())

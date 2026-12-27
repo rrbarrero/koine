@@ -95,6 +95,58 @@ pub fn choose(me: &AgentIdentity, known: &[AgentCard]) -> Alias {
         .expect("a finite set of cards leaves some alias free")
 }
 
+/// Why an agent cannot take an alias.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TakenError {
+    /// The operator's name.
+    #[error("alias `{0}` is reserved for the operator")]
+    Reserved(Alias),
+    /// Another agent has it.
+    #[error("alias `{alias}` is already taken by {}", describe(std::slice::from_ref(.holder)))]
+    Held {
+        /// The alias asked for.
+        alias: Alias,
+        /// Who has it, and whether it is online.
+        holder: (AgentId, bool),
+    },
+    /// It is another agent's id, which wins over an alias.
+    #[error("`{alias}` is the id of another agent")]
+    IsAnId {
+        /// The alias asked for.
+        alias: Alias,
+    },
+}
+
+/// Whether `me` can take `alias`, given the cards on the broker: not the
+/// operator's, nor the alias or the id of another agent of the namespace,
+/// online or not.
+pub fn check_free(
+    me: &AgentIdentity,
+    alias: &Alias,
+    known: &[AgentCard],
+) -> Result<(), TakenError> {
+    if alias.as_str() == crate::ids::OPERATOR_ID {
+        return Err(TakenError::Reserved(alias.clone()));
+    }
+    for c in known
+        .iter()
+        .filter(|c| &c.namespace == me.namespace() && &c.id != me.agent_id())
+    {
+        if c.id.as_str() == alias.as_str() {
+            return Err(TakenError::IsAnId {
+                alias: alias.clone(),
+            });
+        }
+        if &c.effective_alias() == alias {
+            return Err(TakenError::Held {
+                alias: alias.clone(),
+                holder: (c.id.clone(), c.online),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// For each agent whose alias another agent shares, the ids of the others.
 pub fn conflicts(cards: &[AgentCard]) -> BTreeMap<AgentId, Vec<AgentId>> {
     let mut by_alias: BTreeMap<Alias, Vec<&AgentId>> = BTreeMap::new();
@@ -297,6 +349,32 @@ mod tests {
             err.contains("a (online)") && err.contains("b (online)"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn an_alias_is_free_unless_another_agent_or_the_operator_has_it() {
+        let mut offline = card("host-a", "faro");
+        offline.online = false;
+        let known = [
+            offline,
+            card("host-b", ""),
+            card("me", "luna"),
+            card_in("team-b", "far", "mirlo"),
+        ];
+        let check = |text: &str| {
+            check_free(&me("me"), &Alias::parse(text).unwrap(), &known).map_err(|e| e.to_string())
+        };
+        assert_eq!(
+            check("faro").unwrap_err(),
+            "alias `faro` is already taken by host-a (offline)"
+        );
+        assert!(check("host-a").unwrap_err().contains("id of another"));
+        assert!(check("operator").unwrap_err().contains("reserved"));
+        // A card without an alias holds the derived one.
+        assert!(check(derive(&id("host-b")).as_str()).is_err());
+        for free in ["luna", "me", "mirlo", "new"] {
+            assert_eq!(check(free), Ok(()), "{free}");
+        }
     }
 
     #[test]

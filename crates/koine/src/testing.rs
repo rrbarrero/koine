@@ -89,7 +89,7 @@ pub fn tracked(id: &str, from: &str) -> (Inbound, std::sync::Arc<std::sync::atom
 /// Bus that records what is published.
 pub struct FakeBus {
     identity: AgentIdentity,
-    alias: Alias,
+    alias: Mutex<Alias>,
     /// Cards returned by `agents`.
     pub cards: watch::Sender<Vec<AgentCard>>,
     /// Groups returned by `groups`.
@@ -104,7 +104,7 @@ impl FakeBus {
     pub fn new(me: &str, cards: Vec<AgentCard>) -> Self {
         Self {
             identity: AgentIdentity::new(Namespace::default(), AgentId::parse(me).unwrap()),
-            alias: Alias::parse("self").unwrap(),
+            alias: Mutex::new(Alias::parse("self").unwrap()),
             cards: watch::Sender::new(cards),
             groups: Mutex::default(),
             published: Mutex::new(Vec::new()),
@@ -134,8 +134,21 @@ impl BusPort for FakeBus {
     fn identity(&self) -> &AgentIdentity {
         &self.identity
     }
-    fn alias(&self) -> &Alias {
-        &self.alias
+    fn alias(&self) -> Alias {
+        self.alias.lock().unwrap().clone()
+    }
+    async fn set_alias(&self, alias: Alias) -> anyhow::Result<()> {
+        let me = self.identity.agent_id();
+        self.cards.send_modify(|cards| {
+            if let Some(card) = cards.iter_mut().find(|c| &c.id == me) {
+                card.alias = Some(alias.clone());
+            }
+        });
+        *self.alias.lock().unwrap() = alias;
+        Ok(())
+    }
+    async fn read_agents(&self) -> anyhow::Result<Vec<AgentCard>> {
+        Ok(self.agents().await)
     }
     async fn agents(&self) -> Vec<AgentCard> {
         self.cards.borrow().clone()
