@@ -155,8 +155,11 @@ fun SafeMarkdownText(
         for (block in blocks) {
             when (block) {
                 is MarkdownBlock.Paragraph -> {
+                    val annotated = remember(block.text, linkColor, inlineCodeBg) {
+                        buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
+                    }
                     Text(
-                        text = buildInlineAnnotated(block.text, linkColor, inlineCodeBg),
+                        text = annotated,
                         style = MaterialTheme.typography.bodyMedium,
                         color = textColor,
                     )
@@ -167,13 +170,19 @@ fun SafeMarkdownText(
                         2 -> MaterialTheme.typography.titleMedium
                         else -> MaterialTheme.typography.titleSmall
                     }
+                    val annotated = remember(block.text, linkColor, inlineCodeBg) {
+                        buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
+                    }
                     Text(
-                        text = buildInlineAnnotated(block.text, linkColor, inlineCodeBg),
+                        text = annotated,
                         style = style,
                         color = textColor,
                     )
                 }
                 is MarkdownBlock.BulletItem -> {
+                    val annotated = remember(block.text, linkColor, inlineCodeBg) {
+                        buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "•",
@@ -181,13 +190,16 @@ fun SafeMarkdownText(
                             color = textColor,
                         )
                         Text(
-                            text = buildInlineAnnotated(block.text, linkColor, inlineCodeBg),
+                            text = annotated,
                             style = MaterialTheme.typography.bodyMedium,
                             color = textColor,
                         )
                     }
                 }
                 is MarkdownBlock.Quote -> {
+                    val annotated = remember(block.text, linkColor, inlineCodeBg) {
+                        buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -198,7 +210,7 @@ fun SafeMarkdownText(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(
-                            text = buildInlineAnnotated(block.text, linkColor, inlineCodeBg),
+                            text = annotated,
                             style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
                             color = textColor.copy(alpha = 0.9f),
                         )

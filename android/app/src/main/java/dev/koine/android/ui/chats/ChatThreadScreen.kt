@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -55,12 +57,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -110,10 +115,13 @@ fun ChatThreadScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
-    val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
-
     val totalItems = messages.size + failedMessages.size
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (totalItems - 1).coerceAtLeast(0),
+    )
+    val coroutineScope = rememberCoroutineScope()
+    var hasScrolledInitially by remember(target.key) { mutableStateOf(false) }
+
     val showScrollToBottom by remember {
         derivedStateOf {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -123,7 +131,19 @@ fun ChatThreadScreen(
 
     LaunchedEffect(totalItems) {
         if (totalItems > 0) {
-            listState.animateScrollToItem(totalItems - 1)
+            if (!hasScrolledInitially) {
+                listState.scrollToItem(totalItems - 1, scrollOffset = 10_000)
+                hasScrolledInitially = true
+            } else {
+                listState.animateScrollToItem(totalItems - 1, scrollOffset = 10_000)
+            }
+        }
+    }
+
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(imeBottom > 0) {
+        if (imeBottom > 0 && totalItems > 0 && !showScrollToBottom) {
+            listState.scrollToItem(totalItems - 1, scrollOffset = 10_000)
         }
     }
 
@@ -334,6 +354,7 @@ fun ChatThreadScreen(
                     itemsIndexed(
                         items = messages,
                         key = { _, msg -> "${msg.direction}:${msg.id}:${msg.peer}" },
+                        contentType = { _, msg -> if (msg.isSent) "msg_sent" else "msg_received" },
                     ) { index, msg ->
                         val currentDay = parseLocalDate(msg.at)
                         val prevDay = if (index > 0) parseLocalDate(messages[index - 1].at) else null
@@ -936,7 +957,7 @@ private fun DaySeparator(date: LocalDate) {
     val label = when (date) {
         today -> stringResource(R.string.chats_day_today)
         today.minusDays(1) -> stringResource(R.string.chats_day_yesterday)
-        else -> DateTimeFormatter.ofPattern("d MMM yyyy").format(date)
+        else -> DAY_FORMATTER.format(date)
     }
     Box(
         modifier = Modifier
@@ -959,6 +980,9 @@ private fun DaySeparator(date: LocalDate) {
     }
 }
 
+private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private val DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy")
+
 private fun parseLocalDate(iso: String): LocalDate? {
     if (iso.isBlank()) return null
     return runCatching {
@@ -969,7 +993,7 @@ private fun parseLocalDate(iso: String): LocalDate? {
 private fun formatTimeOnly(iso: String): String {
     if (iso.isBlank()) return ""
     val instant = runCatching { Instant.parse(iso) }.getOrNull() ?: return ""
-    return DateTimeFormatter.ofPattern("HH:mm").format(instant.atZone(ZoneId.systemDefault()))
+    return TIME_FORMATTER.format(instant.atZone(ZoneId.systemDefault()))
 }
 
 internal fun formatFileSize(bytes: Long): String {

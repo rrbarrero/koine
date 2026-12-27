@@ -1,12 +1,18 @@
 package dev.koine.android.data
 
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.koine.android.data.chats.ChatLogic
+import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.ApiResult
+import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.LoginStepResult
+import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.KoineSseClient
 import dev.koine.android.data.network.SseEvent
 import dev.koine.android.data.storage.SecureSessionStore
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -17,6 +23,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.File
 import java.nio.ByteBuffer
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -93,6 +100,101 @@ class DevServerE2eTest {
         val logout = freshClient.logout()
         assertTrue("Expected logout success, got $logout", logout is ApiResult.Success)
         assertNull(store.loadSession())
+    }
+
+    @Test
+    fun realAgentApprovalsAndChatsE2e(): Unit = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Pass -e realAgentE2e true", args.getString("realAgentE2e") == "true")
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = SecureSessionStore(context)
+        store.clearSessionKeepServerUrl()
+        val client = KoineHttpClient(storage = store, allowDevLocalhostTls = true)
+
+        val loginRes = client.login(DEV_URL, DEV_USER, DEV_PASSWORD) as ApiResult.Success
+        val ticket = (loginRes.value as LoginStepResult.RequireCode).ticket
+        val totpRes = client.verifyTotp(DEV_URL, ticket, generateTotp(DEV_TOTP_SECRET))
+        assertTrue("TOTP failed: $totpRes", totpRes is ApiResult.Success)
+
+        // 1. Approve `echo approve-me`
+        val approveReq: ApprovalItem = withTimeout(25_000L) {
+            var found: ApprovalItem? = null
+            while (found == null) {
+                val pending = (client.fetchApprovals() as ApiResult.Success).value
+                found = pending.firstOrNull { it.summary.contains("approve-me") }
+                if (found == null) delay(200)
+            }
+            found
+        }
+        val approveDecision = client.decideApproval(approveReq.id, approved = true, reason = null)
+        assertTrue("Expected 204 approve, got $approveDecision", approveDecision is ApiResult.Success)
+
+        // 2. Deny `echo deny-me` with reason
+        val denyReq: ApprovalItem = withTimeout(25_000L) {
+            var found: ApprovalItem? = null
+            while (found == null) {
+                val pending = (client.fetchApprovals() as ApiResult.Success).value
+                found = pending.firstOrNull { it.summary.contains("deny-me") }
+                if (found == null) delay(200)
+            }
+            found
+        }
+        val denyDecision = client.decideApproval(denyReq.id, approved = false, reason = "blocked by android")
+        assertTrue("Expected 204 deny, got $denyDecision", denyDecision is ApiResult.Success)
+
+        // 3. Send 1:1 text + attachment to default:e2e-alpha
+        val attachment = PendingAttachment(
+            uriString = "memory://android-note.txt",
+            name = "android-note.txt",
+            mimeType = "text/plain",
+            bytes = "payload-from-android".toByteArray(),
+        )
+        val sendRes = client.sendAgentMessage(
+            agentIdentity = "default:e2e-alpha",
+            text = "Hola desde Android E2E",
+            attachments = listOf(attachment),
+        )
+        assertTrue("Expected 201 sendAgentMessage, got $sendRes", sendRes is ApiResult.Success)
+
+        // 4. Wait for agent's reply with attachment and download it
+        val replyMsg: ChatMessage = withTimeout(25_000L) {
+            var found: ChatMessage? = null
+            while (found == null) {
+                val conv = (client.fetchAgentConversation("default:e2e-alpha") as ApiResult.Success).value
+                found = conv.messages.firstOrNull {
+                    !it.isSent && it.text.contains("Respuesta desde alpha") && it.attachments.isNotEmpty()
+                }
+                if (found == null) delay(300)
+            }
+            found
+        }
+        val destFile = File(context.cacheDir, "e2e-downloaded-reply.txt")
+        val dl = client.downloadAttachment(replyMsg.attachments.first().key, destFile)
+        assertTrue("Expected attachment download success, got $dl", dl is ApiResult.Success)
+        assertEquals("payload-from-agent", destFile.readText())
+
+        // 5. Group chat with @alpha mention (mentions_only = true)
+        val groups = (client.fetchGroups() as ApiResult.Success).value
+        val group = groups.first { it.name == "e2e-group" }
+        val cards = mapOf(
+            "default:e2e-alpha" to AgentCard(id = "e2e-alpha", namespace = "default", alias = "alpha", online = true),
+            "default:e2e-beta" to AgentCard(id = "e2e-beta", namespace = "default", alias = "beta", online = true),
+        )
+        val mentionText = "@alpha mensaje solo para alpha"
+        val toIds = ChatLogic.mentionedMembers(group, cards, mentionText)
+        assertEquals(listOf("e2e-alpha"), toIds)
+
+        val groupSend = client.sendGroupMessage(
+            groupId = group.id,
+            text = mentionText,
+            toMemberIds = toIds,
+        )
+        assertTrue("Expected 201 group send, got $groupSend", groupSend is ApiResult.Success)
+        val sentPeers = (groupSend as ApiResult.Success).value.sent.map { it.peer }
+        assertEquals(listOf("default:e2e-alpha"), sentPeers)
+
+        client.logout()
     }
 
     private fun generateTotp(base32Secret: String, timeStepSeconds: Long = 30L, digits: Int = 6): String {
