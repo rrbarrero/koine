@@ -22,7 +22,7 @@ class KoineNotificationPolicyTest {
     )
 
     @Test
-    fun shortSingleLineCommandAllowsApproveAndIncludesCwd() {
+    fun shortSingleLineCommandAllowsApproveAndIncludesToolAndCwd() {
         val item = approval(summary = "cargo test --workspace", cwd = "/workspace/koine")
         assertTrue(KoineNotificationHelper.canApproveFromNotification(item))
 
@@ -32,6 +32,7 @@ class KoineNotificationPolicyTest {
             truncatedLabel = "Truncated",
             tooLongLabel = "Open Koine",
         )
+        assertTrue(expanded.contains("run_command"))
         assertTrue(expanded.contains("/workspace/koine"))
         assertTrue(expanded.contains("cargo test --workspace"))
     }

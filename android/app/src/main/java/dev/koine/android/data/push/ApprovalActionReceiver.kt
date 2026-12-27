@@ -5,8 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import dev.koine.android.KoineApplication
-import dev.koine.android.data.model.ApiError
-import dev.koine.android.data.model.ApiResult
+import dev.koine.android.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -15,6 +14,7 @@ import kotlinx.coroutines.launch
  * Handles Approve / Deny actions tapped directly from an approval notification.
  * Requires the device to be unlocked (enforced via `setAuthenticationRequired(true)` on API 31+
  * and checked via `KeyguardManager.isDeviceLocked` on API 29-30).
+ * Always gives visible feedback if the decision could not be delivered or was already resolved.
  */
 class ApprovalActionReceiver : BroadcastReceiver() {
 
@@ -31,14 +31,31 @@ class ApprovalActionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val session = app.httpClient.currentSession()
-                    ?: (app.httpClient.restoreSession() as? ApiResult.Success)?.value
-                if (session != null) {
-                    val res = app.httpClient.decideApproval(approvalId, approved = approved, reason = null)
-                    if (res is ApiResult.Success || (res is ApiResult.Failure && res.error is ApiError.Conflict)) {
-                        KoineNotificationHelper.cancelApprovalNotification(context, approvalId)
-                    }
-                }
+                val processor = ApprovalActionProcessor(
+                    getCurrentSession = { app.httpClient.currentSession() },
+                    restoreSession = { app.httpClient.restoreSession() },
+                    decideApproval = { id, isApproved ->
+                        app.httpClient.decideApproval(id, approved = isApproved, reason = null)
+                    },
+                    onCancelNotification = { id ->
+                        KoineNotificationHelper.cancelApprovalNotification(context, id)
+                    },
+                    onShowAlreadyResolved = { id ->
+                        KoineNotificationHelper.showApprovalActionFeedbackNotification(
+                            context = context,
+                            approvalId = id,
+                            message = context.getString(R.string.notif_approval_already_resolved),
+                        )
+                    },
+                    onShowFailed = { id ->
+                        KoineNotificationHelper.showApprovalActionFeedbackNotification(
+                            context = context,
+                            approvalId = id,
+                            message = context.getString(R.string.notif_approval_action_failed),
+                        )
+                    },
+                )
+                processor.execute(approvalId, approved)
             } finally {
                 pending.finish()
             }

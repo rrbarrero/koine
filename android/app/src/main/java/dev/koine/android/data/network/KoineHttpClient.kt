@@ -637,6 +637,8 @@ class KoineHttpClient(
             .connectTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .readTimeout(if (isSse) 0 else 20, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .retryOnConnectionFailure(false)
 
         if (allowDevLocalhostTls) {

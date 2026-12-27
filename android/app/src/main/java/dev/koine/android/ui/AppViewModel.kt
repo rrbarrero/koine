@@ -1,8 +1,13 @@
 package dev.koine.android.ui
 
 import android.app.Application
+import android.content.ContentValues
+import android.content.Intent
 import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.koine.android.KoineApplication
@@ -42,12 +47,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
 import java.util.UUID
 
 enum class AppScreen {
     Splash,
+    OfflineRetry,
     Login,
     Main,
 }
@@ -89,6 +96,8 @@ data class AppUiState(
     val revokingDeviceIds: Set<String> = emptySet(),
     val showBiometricOffer: Boolean = false,
     val requestNotificationPermission: Boolean = false,
+    val restoreErrorMessage: String? = null,
+    val isRetryingRestore: Boolean = false,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -119,32 +128,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun restoreSession() {
         viewModelScope.launch {
-            when (val result = httpClient.restoreSession()) {
-                is ApiResult.Success -> {
-                    val session = result.value
-                    if (session != null) {
-                        enterAuthenticated(session)
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                screen = AppScreen.Login,
-                                loginState = it.loginState.copy(serverUrl = httpClient.lastServerUrl()),
-                            )
-                        }
-                    }
+            _uiState.update { it.copy(isRetryingRestore = true, restoreErrorMessage = null) }
+            val result = httpClient.restoreSession()
+            when (
+                val outcome = SessionStateLogic.evaluateRestoreResult(
+                    result = result,
+                    lastServerUrl = httpClient.lastServerUrl(),
+                    hasEnrolledBiometricDevice = biometricStore.hasEnrolledDevice(),
+                )
+            ) {
+                is RestoreOutcome.Authenticated -> {
+                    _uiState.update { it.copy(isRetryingRestore = false, restoreErrorMessage = null) }
+                    enterAuthenticated(outcome.session)
                 }
-                is ApiResult.Failure -> {
+                is RestoreOutcome.ShowLogin -> {
                     _uiState.update {
                         it.copy(
                             screen = AppScreen.Login,
-                            loginState = it.loginState.copy(
-                                serverUrl = httpClient.lastServerUrl(),
-                                sessionExpiredNotice = result.error is ApiError.Unauthorized,
-                            ),
+                            isRetryingRestore = false,
+                            restoreErrorMessage = null,
+                            loginState = outcome.loginState,
+                        )
+                    }
+                }
+                is RestoreOutcome.ShowOfflineRetry -> {
+                    _uiState.update {
+                        it.copy(
+                            screen = AppScreen.OfflineRetry,
+                            isRetryingRestore = false,
+                            restoreErrorMessage = formatGeneralError(outcome.error),
                         )
                     }
                 }
             }
+        }
+    }
+
+    fun retryRestoreSession() {
+        restoreSession()
+    }
+
+    fun signInWithAnotherAccount() {
+        httpClient.clearLocalSession()
+        _uiState.update {
+            SessionStateLogic.buildLoggedOutState(
+                lastServerUrl = httpClient.lastServerUrl(),
+                hasEnrolledBiometricDevice = biometricStore.hasEnrolledDevice(),
+            )
         }
     }
 
@@ -339,13 +369,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = httpClient.createDevice(deviceName)) {
                 is ApiResult.Success -> {
                     val created = res.value
-                    biometricStore.saveEncryptedSecret(
-                        serverUrl = session.serverUrl,
-                        deviceId = created.id,
-                        deviceName = created.name,
-                        secret = created.secret,
-                        authenticatedCipher = authenticatedCipher,
-                    )
+                    val saved = runCatching {
+                        biometricStore.saveEncryptedSecret(
+                            serverUrl = session.serverUrl,
+                            deviceId = created.id,
+                            deviceName = created.name,
+                            secret = created.secret,
+                            authenticatedCipher = authenticatedCipher,
+                        )
+                    }
+                    if (saved.isFailure) {
+                        // Avoid leaving an orphaned device in koined if Keystore encryption fails.
+                        httpClient.revokeDevice(created.id)
+                        biometricStore.clearDeviceCredential()
+                        _uiState.update {
+                            it.copy(
+                                showBiometricOffer = false,
+                                errorMessage = app.getString(
+                                    R.string.error_generic,
+                                    saved.exceptionOrNull()?.message ?: "keystore error",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
                     _uiState.update {
                         it.copy(
                             showBiometricOffer = false,
@@ -560,33 +607,71 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addAttachmentFromUri(target: ChatTarget, uri: Uri) {
         viewModelScope.launch {
-            val loaded = withContext(Dispatchers.IO) {
+            val readResult = withContext(Dispatchers.IO) {
                 runCatching {
                     val resolver = app.contentResolver
                     var name = "attachment"
-                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    var reportedSize = -1L
+                    resolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null,
+                    )?.use { c ->
                         if (c.moveToFirst()) {
-                            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (idx >= 0) name = c.getString(idx) ?: name
+                            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0) name = c.getString(nameIdx) ?: name
+                            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) reportedSize = c.getLong(sizeIdx)
                         }
                     }
+                    if (reportedSize > MAX_ATTACHMENT_BYTES) {
+                        return@runCatching AttachmentReadResult.TooLarge
+                    }
                     val mime = resolver.getType(uri) ?: "application/octet-stream"
-                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                    PendingAttachment(
-                        uriString = uri.toString(),
-                        name = name,
-                        mimeType = mime,
-                        bytes = bytes,
+                    val bytes = resolver.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_ATTACHMENT_BYTES) {
+                                return@runCatching AttachmentReadResult.TooLarge
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: ByteArray(0)
+                    AttachmentReadResult.Loaded(
+                        PendingAttachment(
+                            uriString = uri.toString(),
+                            name = name,
+                            mimeType = mime,
+                            bytes = bytes,
+                        ),
                     )
                 }.getOrNull()
             } ?: return@launch
 
-            _uiState.update { state ->
-                val current = state.pendingAttachments[target.key].orEmpty()
-                if (current.size >= KoineHttpClient.MAX_ATTACHMENTS) return@update state
-                state.copy(
-                    pendingAttachments = state.pendingAttachments + (target.key to (current + loaded)),
-                )
+            when (readResult) {
+                AttachmentReadResult.TooLarge -> {
+                    _uiState.update {
+                        it.copy(threadErrorMessage = app.getString(R.string.chats_file_too_large))
+                    }
+                }
+                is AttachmentReadResult.Loaded -> {
+                    _uiState.update { state ->
+                        val current = state.pendingAttachments[target.key].orEmpty()
+                        if (current.size >= KoineHttpClient.MAX_ATTACHMENTS) return@update state
+                        state.copy(
+                            pendingAttachments = state.pendingAttachments + (target.key to (current + readResult.attachment)),
+                            threadErrorMessage = null,
+                        )
+                    }
+                }
             }
         }
     }
@@ -644,15 +729,41 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun downloadAttachment(attachment: MessageAttachment) {
         viewModelScope.launch {
-            val safeName = attachment.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val dest = File(app.cacheDir, "attachments/$safeName")
-            when (val res = httpClient.downloadAttachment(attachment.key, dest)) {
+            val safeName = attachment.name
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "attachment" }
+            val tempFile = File(app.cacheDir, "attachments/${UUID.randomUUID()}_$safeName")
+            when (val res = httpClient.downloadAttachment(attachment.key, tempFile)) {
                 is ApiResult.Success -> {
-                    _uiState.update {
-                        it.copy(toastMessage = app.getString(R.string.chats_attachment_saved, res.value.name))
+                    val saved = withContext(Dispatchers.IO) {
+                        saveToDownloadsMediaStore(tempFile, safeName)
+                    }
+                    tempFile.delete()
+                    if (saved != null) {
+                        val (contentUri, displayName, mimeType) = saved
+                        _uiState.update {
+                            it.copy(
+                                toastMessage = app.getString(
+                                    R.string.chats_attachment_saved_downloads,
+                                    displayName,
+                                ),
+                            )
+                        }
+                        runCatching {
+                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(contentUri, mimeType)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            app.startActivity(viewIntent)
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(threadErrorMessage = app.getString(R.string.error_generic, "Downloads"))
+                        }
                     }
                 }
                 is ApiResult.Failure -> {
+                    tempFile.delete()
                     if (res.error is ApiError.Unauthorized) {
                         handleSessionExpired()
                     } else {
@@ -663,14 +774,49 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun saveToDownloadsMediaStore(
+        sourceFile: File,
+        requestedName: String,
+    ): Triple<Uri, String, String>? {
+        val ext = requestedName.substringAfterLast('.', "").lowercase()
+        val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: "application/octet-stream"
+        val resolver = app.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, requestedName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Koine")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { input -> input.copyTo(out) }
+            } ?: throw IllegalStateException("Could not open MediaStore output stream")
+            val ready = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            resolver.update(uri, ready, null, null)
+            var actualName = requestedName
+            resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME)
+                    if (idx >= 0) actualName = c.getString(idx) ?: requestedName
+                }
+            }
+            Triple(uri, actualName, mimeType)
+        } catch (_: Exception) {
+            resolver.delete(uri, null, null)
+            null
+        }
+    }
+
     fun logout() {
         stopLiveLoops()
         viewModelScope.launch {
             httpClient.logout()
             _uiState.update {
-                AppUiState(
-                    screen = AppScreen.Login,
-                    loginState = LoginUiState(serverUrl = httpClient.lastServerUrl()),
+                SessionStateLogic.buildLoggedOutState(
+                    lastServerUrl = httpClient.lastServerUrl(),
+                    hasEnrolledBiometricDevice = biometricStore.hasEnrolledDevice(),
                 )
             }
         }
@@ -1150,7 +1296,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
     }
 
+    private sealed interface AttachmentReadResult {
+        data object TooLarge : AttachmentReadResult
+        data class Loaded(val attachment: PendingAttachment) : AttachmentReadResult
+    }
+
     companion object {
         private const val APPROVAL_REFRESH_INTERVAL_MS = 15_000L
+        private const val MAX_ATTACHMENT_BYTES = 25L * 1024L * 1024L
     }
 }

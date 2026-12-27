@@ -167,6 +167,12 @@
     <string name="notif_approval_title">%1$s pide aprobación</string>
     <string name="notif_approval_truncated">Comando truncado: revísalo en la máquina</string>
     <string name="notif_approval_too_long">Comando largo: abre Koine para revisarlo completo</string>
+    <string name="notif_approval_action_failed">No se ha podido enviar la decisión: abre Koine</string>
+    <string name="notif_approval_already_resolved">Esta aprobación ya no estaba pendiente</string>
+    <string name="restore_offline_title">Sin conexión con el servidor</string>
+    <string name="restore_offline_body">No se ha podido comprobar tu sesión. Comprueba tu conexión e inténtalo de nuevo.</string>
+    <string name="restore_sign_in_other">Iniciar sesión con otra cuenta</string>
+    <string name="chats_attachment_saved_downloads">Guardado en Descargas/Koine/%1$s</string>
     <string name="notif_message_title">Actividad en Koine</string>
     <string name="notif_message_unread_one">1 mensaje sin leer</string>
     <string name="notif_message_unread_other">%1$d mensajes sin leer</string>

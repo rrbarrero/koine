@@ -167,6 +167,12 @@
     <string name="notif_approval_title">%1$s needs approval</string>
     <string name="notif_approval_truncated">Command truncated — review on the machine</string>
     <string name="notif_approval_too_long">Long command — open Koine to review in full</string>
+    <string name="notif_approval_action_failed">Could not send decision — open Koine</string>
+    <string name="notif_approval_already_resolved">This approval is no longer pending</string>
+    <string name="restore_offline_title">Unable to reach server</string>
+    <string name="restore_offline_body">Could not verify your session. Check your connection and try again.</string>
+    <string name="restore_sign_in_other">Sign in with another account</string>
+    <string name="chats_attachment_saved_downloads">Saved to Downloads/Koine/%1$s</string>
     <string name="notif_message_title">New Koine activity</string>
     <string name="notif_message_unread_one">1 unread message</string>
     <string name="notif_message_unread_other">%1$d unread messages</string>

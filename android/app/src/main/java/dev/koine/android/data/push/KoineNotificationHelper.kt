@@ -157,6 +157,51 @@ object KoineNotificationHelper {
             .cancel(approvalTag(approvalId), approvalId.hashCode())
     }
 
+    /**
+     * Replaces an existing approval notification with a non-actionable feedback message
+     * (e.g. network failure, expired session, or 409 already resolved).
+     */
+    fun showApprovalActionFeedbackNotification(
+        context: Context,
+        approvalId: String,
+        message: String,
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val openIntent = PendingIntent.getActivity(
+            context,
+            approvalId.hashCode(),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_OPEN_TAB, "approvals")
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val publicNotification = NotificationCompat.Builder(context, CHANNEL_APPROVALS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(R.string.notif_generic_body))
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_APPROVALS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .build()
+
+        NotificationManagerCompat.from(context)
+            .notify(approvalTag(approvalId), approvalId.hashCode(), notification)
+    }
+
     fun showMessageUnreadNotification(
         context: Context,
         unreadTotal: Int,
@@ -260,12 +305,23 @@ object KoineNotificationHelper {
         val commandLines = command.lines()
         if (command.length > MAX_NOTIF_APPROVE_COMMAND_CHARS) return false
         if (commandLines.size > MAX_NOTIF_APPROVE_COMMAND_LINES) return false
-        val cwd = approval.cwd.trim()
-        val totalChars = command.length + cwd.length
-        val totalLines = commandLines.size + if (cwd.isNotEmpty()) 1 else 0
+        val header = buildApprovalHeader(approval)
+        val totalChars = command.length + header.length
+        val totalLines = commandLines.size + if (header.isNotEmpty()) 1 else 0
         if (totalChars > MAX_NOTIF_APPROVE_TOTAL_CHARS) return false
         if (totalLines > MAX_NOTIF_APPROVE_TOTAL_LINES) return false
         return true
+    }
+
+    internal fun buildApprovalHeader(approval: ApprovalItem): String {
+        val tool = approval.tool.trim()
+        val cwd = approval.cwd.trim()
+        return when {
+            tool.isNotEmpty() && cwd.isNotEmpty() -> "$tool · $cwd"
+            tool.isNotEmpty() -> tool
+            cwd.isNotEmpty() -> cwd
+            else -> ""
+        }
     }
 
     internal fun buildApprovalCollapsedText(
@@ -274,11 +330,13 @@ object KoineNotificationHelper {
         truncatedLabel: String,
         tooLongLabel: String,
     ): String {
-        if (approval.truncated) return truncatedLabel
-        if (!canApprove) return tooLongLabel
+        val tool = approval.tool.trim()
+        val prefix = if (tool.isNotEmpty()) "$tool: " else ""
+        if (approval.truncated) return "$prefix$truncatedLabel"
+        if (!canApprove) return "$prefix$tooLongLabel"
         val command = approval.summary.trim().replace('\n', ' ')
         val cwd = approval.cwd.trim()
-        return if (cwd.isNotEmpty()) "$command · $cwd" else command
+        return if (cwd.isNotEmpty()) "$prefix$command · $cwd" else "$prefix$command"
     }
 
     internal fun buildApprovalExpandedText(
@@ -287,11 +345,11 @@ object KoineNotificationHelper {
         truncatedLabel: String,
         tooLongLabel: String,
     ): String {
-        val cwd = approval.cwd.trim()
+        val header = buildApprovalHeader(approval)
         val command = approval.summary.trim()
         val parts = mutableListOf<String>()
-        if (cwd.isNotEmpty()) {
-            parts += cwd
+        if (header.isNotEmpty()) {
+            parts += header
         }
         when {
             approval.truncated -> parts += truncatedLabel
