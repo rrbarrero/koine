@@ -86,17 +86,25 @@ object KoineNotificationHelper {
             .build()
 
         val agentName = approval.agent.substringAfter(':', approval.agent)
-        val bodyText = if (approval.truncated) {
-            context.getString(R.string.notif_approval_truncated)
-        } else {
-            approval.summary
-        }
+        val canApprove = canApproveFromNotification(approval)
+        val contentText = buildApprovalCollapsedText(
+            approval = approval,
+            canApprove = canApprove,
+            truncatedLabel = context.getString(R.string.notif_approval_truncated),
+            tooLongLabel = context.getString(R.string.notif_approval_too_long),
+        )
+        val expandedText = buildApprovalExpandedText(
+            approval = approval,
+            canApprove = canApprove,
+            truncatedLabel = context.getString(R.string.notif_approval_truncated),
+            tooLongLabel = context.getString(R.string.notif_approval_too_long),
+        )
 
         val builder = NotificationCompat.Builder(context, CHANNEL_APPROVALS)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(context.getString(R.string.notif_approval_title, agentName))
-            .setContentText(bodyText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+            .setContentText(contentText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(expandedText))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -121,8 +129,8 @@ object KoineNotificationHelper {
                 .build(),
         )
 
-        // Approve action ONLY when not truncated (also requires unlocking the phone)
-        if (!approval.truncated) {
+        // Approve action ONLY when the full command fits cleanly in the expanded notification
+        if (canApprove) {
             val approvePending = PendingIntent.getBroadcast(
                 context,
                 ("approve:" + approval.id).hashCode(),
@@ -234,6 +242,76 @@ object KoineNotificationHelper {
         } else {
             NotificationManagerCompat.from(context).notify(notifId, notification)
         }
+    }
+
+    internal const val MAX_NOTIF_APPROVE_COMMAND_CHARS = 160
+    internal const val MAX_NOTIF_APPROVE_COMMAND_LINES = 4
+    internal const val MAX_NOTIF_APPROVE_TOTAL_CHARS = 260
+    internal const val MAX_NOTIF_APPROVE_TOTAL_LINES = 6
+
+    /**
+     * Never allow approving from a notification unless the entire command fits cleanly
+     * in Android's expanded BigTextStyle without truncation or clipping.
+     */
+    fun canApproveFromNotification(approval: ApprovalItem): Boolean {
+        if (approval.truncated) return false
+        val command = approval.summary.trim()
+        if (command.isEmpty()) return false
+        val commandLines = command.lines()
+        if (command.length > MAX_NOTIF_APPROVE_COMMAND_CHARS) return false
+        if (commandLines.size > MAX_NOTIF_APPROVE_COMMAND_LINES) return false
+        val cwd = approval.cwd.trim()
+        val totalChars = command.length + cwd.length
+        val totalLines = commandLines.size + if (cwd.isNotEmpty()) 1 else 0
+        if (totalChars > MAX_NOTIF_APPROVE_TOTAL_CHARS) return false
+        if (totalLines > MAX_NOTIF_APPROVE_TOTAL_LINES) return false
+        return true
+    }
+
+    internal fun buildApprovalCollapsedText(
+        approval: ApprovalItem,
+        canApprove: Boolean,
+        truncatedLabel: String,
+        tooLongLabel: String,
+    ): String {
+        if (approval.truncated) return truncatedLabel
+        if (!canApprove) return tooLongLabel
+        val command = approval.summary.trim().replace('\n', ' ')
+        val cwd = approval.cwd.trim()
+        return if (cwd.isNotEmpty()) "$command · $cwd" else command
+    }
+
+    internal fun buildApprovalExpandedText(
+        approval: ApprovalItem,
+        canApprove: Boolean,
+        truncatedLabel: String,
+        tooLongLabel: String,
+    ): String {
+        val cwd = approval.cwd.trim()
+        val command = approval.summary.trim()
+        val parts = mutableListOf<String>()
+        if (cwd.isNotEmpty()) {
+            parts += cwd
+        }
+        when {
+            approval.truncated -> parts += truncatedLabel
+            canApprove -> parts += command
+            else -> {
+                if (command.isNotEmpty()) {
+                    val previewLines = command.lines().take(2).joinToString("\n")
+                    val preview = if (previewLines.length > 120) {
+                        previewLines.take(119).trimEnd() + "…"
+                    } else if (command.lines().size > 2 || command.length > previewLines.length) {
+                        previewLines.trimEnd() + "…"
+                    } else {
+                        previewLines
+                    }
+                    parts += preview
+                }
+                parts += tooLongLabel
+            }
+        }
+        return parts.joinToString("\n")
     }
 
     private fun approvalTag(id: String): String = "approval:$id"

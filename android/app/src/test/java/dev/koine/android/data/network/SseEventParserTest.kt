@@ -18,7 +18,7 @@ class SseEventParserTest {
                 "tool": "Bash",
                 "summary": "cargo test --locked",
                 "truncated": false,
-                "cwd": "/home/dev/project",
+                "cwd": "/workspace/project",
                 "expires_at": "2026-12-27T20:00:00Z",
                 "future_field": {"nested": true}
               }
@@ -32,7 +32,7 @@ class SseEventParserTest {
         assertEquals("apr-1", items[0].id)
         assertEquals("default:cachyos-codex", items[0].agent)
         assertEquals("cargo test --locked", items[0].summary)
-        assertEquals("/home/dev/project", items[0].cwd)
+        assertEquals("/workspace/project", items[0].cwd)
     }
 
     @Test

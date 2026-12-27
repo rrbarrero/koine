@@ -166,6 +166,7 @@
     <string name="notif_generic_body">Open Koine to view pending activity</string>
     <string name="notif_approval_title">%1$s needs approval</string>
     <string name="notif_approval_truncated">Command truncated — review on the machine</string>
+    <string name="notif_approval_too_long">Long command — open Koine to review in full</string>
     <string name="notif_message_title">New Koine activity</string>
     <string name="notif_message_unread_one">1 unread message</string>
     <string name="notif_message_unread_other">%1$d unread messages</string>

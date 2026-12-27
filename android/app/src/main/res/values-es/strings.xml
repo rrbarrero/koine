@@ -166,6 +166,7 @@
     <string name="notif_generic_body">Abre Koine para ver la actividad pendiente</string>
     <string name="notif_approval_title">%1$s pide aprobación</string>
     <string name="notif_approval_truncated">Comando truncado: revísalo en la máquina</string>
+    <string name="notif_approval_too_long">Comando largo: abre Koine para revisarlo completo</string>
     <string name="notif_message_title">Actividad en Koine</string>
     <string name="notif_message_unread_one">1 mensaje sin leer</string>
     <string name="notif_message_unread_other">%1$d mensajes sin leer</string>

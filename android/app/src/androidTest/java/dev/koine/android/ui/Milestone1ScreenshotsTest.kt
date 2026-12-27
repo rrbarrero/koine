@@ -37,7 +37,7 @@ class Milestone1ScreenshotsTest {
             tool = "Bash",
             summary = "cargo test --locked -p koined -- api_approvals",
             truncated = false,
-            cwd = "/home/dev/devel/rust/koine",
+            cwd = "/workspace/rust/koine",
             expiresAt = Instant.now().plusSeconds(105).toString(),
         ),
         ApprovalItem(
@@ -47,7 +47,7 @@ class Milestone1ScreenshotsTest {
             tool = "Bash",
             summary = "git diff --stat && systemctl --user status koine-bridge …",
             truncated = true,
-            cwd = "/home/dev/koine",
+            cwd = "/workspace/koine",
             expiresAt = Instant.now().plusSeconds(38).toString(),
         ),
     )
@@ -239,7 +239,7 @@ class Milestone1ScreenshotsTest {
                 tool = "Bash",
                 summary = "rm -rf target/tmp && cargo check",
                 truncated = false,
-                cwd = "/home/dev/koine",
+                cwd = "/workspace/koine",
                 expiresAt = Instant.now().plusSeconds(85).toString(),
             ),
             ApprovalItem(
@@ -249,7 +249,7 @@ class Milestone1ScreenshotsTest {
                 tool = "Bash",
                 summary = "cargo test",
                 truncated = false,
-                cwd = "/home/dev/koine",
+                cwd = "/workspace/koine",
                 expiresAt = Instant.now().plusSeconds(90).toString(),
             ),
         )

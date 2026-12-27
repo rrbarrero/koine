@@ -33,7 +33,7 @@ class ApprovalsScreenTest {
             tool = "Bash",
             summary = "git status && cargo test",
             truncated = false,
-            cwd = "/home/dev/koine",
+            cwd = "/workspace/koine",
             expiresAt = futureIso(),
         )
         val truncated = ApprovalItem(
@@ -43,7 +43,7 @@ class ApprovalsScreenTest {
             tool = "Bash",
             summary = "very long truncated command...",
             truncated = true,
-            cwd = "/home/dev/other-repo",
+            cwd = "/workspace/other-repo",
             expiresAt = futureIso(),
         )
         val cards = mapOf(
@@ -84,7 +84,7 @@ class ApprovalsScreenTest {
 
         // Full command & cwd visible
         composeRule.onNodeWithText("git status && cargo test").assertIsDisplayed()
-        composeRule.onNodeWithText("/home/dev/koine").assertIsDisplayed()
+        composeRule.onNodeWithText("/workspace/koine").assertIsDisplayed()
 
         // Approve normal item
         composeRule.onNodeWithTag("approve_btn_apr-normal").performClick()

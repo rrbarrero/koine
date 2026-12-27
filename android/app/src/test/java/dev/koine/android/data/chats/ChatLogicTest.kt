@@ -54,7 +54,7 @@ class ChatLogicTest {
         // Emails must not trigger mentions
         assertEquals(
             emptyList<String>(),
-            ChatLogic.mentionedMembers(group, cards, "contact foo@bloom.dev"),
+            ChatLogic.mentionedMembers(group, cards, "contact foo@bloom.example.com"),
         )
         // No mentions -> empty list (caller omits `to` to reach everyone online)
         assertEquals(
