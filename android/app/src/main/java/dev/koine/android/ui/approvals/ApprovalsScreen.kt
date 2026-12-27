@@ -63,6 +63,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -478,11 +479,13 @@ fun ApprovalCard(
             if (display.agentKind.equals("opencode", ignoreCase = true) &&
                 display.sameConversationPendingCount > 1
             ) {
+                val otherCount = display.sameConversationPendingCount - 1
                 WarningBox(
                     title = null,
-                    body = stringResource(
-                        R.string.approvals_opencode_multi_warning,
-                        display.sameConversationPendingCount - 1,
+                    body = pluralStringResource(
+                        R.plurals.approvals_opencode_multi_warning,
+                        otherCount,
+                        otherCount,
                     ),
                     isDanger = false,
                 )
@@ -697,7 +700,11 @@ private fun DenyReasonDialog(
                 if (otherPendingInOpenCode > 0) {
                     WarningBox(
                         title = null,
-                        body = stringResource(R.string.approvals_opencode_multi_warning, otherPendingInOpenCode),
+                        body = pluralStringResource(
+                            R.plurals.approvals_opencode_multi_warning,
+                            otherPendingInOpenCode,
+                            otherPendingInOpenCode,
+                        ),
                         isDanger = false,
                     )
                 }

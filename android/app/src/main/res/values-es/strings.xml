@@ -63,7 +63,10 @@
     <string name="approvals_deciding">Enviando…</string>
     <string name="approvals_truncated_title">Comando truncado</string>
     <string name="approvals_truncated_body">Al no poder mostrarse el comando completo, no se permite aprobar desde aquí. Revísalo y apruébalo en la máquina, o deniégalo abajo.</string>
-    <string name="approvals_opencode_multi_warning">Denegar esta petición en OpenCode rechazará también otras %1$d peticiones pendientes de la misma conversación.</string>
+    <plurals name="approvals_opencode_multi_warning">
+        <item quantity="one">Denegar esta petición en OpenCode rechazará también otra petición pendiente de la misma conversación.</item>
+        <item quantity="other">Denegar esta petición en OpenCode rechazará también otras %1$d peticiones pendientes de la misma conversación.</item>
+    </plurals>
     <string name="approvals_deny_dialog_title">¿Denegar petición?</string>
     <string name="approvals_deny_reason_label">Motivo (opcional)</string>
     <string name="approvals_deny_reason_placeholder">Explica por qué se deniega esta acción</string>

@@ -63,7 +63,10 @@
     <string name="approvals_deciding">Sending…</string>
     <string name="approvals_truncated_title">Command was truncated</string>
     <string name="approvals_truncated_body">Because the full command cannot be shown here, approving is disabled. Review and approve it directly on the machine, or deny it below.</string>
-    <string name="approvals_opencode_multi_warning">Denying this request in OpenCode will also reject %1$d other pending request(s) in the same conversation.</string>
+    <plurals name="approvals_opencode_multi_warning">
+        <item quantity="one">Denying this request in OpenCode will also reject 1 other pending request in the same conversation.</item>
+        <item quantity="other">Denying this request in OpenCode will also reject %1$d other pending requests in the same conversation.</item>
+    </plurals>
     <string name="approvals_deny_dialog_title">Deny request?</string>
     <string name="approvals_deny_reason_label">Reason (optional)</string>
     <string name="approvals_deny_reason_placeholder">Explain why this action was denied</string>
