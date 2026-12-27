@@ -361,13 +361,9 @@ fun ApprovalCard(
                         }
                     }
 
-                    val subtitleParts = buildList {
-                        if (!display.machineLabel.isNullOrBlank()) add(display.machineLabel)
-                        if (item.tool.isNotBlank()) add(item.tool)
-                    }
-                    if (subtitleParts.isNotEmpty()) {
+                    if (!display.machineLabel.isNullOrBlank()) {
                         Text(
-                            text = subtitleParts.joinToString(" · "),
+                            text = display.machineLabel,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.mutedForeground,
                         )
@@ -687,10 +683,14 @@ private fun DenyReasonDialog(
     onDismiss: () -> Unit,
     onConfirm: (String?) -> Unit,
 ) {
+    val colors = KoineTheme.colors
     var reason by rememberSaveable { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = colors.cardSubtle,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
         title = { Text(stringResource(R.string.approvals_deny_dialog_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

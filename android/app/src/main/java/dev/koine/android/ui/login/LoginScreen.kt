@@ -190,8 +190,8 @@ private fun CredentialsForm(
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = colors.brand,
         unfocusedBorderColor = colors.inputBorder,
-        focusedContainerColor = colors.cardSubtle,
-        unfocusedContainerColor = colors.cardSubtle,
+        focusedContainerColor = colors.card,
+        unfocusedContainerColor = colors.card,
     )
 
     Column(
@@ -392,8 +392,8 @@ private fun TotpForm(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = colors.brand,
                 unfocusedBorderColor = colors.inputBorder,
-                focusedContainerColor = colors.cardSubtle,
-                unfocusedContainerColor = colors.cardSubtle,
+                focusedContainerColor = colors.card,
+                unfocusedContainerColor = colors.card,
             ),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Ascii,
