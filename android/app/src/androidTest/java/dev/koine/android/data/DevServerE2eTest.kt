@@ -11,6 +11,7 @@ import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.KoineSseClient
 import dev.koine.android.data.network.SseEvent
+import dev.koine.android.data.push.FcmTokenHelper
 import dev.koine.android.data.storage.SecureSessionStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.take
@@ -264,6 +265,40 @@ class DevServerE2eTest {
             loginAfterRevoke is ApiResult.Failure &&
                 loginAfterRevoke.error is dev.koine.android.data.model.ApiError.Unauthorized,
         )
+    }
+
+    @Test
+    fun registerRealFcmTokenOnEmulator(): Unit = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Pass -e fcmSetup true", args.getString("fcmSetup") == "true")
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = SecureSessionStore(context)
+        store.clearSessionKeepServerUrl()
+        val adminClient = KoineHttpClient(storage = store, allowDevLocalhostTls = true)
+
+        val loginRes = adminClient.login(DEV_URL, DEV_USER, DEV_PASSWORD) as ApiResult.Success
+        val ticket = (loginRes.value as LoginStepResult.RequireCode).ticket
+        val totpRes = adminClient.verifyTotp(DEV_URL, ticket, generateTotp(DEV_TOTP_SECRET))
+        assertTrue("TOTP failed: $totpRes", totpRes is ApiResult.Success)
+
+        val createdRes = adminClient.createDevice("Emulator-FCM")
+        assertTrue("createDevice failed: $createdRes", createdRes is ApiResult.Success)
+        val created = (createdRes as ApiResult.Success).value
+        assertTrue("Expected push_available=true on dev koined", created.pushAvailable)
+
+        val deviceClient = KoineHttpClient(storage = store, allowDevLocalhostTls = true)
+        val devLogin = deviceClient.loginWithDevice(DEV_URL, created.id, created.secret)
+        assertTrue("loginWithDevice failed: $devLogin", devLogin is ApiResult.Success)
+
+        val fcmToken = FcmTokenHelper.fetchTokenOrNull(context)
+        assertNotNull("Failed to obtain real FCM token on emulator", fcmToken)
+
+        val pushRes = deviceClient.setPushToken(created.id, fcmToken!!)
+        assertTrue("setPushToken failed: $pushRes", pushRes is ApiResult.Success)
+
+        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+        File(dir, "fcm_device_id.txt").writeText(created.id)
     }
 
     private fun generateTotp(base32Secret: String, timeStepSeconds: Long = 30L, digits: Int = 6): String {
