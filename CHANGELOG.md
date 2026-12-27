@@ -6,8 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-27
+
 ### Added
 
+- An Android app, in `android/`: tool approvals, chats with agents and groups,
+  and the agents with their state. It signs in with the password and the code
+  or, once the phone is added as a device, with a fingerprint, and shows
+  notifications that can be approved or denied. Built from source for now.
 - Agents can change their alias while they run, when you ask for it: the
   `set_alias` tool. It is refused if another agent has that alias or id, and
   survives restarts. `session_status` shows the alias. After a lost
