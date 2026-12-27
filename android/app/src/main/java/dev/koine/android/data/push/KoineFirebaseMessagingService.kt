@@ -4,6 +4,7 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import dev.koine.android.KoineApplication
 import dev.koine.android.data.model.ApiResult
+import dev.koine.android.data.model.ChatTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -77,12 +78,32 @@ class KoineFirebaseMessagingService : FirebaseMessagingService() {
                         return@launch
                     }
                     val activity = (app.httpClient.fetchConversationsActivity() as? ApiResult.Success)?.value
-                    val totalUnread = (activity?.agents?.sumOf { it.unread } ?: 0) +
-                        (activity?.groups?.sumOf { it.unread } ?: 0)
+                    val unreadAgents = activity?.agents?.filter { it.unread > 0 }.orEmpty()
+                    val unreadGroups = activity?.groups?.filter { it.unread > 0 }.orEmpty()
+                    val totalUnread = unreadAgents.sumOf { it.unread } + unreadGroups.sumOf { it.unread }
                     if (totalUnread > 0) {
+                        val latestAgent = unreadAgents.maxByOrNull { it.lastAt }
+                        val latestGroup = unreadGroups.maxByOrNull { it.lastAt }
+                        val target: ChatTarget? = when {
+                            latestAgent != null && latestGroup != null -> {
+                                if (latestGroup.lastAt >= latestAgent.lastAt) {
+                                    ChatTarget.Group(latestGroup.groupId, latestGroup.namespace, latestGroup.name)
+                                } else {
+                                    ChatTarget.Agent(latestAgent.peer)
+                                }
+                            }
+                            latestGroup != null -> ChatTarget.Group(
+                                latestGroup.groupId,
+                                latestGroup.namespace,
+                                latestGroup.name,
+                            )
+                            latestAgent != null -> ChatTarget.Agent(latestAgent.peer)
+                            else -> null
+                        }
                         KoineNotificationHelper.showMessageUnreadNotification(
                             this@KoineFirebaseMessagingService,
                             totalUnread,
+                            targetChat = target,
                         )
                     }
                 }

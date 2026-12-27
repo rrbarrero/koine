@@ -111,6 +111,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var isInForeground = false
     private var sseJob: Job? = null
     private var approvalRefreshJob: Job? = null
+    private var pendingDeepLinkChat: ChatTarget? = null
 
     init {
         restoreSession()
@@ -505,6 +506,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun queueOpenChat(target: ChatTarget) {
+        if (_uiState.value.screen == AppScreen.Main) {
+            openChat(target)
+        } else {
+            pendingDeepLinkChat = target
+        }
+    }
+
     fun openChat(target: ChatTarget) {
         _uiState.update {
             it.copy(
@@ -777,6 +786,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             fetchApprovalsInternal(showLoadingIfEmpty = true)
             fetchConversationsAndGroups(showLoadingIfEmpty = true)
             refreshAdminAgents()
+            pendingDeepLinkChat?.let { target ->
+                pendingDeepLinkChat = null
+                openChat(target)
+            }
         }
         if (isInForeground) {
             startLiveLoops()

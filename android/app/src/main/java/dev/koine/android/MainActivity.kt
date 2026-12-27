@@ -1,6 +1,7 @@
 package dev.koine.android
 
 import android.Manifest
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -52,6 +53,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleNotificationIntent(intent)
 
         setContent {
             val darkTheme = isSystemInDarkTheme()
@@ -334,5 +336,31 @@ class MainActivity : FragmentActivity() {
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             .build()
         prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        intent ?: return
+        val tab = intent.getStringExtra(KoineNotificationHelper.EXTRA_OPEN_TAB)
+        val chatType = intent.getStringExtra(KoineNotificationHelper.EXTRA_CHAT_TYPE)
+        val chatId = intent.getStringExtra(KoineNotificationHelper.EXTRA_CHAT_ID)
+        when {
+            chatType == "agent" && !chatId.isNullOrBlank() -> {
+                viewModel.queueOpenChat(ChatTarget.Agent(chatId))
+            }
+            chatType == "group" && !chatId.isNullOrBlank() -> {
+                val ns = intent.getStringExtra(KoineNotificationHelper.EXTRA_CHAT_NS) ?: "default"
+                val name = intent.getStringExtra(KoineNotificationHelper.EXTRA_CHAT_NAME)
+                    ?: chatId.substringAfter(':', chatId)
+                viewModel.queueOpenChat(ChatTarget.Group(chatId, ns, name))
+            }
+            tab == "approvals" -> viewModel.selectTab(dev.koine.android.ui.MainTab.Approvals)
+            tab == "chats" -> viewModel.selectTab(dev.koine.android.ui.MainTab.Chats)
+        }
     }
 }

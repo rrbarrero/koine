@@ -15,11 +15,17 @@ import androidx.core.content.ContextCompat
 import dev.koine.android.MainActivity
 import dev.koine.android.R
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.ChatTarget
 
 object KoineNotificationHelper {
 
     const val CHANNEL_APPROVALS = "koine_approvals"
     const val CHANNEL_MESSAGES = "koine_messages"
+    const val EXTRA_OPEN_TAB = "koine_open_tab"
+    const val EXTRA_CHAT_TYPE = "koine_chat_type"
+    const val EXTRA_CHAT_ID = "koine_chat_id"
+    const val EXTRA_CHAT_NS = "koine_chat_ns"
+    const val EXTRA_CHAT_NAME = "koine_chat_name"
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -65,7 +71,8 @@ object KoineNotificationHelper {
             context,
             approval.id.hashCode(),
             Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_OPEN_TAB, "approvals")
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -142,16 +149,35 @@ object KoineNotificationHelper {
             .cancel(approvalTag(approvalId), approvalId.hashCode())
     }
 
-    fun showMessageUnreadNotification(context: Context, unreadTotal: Int) {
+    fun showMessageUnreadNotification(
+        context: Context,
+        unreadTotal: Int,
+        targetChat: ChatTarget? = null,
+    ) {
         if (!hasNotificationPermission(context) || unreadTotal <= 0) return
         ensureChannels(context)
 
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_TAB, "chats")
+            when (targetChat) {
+                is ChatTarget.Agent -> {
+                    putExtra(EXTRA_CHAT_TYPE, "agent")
+                    putExtra(EXTRA_CHAT_ID, targetChat.identity)
+                }
+                is ChatTarget.Group -> {
+                    putExtra(EXTRA_CHAT_TYPE, "group")
+                    putExtra(EXTRA_CHAT_ID, targetChat.groupId)
+                    putExtra(EXTRA_CHAT_NS, targetChat.namespace)
+                    putExtra(EXTRA_CHAT_NAME, targetChat.name)
+                }
+                null -> Unit
+            }
+        }
         val openIntent = PendingIntent.getActivity(
             context,
             MESSAGE_NOTIF_ID,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
+            launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
