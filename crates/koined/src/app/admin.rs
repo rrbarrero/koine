@@ -4,6 +4,8 @@
 //! trail). Every change is recorded with the
 //! administrator who made it.
 
+mod devices;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -25,7 +27,7 @@ use crate::domain::invite::{Invite, InviteError};
 use crate::domain::machine::Machine;
 use crate::domain::rate::{Limiter, Rate};
 use crate::domain::totp::{self, TotpSecret};
-use crate::ports::{CardBus, Clock, NamespaceInfo, Random, Store, StoreError};
+use crate::ports::{CardBus, Clock, DeviceStore, NamespaceInfo, Random, Store, StoreError};
 
 /// Default lifetime of an admin session (12 h).
 pub const DEFAULT_SESSION_TTL: Duration = Duration::hours(12);
@@ -53,6 +55,9 @@ pub enum AdminError {
     /// Missing or wrong CSRF token on a mutation.
     #[error("missing or invalid CSRF token")]
     Csrf,
+    /// This session may not do it.
+    #[error("{0}")]
+    Forbidden(&'static str),
     /// Too many attempts; retry after this many seconds.
     #[error("too many attempts")]
     RateLimited(u64),
@@ -103,6 +108,8 @@ pub struct AdminSession {
     pub csrf: String,
     /// End of the session.
     pub expires_at: DateTime<Utc>,
+    /// The device that opened it with its secret, if one did.
+    pub device: Option<String>,
 }
 
 /// What a right password leads to: every administrator needs a second
@@ -176,6 +183,7 @@ pub struct CreatedInvite {
 /// Administration use cases.
 pub struct Admin {
     store: Arc<dyn Store>,
+    devices: Arc<dyn DeviceStore>,
     clock: Arc<dyn Clock>,
     random: Arc<dyn Random>,
     access: Arc<AccessControl>,
@@ -195,6 +203,7 @@ impl Admin {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: Arc<dyn Store>,
+        devices: Arc<dyn DeviceStore>,
         clock: Arc<dyn Clock>,
         random: Arc<dyn Random>,
         access: Arc<AccessControl>,
@@ -209,6 +218,7 @@ impl Admin {
         Self {
             dummy_phc,
             store,
+            devices,
             clock,
             random,
             access,
@@ -401,6 +411,7 @@ impl Admin {
             username: username.to_owned(),
             csrf: self.random_token(),
             expires_at: now + self.session_ttl,
+            device: None,
         }
     }
 

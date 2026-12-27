@@ -1715,6 +1715,7 @@ dependencies = [
  "koine-protocol",
  "qrcode",
  "reqwest",
+ "ring",
  "rumqttc",
  "rumqttd",
  "rusqlite",
@@ -1732,6 +1733,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]

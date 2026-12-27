@@ -6,6 +6,19 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Devices, for the coming mobile app: a phone added from a signed-in session
+  signs in later with a secret of its own (`POST /api/v1/auth/device`).
+  **Namespaces → Devices** in the panel lists them and revokes one, which
+  also ends the sessions it opened. Adding, signing in, wrong secrets and
+  revoking are audited.
+- Notifications to those devices over Firebase Cloud Messaging: a new tool
+  approval, one that no longer waits, and a message from an agent. They
+  carry only the kind and an id. Off until `make push-key FILE=key.json`
+  and `make deploy` (`KOINED_FCM_KEY_FILE` elsewhere); only then can
+  koined's container reach the Internet.
+
 ## [0.24.7] - 2026-12-17
 
 ### Added

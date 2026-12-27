@@ -11,6 +11,7 @@ use koined::adapters::inbound::card_watch::CardWatch;
 use koined::adapters::inbound::operator_link::OperatorLink;
 use koined::adapters::inbound::rate_limit::{Cidr, HttpLimits};
 use koined::adapters::inbound::{PublicState, mqtt_hook, public_router};
+use koined::adapters::outbound::fcm::Fcm;
 use koined::adapters::outbound::mqtt::{MqttBrokerControl, MqttCards};
 use koined::adapters::outbound::rustfs::RustFs;
 use koined::adapters::outbound::sqlite::SqliteStore;
@@ -25,6 +26,7 @@ use koined::app::live::LiveCards;
 use koined::app::mqtt_access::{AccessControl, InternalAccount};
 use koined::app::operator::Operator;
 use koined::app::passwords::{PasswordPool, PoolConfig};
+use koined::app::push::{PushFeed, deliver};
 use koined::app::reserves::{Reserves, wake_at_resets};
 use koined::app::roster::{CardReads, Rosters};
 use koined::app::tasks::{Tasks, keep_reconciled, notify};
@@ -34,7 +36,7 @@ use koined::domain::flood::FloodPolicy;
 use koined::domain::rate::Rate;
 use koined::domain::task::TaskLimits;
 use koined::domain::totp::TotpSecret;
-use koined::ports::{Clock, Random, Store};
+use koined::ports::{Clock, PushSender, Random, Store};
 use tracing_subscriber::EnvFilter;
 
 /// How often expired probe sessions are swept.
@@ -134,6 +136,7 @@ async fn main() -> anyhow::Result<()> {
     let pool = Arc::new(PasswordPool::new(pool_config));
     let admin = Arc::new(Admin::new(
         store.clone(),
+        sqlite.clone(),
         clock.clone(),
         random.clone(),
         access.clone(),
@@ -203,6 +206,18 @@ async fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION").to_owned(),
     )?);
     tokio::spawn(operator.clone().deliver_first_messages());
+    let push = push_sender(&cfg)?;
+    if let Some(sender) = &push {
+        // Following starts here, before anything can arrive.
+        let (feed, notices) = PushFeed::new(operator.clone(), clock.clone())?;
+        tokio::spawn(feed.run());
+        tokio::spawn(deliver(
+            notices,
+            sqlite.clone(),
+            sender.clone(),
+            clock.clone(),
+        ));
+    }
     tokio::spawn(
         OperatorLink {
             host: cfg.broker_host.clone(),
@@ -269,6 +284,7 @@ async fn main() -> anyhow::Result<()> {
         groups: groups.clone(),
         rosters: rosters.clone(),
         host_labels: Arc::new(HostLabels::new(store.clone(), clock.clone(), live.clone())),
+        push: push.is_some(),
         public_host: public_host(&cfg.public_api_url),
         telemetry,
         reserves: Arc::new(Reserves::new(sqlite.clone(), store.clone(), clock.clone())),
@@ -399,6 +415,16 @@ fn attachments(
         cfg.max_attachment_bytes,
         chrono::Duration::days(cfg.attachment_ttl_days),
     )))
+}
+
+/// Who sends notifications to devices, if there is a key for it.
+fn push_sender(cfg: &Config) -> anyhow::Result<Option<Arc<dyn PushSender>>> {
+    let Some(path) = &cfg.fcm_key_file else {
+        tracing::info!("KOINED_FCM_KEY_FILE not set: no notifications to devices");
+        return Ok(None);
+    };
+    let sender = Fcm::new(&read_secret_file(path)?).context("KOINED_FCM_KEY_FILE")?;
+    Ok(Some(Arc::new(sender)))
 }
 
 /// The key of client accounts in events: derived from the operator's

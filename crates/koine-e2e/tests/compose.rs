@@ -15,12 +15,20 @@ fn compose_config() -> Value {
 }
 
 fn compose_config_with(env: &[(&str, &str)]) -> Value {
+    compose_config_of(&["docker-compose.yml"], env)
+}
+
+fn compose_config_of(files: &[&str], env: &[(&str, &str)]) -> Value {
     let dir = deploy();
     // The secret files must exist for `config` to resolve them.
     let secrets = tempfile::tempdir().unwrap();
     let out = std::process::Command::new("docker")
-        .args(["compose", "-f"])
-        .arg(dir.join("docker-compose.yml"))
+        .arg("compose")
+        .args(
+            files
+                .iter()
+                .flat_map(|f| ["-f".into(), dir.join(f).into_os_string()]),
+        )
         .args(["config", "--format", "json", "--no-path-resolution"])
         .env("KOINE_DOMAIN", "bus.example.com")
         .env("ACME_EMAIL", "ops@example.com")
@@ -89,6 +97,40 @@ fn internal_network_and_trusted_proxy_match() {
         .as_str()
         .unwrap();
     assert_eq!(trusted, format!("{traefik_ip}/32"));
+}
+
+#[test]
+fn only_notifications_give_koined_a_way_out() {
+    let plain = &compose_config()["services"]["koined"];
+    let networks = |k: &Value| {
+        k["networks"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(networks(plain), ["internal"]);
+    assert!(plain["environment"]["KOINED_FCM_KEY_FILE"].is_null());
+
+    let config = compose_config_of(&["docker-compose.yml", "docker-compose.push.yml"], &[]);
+    let push = &config["services"]["koined"];
+    let mut on = networks(push);
+    on.sort();
+    assert_eq!(on, ["egress", "internal"]);
+    assert_eq!(
+        push["environment"]["KOINED_FCM_KEY_FILE"],
+        "/run/secrets/fcm_key"
+    );
+    assert_eq!(push["secrets"].as_array().unwrap().len(), 5);
+    assert_eq!(push["read_only"], true);
+    assert!(push["ports"].is_null());
+    for (name, s) in config["services"].as_object().unwrap() {
+        assert!(
+            name == "koined" || s["networks"].get("egress").is_none(),
+            "{name} must not reach the Internet"
+        );
+    }
 }
 
 #[test]

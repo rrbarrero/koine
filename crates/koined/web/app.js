@@ -280,7 +280,7 @@ function showView(name) {
   if (name === "connect") loadInvites();
   if (name === "groups") { loadGroups(); loadTasks(); }
   if (name === "tasks") { loadTasks(); if (!state.groupsLoaded) loadGroups(); }
-  if (name === "namespaces") { loadNamespaces(); loadAudit(); }
+  if (name === "namespaces") { loadNamespaces(); loadDevices(); loadAudit(); }
 }
 
 for (const tab of document.querySelectorAll("#sections [role=tab]")) {
@@ -3769,6 +3769,40 @@ async function deleteNamespace(name) {
     loadNamespaces();
     loadAudit();
   } catch (e) { if (e.status !== 401) flash(`Delete failed: ${e.message}`, true); }
+}
+
+// The phones that sign in with a secret of their own.
+async function loadDevices() {
+  let r;
+  try {
+    r = await api("GET", "/api/v1/admin/devices");
+  } catch (e) {
+    if (e.status !== 401) flash(`Could not load the devices: ${e.message}`, true);
+    return;
+  }
+  $("devices-note").textContent = [
+    r.devices.length ? "These sign in without the password and the code. Revoke one you lost."
+      : "No devices yet. The mobile app adds itself after you sign in on it.",
+    r.push_available ? "" : "This bus sends no notifications to devices: it has no Firebase key.",
+  ].filter(Boolean).join(" ");
+  $("devices-table").hidden = r.devices.length === 0;
+  $("devices-body").replaceChildren(...r.devices.map((d) => el("tr", {},
+    el("td", { class: "font-medium", title: d.id, text: d.name }),
+    el("td", { class: "text-muted-foreground", text: fmtTime(d.created_at) }),
+    el("td", { class: "text-muted-foreground", text: d.last_used_at ? fmtTime(d.last_used_at) : "Never" }),
+    el("td", {}, d.push && r.push_available ? badge("on") : badge("off", "outline")),
+    actionsCell(button("Revoke", () => revokeDevice(d), "destructive")),
+  )));
+}
+
+async function revokeDevice(d) {
+  if (!await ask(`Revoke ${d.name}?`, "It is signed out and gets no more notifications. To use it again, sign in on it with the password and the code.", "Revoke device")) return;
+  try {
+    await api("DELETE", `/api/v1/admin/devices/${encodeURIComponent(d.id)}`);
+    flash(`${d.name} revoked.`);
+  } catch (e) { if (e.status !== 401) flash(`Revoke failed: ${e.message}`, true); }
+  loadDevices();
+  loadAudit();
 }
 
 async function loadAudit() {

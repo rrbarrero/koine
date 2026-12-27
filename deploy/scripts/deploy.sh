@@ -58,7 +58,10 @@ domain="$(get_env KOINE_DOMAIN)"
 [ -n "$domain" ] || { echo "no domain yet: pass --domain bus.example.com (or DOMAIN=... with make)" >&2; exit 1; }
 [ -n "$(get_env ACME_EMAIL)" ] || echo "warning: no ACME e-mail; Let's Encrypt will not warn you before a certificate expires" >&2
 
-docker compose -f deploy/docker-compose.yml --env-file "$env_file" up -d --build --wait --remove-orphans
+set -- -f deploy/docker-compose.yml
+# Notifications to devices, once their key is installed (make push-key).
+[ ! -e deploy/secrets/fcm_key ] || set -- "$@" -f deploy/docker-compose.push.yml
+docker compose "$@" --env-file "$env_file" up -d --build --wait --remove-orphans
 
 echo
 echo "koine is up: https://$domain/"

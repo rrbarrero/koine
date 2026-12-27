@@ -23,7 +23,7 @@ use tokio::sync::broadcast::error::RecvError;
 use super::PublicState;
 use super::api_enroll::too_many;
 use super::rate_limit::Endpoint;
-use crate::app::admin::{Admin, AdminError, AdminSession, LoginStep};
+use crate::app::admin::{Admin, AdminError, AdminSession, LoginStep, SignedIn};
 use crate::app::host_labels::HostLabels;
 use crate::app::live::{CardChange, LiveCards};
 use crate::app::operator::Operator;
@@ -44,7 +44,7 @@ pub(super) fn admin_error(e: &AdminError) -> Response {
 fn error(e: &AdminError) -> Response {
     let (status, msg) = match e {
         AdminError::Unauthorized => (StatusCode::UNAUTHORIZED, e.to_string()),
-        AdminError::Csrf => (StatusCode::FORBIDDEN, e.to_string()),
+        AdminError::Csrf | AdminError::Forbidden(_) => (StatusCode::FORBIDDEN, e.to_string()),
         AdminError::RateLimited(retry) => return too_many(*retry),
         AdminError::Busy(_) => {
             return (
@@ -174,28 +174,32 @@ pub async fn second_factor(
         .second_factor(&req.ticket, &req.code, &from)
         .await
     {
-        Ok(signed) => {
-            let s = &signed.session;
-            let max_age = (s.expires_at - chrono::Utc::now()).num_seconds().max(0);
-            let cookie = format!(
-                "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age={max_age}",
-                signed.id
-            );
-            (
-                [
-                    ("set-cookie", cookie),
-                    ("cache-control", "no-store".to_owned()),
-                ],
-                Json(json!({
-                    "username": s.username, "csrf": s.csrf, "expires_at": s.expires_at,
-                    "recovery_codes": signed.recovery_codes,
-                    "recovery_left": signed.recovery_left,
-                })),
-            )
-                .into_response()
-        }
+        Ok(signed) => signed_in(&signed),
         Err(e) => error(&e),
     }
+}
+
+/// The answer to a completed sign-in: the session cookie, and the CSRF
+/// token in the body.
+pub(super) fn signed_in(signed: &SignedIn) -> Response {
+    let s = &signed.session;
+    let max_age = (s.expires_at - chrono::Utc::now()).num_seconds().max(0);
+    let cookie = format!(
+        "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age={max_age}",
+        signed.id
+    );
+    (
+        [
+            ("set-cookie", cookie),
+            ("cache-control", "no-store".to_owned()),
+        ],
+        Json(json!({
+            "username": s.username, "csrf": s.csrf, "expires_at": s.expires_at,
+            "recovery_codes": signed.recovery_codes,
+            "recovery_left": signed.recovery_left,
+        })),
+    )
+        .into_response()
 }
 
 /// A response that must not be cached (it carries secrets).

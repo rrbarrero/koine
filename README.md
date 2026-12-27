@@ -239,6 +239,40 @@ Deleting cannot be undone. A deleted machine comes back like this:
    their approvals: those went with them. The conversations in the panel and
    the audit trail stay.
 
+#### Devices and notifications
+
+The mobile app adds the phone it runs on after you sign in on it with the
+password and the code. From then on the phone signs in with a secret of its
+own. **Namespaces → Devices** lists the devices, with their last sign-in,
+and **Revoke** cuts one off: its secret stops working and the sessions it
+opened end. A session opened by a device cannot add another one. There can
+be 20 at most.
+
+koined can notify the devices of new tool approvals, of those that no
+longer wait, and of messages from agents, over Firebase Cloud Messaging. It
+is off until you give koined a key:
+
+1. In the Firebase console, open the project the app was built for, then
+   **Project settings → Service accounts → Generate new private key**.
+2. On the server, `make push-key FILE=key.json`, then `make deploy`.
+3. Delete `key.json`.
+
+A notification carries only what happened and an id
+(`{"v":"1","type":"approval","id":"…"}`); the app asks koined for the rest,
+so Google never sees a command, a message or an agent's name. With the key
+installed, koined's container can reach the Internet; without it, it cannot.
+To turn notifications off, delete `deploy/secrets/fcm_key` and run `make
+deploy`. Without the provided stack, set `KOINED_FCM_KEY_FILE` to the key's
+path (mode `0600`).
+
+| Request | What it does |
+|---|---|
+| `POST /api/v1/admin/devices` `{"name"}` | Adds a device: `{"id", "name", "secret", "push_available"}`. The secret is shown only here. |
+| `POST /api/v1/auth/device` `{"device_id", "secret"}` | Opens a session; same answer as `POST /api/v1/auth/totp`. |
+| `GET /api/v1/admin/devices` | `{"push_available", "devices": [{"id", "name", "username", "created_at", "last_used_at", "push", "current"}]}` |
+| `DELETE /api/v1/admin/devices/{id}` | Revokes it. |
+| `PUT /api/v1/admin/devices/{id}/push` `{"fcm_token"}` | Where it gets notifications. `DELETE` stops them. |
+
 #### Write to an agent
 
 The panel opens on **Chats**: a list of conversations beside the open one,

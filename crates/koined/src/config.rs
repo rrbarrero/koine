@@ -155,6 +155,12 @@ pub struct Config {
     #[arg(long, env = "KOINED_S3_SECRET_KEY_FILE")]
     pub s3_secret_key_file: Option<PathBuf>,
 
+    /// File (mode 0600) with the JSON key of a Google service account that
+    /// may send Firebase Cloud Messaging notifications to the
+    /// administrators' devices. Without it koined sends none.
+    #[arg(long, env = "KOINED_FCM_KEY_FILE")]
+    pub fcm_key_file: Option<PathBuf>,
+
     /// Largest attachment in bytes.
     #[arg(
         long,

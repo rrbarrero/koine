@@ -15,11 +15,13 @@ use koine_protocol::{
 use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::AuditEvent;
+use crate::domain::device::Device;
 use crate::domain::host_label::HostLabel;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
 use crate::domain::operator::{ChatActivity, GroupActivity, GroupEntry, OperatorMessage};
+use crate::domain::push::PushNotice;
 use crate::domain::telemetry::{EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
 
@@ -493,4 +495,57 @@ pub trait TaskStore: Send + Sync {
     fn capabilities(&self) -> Result<Vec<(AgentIdentity, Vec<String>)>, StoreError>;
     /// Replaces `agent`'s capabilities.
     fn set_capabilities(&self, agent: &AgentIdentity, list: &[String]) -> Result<(), StoreError>;
+}
+
+/// Storage of the administrators' devices.
+pub trait DeviceStore: Send + Sync {
+    /// Stores a new device with its audit event.
+    fn insert_device(&self, device: &Device, audit: &AuditEvent) -> Result<(), StoreError>;
+    /// The device `id`.
+    fn device(&self, id: &str) -> Result<Option<Device>, StoreError>;
+    /// Every device, newest first.
+    fn devices(&self) -> Result<Vec<Device>, StoreError>;
+    /// Records a sign-in of `id` with its audit event; `false` if it is gone.
+    fn device_used(
+        &self,
+        id: &str,
+        at: DateTime<Utc>,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError>;
+    /// Deletes `id` with its audit event; `false` if it is gone.
+    fn delete_device(&self, id: &str, audit: &AuditEvent) -> Result<bool, StoreError>;
+    /// Sets or clears where `id` gets notifications, taking the token from
+    /// any other device; `false` if it is gone.
+    fn set_push_token(&self, id: &str, token: Option<&str>) -> Result<bool, StoreError>;
+    /// The push token of every device that has one.
+    fn push_tokens(&self) -> Result<Vec<String>, StoreError>;
+    /// Clears `token` from the device that still has it.
+    fn forget_push_token(&self, token: &str) -> Result<(), StoreError>;
+}
+
+/// Why a notification was not taken. Never carries the device's token.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PushError {
+    /// The app is gone from the device: its token will never work again.
+    #[error("the device is no longer registered")]
+    Unregistered,
+    /// Try again, after this long if the service said so.
+    #[error("{reason}")]
+    Retry {
+        /// What happened.
+        reason: String,
+        /// The wait the service asks for.
+        after: Option<std::time::Duration>,
+    },
+    /// Trying again would not help.
+    #[error("{0}")]
+    Refused(String),
+}
+
+/// Sends notifications to devices.
+#[async_trait]
+pub trait PushSender: Send + Sync {
+    /// Sends `notice`, useful for `ttl_secs` more, to the device behind
+    /// `token`.
+    async fn send(&self, token: &str, notice: &PushNotice, ttl_secs: u64) -> Result<(), PushError>;
 }

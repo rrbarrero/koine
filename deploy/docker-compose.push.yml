@@ -1,0 +1,17 @@
+# Added to docker-compose.yml by deploy.sh when deploy/secrets/fcm_key
+# exists (make push-key): notifications to the administrators' devices over
+# Firebase Cloud Messaging. koined gets the key and a network with a way
+# out, which it does not have otherwise; it publishes no port on it.
+networks:
+  egress: {}
+
+services:
+  koined:
+    environment:
+      KOINED_FCM_KEY_FILE: /run/secrets/fcm_key
+    secrets: [fcm_key]
+    networks: [internal, egress]
+
+secrets:
+  fcm_key:
+    file: ./secrets/fcm_key

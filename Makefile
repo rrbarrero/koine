@@ -1,7 +1,7 @@
 # Crates the pure domain must never depend on (see the architecture rules).
 FORBIDDEN_DOMAIN_DEPS := tokio rmcp rumqttc reqwest axum hyper rusqlite sqlx
 
-.PHONY: css check-css check fmt clippy test smoke-koined check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password reset-totp
+.PHONY: css check-css check fmt clippy test smoke-koined check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password reset-totp push-key
 
 check: fmt clippy test check-deps
 
@@ -44,7 +44,7 @@ check-deps:
 check-public:
 	sh scripts/check-public.sh
 
-SHELL_SCRIPTS := deploy/scripts/init-secrets.sh deploy/scripts/deploy.sh deploy/rustfs/init.sh scripts/check-public.sh scripts/smoke-koined.sh scripts/test-e2e-gitea.sh scripts/tailwind.sh
+SHELL_SCRIPTS := deploy/scripts/init-secrets.sh deploy/scripts/set-push-key.sh deploy/scripts/deploy.sh deploy/rustfs/init.sh scripts/check-public.sh scripts/smoke-koined.sh scripts/test-e2e-gitea.sh scripts/tailwind.sh
 
 shellcheck:
 	@if command -v shellcheck >/dev/null; then shellcheck $(SHELL_SCRIPTS); \
@@ -97,6 +97,11 @@ update:
 
 deploy-logs:
 	$(COMPOSE_PROD) logs -f --tail 100
+
+# Notifications to devices: installs the service account key koined sends
+# them with; make deploy turns them on. make push-key FILE=key.json
+push-key:
+	@sh deploy/scripts/set-push-key.sh '$(FILE)'
 
 # A lost authenticator with no recovery codes left: the next sign-in of
 # ADMIN (default: admin) sets up a new second factor.

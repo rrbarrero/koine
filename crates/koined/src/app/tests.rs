@@ -1364,3 +1364,39 @@ impl crate::ports::TaskStore for CountingStore {
         self.inner.set_capabilities(agent, list)
     }
 }
+
+impl crate::ports::DeviceStore for CountingStore {
+    fn insert_device(
+        &self,
+        d: &crate::domain::device::Device,
+        audit: &AuditEvent,
+    ) -> Result<(), StoreError> {
+        self.inner.insert_device(d, audit)
+    }
+    fn device(&self, id: &str) -> Result<Option<crate::domain::device::Device>, StoreError> {
+        self.inner.device(id)
+    }
+    fn devices(&self) -> Result<Vec<crate::domain::device::Device>, StoreError> {
+        self.inner.devices()
+    }
+    fn device_used(
+        &self,
+        id: &str,
+        at: chrono::DateTime<chrono::Utc>,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.inner.device_used(id, at, audit)
+    }
+    fn delete_device(&self, id: &str, audit: &AuditEvent) -> Result<bool, StoreError> {
+        self.inner.delete_device(id, audit)
+    }
+    fn set_push_token(&self, id: &str, token: Option<&str>) -> Result<bool, StoreError> {
+        self.inner.set_push_token(id, token)
+    }
+    fn push_tokens(&self) -> Result<Vec<String>, StoreError> {
+        self.inner.push_tokens()
+    }
+    fn forget_push_token(&self, token: &str) -> Result<(), StoreError> {
+        self.inner.forget_push_token(token)
+    }
+}

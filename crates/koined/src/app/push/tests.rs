@@ -1,0 +1,287 @@
+//! Notifications: what is announced, and how sending copes with failures.
+
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use koine_protocol::approval::{ApprovalMessage, ApprovalRequest, SignedApproval};
+use koine_protocol::{AgentIdentity, Envelope, SigningKey};
+
+use super::*;
+use crate::app::live::LiveCards;
+use crate::app::tests::World;
+use crate::domain::agent::Agent;
+use crate::domain::audit::{AuditAction, AuditEvent};
+use crate::domain::device::Device;
+use crate::domain::push::PushKind;
+use crate::ports::Store;
+use crate::testing::{CountingRandom, FakeOperatorBus};
+
+/// Records what it is given; answers from a script, then `Ok`.
+#[derive(Default)]
+struct FakePush {
+    sent: Mutex<Vec<(String, PushKind, String)>>,
+    answers: Mutex<HashMap<String, Vec<PushError>>>,
+}
+
+#[async_trait]
+impl PushSender for FakePush {
+    async fn send(&self, token: &str, n: &PushNotice, _ttl: u64) -> Result<(), PushError> {
+        self.sent
+            .lock()
+            .unwrap()
+            .push((token.into(), n.kind, n.id.clone()));
+        match self.answers.lock().unwrap().get_mut(token) {
+            Some(script) if !script.is_empty() => Err(script.remove(0)),
+            _ => Ok(()),
+        }
+    }
+}
+
+struct Setup {
+    world: World,
+    operator: Arc<Operator>,
+    agent: AgentIdentity,
+    key: SigningKey,
+}
+
+async fn setup() -> Setup {
+    let world = World::new();
+    let live = Arc::new(LiveCards::default());
+    let operator = Arc::new(
+        Operator::new(
+            world.store.clone(),
+            world.clock.clone(),
+            &CountingRandom::default(),
+            Arc::new(FakeOperatorBus::new(live.clone())),
+            live,
+            None,
+            "test".into(),
+        )
+        .unwrap(),
+    );
+    let agent = AgentIdentity::parse("ns:ann").unwrap();
+    let key = SigningKey::from_bytes(&[5; 32]);
+    world
+        .store
+        .insert_agent(&Agent {
+            identity: agent.clone(),
+            token_id: "t".into(),
+            token_hash: "h".into(),
+            generation: 1,
+            public_key: Some(key.public_key()),
+            enabled: true,
+            created_at: world.clock.now(),
+            machine: None,
+        })
+        .unwrap();
+    let audit = AuditEvent::new(
+        world.clock.now(),
+        AuditAction::ToolManagementChanged,
+        "",
+        "",
+    );
+    world
+        .store
+        .set_approval_management(&agent, None, true, &audit)
+        .unwrap();
+    Setup {
+        world,
+        operator,
+        agent,
+        key,
+    }
+}
+
+impl Setup {
+    fn feed(&self) -> (PushFeed, mpsc::Receiver<PushNotice>) {
+        PushFeed::new(self.operator.clone(), self.world.clock.clone()).unwrap()
+    }
+
+    fn ask(&self, id: &str, secs: i64) {
+        let request = ApprovalRequest {
+            id: MessageId::parse(id).unwrap(),
+            agent: self.agent.clone(),
+            conversation: "c".into(),
+            tool: "run_command".into(),
+            summary: "echo secret".into(),
+            truncated: false,
+            cwd: "/w".into(),
+            expires_at: self.world.clock.now() + chrono::Duration::seconds(secs),
+        };
+        let signed = SignedApproval::new(ApprovalMessage::Request(request), &self.key);
+        assert!(self.operator.begin_approval(&self.agent, &signed).unwrap());
+    }
+
+    fn write(&self, id: &str, fyi: bool) {
+        let envelope: Envelope = serde_json::from_value(serde_json::json!({
+            "id": id, "from": "ann", "to": "operator", "text": "hi", "fyi": fyi,
+            "in_reply_to": null, "hops": 0, "sent_at": self.world.clock.now(),
+        }))
+        .unwrap();
+        self.operator.receive(
+            "koine/v1/ns/agents/operator/inbox",
+            &serde_json::to_vec(&envelope).unwrap(),
+        );
+    }
+
+    fn device(&self, id: &str, token: &str) {
+        self.world
+            .store
+            .create_admin("admin", "h", self.world.clock.now())
+            .ok();
+        let audit = AuditEvent::new(
+            self.world.clock.now(),
+            AuditAction::DeviceAdded,
+            id,
+            "admin",
+        );
+        self.world
+            .store
+            .insert_device(
+                &Device {
+                    id: id.into(),
+                    username: "admin".into(),
+                    name: id.into(),
+                    secret_hash: "h".into(),
+                    push_token: None,
+                    created_at: self.world.clock.now(),
+                    last_used_at: None,
+                },
+                &audit,
+            )
+            .unwrap();
+        self.world.store.set_push_token(id, Some(token)).unwrap();
+    }
+}
+
+fn drain(rx: &mut mpsc::Receiver<PushNotice>) -> Vec<(PushKind, String)> {
+    let mut out: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|n| (n.kind, n.id))
+        .collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
+#[tokio::test]
+async fn approvals_are_announced_once_and_again_when_they_stop_waiting() {
+    let s = setup().await;
+    s.ask("before", 300);
+    // Open before the start: announced by the run before.
+    let (mut feed, mut rx) = s.feed();
+    s.ask("a-decided", 300);
+    s.ask("b-cancelled", 300);
+    s.ask("c-expired", 20);
+    feed.approvals();
+    feed.approvals();
+    assert_eq!(
+        drain(&mut rx),
+        ["a-decided", "b-cancelled", "c-expired"]
+            .map(|id| (PushKind::Approval, id.to_owned()))
+            .to_vec()
+    );
+    let id = |s: &str| MessageId::parse(s).unwrap();
+    assert!(
+        s.operator
+            .decide_approval("admin", &id("a-decided"), true, None)
+            .unwrap()
+    );
+    assert!(
+        s.operator
+            .cancel_approval(&s.agent, &id("b-cancelled"))
+            .unwrap()
+    );
+    s.world.clock.advance(chrono::Duration::seconds(21));
+    feed.approvals();
+    assert_eq!(
+        drain(&mut rx),
+        ["a-decided", "b-cancelled", "c-expired"]
+            .map(|id| (PushKind::ApprovalResolved, id.to_owned()))
+            .to_vec()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_running_feed_announces_messages_ticks_and_expiry() {
+    let s = setup().await;
+    let (feed, mut rx) = s.feed();
+    let running = tokio::spawn(feed.run());
+    s.write("copy", true);
+    s.write("hello", false);
+    let n = rx.recv().await.unwrap();
+    assert_eq!((n.kind, n.id.as_str()), (PushKind::Message, "hello"));
+    s.ask("soon", 20);
+    let n = rx.recv().await.unwrap();
+    assert_eq!((n.kind, n.id.as_str()), (PushKind::Approval, "soon"));
+    // No tick on expiry: the feed looks by itself.
+    s.world.clock.advance(chrono::Duration::seconds(21));
+    let n = rx.recv().await.unwrap();
+    assert_eq!(
+        (n.kind, n.id.as_str()),
+        (PushKind::ApprovalResolved, "soon")
+    );
+    drop(rx);
+    s.write("last", false);
+    running.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_full_queue_never_holds_an_approval_back() {
+    let s = setup().await;
+    let (mut feed, mut rx) = s.feed();
+    for _ in 0..QUEUE {
+        feed.push(PushNotice::message("m", s.world.clock.now()));
+    }
+    s.ask("lost", 60);
+    feed.approvals();
+    assert_eq!(drain(&mut rx).len(), QUEUE);
+    assert_eq!(s.operator.pending_approvals().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_device_is_retried_forgotten_or_given_up_on_its_own() {
+    let s = setup().await;
+    for (id, token) in [("1", "ok"), ("2", "gone"), ("3", "busy"), ("4", "down")] {
+        s.device(id, token);
+    }
+    let retry = |after| PushError::Retry {
+        reason: "busy".into(),
+        after,
+    };
+    let push = Arc::new(FakePush::default());
+    *push.answers.lock().unwrap() = HashMap::from([
+        ("gone".into(), vec![PushError::Unregistered]),
+        ("busy".into(), vec![retry(None), retry(None)]),
+        // Longer than the queue may stand still.
+        ("down".into(), vec![retry(Some(Duration::from_secs(60)))]),
+    ]);
+    let now = s.world.clock.now();
+    let (tx, rx) = mpsc::channel(8);
+    for notice in [
+        PushNotice::message("m1", now),
+        // Too late to be of use.
+        PushNotice::approval("old", now),
+        PushNotice::message("m2", now),
+    ] {
+        tx.try_send(notice).unwrap();
+    }
+    drop(tx);
+    deliver(
+        rx,
+        s.world.store.clone(),
+        push.clone(),
+        s.world.clock.clone(),
+    )
+    .await;
+    let sent = push.sent.lock().unwrap();
+    let count = |token: &str, id: &str| {
+        sent.iter()
+            .filter(|(t, _, i)| t == token && i == id)
+            .count()
+    };
+    assert_eq!((count("ok", "m1"), count("ok", "m2")), (1, 1));
+    assert_eq!((count("gone", "m1"), count("gone", "m2")), (1, 0));
+    assert_eq!((count("busy", "m1"), count("busy", "m2")), (3, 1));
+    assert_eq!((count("down", "m1"), count("down", "m2")), (1, 1));
+    assert!(sent.iter().all(|(_, _, id)| id != "old"));
+    assert_eq!(s.world.store.push_tokens().unwrap(), ["ok", "busy", "down"]);
+}

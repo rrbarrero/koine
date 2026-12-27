@@ -3,6 +3,7 @@
 pub mod api_admin;
 mod api_approvals;
 pub mod api_attachments;
+pub mod api_devices;
 pub mod api_enroll;
 pub mod api_groups;
 pub mod api_host_labels;
@@ -62,6 +63,8 @@ pub struct PublicState {
     pub rosters: Arc<Rosters>,
     /// Names the panel shows for hosts.
     pub host_labels: Arc<HostLabels>,
+    /// Whether koined can send notifications to devices.
+    pub push: bool,
     /// Public host name, shown in authenticator apps.
     pub public_host: String,
     /// Operational events.
@@ -83,6 +86,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         )
         .route("/api/v1/auth/login", post(api_admin::login))
         .route("/api/v1/auth/totp", post(api_admin::second_factor))
+        .route(
+            "/api/v1/auth/device",
+            post(api_devices::login).layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/api/v1/auth/logout", post(api_admin::logout))
         .route("/api/v1/auth/session", get(api_admin::current_session))
         .route(
@@ -100,6 +107,19 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route(
             "/api/v1/admin/invites/{id}",
             delete(api_admin::delete_invite),
+        )
+        .route(
+            "/api/v1/admin/devices",
+            get(api_devices::list)
+                .post(api_devices::add)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route("/api/v1/admin/devices/{id}", delete(api_devices::revoke))
+        .route(
+            "/api/v1/admin/devices/{id}/push",
+            put(api_devices::set_push)
+                .delete(api_devices::clear_push)
+                .layer(DefaultBodyLimit::max(8192)),
         )
         .route("/api/v1/admin/audit", get(api_admin::audit))
         .route("/api/v1/admin/telemetry", get(api_telemetry::query))

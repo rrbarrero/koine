@@ -1,0 +1,215 @@
+//! Notifications to the administrators' devices. [`PushFeed`] follows the
+//! same changes the panel's live feed does and queues a notice for each;
+//! [`deliver`] sends them. Neither is on the path of an approval or a
+//! message: a slow or failing service only delays or loses notifications.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use futures_util::future::join_all;
+use koine_protocol::MessageId;
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::mpsc;
+
+use super::operator::{Operator, OperatorError};
+use crate::domain::operator::{Direction, OperatorMessage};
+use crate::domain::push::PushNotice;
+use crate::ports::{Clock, DeviceStore, PushError, PushSender};
+
+/// Notices waiting to be sent; more are dropped.
+pub const QUEUE: usize = 256;
+/// Tries per device and notice.
+const TRIES: u32 = 3;
+/// First wait between tries; it doubles.
+const BACKOFF: Duration = Duration::from_secs(1);
+/// Longest wait a service may ask for: the queue stands still meanwhile.
+const MAX_WAIT: Duration = Duration::from_secs(10);
+/// How often open approvals are read again: some close with no tick (a
+/// disabled agent).
+const RECHECK: Duration = Duration::from_secs(30);
+
+/// Turns the operator's events into notices.
+pub struct PushFeed {
+    operator: Arc<Operator>,
+    clock: Arc<dyn Clock>,
+    messages: broadcast::Receiver<OperatorMessage>,
+    ticks: broadcast::Receiver<()>,
+    /// Approvals open at the last read.
+    open: HashMap<MessageId, DateTime<Utc>>,
+    queue: mpsc::Sender<PushNotice>,
+}
+
+impl PushFeed {
+    /// A feed that follows `operator` from now on, and its queue. Approvals
+    /// already open were announced before a restart.
+    pub fn new(
+        operator: Arc<Operator>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<(Self, mpsc::Receiver<PushNotice>), OperatorError> {
+        let (queue, notices) = mpsc::channel(QUEUE);
+        let messages = operator.subscribe();
+        let ticks = operator.follow_approvals();
+        let mut feed = Self {
+            operator,
+            clock,
+            messages,
+            ticks,
+            open: HashMap::new(),
+            queue,
+        };
+        feed.open = feed.pending()?;
+        Ok((feed, notices))
+    }
+
+    /// Follows until the operator or the queue's reader is gone.
+    pub async fn run(mut self) {
+        while !self.queue.is_closed() {
+            let check = tokio::time::sleep(self.next_check());
+            tokio::select! {
+                message = self.messages.recv() => match message {
+                    Ok(m) => self.message(&m),
+                    Err(RecvError::Lagged(n)) => {
+                        tracing::warn!(lost = n, "messages without a notification: too many at once");
+                    }
+                    Err(RecvError::Closed) => return,
+                },
+                tick = self.ticks.recv() => match tick {
+                    Ok(()) | Err(RecvError::Lagged(_)) => self.approvals(),
+                    Err(RecvError::Closed) => return,
+                },
+                () = check, if !self.open.is_empty() => {
+                    self.approvals();
+                }
+            }
+        }
+    }
+
+    fn pending(&self) -> Result<HashMap<MessageId, DateTime<Utc>>, OperatorError> {
+        Ok(self
+            .operator
+            .pending_approvals()?
+            .into_iter()
+            .map(|r| (r.id, r.expires_at))
+            .collect())
+    }
+
+    /// Until the next approval expires, at most [`RECHECK`].
+    fn next_check(&self) -> Duration {
+        let now = self.clock.now();
+        self.open
+            .values()
+            .min()
+            .and_then(|at| (*at - now).to_std().ok())
+            // Past the instant, or it would still count as open.
+            .map_or(Duration::from_millis(100), |d| {
+                d + Duration::from_millis(100)
+            })
+            .min(RECHECK)
+    }
+
+    /// Announces what opened and closed since the last read.
+    fn approvals(&mut self) {
+        let pending = match self.pending() {
+            Ok(pending) => pending,
+            Err(e) => {
+                tracing::warn!("could not read pending approvals for notifications: {e}");
+                return;
+            }
+        };
+        let now = self.clock.now();
+        for (id, expires_at) in &pending {
+            if !self.open.contains_key(id) {
+                self.push(PushNotice::approval(id.as_str(), *expires_at));
+            }
+        }
+        for id in self.open.keys().filter(|id| !pending.contains_key(*id)) {
+            self.push(PushNotice::resolved(id.as_str(), now));
+        }
+        self.open = pending;
+    }
+
+    /// Announces a message an agent wrote to the operator; not its own nor
+    /// the informative copies, which ask nothing.
+    fn message(&self, m: &OperatorMessage) {
+        if m.direction == Direction::Received && !m.envelope.fyi {
+            self.push(PushNotice::message(
+                m.envelope.id.as_str(),
+                self.clock.now(),
+            ));
+        }
+    }
+
+    fn push(&self, notice: PushNotice) {
+        if let Err(e) = self.queue.try_send(notice) {
+            tracing::warn!("notification dropped: {e}");
+        }
+    }
+}
+
+/// Sends each queued notice to every device that takes them, in order.
+pub async fn deliver(
+    mut notices: mpsc::Receiver<PushNotice>,
+    devices: Arc<dyn DeviceStore>,
+    sender: Arc<dyn PushSender>,
+    clock: Arc<dyn Clock>,
+) {
+    while let Some(notice) = notices.recv().await {
+        let tokens = match devices.push_tokens() {
+            Ok(tokens) => tokens,
+            Err(e) => {
+                tracing::warn!("could not read the devices to notify: {e}");
+                continue;
+            }
+        };
+        join_all(
+            tokens
+                .iter()
+                .map(|token| send(&*devices, &*sender, &*clock, token, &notice)),
+        )
+        .await;
+    }
+}
+
+async fn send(
+    devices: &dyn DeviceStore,
+    sender: &dyn PushSender,
+    clock: &dyn Clock,
+    token: &str,
+    notice: &PushNotice,
+) {
+    let kind = notice.kind.as_str();
+    let mut wait = BACKOFF;
+    for attempt in 1..=TRIES {
+        let Some(ttl) = notice.ttl_secs(clock.now()) else {
+            return;
+        };
+        match sender.send(token, notice, ttl).await {
+            Ok(()) => return,
+            Err(PushError::Unregistered) => {
+                tracing::info!("a device no longer takes notifications");
+                if let Err(e) = devices.forget_push_token(token) {
+                    tracing::warn!("could not forget a push token: {e}");
+                }
+                return;
+            }
+            Err(PushError::Retry { reason, after }) => {
+                let pause = after.unwrap_or(wait).max(wait);
+                if attempt == TRIES || pause > MAX_WAIT {
+                    tracing::warn!(kind, "notification not sent: {reason}");
+                    return;
+                }
+                tokio::time::sleep(pause).await;
+                wait *= 2;
+            }
+            Err(e @ PushError::Refused(_)) => {
+                tracing::warn!(kind, "notification not sent: {e}");
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

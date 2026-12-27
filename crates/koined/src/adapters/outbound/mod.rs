@@ -1,9 +1,12 @@
-//! Outbound adapters: storage, broker control, clock and randomness.
+//! Outbound adapters: storage, broker control, notifications, clock and
+//! randomness.
 
+pub mod fcm;
 pub mod mqtt;
 pub mod rustfs;
 pub mod sqlite;
 mod sqlite_approvals;
+mod sqlite_devices;
 mod sqlite_events;
 mod sqlite_host_labels;
 mod sqlite_reserves;
@@ -15,10 +18,9 @@ use crate::ports::{Clock, Random};
 
 /// Installs `ring` as the process-wide rustls provider. Idempotent.
 ///
-/// koined speaks plain HTTP, but a build together with `koine` (one cargo
-/// invocation, as the release does) unifies reqwest's features and turns on
-/// `rustls-no-provider`: reqwest then panics when it builds a client unless
-/// a provider is installed first.
+/// reqwest has no provider of its own (`rustls-no-provider`): it panics when
+/// it builds a client, even one that only speaks plain HTTP, unless one is
+/// installed first.
 pub fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

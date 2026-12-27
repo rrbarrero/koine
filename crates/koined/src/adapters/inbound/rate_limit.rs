@@ -96,6 +96,8 @@ pub fn client_ip(peer: SocketAddr, headers: &HeaderMap, trusted: &[Cidr]) -> IpA
 pub enum Endpoint {
     /// `POST /api/v1/auth/login`.
     Login,
+    /// `POST /api/v1/auth/device`.
+    Device,
     /// `POST /api/v1/enroll` and `POST /api/v1/machine/agents`.
     Enroll,
 }
@@ -103,6 +105,7 @@ pub enum Endpoint {
 /// Public API limits for client IPs and authenticated agents.
 pub struct HttpLimits {
     login: Mutex<Limiter>,
+    device: Mutex<Limiter>,
     enroll: Mutex<Limiter>,
     approvals: Mutex<Limiter>,
     launches: Mutex<Limiter>,
@@ -116,6 +119,7 @@ impl HttpLimits {
     pub fn new(rate: Rate, trusted: Vec<Cidr>, clock: Arc<dyn Clock>) -> Self {
         Self {
             login: Mutex::new(Limiter::new(rate)),
+            device: Mutex::new(Limiter::new(rate)),
             enroll: Mutex::new(Limiter::new(rate)),
             approvals: Mutex::new(Limiter::new(APPROVALS_PER_AGENT)),
             launches: Mutex::new(Limiter::new(LAUNCHES_PER_ADMIN)),
@@ -175,6 +179,7 @@ impl HttpLimits {
         let ip = client_ip(peer, headers, &self.trusted).to_string();
         let limiter = match endpoint {
             Endpoint::Login => &self.login,
+            Endpoint::Device => &self.device,
             Endpoint::Enroll => &self.enroll,
         };
         limiter.lock().expect("limiter").take(&ip, self.clock.now())

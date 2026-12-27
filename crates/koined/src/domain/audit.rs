@@ -148,9 +148,18 @@ pub enum AuditAction {
     SubtaskPaused,
     /// A subtask paused for quota went on with its owner (subtask id).
     SubtaskResumed,
+    /// An administrator added a device (subject: `<device> <name>`).
+    DeviceAdded,
+    /// A device signed in with its secret (subject: `<device> <client IP>`).
+    DeviceLogin,
+    /// A sign-in for a device had the wrong secret (subject: `<device>
+    /// <client IP>`).
+    DeviceLoginFailed,
+    /// An administrator revoked a device (subject: `<device> <name>`).
+    DeviceRevoked,
 }
 
-const ACTIONS: [(AuditAction, &str); 59] = [
+const ACTIONS: [(AuditAction, &str); 63] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -219,6 +228,10 @@ const ACTIONS: [(AuditAction, &str); 59] = [
     (AuditAction::IntegrationPushed, "integration_pushed"),
     (AuditAction::SubtaskPaused, "subtask_paused"),
     (AuditAction::SubtaskResumed, "subtask_resumed"),
+    (AuditAction::DeviceAdded, "device_added"),
+    (AuditAction::DeviceLogin, "device_login"),
+    (AuditAction::DeviceLoginFailed, "device_login_failed"),
+    (AuditAction::DeviceRevoked, "device_revoked"),
 ];
 
 impl AuditAction {

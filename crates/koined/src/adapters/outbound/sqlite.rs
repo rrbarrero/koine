@@ -14,6 +14,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavio
 use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::{AuditAction, AuditEvent};
+use crate::domain::device::Device;
 use crate::domain::host_label::HostLabel;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
@@ -24,10 +25,13 @@ use crate::domain::operator::{
 use crate::domain::task::{Coordinators, Task};
 use crate::domain::telemetry::{Counters, EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
-use crate::ports::{EventLog, NamespaceInfo, ReserveStore, Store, StoreError, TaskStore};
+use crate::ports::{
+    DeviceStore, EventLog, NamespaceInfo, ReserveStore, Store, StoreError, TaskStore,
+};
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
 use super::sqlite_approvals;
+use super::sqlite_devices;
 use super::sqlite_events;
 use super::sqlite_host_labels;
 use super::sqlite_reserves;
@@ -206,6 +210,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     SELECT 'group:' || group_id, MAX(id) FROM operator_messages
     WHERE group_id IS NOT NULL GROUP BY group_id;
 ",
+    sqlite_devices::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -550,6 +555,45 @@ impl TaskStore for SqliteStore {
 
     fn set_capabilities(&self, agent: &AgentIdentity, list: &[String]) -> Result<(), StoreError> {
         self.with(|c| sqlite_tasks::set_capabilities(c, agent, list))
+    }
+}
+
+impl DeviceStore for SqliteStore {
+    fn insert_device(&self, device: &Device, audit: &AuditEvent) -> Result<(), StoreError> {
+        self.with(|c| sqlite_devices::insert(c, device, audit))
+    }
+
+    fn device(&self, id: &str) -> Result<Option<Device>, StoreError> {
+        self.with(|c| sqlite_devices::get(c, id))
+    }
+
+    fn devices(&self) -> Result<Vec<Device>, StoreError> {
+        self.with(|c| sqlite_devices::list(c))
+    }
+
+    fn device_used(
+        &self,
+        id: &str,
+        at: DateTime<Utc>,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_devices::used(c, id, at, audit))
+    }
+
+    fn delete_device(&self, id: &str, audit: &AuditEvent) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_devices::delete(c, id, audit))
+    }
+
+    fn set_push_token(&self, id: &str, token: Option<&str>) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_devices::set_push_token(c, id, token))
+    }
+
+    fn push_tokens(&self) -> Result<Vec<String>, StoreError> {
+        self.with(|c| sqlite_devices::push_tokens(c))
+    }
+
+    fn forget_push_token(&self, token: &str) -> Result<(), StoreError> {
+        self.with(|c| sqlite_devices::forget_push_token(c, token))
     }
 }
 
@@ -2385,7 +2429,10 @@ mod tests {
         let path = dir.path().join("k.db");
         {
             let c = Connection::open(&path).unwrap();
-            let before = MIGRATIONS.len() - 1;
+            let before = MIGRATIONS
+                .iter()
+                .position(|m| m.contains("SELECT 'group:' || group_id"))
+                .unwrap();
             for sql in &MIGRATIONS[..before] {
                 c.execute_batch(sql).unwrap();
             }

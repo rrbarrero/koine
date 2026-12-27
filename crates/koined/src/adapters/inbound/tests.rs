@@ -78,6 +78,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
     let live = Arc::new(crate::app::live::LiveCards::default());
     let admin = Arc::new(Admin::new(
         world.store.clone(),
+        world.store.clone(),
         world.clock.clone(),
         random.clone(),
         world.access.clone(),
@@ -159,6 +160,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
             world.clock.clone(),
             live.clone(),
         )),
+        push: true,
         public_host: "bus.example.com".into(),
         telemetry: telemetry.clone(),
         reserves: Arc::new(crate::app::reserves::Reserves::new(
@@ -5137,4 +5139,276 @@ async fn a_group_task_is_written_split_done_and_closed_over_http() {
     )
     .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+async fn add_device(api: &Api, s: &Session, name: &str) -> (String, String) {
+    let r = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/devices",
+        "203.0.113.1",
+        &s.write(),
+        json!({"name": name}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.headers["cache-control"], "no-store");
+    assert_eq!(r.body["push_available"], true);
+    let field = |k: &str| r.body[k].as_str().unwrap().to_owned();
+    (field("id"), field("secret"))
+}
+
+async fn device_login(api: &Api, id: &str, secret: &str, peer: &str) -> Resp {
+    call(
+        &api.public,
+        "POST",
+        "/api/v1/auth/device",
+        peer,
+        &[],
+        json!({"device_id": id, "secret": secret}),
+    )
+    .await
+}
+
+fn device_session(r: Resp) -> Session {
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    Session {
+        cookie: r.headers["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned(),
+        csrf: r.body["csrf"].as_str().unwrap().to_owned(),
+        body: r.body,
+    }
+}
+
+#[tokio::test]
+async fn a_device_signs_in_with_its_secret_until_it_is_revoked() {
+    let api = api();
+    let peer = "203.0.113.1";
+    let s = login(&api).await;
+    let no_csrf = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/devices",
+        peer,
+        &s.read(),
+        json!({"name": "Pixel"}),
+    )
+    .await;
+    assert_eq!(no_csrf.status, StatusCode::FORBIDDEN);
+    let (id, secret) = add_device(&api, &s, " Pixel ").await;
+    let (other, _) = add_device(&api, &s, "Tablet").await;
+
+    // The same answer as the password and the code give.
+    let r = device_login(&api, &id, &secret, peer).await;
+    assert_eq!(r.headers["cache-control"], "no-store");
+    for attr in ["HttpOnly", "SameSite=Strict", "Secure", "Max-Age="] {
+        assert!(r.headers["set-cookie"].to_str().unwrap().contains(attr));
+    }
+    let phone = device_session(r);
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&phone.body), keys(&s.body));
+    assert_eq!(phone.body["username"], "admin");
+
+    let list = get(&api, &phone, "/api/v1/admin/devices").await.body;
+    let devices = list["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2);
+    let pixel = devices.iter().find(|d| d["id"] == id.as_str()).unwrap();
+    assert_eq!(pixel["name"], "Pixel");
+    assert_eq!(pixel["current"], true);
+    assert!(!pixel["last_used_at"].is_null());
+    assert!(!list.to_string().contains(&secret));
+
+    // It cannot leave another device behind, nor speak for one.
+    let r = call(
+        &api.public,
+        "POST",
+        "/api/v1/admin/devices",
+        peer,
+        &phone.write(),
+        json!({"name": "Backdoor"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = call(
+        &api.public,
+        "PUT",
+        &format!("/api/v1/admin/devices/{other}/push"),
+        peer,
+        &phone.write(),
+        json!({"fcm_token": "abc"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    let revoke = |id: String| {
+        let headers = s.write();
+        let public = &api.public;
+        async move {
+            call(
+                public,
+                "DELETE",
+                &format!("/api/v1/admin/devices/{id}"),
+                peer,
+                &headers,
+                Value::Null,
+            )
+            .await
+            .status
+        }
+    };
+    assert_eq!(revoke(id.clone()).await, StatusCode::NO_CONTENT);
+    assert_eq!(revoke(id.clone()).await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        get(&api, &phone, "/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        get(&api, &s, "/api/v1/auth/session").await.status,
+        StatusCode::OK,
+        "other sessions stay"
+    );
+    assert_eq!(
+        device_login(&api, &id, &secret, peer).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn device_sign_ins_are_audited_and_limited() {
+    let api = api();
+    let s = login(&api).await;
+    let (id, secret) = add_device(&api, &s, "Pixel").await;
+    let peer = "203.0.113.77";
+    let wrong = format!("{}A", &secret[..secret.len() - 1]);
+    let wrong = if wrong == secret {
+        format!("{}B", &secret[..secret.len() - 1])
+    } else {
+        wrong
+    };
+    for (id, secret) in [
+        (id.as_str(), wrong.as_str()),
+        (id.as_str(), "junk"),
+        ("made-up", secret.as_str()),
+    ] {
+        let r = device_login(&api, id, secret, peer).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(r.body["error"], "unauthorized");
+    }
+    device_session(device_login(&api, &id, &secret, peer).await);
+    let mut last = StatusCode::OK;
+    for _ in 0..5 {
+        last = device_login(&api, &id, &secret, peer).await.status;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    call(
+        &api.public,
+        "DELETE",
+        &format!("/api/v1/admin/devices/{id}"),
+        "203.0.113.1",
+        &s.write(),
+        Value::Null,
+    )
+    .await;
+
+    let audit = get(&api, &s, "/api/v1/admin/audit?limit=50").await.body;
+    let of = |action: &str| {
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["action"] == action)
+            .map(|e| e["subject"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of("device_added"), [format!("{id} Pixel")]);
+    assert_eq!(of("device_login")[0], format!("{id} {peer}"));
+    assert_eq!(
+        of("device_login_failed"),
+        vec![format!("{id} {peer}"); 2],
+        "unknown ids are not audited"
+    );
+    assert_eq!(of("device_revoked"), [format!("{id} Pixel")]);
+    assert!(!audit.to_string().contains("kdev_"));
+}
+
+#[tokio::test]
+async fn a_device_says_where_it_gets_notifications() {
+    let api = api();
+    let s = login(&api).await;
+    let (a, secret) = add_device(&api, &s, "Pixel").await;
+    let (b, _) = add_device(&api, &s, "Pixel again").await;
+    let phone = device_session(device_login(&api, &a, &secret, "203.0.113.1").await);
+    let push = |s: &Session, method: &'static str, id: &str, token: &str| {
+        let headers = [
+            ("cookie".to_owned(), s.cookie.clone()),
+            ("x-koine-csrf".to_owned(), s.csrf.clone()),
+        ];
+        let uri = format!("/api/v1/admin/devices/{id}/push");
+        let body = json!({"fcm_token": token});
+        let public = &api.public;
+        async move {
+            let headers: Vec<(&str, &str)> = headers
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            call(public, method, &uri, "203.0.113.1", &headers, body)
+                .await
+                .status
+        }
+    };
+    use crate::ports::DeviceStore;
+    let tokens = || api.world.store.push_tokens().unwrap();
+    assert_eq!(
+        push(&phone, "PUT", &a, "tok:1").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        push(&phone, "PUT", &a, "tok:1").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        push(&phone, "PUT", &a, "with space").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        push(&s, "PUT", "0000", "tok:9").await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(tokens(), ["tok:1"]);
+    // The app installed again: only the new device keeps the token.
+    assert_eq!(push(&s, "PUT", &b, "tok:1").await, StatusCode::NO_CONTENT);
+    assert_eq!(tokens(), ["tok:1"]);
+    let list = get(&api, &s, "/api/v1/admin/devices").await.body;
+    for d in list["devices"].as_array().unwrap() {
+        assert_eq!(d["push"], d["id"] == b.as_str(), "{d}");
+    }
+    assert!(!list.to_string().contains("tok:1"));
+    assert_eq!(push(&s, "DELETE", &b, "").await, StatusCode::NO_CONTENT);
+    assert!(tokens().is_empty());
+}
+
+#[tokio::test]
+async fn there_is_a_limit_of_devices() {
+    let api = api();
+    let s = login(&api).await;
+    for i in 0..crate::domain::device::MAX_DEVICES {
+        add_device(&api, &s, &format!("d{i}")).await;
+    }
+    for name in ["one more", ""] {
+        let r = call(
+            &api.public,
+            "POST",
+            "/api/v1/admin/devices",
+            "203.0.113.1",
+            &s.write(),
+            json!({"name": name}),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{name}");
+    }
 }

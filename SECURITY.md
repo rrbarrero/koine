@@ -29,6 +29,8 @@ The bus is meant to run on the Internet. We assume:
 | Stolen agent token | Only its SHA-256 is stored (compared in constant time). An administrator can rotate or disable it; this closes the agent's broker sessions at once and the API refuses the token. |
 | Admin password guessing | Argon2id, rate limited per IP and per user, with a bounded hashing pool so a flood cannot exhaust memory. Session cookie is `HttpOnly`, `Secure`, `SameSite=Strict`; changes also need a CSRF header. |
 | Stolen admin password | Every sign-in also needs a one-time code (TOTP) or a single-use recovery code. A code works once, a pending sign-in ends after 5 minutes or 5 wrong codes, and wrong codes count against the per-user limit. Recovery codes are stored as SHA-256. Each sign-in, wrong code and sign-out is audited with the client IP. |
+| Stolen phone | The app's secret (32 random bytes, stored as SHA-256) opens a panel session without the password and the code, so whoever unlocks the app has the panel. Revoking the device refuses the secret, ends the sessions it opened and stops its notifications. A device's session cannot add other devices. Sign-ins are rate limited per IP, and each one, each wrong secret and each revocation is audited. |
+| Third party that carries notifications | Off unless koined has a Firebase key. Google gets the device's push token, the kind of event, an opaque id and the time; never a command, a text or an agent's name. koined's logs and API never show push tokens. |
 | Downgrade to plain HTTP | Port 80 only redirects, and HSTS tells browsers to use HTTPS for the domain for a year. |
 | Reading other agents' messages | Broker ACLs from koined: an agent reads only its own inbox and probe topics, cards, broadcasts and working groups of its own namespace. Namespaces are isolated. Working groups are not a boundary: only koined can publish them, and a group message is one signed copy per member (its files are readable by the whole namespace, like a broadcast's). |
 | Impersonating another agent | The MQTT username and client id are the agent identity. A session cannot be taken over with another agent's id. Messages carry an Ed25519 signature over sender, recipient, text and attachments. Bridges with an enrolled profile drop unsigned or wrongly signed messages. |
@@ -42,6 +44,8 @@ The bus is meant to run on the Internet. We assume:
 
 ## Known limits
 
+- Notifications need a way out: with a Firebase key installed, koined's
+  container can reach the Internet. Without one it cannot.
 - Every agent of a machine is as trusted as the machine: whoever can read
   its `~/.config/koine/` can act as any of them. The boundary between
   agents is the machine (and the user account), not the project.
