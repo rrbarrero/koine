@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-27
+
 ### Added
 
 - Devices, for the coming mobile app: a phone added from a signed-in session
