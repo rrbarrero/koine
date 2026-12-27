@@ -84,7 +84,55 @@
     <string name="error_generic">Algo ha fallado: %1$s</string>
     <string name="action_retry">Reintentar</string>
 
-    <!-- Placeholders hito 1 -->
+    <!-- Chats -->
+    <string name="chats_title">Chats</string>
+    <string name="chats_search_placeholder">Buscar agentes o grupos…</string>
+    <string name="chats_refresh_cd">Actualizar chats</string>
+    <string name="chats_empty_title">Sin conversaciones aún</string>
+    <string name="chats_empty_body">Los agentes conectados y los grupos de trabajo aparecerán aquí para conversar en directo.</string>
+    <string name="chats_section_groups">Grupos de trabajo</string>
+    <string name="chats_section_agents">Agentes</string>
+    <string name="chats_group_members_online">%1$d de %2$d conectados</string>
+    <string name="chats_agent_online">Conectado</string>
+    <string name="chats_agent_offline">Desconectado</string>
+    <string name="chats_back_cd">Volver a chats</string>
+    <string name="chats_composer_placeholder">Escribe un mensaje…</string>
+    <string name="chats_composer_group_placeholder">Escribe un mensaje o @menciona…</string>
+    <string name="chats_attach_cd">Adjuntar archivo</string>
+    <string name="chats_send_cd">Enviar mensaje</string>
+    <string name="chats_remove_attachment_cd">Quitar adjunto</string>
+    <string name="chats_scroll_bottom_cd">Bajar al último mensaje</string>
+    <string name="chats_day_today">Hoy</string>
+    <string name="chats_day_yesterday">Ayer</string>
+    <string name="chats_fyi_badge">FYI</string>
+    <string name="chats_empty_thread">Todavía no hay mensajes. Escribe para iniciar la conversación.</string>
+    <string name="chats_offline_banner">Este agente está desconectado. No se pueden entregar mensajes ahora mismo.</string>
+    <string name="chats_group_to_prefix">Para:</string>
+    <string name="chats_group_to_everyone_all">Todos (%1$d)</string>
+    <string name="chats_group_to_everyone_online">Todos en línea (%1$d de %2$d)</string>
+    <string name="chats_group_to_nobody">Nadie conectado</string>
+    <string name="chats_group_offline_skipped">Sin conexión, no lo recibirán: %1$s</string>
+    <string name="chats_send_failed">No enviado: %1$s</string>
+    <string name="chats_discard">Descartar</string>
+    <string name="chats_attachment_download_cd">Descargar adjunto %1$s</string>
+    <string name="chats_attachment_saved">Guardado en %1$s</string>
+    <string name="chats_file_too_large">El archivo es demasiado grande para enviarlo.</string>
+    <string name="chats_code_label">Código</string>
+
+    <!-- Agentes -->
+    <string name="agents_title">Agentes</string>
+    <string name="agents_search_placeholder">Filtrar por nombre, máquina o tipo…</string>
+    <string name="agents_only_online">Solo conectados</string>
+    <string name="agents_empty_title">No hay agentes</string>
+    <string name="agents_empty_body">Los agentes dados de alta aparecerán aquí con su estado en directo y su máquina.</string>
+    <string name="agents_status_online">Conectado</string>
+    <string name="agents_status_offline">Desconectado</string>
+    <string name="agents_status_disabled">Deshabilitado</string>
+    <string name="agents_open_chat">Chat</string>
+    <string name="agents_waiting_approval">Esperando aprobación</string>
+    <string name="agents_unassigned_machine">Otros agentes</string>
+
+    <!-- Placeholders (respaldo) -->
     <string name="placeholder_chats_title">Chats</string>
     <string name="placeholder_chats_body">Las conversaciones con agentes y grupos se añadirán en el siguiente hito.</string>
     <string name="placeholder_agents_title">Agentes</string>

@@ -101,6 +101,139 @@ data class HostLabel(
     val updatedAt: String? = null,
 )
 
+@Serializable
+data class ConversationsActivityResponse(
+    val agents: List<AgentConversationSummary> = emptyList(),
+    val groups: List<GroupConversationSummary> = emptyList(),
+)
+
+@Serializable
+data class AgentConversationSummary(
+    val peer: String,
+    @SerialName("last_at")
+    val lastAt: String = "",
+    val unread: Int = 0,
+)
+
+@Serializable
+data class GroupConversationSummary(
+    val namespace: String = "default",
+    val name: String,
+    @SerialName("last_at")
+    val lastAt: String = "",
+    val unread: Int = 0,
+) {
+    val groupId: String
+        get() = "$namespace:$name"
+}
+
+@Serializable
+data class MessageAttachment(
+    val key: String,
+    val name: String,
+    val size: Long = 0,
+    val sha256: String = "",
+)
+
+@Serializable
+data class ChatMessage(
+    val id: String,
+    val peer: String = "",
+    val direction: String = "received",
+    val from: String = "",
+    val to: String = "",
+    val text: String = "",
+    val attachments: List<MessageAttachment> = emptyList(),
+    @SerialName("in_reply_to")
+    val inReplyTo: String? = null,
+    val at: String = "",
+    val by: String? = null,
+    val verified: String? = null,
+    val group: String? = null,
+    val fyi: Boolean = false,
+    val peers: List<String> = emptyList(),
+) {
+    val isSent: Boolean
+        get() = direction == "sent"
+}
+
+@Serializable
+data class ConversationResponse(
+    val attachments: Boolean = false,
+    val messages: List<ChatMessage> = emptyList(),
+)
+
+@Serializable
+data class GroupMode(
+    @SerialName("mentions_only")
+    val mentionsOnly: Boolean? = null,
+)
+
+@Serializable
+data class GroupInfo(
+    val id: String,
+    val namespace: String = "default",
+    val name: String,
+    val alias: String? = null,
+    val description: String = "",
+    val members: List<String> = emptyList(),
+    val mode: GroupMode? = null,
+) {
+    val displayName: String
+        get() = alias?.takeIf { it.isNotBlank() } ?: name
+
+    val mentionsChoose: Boolean
+        get() = mode?.mentionsOnly != false
+}
+
+@Serializable
+data class GroupSendResponse(
+    @SerialName("message_id")
+    val messageId: String,
+    val sent: List<ChatMessage> = emptyList(),
+    val offline: List<String> = emptyList(),
+)
+
+@Serializable
+data class AdminAgentRecord(
+    val id: String,
+    val namespace: String = "default",
+    @SerialName("agent_id")
+    val agentId: String = "",
+    val enabled: Boolean = true,
+    val machine: String? = null,
+    @SerialName("created_at")
+    val createdAt: String? = null,
+)
+
+sealed interface ChatTarget {
+    val key: String
+
+    data class Agent(val identity: String) : ChatTarget {
+        override val key: String get() = "agent:$identity"
+    }
+
+    data class Group(val groupId: String, val namespace: String, val name: String) : ChatTarget {
+        override val key: String get() = "group:$groupId"
+    }
+}
+
+data class PendingAttachment(
+    val uriString: String,
+    val name: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+)
+
+data class FailedOutgoingMessage(
+    val localId: String,
+    val target: ChatTarget,
+    val text: String,
+    val attachments: List<PendingAttachment>,
+    val errorMessage: String,
+    val createdAtIso: String,
+)
+
 data class ActiveSession(
     val serverUrl: String,
     val username: String,

@@ -3,15 +3,22 @@ package dev.koine.android.data.network
 import dev.koine.android.BuildConfig
 import dev.koine.android.data.auth.SessionProvider
 import dev.koine.android.data.model.ActiveSession
+import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalDecisionRequest
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.ChatMessage
+import dev.koine.android.data.model.ConversationResponse
+import dev.koine.android.data.model.ConversationsActivityResponse
 import dev.koine.android.data.model.ErrorResponse
+import dev.koine.android.data.model.GroupInfo
+import dev.koine.android.data.model.GroupSendResponse
 import dev.koine.android.data.model.KoineJson
 import dev.koine.android.data.model.LoginRequest
 import dev.koine.android.data.model.LoginResponse
 import dev.koine.android.data.model.LoginStepResult
+import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.model.SessionResponse
 import dev.koine.android.data.model.TotpRequest
 import dev.koine.android.data.storage.SessionStorage
@@ -22,10 +29,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -39,6 +49,25 @@ import javax.net.ssl.X509TrustManager
 interface KoineApi {
     suspend fun fetchApprovals(): ApiResult<List<ApprovalItem>>
     suspend fun decideApproval(id: String, approved: Boolean, reason: String? = null): ApiResult<Unit>
+    suspend fun fetchConversationsActivity(): ApiResult<ConversationsActivityResponse>
+    suspend fun fetchGroups(): ApiResult<List<GroupInfo>>
+    suspend fun fetchAgentConversation(agentIdentity: String): ApiResult<ConversationResponse>
+    suspend fun fetchGroupConversation(groupId: String): ApiResult<ConversationResponse>
+    suspend fun sendAgentMessage(
+        agentIdentity: String,
+        text: String,
+        attachments: List<PendingAttachment> = emptyList(),
+    ): ApiResult<ChatMessage>
+    suspend fun sendGroupMessage(
+        groupId: String,
+        text: String,
+        attachments: List<PendingAttachment> = emptyList(),
+        toMemberIds: List<String> = emptyList(),
+    ): ApiResult<GroupSendResponse>
+    suspend fun markAgentConversationRead(agentIdentity: String): ApiResult<Unit>
+    suspend fun markGroupConversationRead(groupId: String): ApiResult<Unit>
+    suspend fun downloadAttachment(key: String, destFile: File): ApiResult<File>
+    suspend fun fetchAdminAgents(): ApiResult<List<AdminAgentRecord>>
 }
 
 class KoineHttpClient(
@@ -197,6 +226,197 @@ class KoineHttpClient(
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
         }
+    }
+
+    override suspend fun fetchConversationsActivity(): ApiResult<ConversationsActivityResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/conversations")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<ConversationsActivityResponse>(rawBody)
+        }
+    }
+
+    override suspend fun fetchGroups(): ApiResult<List<GroupInfo>> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/groups")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<List<GroupInfo>>(rawBody)
+        }
+    }
+
+    override suspend fun fetchAgentConversation(agentIdentity: String): ApiResult<ConversationResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val encoded = encodePathSegment(agentIdentity)
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/conversations/$encoded")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<ConversationResponse>(rawBody)
+        }
+    }
+
+    override suspend fun fetchGroupConversation(groupId: String): ApiResult<ConversationResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val encoded = encodePathSegment(groupId)
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/groups/$encoded/conversation")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<ConversationResponse>(rawBody)
+        }
+    }
+
+    override suspend fun sendAgentMessage(
+        agentIdentity: String,
+        text: String,
+        attachments: List<PendingAttachment>,
+    ): ApiResult<ChatMessage> {
+        val encoded = encodePathSegment(agentIdentity)
+        return executeJsonMutationWithCsrfRetry(
+            buildRequest = { session ->
+                val multipart = buildMultipart(text, attachments, emptyList())
+                Request.Builder()
+                    .url("${session.serverUrl}/api/v1/admin/conversations/$encoded")
+                    .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                    .header(CSRF_HEADER, session.csrf)
+                    .post(multipart)
+                    .build()
+            },
+            parse = { _, rawBody -> KoineJson.decodeFromString<ChatMessage>(rawBody) },
+        )
+    }
+
+    override suspend fun sendGroupMessage(
+        groupId: String,
+        text: String,
+        attachments: List<PendingAttachment>,
+        toMemberIds: List<String>,
+    ): ApiResult<GroupSendResponse> {
+        val encoded = encodePathSegment(groupId)
+        return executeJsonMutationWithCsrfRetry(
+            buildRequest = { session ->
+                val multipart = buildMultipart(text, attachments, toMemberIds)
+                Request.Builder()
+                    .url("${session.serverUrl}/api/v1/admin/groups/$encoded/messages")
+                    .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                    .header(CSRF_HEADER, session.csrf)
+                    .post(multipart)
+                    .build()
+            },
+            parse = { _, rawBody -> KoineJson.decodeFromString<GroupSendResponse>(rawBody) },
+        )
+    }
+
+    override suspend fun markAgentConversationRead(agentIdentity: String): ApiResult<Unit> {
+        val encoded = encodePathSegment(agentIdentity)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/conversations/$encoded/read")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .post(EMPTY_JSON_BODY)
+                .build()
+        }
+    }
+
+    override suspend fun markGroupConversationRead(groupId: String): ApiResult<Unit> {
+        val encoded = encodePathSegment(groupId)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/groups/$encoded/conversation/read")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .post(EMPTY_JSON_BODY)
+                .build()
+        }
+    }
+
+    override suspend fun downloadAttachment(key: String, destFile: File): ApiResult<File> =
+        withContext(Dispatchers.IO) {
+            val session = activeSession ?: return@withContext ApiResult.Failure(ApiError.Unauthorized("No session"))
+            val safeKey = key.trimStart('/').split('/').joinToString("/") { encodePathSegment(it) }
+            val request = Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/operator/files/$safeKey")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .get()
+                .build()
+            try {
+                standardClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val rawBody = response.body?.string().orEmpty()
+                        return@withContext ApiResult.Failure(mapError(response, rawBody))
+                    }
+                    val stream = response.body?.byteStream()
+                        ?: return@withContext ApiResult.Failure(ApiError.Http(response.code, "Empty body"))
+                    destFile.parentFile?.mkdirs()
+                    destFile.outputStream().use { out -> stream.copyTo(out) }
+                    ApiResult.Success(destFile)
+                }
+            } catch (e: IOException) {
+                ApiResult.Failure(ApiError.Network(e.message ?: "Network error"))
+            } catch (e: Exception) {
+                ApiResult.Failure(ApiError.Http(0, e.message ?: "Unexpected error"))
+            }
+        }
+
+    override suspend fun fetchAdminAgents(): ApiResult<List<AdminAgentRecord>> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/agents")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<List<AdminAgentRecord>>(rawBody)
+        }
+    }
+
+    private fun buildMultipart(
+        text: String,
+        attachments: List<PendingAttachment>,
+        toMemberIds: List<String>,
+    ): MultipartBody {
+        val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
+        builder.addFormDataPart("text", text)
+        for (memberId in toMemberIds) {
+            builder.addFormDataPart("to", memberId)
+        }
+        for (file in attachments.take(MAX_ATTACHMENTS)) {
+            val mediaType = file.mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+            builder.addFormDataPart("file", file.name, file.bytes.toRequestBody(mediaType))
+        }
+        return builder.build()
+    }
+
+    private suspend fun <T> executeJsonMutationWithCsrfRetry(
+        buildRequest: (ActiveSession) -> Request,
+        parse: (Response, String) -> T,
+    ): ApiResult<T> {
+        val current = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val firstAttempt = execute(buildRequest(current), parse)
+        if (firstAttempt is ApiResult.Failure && firstAttempt.error is ApiError.CsrfInvalid) {
+            return when (val refreshed = refreshSession()) {
+                is ApiResult.Success -> execute(buildRequest(refreshed.value), parse)
+                is ApiResult.Failure -> refreshed
+            }
+        }
+        return firstAttempt
+    }
+
+    private fun encodePathSegment(segment: String): String {
+        return URLEncoder.encode(segment, StandardCharsets.UTF_8.name()).replace("+", "%20")
     }
 
     private suspend fun fetchSessionWithCookie(
@@ -379,6 +599,7 @@ class KoineHttpClient(
         const val SESSION_COOKIE = "koine_session"
         const val CSRF_HEADER = "x-koine-csrf"
         const val MAX_REASON_BYTES = 1024
+        const val MAX_ATTACHMENTS = 10
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_JSON_BODY = "".toRequestBody(null)

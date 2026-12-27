@@ -84,7 +84,55 @@
     <string name="error_generic">Something went wrong: %1$s</string>
     <string name="action_retry">Retry</string>
 
-    <!-- Milestone 1 placeholders -->
+    <!-- Chats -->
+    <string name="chats_title">Chats</string>
+    <string name="chats_search_placeholder">Search agents or groups…</string>
+    <string name="chats_refresh_cd">Refresh chats</string>
+    <string name="chats_empty_title">No conversations yet</string>
+    <string name="chats_empty_body">Online agents and working groups will appear here so you can chat with them directly.</string>
+    <string name="chats_section_groups">Working groups</string>
+    <string name="chats_section_agents">Agents</string>
+    <string name="chats_group_members_online">%1$d of %2$d online</string>
+    <string name="chats_agent_online">Online</string>
+    <string name="chats_agent_offline">Offline</string>
+    <string name="chats_back_cd">Back to chats</string>
+    <string name="chats_composer_placeholder">Write a message…</string>
+    <string name="chats_composer_group_placeholder">Write a message or @mention…</string>
+    <string name="chats_attach_cd">Attach file</string>
+    <string name="chats_send_cd">Send message</string>
+    <string name="chats_remove_attachment_cd">Remove attachment</string>
+    <string name="chats_scroll_bottom_cd">Scroll to latest messages</string>
+    <string name="chats_day_today">Today</string>
+    <string name="chats_day_yesterday">Yesterday</string>
+    <string name="chats_fyi_badge">FYI</string>
+    <string name="chats_empty_thread">No messages yet. Say hello to start the conversation.</string>
+    <string name="chats_offline_banner">This agent is offline. Messages cannot be delivered right now.</string>
+    <string name="chats_group_to_prefix">To:</string>
+    <string name="chats_group_to_everyone_all">Everyone (%1$d)</string>
+    <string name="chats_group_to_everyone_online">Everyone online (%1$d of %2$d)</string>
+    <string name="chats_group_to_nobody">Nobody online</string>
+    <string name="chats_group_offline_skipped">Offline, won\'t receive: %1$s</string>
+    <string name="chats_send_failed">Not sent: %1$s</string>
+    <string name="chats_discard">Discard</string>
+    <string name="chats_attachment_download_cd">Download attachment %1$s</string>
+    <string name="chats_attachment_saved">Saved to %1$s</string>
+    <string name="chats_file_too_large">File is too large to send.</string>
+    <string name="chats_code_label">Code</string>
+
+    <!-- Agents -->
+    <string name="agents_title">Agents</string>
+    <string name="agents_search_placeholder">Filter by name, machine, or kind…</string>
+    <string name="agents_only_online">Online only</string>
+    <string name="agents_empty_title">No agents found</string>
+    <string name="agents_empty_body">Enrolled agents will show up here with their live status and machine.</string>
+    <string name="agents_status_online">Online</string>
+    <string name="agents_status_offline">Offline</string>
+    <string name="agents_status_disabled">Disabled</string>
+    <string name="agents_open_chat">Chat</string>
+    <string name="agents_waiting_approval">Waiting for approval</string>
+    <string name="agents_unassigned_machine">Other agents</string>
+
+    <!-- Placeholders (kept for fallback) -->
     <string name="placeholder_chats_title">Chats</string>
     <string name="placeholder_chats_body">Agent and working group conversations will be added in the next milestone.</string>
     <string name="placeholder_agents_title">Agents</string>

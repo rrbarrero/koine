@@ -16,9 +16,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -49,8 +49,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.koine.android.R
 import dev.koine.android.data.model.AgentCard
+import dev.koine.android.data.model.AgentConversationSummary
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.model.GroupConversationSummary
+import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.ui.approvals.ApprovalsScreen
+import dev.koine.android.ui.chats.ChatsListScreen
 import dev.koine.android.ui.components.ConnectionIndicator
 import dev.koine.android.ui.components.KoineBrandMark
 import dev.koine.android.ui.theme.KoineTheme
@@ -72,11 +77,17 @@ fun MainShell(
     isLoadingApprovals: Boolean,
     decidingIds: Set<String>,
     errorMessage: String?,
+    agentSummaries: List<AgentConversationSummary> = emptyList(),
+    groupSummaries: List<GroupConversationSummary> = emptyList(),
+    groups: List<GroupInfo> = emptyList(),
+    isLoadingChats: Boolean = false,
     onSelectTab: (MainTab) -> Unit,
     onRefreshApprovals: () -> Unit,
     onApprove: (ApprovalItem) -> Unit,
     onDeny: (ApprovalItem, String?) -> Unit,
     onDismissError: () -> Unit,
+    onRefreshChats: () -> Unit = {},
+    onOpenChat: (ChatTarget) -> Unit = {},
     onLogout: () -> Unit,
 ) {
     val colors = KoineTheme.colors
@@ -167,7 +178,7 @@ fun MainShell(
                                 text = { Text(stringResource(R.string.account_logout)) },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Outlined.Logout,
+                                        imageVector = Icons.AutoMirrored.Outlined.Logout,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp),
                                     )
@@ -295,9 +306,15 @@ fun MainShell(
                     onDeny = onDeny,
                     onDismissError = onDismissError,
                 )
-                MainTab.Chats -> MilestonePlaceholder(
-                    title = stringResource(R.string.placeholder_chats_title),
-                    body = stringResource(R.string.placeholder_chats_body),
+                MainTab.Chats -> ChatsListScreen(
+                    agentSummaries = agentSummaries,
+                    groupSummaries = groupSummaries,
+                    groups = groups,
+                    cards = cards,
+                    hostLabels = hostLabels,
+                    isLoading = isLoadingChats,
+                    onRefresh = onRefreshChats,
+                    onOpenChat = onOpenChat,
                 )
                 MainTab.Agents -> MilestonePlaceholder(
                     title = stringResource(R.string.placeholder_agents_title),

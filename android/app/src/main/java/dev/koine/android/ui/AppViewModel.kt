@@ -1,21 +1,34 @@
 package dev.koine.android.ui
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.koine.android.KoineApplication
 import dev.koine.android.R
+import dev.koine.android.data.chats.ChatLogic
 import dev.koine.android.data.model.ActiveSession
+import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
+import dev.koine.android.data.model.AgentConversationSummary
 import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.ChatMessage
+import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.model.FailedOutgoingMessage
+import dev.koine.android.data.model.GroupConversationSummary
+import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.LoginStepResult
+import dev.koine.android.data.model.MessageAttachment
+import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.SseEvent
 import dev.koine.android.ui.components.ConnectionIndicator
 import dev.koine.android.ui.login.LoginUiState
 import dev.koine.android.ui.login.LoginUiStep
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +37,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.Instant
+import java.util.UUID
 
 enum class AppScreen {
     Splash,
@@ -35,15 +52,31 @@ data class AppUiState(
     val screen: AppScreen = AppScreen.Splash,
     val loginState: LoginUiState = LoginUiState(),
     val session: ActiveSession? = null,
-    val selectedTab: MainTab = MainTab.Approvals,
+    val selectedTab: MainTab = MainTab.Chats,
     val hasChosenInitialTab: Boolean = false,
     val connectionIndicator: ConnectionIndicator = ConnectionIndicator.Offline,
     val approvals: List<ApprovalItem> = emptyList(),
     val cards: Map<String, AgentCard> = emptyMap(),
     val hostLabels: Map<String, String> = emptyMap(),
+    val adminAgents: List<AdminAgentRecord> = emptyList(),
     val isLoadingApprovals: Boolean = false,
     val decidingIds: Set<String> = emptySet(),
     val errorMessage: String? = null,
+    // Chats state
+    val agentSummaries: List<AgentConversationSummary> = emptyList(),
+    val groupSummaries: List<GroupConversationSummary> = emptyList(),
+    val groups: List<GroupInfo> = emptyList(),
+    val isLoadingChats: Boolean = false,
+    val openChat: ChatTarget? = null,
+    val threadMessages: List<ChatMessage> = emptyList(),
+    val threadAttachmentsEnabled: Boolean = false,
+    val isLoadingThread: Boolean = false,
+    val isSendingMessage: Boolean = false,
+    val threadErrorMessage: String? = null,
+    val drafts: Map<String, String> = emptyMap(),
+    val pendingAttachments: Map<String, List<PendingAttachment>> = emptyMap(),
+    val failedMessages: Map<String, List<FailedOutgoingMessage>> = emptyMap(),
+    val toastMessage: String? = null,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -229,9 +262,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             when (val result = httpClient.verifyTotp(current.serverUrl, current.ticket, current.totpCode)) {
-                is ApiResult.Success -> {
-                    enterAuthenticated(result.value)
-                }
+                is ApiResult.Success -> enterAuthenticated(result.value)
                 is ApiResult.Failure -> {
                     _uiState.update {
                         it.copy(
@@ -248,6 +279,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: MainTab) {
         _uiState.update { it.copy(selectedTab = tab, hasChosenInitialTab = true) }
+        if (tab == MainTab.Chats) refreshChatsList()
+        if (tab == MainTab.Agents) refreshAdminAgents()
     }
 
     fun refreshApprovals() {
@@ -269,6 +302,176 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(errorMessage = null) }
     }
 
+    fun clearToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    // ---- Chats ----
+
+    fun refreshChatsList() {
+        viewModelScope.launch {
+            fetchConversationsAndGroups(showLoadingIfEmpty = true)
+        }
+    }
+
+    fun refreshAdminAgents() {
+        viewModelScope.launch {
+            when (val res = httpClient.fetchAdminAgents()) {
+                is ApiResult.Success -> _uiState.update { it.copy(adminAgents = res.value) }
+                is ApiResult.Failure -> if (res.error is ApiError.Unauthorized) handleSessionExpired()
+            }
+        }
+    }
+
+    fun openChat(target: ChatTarget) {
+        _uiState.update {
+            it.copy(
+                selectedTab = MainTab.Chats,
+                hasChosenInitialTab = true,
+                openChat = target,
+                threadMessages = emptyList(),
+                threadAttachmentsEnabled = false,
+                isLoadingThread = true,
+                threadErrorMessage = null,
+            )
+        }
+        viewModelScope.launch {
+            loadOpenChatThread(target, markRead = true)
+        }
+    }
+
+    fun closeChat() {
+        _uiState.update {
+            it.copy(
+                openChat = null,
+                threadMessages = emptyList(),
+                threadErrorMessage = null,
+                isLoadingThread = false,
+            )
+        }
+    }
+
+    fun refreshOpenChat() {
+        val target = _uiState.value.openChat ?: return
+        viewModelScope.launch {
+            loadOpenChatThread(target, markRead = true)
+        }
+    }
+
+    fun onDraftChange(target: ChatTarget, text: String) {
+        _uiState.update { state ->
+            state.copy(
+                drafts = state.drafts + (target.key to text),
+                threadErrorMessage = null,
+            )
+        }
+    }
+
+    fun addAttachmentFromUri(target: ChatTarget, uri: Uri) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = app.contentResolver
+                    var name = "attachment"
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) name = c.getString(idx) ?: name
+                        }
+                    }
+                    val mime = resolver.getType(uri) ?: "application/octet-stream"
+                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    PendingAttachment(
+                        uriString = uri.toString(),
+                        name = name,
+                        mimeType = mime,
+                        bytes = bytes,
+                    )
+                }.getOrNull()
+            } ?: return@launch
+
+            _uiState.update { state ->
+                val current = state.pendingAttachments[target.key].orEmpty()
+                if (current.size >= KoineHttpClient.MAX_ATTACHMENTS) return@update state
+                state.copy(
+                    pendingAttachments = state.pendingAttachments + (target.key to (current + loaded)),
+                )
+            }
+        }
+    }
+
+    fun removePendingAttachment(target: ChatTarget, uriString: String) {
+        _uiState.update { state ->
+            val updated = state.pendingAttachments[target.key].orEmpty().filterNot { it.uriString == uriString }
+            state.copy(pendingAttachments = state.pendingAttachments + (target.key to updated))
+        }
+    }
+
+    fun sendCurrentMessage() {
+        val state = _uiState.value
+        val target = state.openChat ?: return
+        val text = state.drafts[target.key].orEmpty()
+        val attachments = state.pendingAttachments[target.key].orEmpty()
+        if (text.isBlank() && attachments.isEmpty()) return
+
+        // Clear draft & pending attachments optimistically into the send call;
+        // if sending fails, keep it in failedMessages for explicit manual Retry (never auto-retry!).
+        _uiState.update {
+            it.copy(
+                drafts = it.drafts - target.key,
+                pendingAttachments = it.pendingAttachments - target.key,
+                isSendingMessage = true,
+                threadErrorMessage = null,
+            )
+        }
+
+        viewModelScope.launch {
+            performSend(target = target, text = text, attachments = attachments)
+        }
+    }
+
+    fun retryFailedMessage(failed: FailedOutgoingMessage) {
+        _uiState.update { state ->
+            val remaining = state.failedMessages[failed.target.key].orEmpty().filterNot { it.localId == failed.localId }
+            state.copy(
+                failedMessages = state.failedMessages + (failed.target.key to remaining),
+                isSendingMessage = true,
+                threadErrorMessage = null,
+            )
+        }
+        viewModelScope.launch {
+            performSend(target = failed.target, text = failed.text, attachments = failed.attachments)
+        }
+    }
+
+    fun discardFailedMessage(target: ChatTarget, localId: String) {
+        _uiState.update { state ->
+            val remaining = state.failedMessages[target.key].orEmpty().filterNot { it.localId == localId }
+            state.copy(failedMessages = state.failedMessages + (target.key to remaining))
+        }
+    }
+
+    fun downloadAttachment(attachment: MessageAttachment) {
+        viewModelScope.launch {
+            val safeName = attachment.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val dest = File(app.cacheDir, "attachments/$safeName")
+            when (val res = httpClient.downloadAttachment(attachment.key, dest)) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(toastMessage = app.getString(R.string.chats_attachment_saved, res.value.name))
+                    }
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                    } else {
+                        _uiState.update { it.copy(threadErrorMessage = formatGeneralError(res.error)) }
+                    }
+                }
+            }
+        }
+    }
+
     fun logout() {
         stopLiveLoops()
         viewModelScope.launch {
@@ -282,6 +485,97 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun performSend(
+        target: ChatTarget,
+        text: String,
+        attachments: List<PendingAttachment>,
+    ) {
+        when (target) {
+            is ChatTarget.Agent -> {
+                when (val res = httpClient.sendAgentMessage(target.identity, text, attachments)) {
+                    is ApiResult.Success -> {
+                        _uiState.update { state ->
+                            val updated = if (state.openChat == target) {
+                                ChatLogic.mergeMessage(state.threadMessages, res.value, isGroup = false)
+                            } else {
+                                state.threadMessages
+                            }
+                            state.copy(threadMessages = updated, isSendingMessage = false)
+                        }
+                    }
+                    is ApiResult.Failure -> handleSendFailure(target, text, attachments, res.error)
+                }
+            }
+
+            is ChatTarget.Group -> {
+                val group = _uiState.value.groups.find { it.id == target.groupId }
+                val toMembers = if (group != null) {
+                    ChatLogic.mentionedMembers(group, _uiState.value.cards, text)
+                } else {
+                    emptyList()
+                }
+                when (val res = httpClient.sendGroupMessage(target.groupId, text, attachments, toMembers)) {
+                    is ApiResult.Success -> {
+                        val firstSent = res.value.sent.firstOrNull()
+                        val mergedSent = firstSent?.copy(
+                            id = res.value.messageId,
+                            peers = res.value.sent.map { it.peer.substringAfter(':', it.peer) }.distinct(),
+                        )
+                        _uiState.update { state ->
+                            val updated = if (state.openChat == target && mergedSent != null) {
+                                ChatLogic.mergeMessage(state.threadMessages, mergedSent, isGroup = true)
+                            } else {
+                                state.threadMessages
+                            }
+                            state.copy(threadMessages = updated, isSendingMessage = false)
+                        }
+                    }
+                    is ApiResult.Failure -> handleSendFailure(target, text, attachments, res.error)
+                }
+            }
+        }
+    }
+
+    private fun handleSendFailure(
+        target: ChatTarget,
+        text: String,
+        attachments: List<PendingAttachment>,
+        error: ApiError,
+    ) {
+        if (error is ApiError.Unauthorized) {
+            // Preserve unsent text as draft before redirecting to login!
+            _uiState.update { state ->
+                state.copy(
+                    drafts = state.drafts + (target.key to text),
+                    isSendingMessage = false,
+                )
+            }
+            handleSessionExpired()
+            return
+        }
+
+        val errMsg = when (error) {
+            is ApiError.PayloadTooLarge -> app.getString(R.string.chats_file_too_large)
+            is ApiError.Conflict -> error.message.ifBlank { app.getString(R.string.chats_offline_banner) }
+            else -> formatGeneralError(error)
+        }
+        val failed = FailedOutgoingMessage(
+            localId = UUID.randomUUID().toString(),
+            target = target,
+            text = text,
+            attachments = attachments,
+            errorMessage = errMsg,
+            createdAtIso = Instant.now().toString(),
+        )
+        _uiState.update { state ->
+            val list = state.failedMessages[target.key].orEmpty() + failed
+            state.copy(
+                failedMessages = state.failedMessages + (target.key to list),
+                isSendingMessage = false,
+            )
+        }
+    }
+
     private fun enterAuthenticated(session: ActiveSession) {
         _uiState.update {
             it.copy(
@@ -289,11 +583,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 session = session,
                 loginState = LoginUiState(serverUrl = session.serverUrl),
                 isLoadingApprovals = true,
+                isLoadingChats = true,
                 errorMessage = null,
             )
         }
         viewModelScope.launch {
             fetchApprovalsInternal(showLoadingIfEmpty = true)
+            fetchConversationsAndGroups(showLoadingIfEmpty = true)
+            refreshAdminAgents()
         }
         if (isInForeground) {
             startLiveLoops()
@@ -346,6 +643,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         when (event) {
             SseEvent.Connected -> {
                 _uiState.update { it.copy(connectionIndicator = ConnectionIndicator.Live) }
+                // Contract section 3: on every reconnect reload GET /conversations and the open chat.
+                viewModelScope.launch {
+                    fetchConversationsAndGroups(showLoadingIfEmpty = false)
+                    _uiState.value.openChat?.let { loadOpenChatThread(it, markRead = false) }
+                }
             }
             is SseEvent.Disconnected -> {
                 _uiState.update { it.copy(connectionIndicator = ConnectionIndicator.Reconnecting) }
@@ -370,6 +672,160 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is SseEvent.HostLabels -> {
                 val labels = event.labels.associate { it.host to it.label }
                 _uiState.update { it.copy(hostLabels = labels) }
+            }
+            is SseEvent.Message -> {
+                handleIncomingSseMessage(event.message)
+            }
+        }
+    }
+
+    private fun handleIncomingSseMessage(msg: ChatMessage) {
+        val state = _uiState.value
+        val isGroupMsg = !msg.group.isNullOrBlank()
+        val open = state.openChat
+
+        if (isGroupMsg) {
+            val matchingGroup = state.groups.find { ChatLogic.belongsToGroupChat(msg, it) }
+            if (open is ChatTarget.Group && matchingGroup != null && open.groupId == matchingGroup.id) {
+                _uiState.update { cur ->
+                    cur.copy(threadMessages = ChatLogic.mergeMessage(cur.threadMessages, msg, isGroup = true))
+                }
+                if (ChatLogic.countsAsUnread(msg)) {
+                    viewModelScope.launch { httpClient.markGroupConversationRead(open.groupId) }
+                }
+            } else if (ChatLogic.countsAsUnread(msg)) {
+                val groupName = msg.group.orEmpty()
+                _uiState.update { cur ->
+                    val existing = cur.groupSummaries.toMutableList()
+                    val idx = existing.indexOfFirst { it.name == groupName || it.groupId == groupName }
+                    if (idx >= 0) {
+                        val s = existing[idx]
+                        existing[idx] = s.copy(unread = s.unread + 1, lastAt = msg.at)
+                    } else {
+                        existing += GroupConversationSummary(
+                            namespace = matchingGroup?.namespace ?: "default",
+                            name = matchingGroup?.name ?: groupName,
+                            lastAt = msg.at,
+                            unread = 1,
+                        )
+                    }
+                    cur.copy(groupSummaries = existing)
+                }
+            }
+        } else {
+            if (open is ChatTarget.Agent && ChatLogic.belongsToAgentChat(msg, open.identity)) {
+                _uiState.update { cur ->
+                    cur.copy(threadMessages = ChatLogic.mergeMessage(cur.threadMessages, msg, isGroup = false))
+                }
+                if (ChatLogic.countsAsUnread(msg)) {
+                    viewModelScope.launch { httpClient.markAgentConversationRead(open.identity) }
+                }
+            } else if (ChatLogic.countsAsUnread(msg)) {
+                _uiState.update { cur ->
+                    val existing = cur.agentSummaries.toMutableList()
+                    val idx = existing.indexOfFirst { it.peer == msg.peer }
+                    if (idx >= 0) {
+                        val s = existing[idx]
+                        existing[idx] = s.copy(unread = s.unread + 1, lastAt = msg.at)
+                    } else {
+                        existing += AgentConversationSummary(
+                            peer = msg.peer,
+                            lastAt = msg.at,
+                            unread = 1,
+                        )
+                    }
+                    cur.copy(agentSummaries = existing)
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchConversationsAndGroups(showLoadingIfEmpty: Boolean) {
+        if (showLoadingIfEmpty && _uiState.value.agentSummaries.isEmpty() && _uiState.value.groups.isEmpty()) {
+            _uiState.update { it.copy(isLoadingChats = true) }
+        }
+        when (val conv = httpClient.fetchConversationsActivity()) {
+            is ApiResult.Success -> {
+                _uiState.update {
+                    it.copy(
+                        agentSummaries = conv.value.agents,
+                        groupSummaries = conv.value.groups,
+                        isLoadingChats = false,
+                    )
+                }
+            }
+            is ApiResult.Failure -> {
+                _uiState.update { it.copy(isLoadingChats = false) }
+                if (conv.error is ApiError.Unauthorized) handleSessionExpired()
+            }
+        }
+        when (val grp = httpClient.fetchGroups()) {
+            is ApiResult.Success -> _uiState.update { it.copy(groups = grp.value) }
+            is ApiResult.Failure -> if (grp.error is ApiError.Unauthorized) handleSessionExpired()
+        }
+    }
+
+    private suspend fun loadOpenChatThread(target: ChatTarget, markRead: Boolean) {
+        val result = when (target) {
+            is ChatTarget.Agent -> httpClient.fetchAgentConversation(target.identity)
+            is ChatTarget.Group -> httpClient.fetchGroupConversation(target.groupId)
+        }
+        when (result) {
+            is ApiResult.Success -> {
+                if (_uiState.value.openChat == target) {
+                    val isGroup = target is ChatTarget.Group
+                    val deduped = result.value.messages.fold(emptyList<ChatMessage>()) { acc, m ->
+                        ChatLogic.mergeMessage(acc, m, isGroup = isGroup)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            threadMessages = deduped,
+                            threadAttachmentsEnabled = result.value.attachments,
+                            isLoadingThread = false,
+                            threadErrorMessage = null,
+                        )
+                    }
+                    if (markRead) {
+                        when (target) {
+                            is ChatTarget.Agent -> {
+                                httpClient.markAgentConversationRead(target.identity)
+                                _uiState.update { st ->
+                                    st.copy(
+                                        agentSummaries = st.agentSummaries.map {
+                                            if (it.peer == target.identity) it.copy(unread = 0) else it
+                                        },
+                                    )
+                                }
+                            }
+                            is ChatTarget.Group -> {
+                                httpClient.markGroupConversationRead(target.groupId)
+                                _uiState.update { st ->
+                                    st.copy(
+                                        groupSummaries = st.groupSummaries.map {
+                                            if (it.groupId == target.groupId || it.name == target.name) {
+                                                it.copy(unread = 0)
+                                            } else {
+                                                it
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            is ApiResult.Failure -> {
+                if (result.error is ApiError.Unauthorized) {
+                    handleSessionExpired()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingThread = false,
+                            threadErrorMessage = formatGeneralError(result.error),
+                        )
+                    }
+                }
             }
         }
     }
@@ -397,7 +853,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun updateApprovalsList(items: List<ApprovalItem>) {
         _uiState.update { state ->
             val nextTab = if (!state.hasChosenInitialTab) {
-                if (items.isNotEmpty()) MainTab.Approvals else state.selectedTab
+                if (items.isNotEmpty()) MainTab.Approvals else MainTab.Chats
             } else {
                 state.selectedTab
             }
@@ -416,7 +872,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(decidingIds = it.decidingIds + item.id, errorMessage = null) }
             when (val result = httpClient.decideApproval(item.id, approved, reason)) {
                 is ApiResult.Success -> {
-                    // Only remove after HTTP 204 succeeds.
                     _uiState.update { state ->
                         state.copy(
                             approvals = state.approvals.filterNot { it.id == item.id },
@@ -447,6 +902,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleSessionExpired() {
         stopLiveLoops()
         httpClient.clearLocalSession()
+        val preservedDrafts = _uiState.value.drafts
         _uiState.update {
             AppUiState(
                 screen = AppScreen.Login,
@@ -454,6 +910,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     serverUrl = httpClient.lastServerUrl(),
                     sessionExpiredNotice = true,
                 ),
+                drafts = preservedDrafts,
             )
         }
     }
@@ -483,7 +940,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is ApiError.CsrfInvalid -> app.getString(R.string.error_generic, error.message)
             is ApiError.Conflict -> app.getString(R.string.approvals_resolved_conflict)
             is ApiError.BadRequest -> app.getString(R.string.error_generic, error.message)
-            is ApiError.PayloadTooLarge -> app.getString(R.string.error_generic, error.message)
+            is ApiError.PayloadTooLarge -> app.getString(R.string.chats_file_too_large)
             is ApiError.Http -> app.getString(R.string.error_generic, error.message)
         }
     }
