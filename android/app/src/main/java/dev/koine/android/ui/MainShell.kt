@@ -48,12 +48,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.koine.android.R
+import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.AgentConversationSummary
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
+import dev.koine.android.ui.agents.AgentsScreen
 import dev.koine.android.ui.approvals.ApprovalsScreen
 import dev.koine.android.ui.chats.ChatsListScreen
 import dev.koine.android.ui.components.ConnectionIndicator
@@ -80,6 +82,7 @@ fun MainShell(
     agentSummaries: List<AgentConversationSummary> = emptyList(),
     groupSummaries: List<GroupConversationSummary> = emptyList(),
     groups: List<GroupInfo> = emptyList(),
+    adminAgents: List<AdminAgentRecord> = emptyList(),
     isLoadingChats: Boolean = false,
     onSelectTab: (MainTab) -> Unit,
     onRefreshApprovals: () -> Unit,
@@ -87,6 +90,7 @@ fun MainShell(
     onDeny: (ApprovalItem, String?) -> Unit,
     onDismissError: () -> Unit,
     onRefreshChats: () -> Unit = {},
+    onRefreshAgents: () -> Unit = {},
     onOpenChat: (ChatTarget) -> Unit = {},
     onLogout: () -> Unit,
 ) {
@@ -316,9 +320,14 @@ fun MainShell(
                     onRefresh = onRefreshChats,
                     onOpenChat = onOpenChat,
                 )
-                MainTab.Agents -> MilestonePlaceholder(
-                    title = stringResource(R.string.placeholder_agents_title),
-                    body = stringResource(R.string.placeholder_agents_body),
+                MainTab.Agents -> AgentsScreen(
+                    cards = cards,
+                    adminAgents = adminAgents,
+                    hostLabels = hostLabels,
+                    approvals = approvals,
+                    onRefresh = onRefreshAgents,
+                    onOpenChat = onOpenChat,
+                    onOpenApprovals = { onSelectTab(MainTab.Approvals) },
                 )
             }
         }

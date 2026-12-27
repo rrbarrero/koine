@@ -105,6 +105,7 @@
     <string name="chats_day_today">Today</string>
     <string name="chats_day_yesterday">Yesterday</string>
     <string name="chats_fyi_badge">FYI</string>
+    <string name="chats_mentions_only_badge">Mentions only</string>
     <string name="chats_empty_thread">No messages yet. Say hello to start the conversation.</string>
     <string name="chats_offline_banner">This agent is offline. Messages cannot be delivered right now.</string>
     <string name="chats_group_to_prefix">To:</string>

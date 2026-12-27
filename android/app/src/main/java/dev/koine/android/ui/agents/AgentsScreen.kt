@@ -1,0 +1,502 @@
+package dev.koine.android.ui.agents
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.koine.android.R
+import dev.koine.android.data.chats.ChatLogic
+import dev.koine.android.data.model.AdminAgentRecord
+import dev.koine.android.data.model.AgentCard
+import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.ui.theme.KoineCodeSmallStyle
+import dev.koine.android.ui.theme.KoineTheme
+
+data class AgentDirectoryEntry(
+    val identity: String,
+    val displayName: String,
+    val kind: String?,
+    val machineKey: String,
+    val machineLabel: String,
+    val cwd: String,
+    val version: String?,
+    val online: Boolean,
+    val enabled: Boolean,
+    val pendingApprovalsCount: Int,
+)
+
+@Composable
+fun AgentsScreen(
+    cards: Map<String, AgentCard>,
+    adminAgents: List<AdminAgentRecord>,
+    hostLabels: Map<String, String>,
+    approvals: List<ApprovalItem>,
+    onRefresh: () -> Unit,
+    onOpenChat: (ChatTarget.Agent) -> Unit,
+    onOpenApprovals: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = KoineTheme.colors
+    var query by rememberSaveable { mutableStateOf("") }
+    var onlineOnly by rememberSaveable { mutableStateOf(false) }
+    val unassignedLabel = stringResource(R.string.agents_unassigned_machine)
+
+    val entries = remember(cards, adminAgents, hostLabels, approvals, unassignedLabel) {
+        buildAgentEntries(cards, adminAgents, hostLabels, approvals, unassignedLabel)
+    }
+
+    val filtered = remember(entries, query, onlineOnly) {
+        val q = query.trim().lowercase()
+        entries.filter { e ->
+            (!onlineOnly || e.online) &&
+                (
+                    q.isEmpty() ||
+                        e.displayName.lowercase().contains(q) ||
+                        e.machineLabel.lowercase().contains(q) ||
+                        (e.kind?.lowercase()?.contains(q) == true) ||
+                        e.cwd.lowercase().contains(q)
+                    )
+        }
+    }
+
+    val groupedByMachine = remember(filtered) {
+        filtered
+            .groupBy { it.machineLabel }
+            .entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, List<AgentDirectoryEntry>>> { entry ->
+                    entry.value.any { it.pendingApprovalsCount > 0 }
+                }.thenByDescending { entry ->
+                    entry.value.any { it.online }
+                }.thenBy { it.key.lowercase() },
+            )
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.canvas),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item(key = "agents_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.agents_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                IconButton(onClick = onRefresh) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = stringResource(R.string.chats_refresh_cd),
+                        tint = colors.mutedForeground,
+                    )
+                }
+            }
+        }
+
+        item(key = "agents_filters") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text(stringResource(R.string.agents_search_placeholder)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = colors.mutedForeground,
+                        )
+                    },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = null,
+                                    tint = colors.mutedForeground,
+                                )
+                            }
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.brand,
+                        unfocusedBorderColor = colors.border,
+                        focusedContainerColor = colors.card,
+                        unfocusedContainerColor = colors.card,
+                    ),
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = onlineOnly,
+                        onClick = { onlineOnly = !onlineOnly },
+                        label = { Text(stringResource(R.string.agents_only_online)) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.brandSoft,
+                            selectedLabelColor = colors.brandInk,
+                        ),
+                    )
+                }
+            }
+        }
+
+        if (groupedByMachine.isEmpty()) {
+            item(key = "agents_empty") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.border),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 36.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(colors.brandSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Devices,
+                                contentDescription = null,
+                                tint = colors.brandInk,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.agents_empty_title),
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        Text(
+                            text = stringResource(R.string.agents_empty_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.mutedForeground,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        } else {
+            for ((machineLabel, machineAgents) in groupedByMachine) {
+                item(key = "machine_$machineLabel") {
+                    val onlineCount = machineAgents.count { it.online }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Computer,
+                            contentDescription = null,
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = machineLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.mutedForeground,
+                        )
+                        Text(
+                            text = "· $onlineCount/${machineAgents.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedForeground,
+                        )
+                    }
+                }
+
+                items(machineAgents, key = { it.identity }) { entry ->
+                    AgentDirectoryCard(
+                        entry = entry,
+                        onOpenChat = { onOpenChat(ChatTarget.Agent(entry.identity)) },
+                        onOpenApprovals = onOpenApprovals,
+                    )
+                }
+            }
+        }
+
+        item(key = "agents_bottom_spacer") {
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun AgentDirectoryCard(
+    entry: AgentDirectoryEntry,
+    onOpenChat: () -> Unit,
+    onOpenApprovals: () -> Unit,
+) {
+    val colors = KoineTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.card,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (entry.pendingApprovalsCount > 0) colors.amberBorder else colors.border,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = entry.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!entry.kind.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.brandSoft,
+                            ) {
+                                Text(
+                                    text = entry.kind,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.brandInk,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Explicit status indicator (never color alone)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val statusColor = when {
+                            !entry.enabled -> colors.danger
+                            entry.online -> colors.online
+                            else -> colors.mutedForeground.copy(alpha = 0.55f)
+                        }
+                        val statusLabel = when {
+                            !entry.enabled -> stringResource(R.string.agents_status_disabled)
+                            entry.online -> stringResource(R.string.agents_status_online)
+                            else -> stringResource(R.string.agents_status_offline)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(statusColor),
+                        )
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (entry.online) colors.onlineInk else colors.mutedForeground,
+                        )
+                        if (!entry.version.isNullOrBlank()) {
+                            Text(
+                                text = "· ${entry.version.substringBefore(' ')}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.mutedForeground,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.width(8.dp))
+
+                OutlinedButton(
+                    onClick = onOpenChat,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colors.border),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChatBubbleOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.agents_open_chat),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+
+            if (entry.cwd.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = null,
+                        tint = colors.mutedForeground,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = entry.cwd,
+                        style = KoineCodeSmallStyle,
+                        color = colors.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (entry.pendingApprovalsCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.amberSoft,
+                    border = BorderStroke(1.dp, colors.amberBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenApprovals),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(colors.amber),
+                        )
+                        Text(
+                            text = stringResource(R.string.agents_waiting_approval),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.amberInk,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun buildAgentEntries(
+    cards: Map<String, AgentCard>,
+    adminAgents: List<AdminAgentRecord>,
+    hostLabels: Map<String, String>,
+    approvals: List<ApprovalItem>,
+    unassignedLabel: String,
+): List<AgentDirectoryEntry> {
+    val approvalsByAgent = approvals.groupingBy { it.agent }.eachCount()
+    val adminById = adminAgents.associateBy { it.id }
+    val allIds = (cards.keys + adminById.keys).distinct()
+
+    return allIds.mapNotNull { identity ->
+        val card = cards[identity]
+        if (card != null && !ChatLogic.isChatCapableAgent(card.kind)) return@mapNotNull null
+        val admin = adminById[identity]
+        val displayName = card?.displayName
+            ?: admin?.agentId?.takeIf { it.isNotBlank() }
+            ?: identity.substringAfter(':', identity)
+        val rawHost = card?.host?.takeIf { it.isNotBlank() }
+            ?: admin?.machine?.takeIf { it.isNotBlank() }
+            ?: ""
+        val machineLabel = if (rawHost.isNotBlank()) {
+            hostLabels[rawHost]?.takeIf { it.isNotBlank() } ?: rawHost
+        } else {
+            unassignedLabel
+        }
+        AgentDirectoryEntry(
+            identity = identity,
+            displayName = displayName,
+            kind = card?.kind,
+            machineKey = rawHost,
+            machineLabel = machineLabel,
+            cwd = card?.cwd.orEmpty(),
+            version = card?.version,
+            online = card?.online == true,
+            enabled = admin?.enabled ?: true,
+            pendingApprovalsCount = approvalsByAgent[identity] ?: 0,
+        )
+    }.sortedWith(
+        compareByDescending<AgentDirectoryEntry> { it.pendingApprovalsCount > 0 }
+            .thenByDescending { it.online }
+            .thenBy { it.displayName.lowercase() },
+    )
+}

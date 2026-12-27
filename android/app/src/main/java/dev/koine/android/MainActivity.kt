@@ -195,6 +195,7 @@ class MainActivity : ComponentActivity() {
                                 agentSummaries = state.agentSummaries,
                                 groupSummaries = state.groupSummaries,
                                 groups = state.groups,
+                                adminAgents = state.adminAgents,
                                 isLoadingChats = state.isLoadingChats,
                                 onSelectTab = viewModel::selectTab,
                                 onRefreshApprovals = viewModel::refreshApprovals,
@@ -202,6 +203,7 @@ class MainActivity : ComponentActivity() {
                                 onDeny = viewModel::deny,
                                 onDismissError = viewModel::dismissError,
                                 onRefreshChats = viewModel::refreshChatsList,
+                                onRefreshAgents = viewModel::refreshAdminAgents,
                                 onOpenChat = viewModel::openChat,
                                 onLogout = viewModel::logout,
                             )

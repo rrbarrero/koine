@@ -71,6 +71,7 @@ data class ChatListRow(
     val lastAt: String,
     val groupOnlineMembers: Int = 0,
     val groupTotalMembers: Int = 0,
+    val mentionsOnly: Boolean = false,
 )
 
 @Composable
@@ -331,13 +332,18 @@ private fun ChatRowCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (!row.badgeTag.isNullOrBlank()) {
+                    val resolvedTag = if (row.isGroup && row.mentionsOnly) {
+                        stringResource(R.string.chats_mentions_only_badge)
+                    } else {
+                        row.badgeTag
+                    }
+                    if (!resolvedTag.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = colors.brandSoft,
                         ) {
                             Text(
-                                text = row.badgeTag,
+                                text = resolvedTag,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.brandInk,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -452,13 +458,14 @@ internal fun buildChatRows(
             target = ChatTarget.Group(groupId = g.id, namespace = g.namespace, name = g.name),
             title = g.displayName,
             subtitle = "${g.members.size} members · $onlineMembers online",
-            badgeTag = if (g.mentionsChoose) "@mentions" else null,
+            badgeTag = null,
             isGroup = true,
             isOnline = onlineMembers > 0,
             unreadCount = summary?.unread ?: 0,
             lastAt = summary?.lastAt.orEmpty(),
             groupOnlineMembers = onlineMembers,
             groupTotalMembers = g.members.size,
+            mentionsOnly = g.mentionsChoose,
         )
     }.sortedWith(compareByDescending<ChatListRow> { it.unreadCount > 0 }.thenByDescending { it.lastAt }.thenBy { it.title })
 

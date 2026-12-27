@@ -104,7 +104,8 @@
     <string name="chats_scroll_bottom_cd">Bajar al último mensaje</string>
     <string name="chats_day_today">Hoy</string>
     <string name="chats_day_yesterday">Ayer</string>
-    <string name="chats_fyi_badge">FYI</string>
+    <string name="chats_fyi_badge">Informativo</string>
+    <string name="chats_mentions_only_badge">Solo menciones</string>
     <string name="chats_empty_thread">Todavía no hay mensajes. Escribe para iniciar la conversación.</string>
     <string name="chats_offline_banner">Este agente está desconectado. No se pueden entregar mensajes ahora mismo.</string>
     <string name="chats_group_to_prefix">Para:</string>
