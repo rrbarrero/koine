@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Koine</string>
+
+    <!-- Navigation -->
+    <string name="nav_approvals">Approvals</string>
+    <string name="nav_chats">Chats</string>
+    <string name="nav_agents">Agents</string>
+    <string name="nav_approvals_badge_cd">%1$d pending approvals</string>
+
+    <!-- Connection status -->
+    <string name="status_live">Connected</string>
+    <string name="status_reconnecting">Reconnecting…</string>
+    <string name="status_offline">Offline</string>
+    <string name="status_session_expired">Session expired. Sign in again to continue.</string>
+
+    <!-- Login -->
+    <string name="login_subtitle">Control plane for your agents</string>
+    <string name="login_server_url_label">Server URL</string>
+    <string name="login_server_url_placeholder">https://bus.example.com</string>
+    <string name="login_server_url_hint_https">Must start with https://</string>
+    <string name="login_username_label">Username</string>
+    <string name="login_password_label">Password</string>
+    <string name="login_show_password">Show password</string>
+    <string name="login_hide_password">Hide password</string>
+    <string name="login_continue">Continue</string>
+    <string name="login_signing_in">Signing in…</string>
+
+    <!-- TOTP -->
+    <string name="totp_title">Two-factor verification</string>
+    <string name="totp_subtitle">Enter the 6-digit code from your authenticator app or a recovery code.</string>
+    <string name="totp_code_label">Verification code</string>
+    <string name="totp_code_placeholder">123456</string>
+    <string name="totp_verify">Verify and sign in</string>
+    <string name="totp_verifying">Verifying…</string>
+    <string name="totp_back_to_password">Use another account</string>
+
+    <!-- Enroll guidance -->
+    <string name="enroll_title">Set up two-factor authentication first</string>
+    <string name="enroll_body">This account does not have two-factor authentication configured yet. Open the Koine web panel in a browser to scan the QR code and save your recovery codes, then come back here to sign in.</string>
+    <string name="enroll_back">Back to sign in</string>
+
+    <!-- Account & logout -->
+    <string name="account_menu_cd">Account menu</string>
+    <string name="account_signed_in_as">Signed in as %1$s</string>
+    <string name="account_logout">Sign out</string>
+
+    <!-- Approvals -->
+    <string name="approvals_title">Approvals</string>
+    <string name="approvals_pending_count_one">1 waiting for you</string>
+    <string name="approvals_pending_count_other">%1$d waiting for you</string>
+    <string name="approvals_refresh_cd">Refresh approvals</string>
+    <string name="approvals_empty_title">All clear</string>
+    <string name="approvals_empty_body">When an agent needs permission to run a command or tool, it will appear here in real time.</string>
+    <string name="approvals_cwd_label">Working directory</string>
+    <string name="approvals_command_label">Command / Action</string>
+    <string name="approvals_copy_cd">Copy command</string>
+    <string name="approvals_copied">Copied to clipboard</string>
+    <string name="approvals_expires_in">Expires in %1$s</string>
+    <string name="approvals_expired">Expired</string>
+    <string name="approvals_approve">Approve</string>
+    <string name="approvals_deny">Deny</string>
+    <string name="approvals_deciding">Sending…</string>
+    <string name="approvals_truncated_title">Command was truncated</string>
+    <string name="approvals_truncated_body">Because the full command cannot be shown here, approving is disabled. Review and approve it directly on the machine, or deny it below.</string>
+    <string name="approvals_opencode_multi_warning">Denying this request in OpenCode will also reject %1$d other pending request(s) in the same conversation.</string>
+    <string name="approvals_deny_dialog_title">Deny request?</string>
+    <string name="approvals_deny_reason_label">Reason (optional)</string>
+    <string name="approvals_deny_reason_placeholder">Explain why this action was denied</string>
+    <string name="approvals_deny_confirm">Deny</string>
+    <string name="approvals_cancel">Cancel</string>
+    <string name="approvals_resolved_conflict">This approval was already resolved.</string>
+
+    <!-- Errors -->
+    <string name="error_invalid_url">Enter a valid HTTPS server URL.</string>
+    <string name="error_invalid_credentials">Invalid username or password.</string>
+    <string name="error_invalid_totp">Invalid verification code. After 5 failed attempts you will need to re-enter your password.</string>
+    <string name="error_rate_limited">Too many requests. Try again in %1$d seconds.</string>
+    <string name="error_broker_unavailable">The broker is temporarily unavailable. Check koined and try again.</string>
+    <string name="error_network">Could not reach the server. Check your connection and try again.</string>
+    <string name="error_generic">Something went wrong: %1$s</string>
+    <string name="action_retry">Retry</string>
+
+    <!-- Milestone 1 placeholders -->
+    <string name="placeholder_chats_title">Chats</string>
+    <string name="placeholder_chats_body">Agent and working group conversations will be added in the next milestone.</string>
+    <string name="placeholder_agents_title">Agents</string>
+    <string name="placeholder_agents_body">Live agent status and machine directory will be added after Chats.</string>
+</resources>

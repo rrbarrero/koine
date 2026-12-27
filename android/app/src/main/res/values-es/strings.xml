@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Koine</string>
+
+    <!-- Navegación -->
+    <string name="nav_approvals">Aprobaciones</string>
+    <string name="nav_chats">Chats</string>
+    <string name="nav_agents">Agentes</string>
+    <string name="nav_approvals_badge_cd">%1$d aprobaciones pendientes</string>
+
+    <!-- Estado de conexión -->
+    <string name="status_live">En directo</string>
+    <string name="status_reconnecting">Reconectando…</string>
+    <string name="status_offline">Sin conexión</string>
+    <string name="status_session_expired">La sesión ha caducado. Vuelve a iniciar sesión.</string>
+
+    <!-- Login -->
+    <string name="login_subtitle">Panel de control de tus agentes</string>
+    <string name="login_server_url_label">URL del servidor</string>
+    <string name="login_server_url_placeholder">https://bus.example.com</string>
+    <string name="login_server_url_hint_https">Debe empezar por https://</string>
+    <string name="login_username_label">Usuario</string>
+    <string name="login_password_label">Contraseña</string>
+    <string name="login_show_password">Mostrar contraseña</string>
+    <string name="login_hide_password">Ocultar contraseña</string>
+    <string name="login_continue">Continuar</string>
+    <string name="login_signing_in">Iniciando sesión…</string>
+
+    <!-- TOTP -->
+    <string name="totp_title">Verificación en dos pasos</string>
+    <string name="totp_subtitle">Introduce el código de 6 dígitos de tu app de autenticación o un código de recuperación.</string>
+    <string name="totp_code_label">Código de verificación</string>
+    <string name="totp_code_placeholder">123456</string>
+    <string name="totp_verify">Verificar y entrar</string>
+    <string name="totp_verifying">Verificando…</string>
+    <string name="totp_back_to_password">Usar otra cuenta</string>
+
+    <!-- Enroll -->
+    <string name="enroll_title">Configura el segundo factor antes</string>
+    <string name="enroll_body">Esta cuenta todavía no tiene configurado el segundo factor. Abre el panel web de Koine en un navegador para escanear el código QR y guardar los códigos de recuperación, y vuelve aquí para iniciar sesión.</string>
+    <string name="enroll_back">Volver al inicio de sesión</string>
+
+    <!-- Cuenta y cierre de sesión -->
+    <string name="account_menu_cd">Menú de cuenta</string>
+    <string name="account_signed_in_as">Sesión de %1$s</string>
+    <string name="account_logout">Cerrar sesión</string>
+
+    <!-- Aprobaciones -->
+    <string name="approvals_title">Aprobaciones</string>
+    <string name="approvals_pending_count_one">1 te espera</string>
+    <string name="approvals_pending_count_other">%1$d te esperan</string>
+    <string name="approvals_refresh_cd">Actualizar aprobaciones</string>
+    <string name="approvals_empty_title">Todo al día</string>
+    <string name="approvals_empty_body">Cuando un agente necesite permiso para ejecutar un comando o herramienta, aparecerá aquí en directo.</string>
+    <string name="approvals_cwd_label">Directorio de trabajo</string>
+    <string name="approvals_command_label">Comando / Acción</string>
+    <string name="approvals_copy_cd">Copiar comando</string>
+    <string name="approvals_copied">Copiado al portapapeles</string>
+    <string name="approvals_expires_in">Caduca en %1$s</string>
+    <string name="approvals_expired">Caducada</string>
+    <string name="approvals_approve">Aprobar</string>
+    <string name="approvals_deny">Denegar</string>
+    <string name="approvals_deciding">Enviando…</string>
+    <string name="approvals_truncated_title">Comando truncado</string>
+    <string name="approvals_truncated_body">Al no poder mostrarse el comando completo, no se permite aprobar desde aquí. Revísalo y apruébalo en la máquina, o deniégalo abajo.</string>
+    <string name="approvals_opencode_multi_warning">Denegar esta petición en OpenCode rechazará también otras %1$d peticiones pendientes de la misma conversación.</string>
+    <string name="approvals_deny_dialog_title">¿Denegar petición?</string>
+    <string name="approvals_deny_reason_label">Motivo (opcional)</string>
+    <string name="approvals_deny_reason_placeholder">Explica por qué se deniega esta acción</string>
+    <string name="approvals_deny_confirm">Denegar</string>
+    <string name="approvals_cancel">Cancelar</string>
+    <string name="approvals_resolved_conflict">Esta aprobación ya estaba resuelta.</string>
+
+    <!-- Errores -->
+    <string name="error_invalid_url">Introduce una URL HTTPS válida del servidor.</string>
+    <string name="error_invalid_credentials">Usuario o contraseña incorrectos.</string>
+    <string name="error_invalid_totp">Código incorrecto. Tras 5 intentos fallidos tendrás que volver a introducir la contraseña.</string>
+    <string name="error_rate_limited">Demasiadas peticiones. Inténtalo de nuevo en %1$d segundos.</string>
+    <string name="error_broker_unavailable">El broker no está disponible temporalmente. Comprueba koined e inténtalo de nuevo.</string>
+    <string name="error_network">No se pudo conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo.</string>
+    <string name="error_generic">Algo ha fallado: %1$s</string>
+    <string name="action_retry">Reintentar</string>
+
+    <!-- Placeholders hito 1 -->
+    <string name="placeholder_chats_title">Chats</string>
+    <string name="placeholder_chats_body">Las conversaciones con agentes y grupos se añadirán en el siguiente hito.</string>
+    <string name="placeholder_agents_title">Agentes</string>
+    <string name="placeholder_agents_body">La lista de agentes y su estado en directo se añadirá después de Chats.</string>
+</resources>

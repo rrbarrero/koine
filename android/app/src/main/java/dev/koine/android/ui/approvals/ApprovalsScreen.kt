@@ -1,0 +1,855 @@
+package dev.koine.android.ui.approvals
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.koine.android.R
+import dev.koine.android.data.model.AgentCard
+import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.ui.theme.KoineCodeSmallStyle
+import dev.koine.android.ui.theme.KoineCodeStyle
+import dev.koine.android.ui.theme.KoineTheme
+import kotlinx.coroutines.delay
+import java.time.Instant
+import kotlin.math.max
+
+data class ApprovalCardDisplay(
+    val approval: ApprovalItem,
+    val agentName: String,
+    val agentKind: String?,
+    val machineLabel: String?,
+    val sameConversationPendingCount: Int,
+)
+
+@Composable
+fun ApprovalsScreen(
+    approvals: List<ApprovalItem>,
+    cards: Map<String, AgentCard>,
+    hostLabels: Map<String, String>,
+    isLoading: Boolean,
+    decidingIds: Set<String>,
+    errorMessage: String?,
+    onRefresh: () -> Unit,
+    onApprove: (ApprovalItem) -> Unit,
+    onDeny: (ApprovalItem, String?) -> Unit,
+    onDismissError: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = KoineTheme.colors
+    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var pendingDenyTarget by remember { mutableStateOf<ApprovalItem?>(null) }
+
+    LaunchedEffect(approvals.isNotEmpty()) {
+        while (approvals.isNotEmpty()) {
+            nowEpochMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+
+    val conversationCounts = remember(approvals) {
+        approvals
+            .filter { it.conversation.isNotBlank() }
+            .groupingBy { "${it.agent}|${it.conversation}" }
+            .eachCount()
+    }
+
+    val displayItems = remember(approvals, cards, hostLabels, conversationCounts) {
+        approvals.map { item ->
+            val card = cards[item.agent]
+            val agentName = card?.displayName ?: item.agent.substringAfter(':', item.agent)
+            val machineLabel = card?.host?.takeIf { it.isNotBlank() }?.let { host ->
+                hostLabels[host]?.takeIf { it.isNotBlank() } ?: host
+            }
+            val convKey = "${item.agent}|${item.conversation}"
+            ApprovalCardDisplay(
+                approval = item,
+                agentName = agentName,
+                agentKind = card?.kind,
+                machineLabel = machineLabel,
+                sameConversationPendingCount = conversationCounts[convKey] ?: 1,
+            )
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.canvas),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "header_summary") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.approvals_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    if (approvals.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.amberSoft,
+                            border = BorderStroke(1.dp, colors.amberBorder),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.amber),
+                                )
+                                Text(
+                                    text = if (approvals.size == 1) {
+                                        stringResource(R.string.approvals_pending_count_one)
+                                    } else {
+                                        stringResource(R.string.approvals_pending_count_other, approvals.size)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.amberInk,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                IconButton(onClick = onRefresh) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = stringResource(R.string.approvals_refresh_cd),
+                        tint = colors.mutedForeground,
+                    )
+                }
+            }
+        }
+
+        if (errorMessage != null) {
+            item(key = "error_banner") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.dangerSoft,
+                    border = BorderStroke(1.dp, colors.dangerBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.dangerInk,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = {
+                            onDismissError()
+                            onRefresh()
+                        }) {
+                            Text(
+                                text = stringResource(R.string.action_retry),
+                                color = colors.dangerInk,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isLoading && approvals.isEmpty()) {
+            items(2, key = { "skeleton_$it" }) {
+                ApprovalSkeletonCard()
+            }
+        } else if (displayItems.isEmpty()) {
+            item(key = "empty_state") {
+                ApprovalsEmptyState()
+            }
+        } else {
+            items(displayItems, key = { it.approval.id }) { item ->
+                ApprovalCard(
+                    display = item,
+                    nowEpochMs = nowEpochMs,
+                    isDeciding = item.approval.id in decidingIds,
+                    onApprove = { onApprove(item.approval) },
+                    onRequestDeny = { pendingDenyTarget = item.approval },
+                )
+            }
+        }
+
+        item(key = "bottom_spacer") {
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+
+    val target = pendingDenyTarget
+    if (target != null) {
+        val targetDisplay = displayItems.find { it.approval.id == target.id }
+        val showOpenCodeWarning =
+            targetDisplay?.agentKind.equals("opencode", ignoreCase = true) &&
+                (targetDisplay?.sameConversationPendingCount ?: 1) > 1
+        DenyReasonDialog(
+            otherPendingInOpenCode = if (showOpenCodeWarning) {
+                (targetDisplay?.sameConversationPendingCount ?: 1) - 1
+            } else {
+                0
+            },
+            onDismiss = { pendingDenyTarget = null },
+            onConfirm = { reason ->
+                pendingDenyTarget = null
+                onDeny(target, reason)
+            },
+        )
+    }
+}
+
+@Composable
+fun ApprovalCard(
+    display: ApprovalCardDisplay,
+    nowEpochMs: Long,
+    isDeciding: Boolean,
+    onApprove: () -> Unit,
+    onRequestDeny: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = KoineTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val item = display.approval
+    val remainingSec = computeRemainingSeconds(item.expiresAt, nowEpochMs)
+    val isExpired = remainingSec != null && remainingSec <= 0L
+    val isUrgent = remainingSec != null && remainingSec in 1L..20L
+    val isWarn = remainingSec != null && remainingSec in 21L..60L
+    var copiedFeedback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            delay(1_800L)
+            copiedFeedback = false
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("approval_card_${item.id}"),
+        shape = RoundedCornerShape(18.dp),
+        color = colors.card,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isUrgent) colors.dangerBorder else colors.amberBorder.copy(alpha = 0.7f),
+        ),
+        shadowElevation = 2.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Top metadata row: Agent + Machine + Countdown
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = display.agentName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!display.agentKind.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.brandSoft,
+                            ) {
+                                Text(
+                                    text = display.agentKind,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.brandInk,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    val subtitleParts = buildList {
+                        if (!display.machineLabel.isNullOrBlank()) add(display.machineLabel)
+                        if (item.tool.isNotBlank()) add(item.tool)
+                    }
+                    if (subtitleParts.isNotEmpty()) {
+                        Text(
+                            text = subtitleParts.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(8.dp))
+
+                CountdownBadge(
+                    remainingSeconds = remainingSec,
+                    isExpired = isExpired,
+                    isWarn = isWarn,
+                    isUrgent = isUrgent,
+                )
+            }
+
+            // Working directory (full path visible)
+            if (item.cwd.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.cardSubtle)
+                        .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = stringResource(R.string.approvals_cwd_label),
+                        tint = colors.mutedForeground,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(16.dp),
+                    )
+                    Text(
+                        text = item.cwd,
+                        style = KoineCodeSmallStyle,
+                        color = colors.mutedForeground,
+                    )
+                }
+            }
+
+            // Full command / summary in Martian Mono
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.codeBackground)
+                    .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                    .padding(start = 12.dp, top = 8.dp, end = 6.dp, bottom = 12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Terminal,
+                            contentDescription = null,
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = item.tool.ifBlank { stringResource(R.string.approvals_command_label) },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedForeground,
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("koine-command", item.summary))
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            copiedFeedback = true
+                        },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (copiedFeedback) Icons.Outlined.CheckCircle else Icons.Outlined.ContentCopy,
+                            contentDescription = stringResource(R.string.approvals_copy_cd),
+                            tint = if (copiedFeedback) colors.online else colors.mutedForeground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                Text(
+                    text = item.summary,
+                    style = KoineCodeStyle,
+                    color = colors.codeForeground,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+            }
+
+            // Truncated warning (disables Approve completely)
+            if (item.truncated) {
+                WarningBox(
+                    title = stringResource(R.string.approvals_truncated_title),
+                    body = stringResource(R.string.approvals_truncated_body),
+                    isDanger = true,
+                )
+            }
+
+            // OpenCode multi-denial warning
+            if (display.agentKind.equals("opencode", ignoreCase = true) &&
+                display.sameConversationPendingCount > 1
+            ) {
+                WarningBox(
+                    title = null,
+                    body = stringResource(
+                        R.string.approvals_opencode_multi_warning,
+                        display.sameConversationPendingCount - 1,
+                    ),
+                    isDanger = false,
+                )
+            }
+
+            // Large, well-separated action buttons with haptic feedback
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onRequestDeny()
+                    },
+                    enabled = !isDeciding,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("deny_btn_${item.id}"),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colors.dangerBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = colors.dangerInk,
+                        containerColor = colors.dangerSoft.copy(alpha = 0.45f),
+                    ),
+                ) {
+                    if (isDeciding) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.dangerInk,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.approvals_deny),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+
+                if (!item.truncated) {
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onApprove()
+                        },
+                        enabled = !isDeciding && !isExpired,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("approve_btn_${item.id}"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.brand,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    ) {
+                        if (isDeciding) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.approvals_deciding),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.approvals_approve),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CountdownBadge(
+    remainingSeconds: Long?,
+    isExpired: Boolean,
+    isWarn: Boolean,
+    isUrgent: Boolean,
+) {
+    val colors = KoineTheme.colors
+    val bg = when {
+        isExpired || isUrgent -> colors.dangerSoft
+        isWarn -> colors.amberSoft
+        else -> colors.cardSubtle
+    }
+    val ink = when {
+        isExpired || isUrgent -> colors.dangerInk
+        isWarn -> colors.amberInk
+        else -> colors.mutedForeground
+    }
+    val text = when {
+        remainingSeconds == null -> "--:--"
+        isExpired -> stringResource(R.string.approvals_expired)
+        else -> formatDuration(remainingSeconds)
+    }
+    val cd = if (isExpired) {
+        stringResource(R.string.approvals_expired)
+    } else {
+        stringResource(R.string.approvals_expires_in, text)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = bg,
+        modifier = Modifier.semantics { contentDescription = cd },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Schedule,
+                contentDescription = null,
+                tint = ink,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = ink,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WarningBox(
+    title: String?,
+    body: String,
+    isDanger: Boolean,
+) {
+    val colors = KoineTheme.colors
+    val bg = if (isDanger) colors.dangerSoft else colors.amberSoft
+    val border = if (isDanger) colors.dangerBorder else colors.amberBorder
+    val ink = if (isDanger) colors.dangerInk else colors.amberInk
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.WarningAmber,
+            contentDescription = null,
+            tint = ink,
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(18.dp),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (!title.isNullOrBlank()) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ink,
+                )
+            }
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = ink,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DenyReasonDialog(
+    otherPendingInOpenCode: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (String?) -> Unit,
+) {
+    var reason by rememberSaveable { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.approvals_deny_dialog_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (otherPendingInOpenCode > 0) {
+                    WarningBox(
+                        title = null,
+                        body = stringResource(R.string.approvals_opencode_multi_warning, otherPendingInOpenCode),
+                        isDanger = false,
+                    )
+                }
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it.take(512) },
+                    label = { Text(stringResource(R.string.approvals_deny_reason_label)) },
+                    placeholder = { Text(stringResource(R.string.approvals_deny_reason_placeholder)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("deny_reason_input"),
+                    maxLines = 4,
+                    shape = RoundedCornerShape(12.dp),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(reason.trim().ifEmpty { null }) },
+                modifier = Modifier.testTag("deny_confirm_btn"),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Text(stringResource(R.string.approvals_deny_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.approvals_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun ApprovalsEmptyState() {
+    val colors = KoineTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(colors.onlineSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.CheckCircle,
+                    contentDescription = null,
+                    tint = colors.online,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+            Text(
+                text = stringResource(R.string.approvals_empty_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = stringResource(R.string.approvals_empty_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.mutedForeground,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ApprovalSkeletonCard() {
+    val colors = KoineTheme.colors
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "skeleton_alpha",
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.5f)
+                    .height(20.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.border.copy(alpha = alpha)),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(68.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.border.copy(alpha = alpha)),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.border.copy(alpha = alpha)),
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.border.copy(alpha = alpha)),
+                )
+            }
+        }
+    }
+}
+
+internal fun computeRemainingSeconds(expiresAtIso: String, nowEpochMs: Long): Long? {
+    val expiryMs = runCatching { Instant.parse(expiresAtIso).toEpochMilli() }.getOrNull() ?: return null
+    return max(0L, (expiryMs - nowEpochMs) / 1000L)
+}
+
+internal fun formatDuration(totalSeconds: Long): String {
+    val mins = totalSeconds / 60
+    val secs = totalSeconds % 60
+    return if (mins > 0) {
+        "%d:%02d".format(mins, secs)
+    } else {
+        "${secs}s"
+    }
+}

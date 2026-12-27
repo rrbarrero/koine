@@ -1,0 +1,170 @@
+# koine para Android: contrato de la API y encargo
+
+Base: koined 0.24.5 (`3d41245`). Si algo de aquí no coincide con el código, manda el código: avisa a reef.
+
+- **Fase 1 (empieza ya):** todo contra la API que koined tiene hoy.
+- **Fase 2 (propuesta, no la implementes todavía):** acceso por dispositivo y avisos push. koined aún no la tiene y Roberto tiene que confirmarla.
+
+---
+
+# Fase 1
+
+## 1. Conexión y sesión
+
+- La URL del bus la escribe el usuario la primera vez. No incluyas ningún dominio real en el repo.
+- Solo HTTPS.
+- La sesión es una cookie (`koine_session`: HttpOnly, Secure, SameSite=Strict) más un token CSRF.
+- **Toda petición que no sea GET** a la API de administración lleva la cabecera `x-koine-csrf: <csrf>`. Login y totp no la necesitan.
+- La sesión dura 12 h por defecto (`expires_at`). Vive en la memoria de koined: si koined se reinicia, se pierde antes.
+- Guarda la cookie cifrada con una clave de Android Keystore. No guardes la contraseña. Excluye estos datos de las copias de seguridad.
+
+| Método y ruta | Cuerpo | Respuesta |
+|---|---|---|
+| `POST /api/v1/auth/login` | `{username, password}` | `{step:"code", ticket}` o `{step:"enroll", ticket, secret, uri, qr}` |
+| `POST /api/v1/auth/totp` | `{ticket, code}` | cookie + `{username, csrf, expires_at, recovery_codes, recovery_left}` |
+| `GET /api/v1/auth/session` | | `{username, csrf, expires_at}`; 401 si no hay sesión |
+| `POST /api/v1/auth/logout` | | 204 |
+
+- `code` admite el código de 6 dígitos o un código de recuperación. Cada código de 6 dígitos vale una sola vez.
+- Tras 5 códigos erróneos el ticket deja de valer: vuelta a la contraseña.
+- Con `step:"enroll"`, explica que el segundo factor se configura antes en el panel web.
+- Al abrir la app: `GET /auth/session` recupera el CSRF con la cookie guardada.
+
+## 2. Errores
+
+El cuerpo es `{"error": "texto"}`; el resto de campos es opcional.
+
+| Código | Qué hacer |
+|---|---|
+| 401 | Sesión caducada: ir al login y conservar borradores. En login/totp: credenciales o código erróneos |
+| 403 | CSRF incorrecto: repetir `GET /auth/session` y reintentar una vez |
+| 409 | Estado cambiado (aprobación ya resuelta, agente desconectado): recargar |
+| 413 | Fichero demasiado grande |
+| 429 / 503 | Respetar `Retry-After` |
+| 502 | Broker no disponible |
+
+No reintentes solo un envío de mensaje que haya fallado por red: no hay clave de idempotencia y podría duplicarse. Ofrece "Reintentar".
+
+## 3. Eventos en directo
+
+`GET /api/v1/admin/events` (SSE, con la cookie). Mantenlo abierto **solo con la app en primer plano**.
+
+| Evento | Datos |
+|---|---|
+| `snapshot` | Lista completa de fichas. Sustituye lo que tengas |
+| `card` | Una ficha nueva o cambiada |
+| `removed` | `{id}` con formato `<namespace>:<agent_id>` |
+| `message` | Un mensaje enviado o recibido (formato en 5) |
+| `approvals` | Lista **completa** de aprobaciones pendientes. Sustituye la tuya |
+| `host_labels` | `[{host, label, updated_at}]`: nombres visibles de las máquinas |
+| `tasks` | Ignóralo en esta versión |
+
+- Ignora eventos y campos JSON que no conozcas.
+- Al conectar recibes `snapshot`, `approvals` y `host_labels`. Los mensajes perdidos **no** se reenvían: en cada reconexión recarga `GET /conversations` y el chat abierto.
+- Reconecta con espera creciente. Si el servidor cierra el flujo, comprueba `GET /auth/session`: puede haber caducado la sesión.
+- El cliente HTTP del SSE no puede tener timeout de lectura corto: hay keep-alive periódico.
+
+## 4. Agentes
+
+La ficha (`card`) trae siempre: `id, namespace, kind, host, cwd, description, online, since`.
+Opcionales: `alias, version, approvals[], group_modes, wake, quota, quota_pause, last_failure{at,error}, launcher, os, arch`.
+
+- Identidad en toda la API: `<namespace>:<id>`. Codifícala siempre como un único segmento de ruta.
+- `kind`: `claude, codex, opencode, antigravity, zeroclaw, generic, operator, launcher` u otro futuro.
+- No muestres `operator` ni `launcher` como agentes con los que conversar.
+- Nombre visible: el alias; si no hay, el id. Máquina: su `host_label`; si no hay, `host`.
+- `GET /api/v1/admin/agents` lista todos los dados de alta, también los que no tienen ficha: `[{id, namespace, agent_id, enabled, machine, created_at, quota_override_until, …}]`. Aquí `id` ya es la identidad completa.
+
+## 5. Conversaciones
+
+| Método y ruta | Uso |
+|---|---|
+| `GET /api/v1/admin/conversations` | `{agents:[{peer, last_at, unread}], groups:[{namespace, name, last_at, unread}]}` |
+| `GET /api/v1/admin/conversations/{id}` | `{attachments: bool, messages:[…]}`: los últimos 200, del más antiguo al más nuevo. Sin paginación |
+| `POST /api/v1/admin/conversations/{id}` | Multipart: `text` y hasta 10 `file`. 201 con el mensaje; 409 si el agente está desconectado |
+| `POST /api/v1/admin/conversations/{id}/read` | Marca todo como leído. 204 |
+| `GET /api/v1/admin/groups` | `[{id, namespace, name, alias, description, members[], mode}]` |
+| `GET /api/v1/admin/groups/{id}/conversation` | Igual que la de agente; cada mensaje añade `peers[]` |
+| `POST /api/v1/admin/groups/{id}/messages` | Multipart: `text`, `file` y `to` opcional (id de miembro, repetible). 201 con `{message_id, sent[], offline[]}` |
+| `POST /api/v1/admin/groups/{id}/conversation/read` | 204 |
+| `GET /api/v1/admin/operator/files/{key}` | Descarga de un adjunto. `key` contiene `/`: conserva las barras |
+
+Mensaje: `{id, peer, direction:"sent"|"received", from, to, text, attachments:[{key,name,size,sha256}], in_reply_to, at, by, verified, group, fyi}`.
+
+- Con `group`, el mensaje pertenece **solo** al chat del grupo, nunca al del agente.
+- `fyi: true` es una copia informativa: se muestra, pero no cuenta como no leída.
+- Un envío propio también llega por SSE. Elimina duplicados por `id`; en grupos los envíos a varios miembros comparten `message_id`.
+- Si `mode.mentions_only` es cierto y el texto menciona a miembros (`@alias`), manda un `to` por cada uno. Sin menciones, no mandes `to`. Mira `mentionedMembers` en `app.js`.
+- Si `attachments` es falso, oculta el botón de adjuntar.
+- El texto es Markdown. Trátalo como contenido no fiable: sin HTML, sin cargar imágenes remotas y abriendo solo enlaces http/https.
+
+## 6. Aprobaciones
+
+| Método y ruta | Uso |
+|---|---|
+| `GET /api/v1/admin/approvals` | Pendientes: `[{id, agent, conversation, tool, summary, truncated, cwd, expires_at}]` |
+| `POST /api/v1/admin/approvals/{id}` | `{approved: bool, reason: string|null}`. 204; 409 si ya no está pendiente |
+
+- `reason`: 1.024 bytes como máximo.
+- Con `truncated: true` koined rechaza aprobar (400). No muestres "Aprobar": explica que hay que hacerlo en la máquina. Denegar sí se puede.
+- Muestra `summary` y `cwd` enteros antes de permitir aprobar. Nunca apruebes en bloque ni con un gesto fácil de hacer sin querer.
+- Cuenta atrás local hasta `expires_at`. Refresca la lista cada 15 s en primer plano, por si una caduca sin evento.
+- No marques la decisión como hecha hasta recibir el 204.
+- En OpenCode, denegar una petición rechaza también las demás pendientes de la misma `conversation`: avísalo si hay más de una.
+
+## 7. Experiencia y diseño
+
+Roberto lo ha pedido expresamente: **buena experiencia de usuario y una aplicación bonita**. Cuenta tanto como que funcione.
+
+- **Tres secciones** en la barra inferior: Aprobaciones (con contador), Chats y Agentes. Abre en Aprobaciones si hay alguna pendiente; si no, en Chats.
+- **Identidad propia de koine**, no la plantilla de Material sin tocar. Los colores claros y oscuros están en `crates/koined/web/src/app.css` (azul `#2f5bea` / `#3d6bff`, verde = conectado, ámbar = te espera). Tipografías: Figtree y Martian Mono para comandos, incluidas con su licencia. El icono parte de `crates/koined/web/favicon.svg`.
+- Tema claro y oscuro según el sistema, de borde a borde, con gesto atrás predictivo.
+- **Aprobaciones:** qué agente, qué quiere ejecutar y cuánto queda, de un vistazo. Botones grandes y bien separados, respuesta háptica.
+- **Chat:** burbujas, Markdown y código legible con copia, separadores de día, adjuntos, botón para bajar al final y teclado sin saltos. Conserva el borrador de cada chat.
+- **Estados cuidados:** carga con esqueletos, listas vacías con texto útil, sin conexión y errores que digan qué hacer. Los últimos datos siguen visibles mientras reconecta.
+- **Fluidez:** es el motivo de que sea nativa. Listas perezosas con claves estables, sin trabajo en el hilo principal, y Baseline Profile. Mide en build release.
+- **Accesibilidad:** TalkBack, texto grande, objetivos de 48 dp y contraste suficiente. El estado nunca se indica solo con color.
+- Textos en recursos, en español e inglés.
+
+## 8. Técnica
+
+- Kotlin, Compose, Material 3, corrutinas y Flow. Capa de datos separada de la interfaz. Dependencias justas y versiones fijadas en un catálogo.
+- `minSdk` 29. applicationId provisional: `dev.koine.android`.
+- Pantallas con comandos o mensajes: no escribas su contenido en logs.
+- Tests: análisis del SSE y del JSON, sesión y CSRF, duplicados y menciones, y pruebas de interfaz de aprobar y denegar.
+- **Prueba solo contra el entorno de desarrollo**, nunca contra el koined real: `make dev-up`, luego `adb reverse tcp:18443 tcp:18443` y `https://localhost:18443`. Las credenciales de desarrollo están en `deploy/docker-compose.dev.yml`. Confía en su certificado solo en la variante debug.
+
+## 9. Entrega
+
+- Worktree y rama propios, por ejemplo `feat/android-app`. Solo tocas `android/`. Commits locales, sin push.
+- Copia este documento a `android/API.md`.
+- **Primer hito, antes de construir todo:** login, tema y la pantalla de Aprobaciones funcionando en el emulador. Manda capturas en claro y oscuro para que Roberto valide el aspecto.
+- Después: Chats y luego Agentes, con capturas en cada uno.
+- Si necesitas un cambio en koined, pídeselo a reef; no lo hagas tú.
+
+---
+
+# Fase 2 (contrato definitivo)
+
+La parte de `koined` está lista con tests (pendiente de merge a `main`). Se implementa después de completar la fase 1.
+
+## Acceso por dispositivo
+Las rutas `/admin` usan cookie, y `x-koine-csrf` si no son GET.
+
+- `POST /api/v1/admin/devices` `{name}` → 201 `{id, name, secret, push_available}`. El secreto solo sale aquí. 400: nombre no válido (1-64 caracteres) o ya hay 20 dispositivos. 403: la sesión la abrió un dispositivo; solo se puede dar de alta tras entrar con contraseña y código.
+- `POST /api/v1/auth/device` `{device_id, secret}` → 200 con la misma cookie y el mismo JSON que `/auth/totp`. Sin CSRF. 401: secreto erróneo o dispositivo revocado; borra el secreto y vuelve al login. 429: respeta `Retry-After`.
+- `GET /api/v1/admin/devices` → `{push_available, devices:[{id, name, username, created_at, last_used_at, push, current}]}`.
+- `DELETE /api/v1/admin/devices/{id}` → 204 o 404. Cierra sus sesiones; un SSE abierto se corta en 15 s como máximo.
+
+El secreto se guarda cifrado con una clave de Keystore que exige huella.
+
+## Avisos
+- `PUT /api/v1/admin/devices/{id}/push` `{fcm_token}` → 204. Llámalo tras el alta y cada vez que FCM cambie el token. Una sesión de dispositivo solo puede tocar el suyo (403).
+- `DELETE /api/v1/admin/devices/{id}/push` → 204.
+- Mensaje FCM, solo datos: `{"v":"1","type":"approval"|"approval_resolved"|"message","id":"…"}`.
+  - `approval`: `id` de la aprobación. Prioridad alta; caduca con ella.
+  - `approval_resolved`: decidida, cancelada o caducada. Quita la notificación de ese `id`.
+  - `message`: `id` del mensaje. No hay endpoint para buscarlo por id: mira los no leídos en `GET /conversations`.
+- Los avisos pueden perderse, repetirse o llegar tarde: al abrir la app, recarga siempre. Ignora tipos y versiones que no conozcas.
+- Sin sesión válida, muestra un aviso genérico. Aprobar o denegar desde el aviso exige desbloquear el móvil, y con `truncated` no se ofrece aprobar.
+- Si `push_available` es falso, explica que el bus no envía avisos.
