@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
@@ -34,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -80,6 +82,8 @@ data class LoginUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val sessionExpiredNotice: Boolean = false,
+    val infoNotice: String? = null,
+    val canBiometricSignIn: Boolean = false,
 )
 
 @Composable
@@ -92,6 +96,7 @@ fun LoginScreen(
     onSubmitCredentials: () -> Unit,
     onSubmitTotp: () -> Unit,
     onBackToCredentials: () -> Unit,
+    onBiometricSignIn: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
@@ -131,11 +136,45 @@ fun LoginScreen(
 
             Spacer(Modifier.height(24.dp))
 
-            if (state.sessionExpiredNotice && state.step == LoginUiStep.Credentials) {
+            if (state.infoNotice != null && state.step == LoginUiStep.Credentials) {
+                NoticeBanner(
+                    text = state.infoNotice,
+                    isError = false,
+                )
+                Spacer(Modifier.height(14.dp))
+            } else if (state.sessionExpiredNotice && state.step == LoginUiStep.Credentials) {
                 NoticeBanner(
                     text = stringResource(R.string.status_session_expired),
                     isError = false,
                 )
+                Spacer(Modifier.height(14.dp))
+            }
+
+            if (state.canBiometricSignIn && state.step == LoginUiStep.Credentials) {
+                OutlinedButton(
+                    onClick = onBiometricSignIn,
+                    enabled = !state.isLoading,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.brand),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.card,
+                        contentColor = colors.brandInk,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Fingerprint,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.size(10.dp))
+                    Text(
+                        text = stringResource(R.string.biometric_login_btn),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
             }
 

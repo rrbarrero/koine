@@ -133,6 +133,44 @@
     <string name="agents_waiting_approval">Esperando aprobación</string>
     <string name="agents_unassigned_machine">Otros agentes</string>
 
+    <!-- Fase 2: Dispositivos, Huella y Avisos -->
+    <string name="account_devices">Dispositivos</string>
+    <string name="biometric_login_btn">Entrar con huella</string>
+    <string name="biometric_prompt_enroll_title">Activar acceso con huella</string>
+    <string name="biometric_prompt_enroll_subtitle">Confirma tu huella para proteger la clave de este dispositivo.</string>
+    <string name="biometric_prompt_unlock_title">Entrar en Koine</string>
+    <string name="biometric_prompt_unlock_subtitle">Confirma tu huella para desbloquear %1$s.</string>
+    <string name="biometric_prompt_cancel">Cancelar</string>
+    <string name="biometric_offer_title">¿Activar acceso con huella?</string>
+    <string name="biometric_offer_body">La próxima vez podrás entrar sin volver a escribir contraseña ni código 2FA. La clave queda protegida en Android Keystore y puedes revocarla en cualquier momento.</string>
+    <string name="biometric_offer_device_name">Nombre del dispositivo</string>
+    <string name="biometric_offer_enable">Activar</string>
+    <string name="biometric_offer_skip">Ahora no</string>
+    <string name="biometric_invalidated_notice">Las huellas del móvil han cambiado. Por seguridad se ha borrado la clave guardada; vuelve a entrar con contraseña y código.</string>
+    <string name="biometric_revoked_notice">Este dispositivo ha sido revocado o ya no está autorizado. Vuelve a entrar con contraseña y código.</string>
+    <string name="devices_title">Dispositivos</string>
+    <string name="devices_empty">Todavía no hay dispositivos dados de alta.</string>
+    <string name="devices_current_badge">Este dispositivo</string>
+    <string name="devices_push_active">Avisos activos</string>
+    <string name="devices_push_unavailable">Este bus de Koine no tiene configurado el envío de avisos push.</string>
+    <string name="devices_revoke">Revocar</string>
+    <string name="devices_revoke_confirm_title">¿Revocar dispositivo?</string>
+    <string name="devices_revoke_confirm_body">Se cerrarán las sesiones de «%1$s» y su clave dejará de funcionar.</string>
+    <string name="notif_channel_approvals">Aprobaciones</string>
+    <string name="notif_channel_approvals_desc">Peticiones de aprobación pendientes de tus agentes</string>
+    <string name="notif_channel_messages">Mensajes</string>
+    <string name="notif_channel_messages_desc">Nuevos mensajes de agentes y grupos de trabajo</string>
+    <string name="notif_public_approval_title">Koine</string>
+    <string name="notif_public_approval_body">Tienes una aprobación pendiente</string>
+    <string name="notif_public_message_body">Nuevo mensaje</string>
+    <string name="notif_generic_body">Abre Koine para ver la actividad pendiente</string>
+    <string name="notif_approval_title">%1$s pide aprobación</string>
+    <string name="notif_approval_truncated">Comando truncado: revísalo en la máquina</string>
+    <string name="notif_message_title">Actividad en Koine</string>
+    <string name="notif_message_unread_one">1 mensaje sin leer</string>
+    <string name="notif_message_unread_other">%1$d mensajes sin leer</string>
+    <string name="notif_unlock_required">Desbloquea el móvil para aprobar o denegar peticiones.</string>
+
     <!-- Placeholders (respaldo) -->
     <string name="placeholder_chats_title">Chats</string>
     <string name="placeholder_chats_body">Las conversaciones con agentes y grupos se añadirán en el siguiente hito.</string>

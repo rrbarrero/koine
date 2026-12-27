@@ -197,6 +197,75 @@ class DevServerE2eTest {
         client.logout()
     }
 
+    @Test
+    fun phase2DevicesAndPushE2e(): Unit = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Pass -e phase2E2e true", args.getString("phase2E2e") == "true")
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = SecureSessionStore(context)
+        store.clearSessionKeepServerUrl()
+        val adminClient = KoineHttpClient(storage = store, allowDevLocalhostTls = true)
+
+        // 1. Admin logs in with password + real TOTP
+        val loginRes = adminClient.login(DEV_URL, DEV_USER, DEV_PASSWORD) as ApiResult.Success
+        val ticket = (loginRes.value as LoginStepResult.RequireCode).ticket
+        val totpRes = adminClient.verifyTotp(DEV_URL, ticket, generateTotp(DEV_TOTP_SECRET))
+        assertTrue("TOTP failed: $totpRes", totpRes is ApiResult.Success)
+
+        // 2. Enroll a new device via POST /api/v1/admin/devices
+        val createdRes = adminClient.createDevice("Pixel-E2E")
+        assertTrue("createDevice failed: $createdRes", createdRes is ApiResult.Success)
+        val created = (createdRes as ApiResult.Success).value
+        assertTrue(created.id.isNotBlank())
+        assertTrue(created.secret.isNotBlank())
+
+        // 3. Sign in with device credentials via POST /api/v1/auth/device
+        val deviceClient = KoineHttpClient(storage = store, allowDevLocalhostTls = true)
+        val devLogin = deviceClient.loginWithDevice(DEV_URL, created.id, created.secret)
+        assertTrue("loginWithDevice failed: $devLogin", devLogin is ApiResult.Success)
+
+        // 4. Register FCM token via PUT /api/v1/admin/devices/{id}/push
+        val pushRes = deviceClient.setPushToken(created.id, "e2e-fcm-token-123456")
+        assertTrue("setPushToken failed: $pushRes", pushRes is ApiResult.Success)
+
+        // 5. List devices and verify current == true and push == true
+        val listRes = deviceClient.listDevices()
+        assertTrue("listDevices failed: $listRes", listRes is ApiResult.Success)
+        val selfDevice = (listRes as ApiResult.Success).value.devices.firstOrNull { it.id == created.id }
+        assertNotNull("Enrolled device missing from listDevices", selfDevice)
+        assertTrue("Expected current=true", selfDevice!!.current)
+        assertTrue("Expected push=true", selfDevice.push)
+
+        // 6. Verify live SSE connects with device session
+        val sse = KoineSseClient(deviceClient.sseClient)
+        val sseEvents = withTimeout(10_000L) {
+            sse.streamEvents(
+                sessionProvider = { deviceClient.currentSession() },
+                onUnauthorizedOrClosed = { false },
+            ).take(2).toList()
+        }
+        assertTrue("Expected Connected event on device SSE", sseEvents.any { it is SseEvent.Connected })
+
+        // 7. Revoke device via DELETE /api/v1/admin/devices/{id}
+        val revokeRes = deviceClient.revokeDevice(created.id)
+        assertTrue("revokeDevice failed: $revokeRes", revokeRes is ApiResult.Success)
+
+        // 8. Verify revoked device session and device login both return 401 Unauthorized
+        val sessionAfterRevoke = deviceClient.refreshSession()
+        assertTrue(
+            "Expected Unauthorized after revoke, got $sessionAfterRevoke",
+            sessionAfterRevoke is ApiResult.Failure &&
+                sessionAfterRevoke.error is dev.koine.android.data.model.ApiError.Unauthorized,
+        )
+        val loginAfterRevoke = deviceClient.loginWithDevice(DEV_URL, created.id, created.secret)
+        assertTrue(
+            "Expected Unauthorized on loginWithDevice after revoke, got $loginAfterRevoke",
+            loginAfterRevoke is ApiResult.Failure &&
+                loginAfterRevoke.error is dev.koine.android.data.model.ApiError.Unauthorized,
+        )
+    }
+
     private fun generateTotp(base32Secret: String, timeStepSeconds: Long = 30L, digits: Int = 6): String {
         val key = decodeBase32(base32Secret)
         val counter = (System.currentTimeMillis() / 1000L) / timeStepSeconds

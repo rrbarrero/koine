@@ -17,6 +17,7 @@ import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.model.DeviceRecord
 import dev.koine.android.data.model.FailedOutgoingMessage
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
@@ -25,6 +26,9 @@ import dev.koine.android.data.model.MessageAttachment
 import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.SseEvent
+import dev.koine.android.data.push.FcmTokenHelper
+import dev.koine.android.data.storage.DecryptedDeviceCredential
+import javax.crypto.Cipher
 import dev.koine.android.ui.components.ConnectionIndicator
 import dev.koine.android.ui.login.LoginUiState
 import dev.koine.android.ui.login.LoginUiStep
@@ -77,6 +81,14 @@ data class AppUiState(
     val pendingAttachments: Map<String, List<PendingAttachment>> = emptyMap(),
     val failedMessages: Map<String, List<FailedOutgoingMessage>> = emptyMap(),
     val toastMessage: String? = null,
+    // Phase 2: Devices & Biometrics
+    val showDevicesScreen: Boolean = false,
+    val devices: List<DeviceRecord> = emptyList(),
+    val pushAvailable: Boolean = true,
+    val isLoadingDevices: Boolean = false,
+    val revokingDeviceIds: Set<String> = emptySet(),
+    val showBiometricOffer: Boolean = false,
+    val requestNotificationPermission: Boolean = false,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -84,10 +96,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as KoineApplication
     private val httpClient = app.httpClient
     private val sseClient = app.sseClient
+    val biometricStore = app.biometricDeviceStore
 
     private val _uiState = MutableStateFlow(
         AppUiState(
-            loginState = LoginUiState(serverUrl = httpClient.lastServerUrl()),
+            loginState = LoginUiState(
+                serverUrl = httpClient.lastServerUrl(),
+                canBiometricSignIn = biometricStore.hasEnrolledDevice(),
+            ),
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
@@ -262,7 +278,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             when (val result = httpClient.verifyTotp(current.serverUrl, current.ticket, current.totpCode)) {
-                is ApiResult.Success -> enterAuthenticated(result.value)
+                is ApiResult.Success -> enterAuthenticated(result.value, offerBiometric = !biometricStore.hasEnrolledDevice())
                 is ApiResult.Failure -> {
                     _uiState.update {
                         it.copy(
@@ -304,6 +320,172 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearToast() {
         _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    // ---- Phase 2: Devices, Biometrics & Push ----
+
+    fun dismissBiometricOffer() {
+        _uiState.update { it.copy(showBiometricOffer = false) }
+    }
+
+    fun clearNotificationPermissionRequest() {
+        _uiState.update { it.copy(requestNotificationPermission = false) }
+    }
+
+    fun enrollCurrentDevice(deviceName: String, authenticatedCipher: Cipher) {
+        val session = httpClient.currentSession() ?: return
+        viewModelScope.launch {
+            when (val res = httpClient.createDevice(deviceName)) {
+                is ApiResult.Success -> {
+                    val created = res.value
+                    biometricStore.saveEncryptedSecret(
+                        serverUrl = session.serverUrl,
+                        deviceId = created.id,
+                        deviceName = created.name,
+                        secret = created.secret,
+                        authenticatedCipher = authenticatedCipher,
+                    )
+                    _uiState.update {
+                        it.copy(
+                            showBiometricOffer = false,
+                            pushAvailable = created.pushAvailable,
+                            requestNotificationPermission = created.pushAvailable,
+                            toastMessage = if (!created.pushAvailable) {
+                                app.getString(R.string.devices_push_unavailable)
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                    syncFcmTokenIfEnrolled()
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            showBiometricOffer = false,
+                            errorMessage = formatGeneralError(res.error),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun signInWithDecryptedDevice(credential: DecryptedDeviceCredential) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(loginState = it.loginState.copy(isLoading = true, errorMessage = null, infoNotice = null))
+            }
+            when (val res = httpClient.loginWithDevice(credential.serverUrl, credential.deviceId, credential.secret)) {
+                is ApiResult.Success -> {
+                    enterAuthenticated(res.value, offerBiometric = false)
+                    syncFcmTokenIfEnrolled()
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        biometricStore.clearDeviceCredential()
+                        _uiState.update {
+                            it.copy(
+                                loginState = it.loginState.copy(
+                                    isLoading = false,
+                                    canBiometricSignIn = false,
+                                    infoNotice = app.getString(R.string.biometric_revoked_notice),
+                                ),
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                loginState = it.loginState.copy(
+                                    isLoading = false,
+                                    errorMessage = formatAuthError(res.error, isTotpStep = false),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun onBiometricKeyInvalidated() {
+        biometricStore.clearDeviceCredential()
+        _uiState.update {
+            it.copy(
+                loginState = it.loginState.copy(
+                    canBiometricSignIn = false,
+                    infoNotice = app.getString(R.string.biometric_invalidated_notice),
+                ),
+            )
+        }
+    }
+
+    fun openDevices() {
+        _uiState.update { it.copy(showDevicesScreen = true, isLoadingDevices = true) }
+        refreshDevices()
+    }
+
+    fun closeDevices() {
+        _uiState.update { it.copy(showDevicesScreen = false) }
+    }
+
+    fun refreshDevices() {
+        viewModelScope.launch {
+            when (val res = httpClient.listDevices()) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            devices = res.value.devices,
+                            pushAvailable = res.value.pushAvailable,
+                            isLoadingDevices = false,
+                        )
+                    }
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update { it.copy(isLoadingDevices = false) }
+                    if (res.error is ApiError.Unauthorized) handleSessionExpired()
+                }
+            }
+        }
+    }
+
+    fun revokeDevice(device: DeviceRecord) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(revokingDeviceIds = it.revokingDeviceIds + device.id) }
+            when (val res = httpClient.revokeDevice(device.id)) {
+                is ApiResult.Success -> {
+                    val localId = biometricStore.loadMetadata()?.deviceId
+                    if (device.current || device.id == localId) {
+                        biometricStore.clearDeviceCredential()
+                    }
+                    _uiState.update {
+                        it.copy(
+                            devices = it.devices.filterNot { d -> d.id == device.id },
+                            revokingDeviceIds = it.revokingDeviceIds - device.id,
+                        )
+                    }
+                    if (device.current) {
+                        handleSessionExpired()
+                    }
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            revokingDeviceIds = it.revokingDeviceIds - device.id,
+                            errorMessage = formatGeneralError(res.error),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun syncFcmTokenIfEnrolled() {
+        val deviceId = biometricStore.loadMetadata()?.deviceId ?: return
+        viewModelScope.launch {
+            val token = FcmTokenHelper.fetchTokenOrNull(app) ?: return@launch
+            httpClient.setPushToken(deviceId, token)
+        }
     }
 
     // ---- Chats ----
@@ -576,14 +758,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun enterAuthenticated(session: ActiveSession) {
+    private fun enterAuthenticated(session: ActiveSession, offerBiometric: Boolean = false) {
         _uiState.update {
             it.copy(
                 screen = AppScreen.Main,
                 session = session,
-                loginState = LoginUiState(serverUrl = session.serverUrl),
+                loginState = LoginUiState(
+                    serverUrl = session.serverUrl,
+                    canBiometricSignIn = biometricStore.hasEnrolledDevice(),
+                ),
                 isLoadingApprovals = true,
                 isLoadingChats = true,
+                showBiometricOffer = offerBiometric,
                 errorMessage = null,
             )
         }
@@ -909,6 +1095,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 loginState = LoginUiState(
                     serverUrl = httpClient.lastServerUrl(),
                     sessionExpiredNotice = true,
+                    canBiometricSignIn = biometricStore.hasEnrolledDevice(),
                 ),
                 drafts = preservedDrafts,
             )

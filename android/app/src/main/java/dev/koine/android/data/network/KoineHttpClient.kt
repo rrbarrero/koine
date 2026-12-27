@@ -11,6 +11,10 @@ import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.ConversationResponse
 import dev.koine.android.data.model.ConversationsActivityResponse
+import dev.koine.android.data.model.CreateDeviceRequest
+import dev.koine.android.data.model.CreateDeviceResponse
+import dev.koine.android.data.model.DeviceLoginRequest
+import dev.koine.android.data.model.DevicesListResponse
 import dev.koine.android.data.model.ErrorResponse
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.GroupSendResponse
@@ -19,6 +23,7 @@ import dev.koine.android.data.model.LoginRequest
 import dev.koine.android.data.model.LoginResponse
 import dev.koine.android.data.model.LoginStepResult
 import dev.koine.android.data.model.PendingAttachment
+import dev.koine.android.data.model.PushTokenRequest
 import dev.koine.android.data.model.SessionResponse
 import dev.koine.android.data.model.TotpRequest
 import dev.koine.android.data.storage.SessionStorage
@@ -68,6 +73,11 @@ interface KoineApi {
     suspend fun markGroupConversationRead(groupId: String): ApiResult<Unit>
     suspend fun downloadAttachment(key: String, destFile: File): ApiResult<File>
     suspend fun fetchAdminAgents(): ApiResult<List<AdminAgentRecord>>
+    suspend fun createDevice(name: String): ApiResult<CreateDeviceResponse>
+    suspend fun listDevices(): ApiResult<DevicesListResponse>
+    suspend fun revokeDevice(deviceId: String): ApiResult<Unit>
+    suspend fun setPushToken(deviceId: String, fcmToken: String): ApiResult<Unit>
+    suspend fun clearPushToken(deviceId: String): ApiResult<Unit>
 }
 
 class KoineHttpClient(
@@ -137,6 +147,38 @@ class KoineHttpClient(
             .toRequestBody(JSON_MEDIA_TYPE)
         val request = Request.Builder()
             .url("$normalized/api/v1/auth/totp")
+            .post(body)
+            .build()
+
+        return execute(request) { response, rawBody ->
+            val cookie = extractSessionCookie(response.headers("Set-Cookie"))
+                ?: throw IllegalStateException("Missing koine_session cookie")
+            val parsed = KoineJson.decodeFromString<SessionResponse>(rawBody)
+            val session = ActiveSession(
+                serverUrl = normalized,
+                username = parsed.username,
+                cookie = cookie,
+                csrf = parsed.csrf,
+                expiresAt = parsed.expiresAt,
+            )
+            activeSession = session
+            storage.saveSession(normalized, cookie, parsed.username)
+            session
+        }
+    }
+
+    override suspend fun loginWithDevice(
+        serverUrl: String,
+        deviceId: String,
+        secret: String,
+    ): ApiResult<ActiveSession> {
+        val normalized = normalizeServerUrl(serverUrl)
+            ?: return ApiResult.Failure(ApiError.BadRequest("Invalid HTTPS URL"))
+
+        val body = KoineJson.encodeToString(DeviceLoginRequest(deviceId = deviceId, secret = secret))
+            .toRequestBody(JSON_MEDIA_TYPE)
+        val request = Request.Builder()
+            .url("$normalized/api/v1/auth/device")
             .post(body)
             .build()
 
@@ -380,6 +422,70 @@ class KoineHttpClient(
             .build()
         return execute(request) { _, rawBody ->
             KoineJson.decodeFromString<List<AdminAgentRecord>>(rawBody)
+        }
+    }
+
+    override suspend fun createDevice(name: String): ApiResult<CreateDeviceResponse> {
+        val payload = KoineJson.encodeToString(CreateDeviceRequest(name = name.trim().take(64)))
+        return executeJsonMutationWithCsrfRetry(
+            buildRequest = { session ->
+                Request.Builder()
+                    .url("${session.serverUrl}/api/v1/admin/devices")
+                    .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                    .header(CSRF_HEADER, session.csrf)
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+            },
+            parse = { _, rawBody -> KoineJson.decodeFromString<CreateDeviceResponse>(rawBody) },
+        )
+    }
+
+    override suspend fun listDevices(): ApiResult<DevicesListResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/devices")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<DevicesListResponse>(rawBody)
+        }
+    }
+
+    override suspend fun revokeDevice(deviceId: String): ApiResult<Unit> {
+        val encoded = encodePathSegment(deviceId)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/devices/$encoded")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .delete()
+                .build()
+        }
+    }
+
+    override suspend fun setPushToken(deviceId: String, fcmToken: String): ApiResult<Unit> {
+        val encoded = encodePathSegment(deviceId)
+        val payload = KoineJson.encodeToString(PushTokenRequest(fcmToken = fcmToken))
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/devices/$encoded/push")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .put(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        }
+    }
+
+    override suspend fun clearPushToken(deviceId: String): ApiResult<Unit> {
+        val encoded = encodePathSegment(deviceId)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/devices/$encoded/push")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .delete()
+                .build()
         }
     }
 

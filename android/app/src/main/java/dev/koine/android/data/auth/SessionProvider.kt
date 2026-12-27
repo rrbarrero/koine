@@ -15,6 +15,7 @@ interface SessionProvider {
     suspend fun restoreSession(): ApiResult<ActiveSession?>
     suspend fun login(serverUrl: String, username: String, password: String): ApiResult<LoginStepResult>
     suspend fun verifyTotp(serverUrl: String, ticket: String, code: String): ApiResult<ActiveSession>
+    suspend fun loginWithDevice(serverUrl: String, deviceId: String, secret: String): ApiResult<ActiveSession>
     suspend fun refreshSession(): ApiResult<ActiveSession>
     suspend fun logout(): ApiResult<Unit>
     fun clearLocalSession()

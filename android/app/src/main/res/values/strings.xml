@@ -133,6 +133,44 @@
     <string name="agents_waiting_approval">Waiting for approval</string>
     <string name="agents_unassigned_machine">Other agents</string>
 
+    <!-- Phase 2: Devices, Biometrics & Push -->
+    <string name="account_devices">Devices</string>
+    <string name="biometric_login_btn">Sign in with biometrics</string>
+    <string name="biometric_prompt_enroll_title">Enable biometric sign-in</string>
+    <string name="biometric_prompt_enroll_subtitle">Confirm your fingerprint to protect this device\'s Koine key.</string>
+    <string name="biometric_prompt_unlock_title">Sign in to Koine</string>
+    <string name="biometric_prompt_unlock_subtitle">Verify your fingerprint to unlock %1$s.</string>
+    <string name="biometric_prompt_cancel">Cancel</string>
+    <string name="biometric_offer_title">Enable fingerprint sign-in?</string>
+    <string name="biometric_offer_body">Sign in faster next time without re-entering your password and 2FA code. The device key is protected by Android Keystore and can be revoked anytime.</string>
+    <string name="biometric_offer_device_name">Device name</string>
+    <string name="biometric_offer_enable">Enable</string>
+    <string name="biometric_offer_skip">Not now</string>
+    <string name="biometric_invalidated_notice">Device biometrics changed. For your security, the saved device key was removed—sign in with your password and 2FA code again.</string>
+    <string name="biometric_revoked_notice">This device was revoked or is no longer authorized. Sign in with your password and 2FA code.</string>
+    <string name="devices_title">Devices</string>
+    <string name="devices_empty">No enrolled devices yet.</string>
+    <string name="devices_current_badge">This device</string>
+    <string name="devices_push_active">Push enabled</string>
+    <string name="devices_push_unavailable">This Koine server does not send push notifications.</string>
+    <string name="devices_revoke">Revoke</string>
+    <string name="devices_revoke_confirm_title">Revoke device?</string>
+    <string name="devices_revoke_confirm_body">Sessions for "%1$s" will be closed immediately and its key will stop working.</string>
+    <string name="notif_channel_approvals">Approvals</string>
+    <string name="notif_channel_approvals_desc">Pending tool execution approvals from your agents</string>
+    <string name="notif_channel_messages">Messages</string>
+    <string name="notif_channel_messages_desc">New messages from agents and working groups</string>
+    <string name="notif_public_approval_title">Koine</string>
+    <string name="notif_public_approval_body">Pending approval waiting for you</string>
+    <string name="notif_public_message_body">New message</string>
+    <string name="notif_generic_body">Open Koine to view pending activity</string>
+    <string name="notif_approval_title">%1$s needs approval</string>
+    <string name="notif_approval_truncated">Command truncated — review on the machine</string>
+    <string name="notif_message_title">New Koine activity</string>
+    <string name="notif_message_unread_one">1 unread message</string>
+    <string name="notif_message_unread_other">%1$d unread messages</string>
+    <string name="notif_unlock_required">Unlock your phone to approve or deny requests.</string>
+
     <!-- Placeholders (kept for fallback) -->
     <string name="placeholder_chats_title">Chats</string>
     <string name="placeholder_chats_body">Agent and working group conversations will be added in the next milestone.</string>

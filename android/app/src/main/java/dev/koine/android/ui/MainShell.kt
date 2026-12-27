@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -92,6 +93,7 @@ fun MainShell(
     onRefreshChats: () -> Unit = {},
     onRefreshAgents: () -> Unit = {},
     onOpenChat: (ChatTarget) -> Unit = {},
+    onOpenDevices: () -> Unit = {},
     onLogout: () -> Unit,
 ) {
     val colors = KoineTheme.colors
@@ -177,6 +179,20 @@ fun MainShell(
                                 },
                                 onClick = {},
                                 enabled = false,
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.account_devices)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Smartphone,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showAccountMenu = false
+                                    onOpenDevices()
+                                },
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.account_logout)) },

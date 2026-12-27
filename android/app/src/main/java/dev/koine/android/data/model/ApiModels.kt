@@ -206,6 +206,53 @@ data class AdminAgentRecord(
     val createdAt: String? = null,
 )
 
+@Serializable
+data class CreateDeviceRequest(
+    val name: String,
+)
+
+@Serializable
+data class CreateDeviceResponse(
+    val id: String,
+    val name: String,
+    val secret: String,
+    @SerialName("push_available")
+    val pushAvailable: Boolean = false,
+)
+
+@Serializable
+data class DeviceLoginRequest(
+    @SerialName("device_id")
+    val deviceId: String,
+    val secret: String,
+)
+
+@Serializable
+data class DeviceRecord(
+    val id: String,
+    val name: String,
+    val username: String = "",
+    @SerialName("created_at")
+    val createdAt: String = "",
+    @SerialName("last_used_at")
+    val lastUsedAt: String? = null,
+    val push: Boolean = false,
+    val current: Boolean = false,
+)
+
+@Serializable
+data class DevicesListResponse(
+    @SerialName("push_available")
+    val pushAvailable: Boolean = false,
+    val devices: List<DeviceRecord> = emptyList(),
+)
+
+@Serializable
+data class PushTokenRequest(
+    @SerialName("fcm_token")
+    val fcmToken: String,
+)
+
 sealed interface ChatTarget {
     val key: String
 
