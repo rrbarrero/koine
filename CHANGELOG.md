@@ -19,6 +19,12 @@ uses [semantic versioning](https://semver.org/).
   and `make deploy` (`KOINED_FCM_KEY_FILE` elsewhere); only then can
   koined's container reach the Internet.
 
+### Security
+
+- `ws_stream_tungstenite` 0.15.1 (RUSTSEC-2026-0694): the other end of an
+  MQTT WebSocket connection could overflow the stack of `koine` or `koined`
+  with many messages without data.
+
 ## [0.24.7] - 2026-12-17
 
 ### Added

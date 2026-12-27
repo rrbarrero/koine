@@ -6,6 +6,10 @@ ignore = [
     # double (dev-dependency of `koine`). No shipped binary contains it.
     "RUSTSEC-2026-0346",
     "RUSTSEC-2026-0349",
+    # ws_stream_tungstenite 0.13.0 comes only from rumqttd, the same test
+    # double. The copy koine and koined ship, through rumqttc, is 0.15.1,
+    # which carries the fix.
+    "RUSTSEC-2026-0694",
     # rustls-webpki 0.102.8 is a dependency of rumqttc 0.25.1, which only
     # names its error type and uses it in `TlsConfiguration::Simple`. koine
     # and koined pass their own rustls 0.23 `ClientConfig`
