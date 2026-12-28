@@ -155,6 +155,10 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
             world.store.clone(),
             group_bus.clone(),
         )),
+        favorites: Arc::new(crate::app::favorites::Favorites::new(
+            world.store.clone(),
+            world.clock.clone(),
+        )),
         host_labels: Arc::new(crate::app::host_labels::HostLabels::new(
             world.store.clone(),
             world.clock.clone(),
@@ -1437,6 +1441,10 @@ async fn card_feed_sends_a_snapshot_then_changes_and_ends_with_the_session() {
         ("host_labels".to_owned(), json!([]))
     );
     assert_eq!(
+        next_event(&mut body).await.unwrap(),
+        ("favorites".to_owned(), json!([]))
+    );
+    assert_eq!(
         (snapshot[0]["id"].as_str(), snapshot[0]["alias"].as_str()),
         (Some("a"), Some("faro"))
     );
@@ -2310,6 +2318,95 @@ async fn the_operators_card_follows_the_namespaces() {
 
 async fn put(api: &Api, s: &Session, uri: &str, body: Value) -> Resp {
     call(&api.public, "PUT", uri, PANEL_PEER, &s.write(), body).await
+}
+
+#[tokio::test]
+async fn favorites_are_shared_announced_and_go_with_their_agent_or_group() {
+    let api = api();
+    let s = login(&api).await;
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/namespaces",
+        json!({"name": "team"}),
+    )
+    .await;
+    let (_, _, machine) = enroll_machine(&api, &s, "team", "m").await;
+    provision(&api, &machine, "m-bob", 1).await;
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/groups",
+        json!({"namespace": "team", "name": "payments"}),
+    )
+    .await;
+    let bob = "/api/v1/admin/favorites/agent/team:m-bob";
+    let payments = "/api/v1/admin/favorites/group/team:payments";
+    let (fav_bob, fav_payments) = (
+        json!({"kind": "agent", "id": "team:m-bob"}),
+        json!({"kind": "group", "id": "team:payments"}),
+    );
+
+    let r = call(&api.public, "PUT", bob, PANEL_PEER, &s.read(), Value::Null).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "CSRF is required");
+    assert_eq!(
+        delete(&api, &[], bob).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    for (uri, status) in [
+        ("host/team:m-bob", StatusCode::BAD_REQUEST),
+        ("agent/m-bob", StatusCode::BAD_REQUEST),
+        ("group/team:Bad", StatusCode::BAD_REQUEST),
+        ("agent/team:ghost", StatusCode::NOT_FOUND),
+        ("group/team:ghost", StatusCode::NOT_FOUND),
+    ] {
+        let uri = format!("/api/v1/admin/favorites/{uri}");
+        let r = put(&api, &s, &uri, Value::Null).await;
+        assert_eq!(r.status, status, "{uri}");
+    }
+
+    let mut feed = open_feed(&api, &s.read()).await.into_body();
+    for expected in ["snapshot", "approvals", "host_labels"] {
+        assert_eq!(next_event(&mut feed).await.unwrap().0, expected);
+    }
+    let favorites = |list: Value| ("favorites".to_owned(), list);
+    assert_eq!(next_event(&mut feed).await.unwrap(), favorites(json!([])));
+    // Twice is once: the second changes nothing and is not announced.
+    for uri in [bob, bob, payments] {
+        let r = put(&api, &s, uri, Value::Null).await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT);
+    }
+    // Both were added at the same instant, so they come agents first.
+    let both = json!([fav_bob, fav_payments]);
+    assert_eq!(
+        next_event(&mut feed).await.unwrap(),
+        favorites(both.clone())
+    );
+    let listed = get(&api, &s, "/api/v1/admin/conversations").await;
+    assert_eq!(listed.body["favorites"], both);
+
+    // Deleting the group takes its favorite.
+    let group = "/api/v1/admin/groups/team:payments";
+    delete(&api, &s.write(), group).await;
+    assert_eq!(
+        next_event(&mut feed).await.unwrap(),
+        favorites(json!([fav_bob]))
+    );
+    // So does deleting the agent; removing it afterwards is harmless.
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/agents/team:m-bob/disable",
+        Value::Null,
+    )
+    .await;
+    let r = delete(&api, &s.write(), "/api/v1/admin/agents/team:m-bob").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    assert_eq!(next_event(&mut feed).await.unwrap(), favorites(json!([])));
+    for uri in [bob, payments] {
+        let r = delete(&api, &s.write(), uri).await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT);
+    }
 }
 
 /// Members of `group` as the bridges of `ns` see them.
@@ -3651,6 +3748,7 @@ async fn card_feed_sends_pending_approvals_when_they_change() {
     );
     assert_eq!(list[0]["agent"], "tools:host-agy");
     assert_eq!(next_event(&mut body).await.unwrap().0, "host_labels");
+    assert_eq!(next_event(&mut body).await.unwrap().0, "favorites");
 
     // A repeated delivery leaves the list as it was, so nothing is sent;
     // the next event is the new request.
@@ -4664,7 +4762,7 @@ async fn hosts_get_labels_that_no_two_hosts_share() {
 
     let feed = open_feed(&api, &s.read()).await;
     let mut feed = feed.into_body();
-    for expected in ["snapshot", "approvals", "host_labels"] {
+    for expected in ["snapshot", "approvals", "host_labels", "favorites"] {
         assert_eq!(next_event(&mut feed).await.unwrap().0, expected);
     }
 

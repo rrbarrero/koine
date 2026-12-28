@@ -7,6 +7,7 @@ pub mod attachment;
 pub mod audit;
 pub mod credentials;
 pub mod device;
+pub mod favorite;
 pub mod flood;
 pub mod host_label;
 pub mod invite;

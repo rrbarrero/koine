@@ -79,13 +79,18 @@ pub async fn conversation(
 /// `GET /api/v1/admin/conversations`: when each chat last had a message,
 /// that message's beginning, and how many the operator has not read, for a
 /// list of chats. A message of a group counts for the group, not for its
-/// agent.
+/// agent. `favorites` lists the favorite chats.
 pub async fn activity(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return admin_error(&e);
     }
+    let favorites = match super::api_favorites::listing(&state.favorites) {
+        Ok(list) => list,
+        Err(e) => return operator_error(&e.into()),
+    };
     match state.operator.activity() {
         Ok((chats, groups)) => Json(json!({
+            "favorites": favorites,
             "agents": chats.iter().map(|c| json!({
                 "peer": c.peer.to_string(), "unread": c.unread, "last_at": c.last.at,
                 "last_text": c.last.text, "last_direction": c.last.direction.as_str(),

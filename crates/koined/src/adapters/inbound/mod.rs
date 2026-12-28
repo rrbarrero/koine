@@ -5,6 +5,7 @@ mod api_approvals;
 pub mod api_attachments;
 pub mod api_devices;
 pub mod api_enroll;
+pub mod api_favorites;
 pub mod api_groups;
 pub mod api_host_labels;
 pub mod api_launch;
@@ -28,6 +29,7 @@ use chrono::Duration;
 use crate::app::admin::Admin;
 use crate::app::attachments::Attachments;
 use crate::app::enroll::Enrollment;
+use crate::app::favorites::Favorites;
 use crate::app::groups::WorkingGroups;
 use crate::app::host_labels::HostLabels;
 use crate::app::live::LiveCards;
@@ -63,6 +65,8 @@ pub struct PublicState {
     pub rosters: Arc<Rosters>,
     /// Names the panel shows for hosts.
     pub host_labels: Arc<HostLabels>,
+    /// Favorite chats.
+    pub favorites: Arc<Favorites>,
     /// Whether koined can send notifications to devices.
     pub push: bool,
     /// Public host name, shown in authenticator apps.
@@ -144,6 +148,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route(
             "/api/v1/admin/machines/{id}",
             delete(api_admin::delete_machine),
+        )
+        .route(
+            "/api/v1/admin/favorites/{kind}/{id}",
+            put(api_favorites::add).delete(api_favorites::remove),
         )
         .route("/api/v1/admin/host-labels", get(api_host_labels::list))
         .route(

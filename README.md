@@ -287,8 +287,9 @@ Groups with no messages yet are at the end. An agent with no conversation
 yet shows only while it waits for you, is a favorite or is open: search for
 it in the list, or open it from **Agents**, to start one. The star in a
 conversation's header adds it to **Favorites**, a section you can fold with
-a click on its title; the browser keeps the favorites. The bus keeps what
-you have read, so every browser shows the same. In a conversation, its picture or name in the header
+a click on its title. The bus keeps the favorites and what you have read,
+so every browser and the app show the same; the favorites an earlier version
+kept in a browser move there the first time it opens the panel. In a conversation, its picture or name in the header
 opens its info: an agent's details and groups, or a group's purpose,
 members and names. Each agent shows its client's icon and how it is
 (online and in which project, paused for quota, disabled). Click one, or an agent in **Agents**,

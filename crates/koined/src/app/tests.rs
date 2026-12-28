@@ -337,6 +337,22 @@ impl Store for CountingStore {
     ) -> Result<bool, StoreError> {
         self.inner.set_host_label(host, label, now, audit)
     }
+    fn favorites(&self) -> Result<Vec<crate::domain::favorite::Favorite>, StoreError> {
+        self.inner.favorites()
+    }
+    fn add_favorite(
+        &self,
+        chat: &crate::domain::favorite::Favorite,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, StoreError> {
+        self.inner.add_favorite(chat, now)
+    }
+    fn remove_favorite(
+        &self,
+        chat: &crate::domain::favorite::Favorite,
+    ) -> Result<bool, StoreError> {
+        self.inner.remove_favorite(chat)
+    }
     fn insert_attachment(&self, a: &StoredAttachment) -> Result<(), StoreError> {
         self.inner.insert_attachment(a)
     }

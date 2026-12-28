@@ -16,6 +16,7 @@ use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::AuditEvent;
 use crate::domain::device::Device;
+use crate::domain::favorite::Favorite;
 use crate::domain::host_label::HostLabel;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
@@ -305,6 +306,14 @@ pub trait Store: Send + Sync {
         now: DateTime<Utc>,
         audit: &AuditEvent,
     ) -> Result<bool, StoreError>;
+    /// The operator's favorite chats, in the order they were added. Deleting
+    /// an agent or a group removes its own.
+    fn favorites(&self) -> Result<Vec<Favorite>, StoreError>;
+    /// Adds a favorite: `false` if it already was one, `NotFound` if its
+    /// agent or group does not exist, `Conflict` past the most allowed.
+    fn add_favorite(&self, chat: &Favorite, now: DateTime<Utc>) -> Result<bool, StoreError>;
+    /// Removes a favorite; `false` if it was not one.
+    fn remove_favorite(&self, chat: &Favorite) -> Result<bool, StoreError>;
     /// Records a verified attachment.
     fn insert_attachment(&self, attachment: &StoredAttachment) -> Result<(), StoreError>;
     /// An attachment by key.

@@ -15,6 +15,7 @@ use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::domain::device::Device;
+use crate::domain::favorite::Favorite;
 use crate::domain::host_label::HostLabel;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
@@ -33,6 +34,7 @@ use crate::ports::{
 use super::sqlite_approvals;
 use super::sqlite_devices;
 use super::sqlite_events;
+use super::sqlite_favorites;
 use super::sqlite_host_labels;
 use super::sqlite_reserves;
 use super::sqlite_tasks;
@@ -211,6 +213,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     WHERE group_id IS NOT NULL GROUP BY group_id;
 ",
     sqlite_devices::MIGRATION,
+    sqlite_favorites::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -251,7 +254,7 @@ pub(super) fn parse_ts(s: &str) -> rusqlite::Result<DateTime<Utc>> {
         })
 }
 
-fn invalid<E: std::error::Error + Send + Sync + 'static>(e: E) -> rusqlite::Error {
+pub(super) fn invalid<E: std::error::Error + Send + Sync + 'static>(e: E) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
 }
 
@@ -1387,6 +1390,18 @@ impl Store for SqliteStore {
         })
     }
 
+    fn favorites(&self) -> Result<Vec<Favorite>, StoreError> {
+        self.with(|c| sqlite_favorites::list(c))
+    }
+
+    fn add_favorite(&self, chat: &Favorite, now: DateTime<Utc>) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_favorites::add(c, chat, now))
+    }
+
+    fn remove_favorite(&self, chat: &Favorite) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_favorites::remove(c, chat))
+    }
+
     fn host_labels(&self) -> Result<Vec<HostLabel>, StoreError> {
         self.with(|c| sqlite_host_labels::list(c))
     }
@@ -2457,6 +2472,40 @@ mod tests {
                 .filter(|l| l.contains("SEARCH m USING INTEGER PRIMARY KEY"));
             assert_eq!(by_id.count(), 1, "{plan:?}");
         }
+    }
+
+    #[test]
+    fn favorites_keep_their_order_and_have_a_limit() {
+        use crate::domain::favorite::MAX_FAVORITES;
+        let s = SqliteStore::in_memory().unwrap();
+        let ns = Namespace::parse("team").unwrap();
+        s.create_namespace(&ns, "", now()).unwrap();
+        let group = |n: usize| {
+            let name = GroupName::parse(format!("g{n}")).unwrap();
+            Favorite::Group(ns.clone(), name)
+        };
+        for n in 0..=MAX_FAVORITES {
+            let Favorite::Group(ns, name) = group(n) else {
+                unreachable!()
+            };
+            s.create_group(&ns, &name, "", now()).unwrap();
+        }
+        // The last added comes last, whatever its name.
+        let at = |n: usize| now() + chrono::Duration::seconds(n as i64);
+        for n in (0..MAX_FAVORITES).rev() {
+            assert!(s.add_favorite(&group(n), at(MAX_FAVORITES - n)).unwrap());
+        }
+        assert!(!s.add_favorite(&group(3), now()).unwrap(), "already one");
+        let list = s.favorites().unwrap();
+        assert_eq!(list.len(), MAX_FAVORITES);
+        assert_eq!(list.last(), Some(&group(0)));
+        assert!(matches!(
+            s.add_favorite(&group(MAX_FAVORITES), now()),
+            Err(StoreError::Conflict(_))
+        ));
+        assert!(s.remove_favorite(&group(3)).unwrap());
+        assert!(!s.remove_favorite(&group(3)).unwrap());
+        assert!(s.add_favorite(&group(MAX_FAVORITES), now()).unwrap());
     }
 
     #[test]

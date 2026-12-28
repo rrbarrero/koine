@@ -4,6 +4,7 @@ pub mod admin;
 pub mod attachments;
 pub mod audit;
 pub mod enroll;
+pub mod favorites;
 pub mod groups;
 pub mod host_labels;
 pub mod janitor;

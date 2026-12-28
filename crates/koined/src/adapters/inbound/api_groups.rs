@@ -228,6 +228,8 @@ pub async fn delete(
         Ok(by) => by,
         Err(r) => return *r,
     };
+    // It went with the group, if it was one.
+    state.favorites.changed();
     if let Some((ns, group)) = before {
         tell(&state, &by, &ns, &group, GroupChange::Deleted).await;
     }

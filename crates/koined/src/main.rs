@@ -19,6 +19,7 @@ use koined::adapters::outbound::{OsRandom, SystemClock, install_crypto_provider}
 use koined::app::admin::{Admin, DEFAULT_LOGIN_FAILURES, reset_totp};
 use koined::app::attachments::Attachments;
 use koined::app::enroll::Enrollment;
+use koined::app::favorites::Favorites;
 use koined::app::groups::WorkingGroups;
 use koined::app::host_labels::HostLabels;
 use koined::app::janitor::Janitor;
@@ -283,6 +284,7 @@ async fn main() -> anyhow::Result<()> {
         operator: operator.clone(),
         groups: groups.clone(),
         rosters: rosters.clone(),
+        favorites: Arc::new(Favorites::new(store.clone(), clock.clone())),
         host_labels: Arc::new(HostLabels::new(store.clone(), clock.clone(), live.clone())),
         push: push.is_some(),
         public_host: public_host(&cfg.public_api_url),

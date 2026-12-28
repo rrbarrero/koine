@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Favorite chats are kept on the bus, so every browser and the app share
+  them: `PUT` and `DELETE /api/v1/admin/favorites/{agent|group}/{id}`, the
+  list in `GET /api/v1/admin/conversations` (`favorites`) and in the live
+  feed (`favorites`). At most 200. Each browser moves there, once, the ones
+  it kept. Deleting an agent or a group removes its favorite.
+
 ### Changed
 
 - The panel's list of chats mixes agents and groups, the one with the latest

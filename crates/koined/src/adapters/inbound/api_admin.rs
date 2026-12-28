@@ -24,6 +24,7 @@ use super::PublicState;
 use super::api_enroll::too_many;
 use super::rate_limit::Endpoint;
 use crate::app::admin::{Admin, AdminError, AdminSession, LoginStep, SignedIn};
+use crate::app::favorites::Favorites;
 use crate::app::host_labels::HostLabels;
 use crate::app::live::{CardChange, LiveCards};
 use crate::app::operator::Operator;
@@ -569,8 +570,9 @@ pub async fn delete_agent(
     };
     match state.admin.delete_agent(&by, &id).await {
         Ok(()) => {
-            // Its memberships went with it.
+            // Its memberships and favorite went with it.
             super::api_groups::publish(&state).await;
+            state.favorites.changed();
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => error(&e),
@@ -615,6 +617,7 @@ pub async fn delete_namespace(
     match state.admin.delete_namespace(&by, &name) {
         Ok(()) => {
             super::api_groups::publish(&state).await;
+            state.favorites.changed();
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => error(&e),
@@ -700,6 +703,10 @@ struct Feed {
     approvals: tokio::sync::broadcast::Receiver<()>,
     label_changes: tokio::sync::broadcast::Receiver<()>,
     host_labels: Arc<HostLabels>,
+    favorite_changes: tokio::sync::broadcast::Receiver<()>,
+    favorites: Arc<Favorites>,
+    /// Last favorites sent, so an unchanged list is not sent again.
+    sent_favorites: Option<String>,
     task_changes: tokio::sync::broadcast::Receiver<()>,
     /// Last pending list sent, so an unchanged list is not sent again.
     sent_approvals: Option<String>,
@@ -763,6 +770,24 @@ impl Feed {
             Err(e) => tracing::warn!("could not read host labels for the feed: {e}"),
         }
     }
+
+    /// Queues the favorite chats when they differ from the last sent.
+    fn queue_favorites(&mut self) {
+        let data = match super::api_favorites::listing(&self.favorites) {
+            Ok(list) => list.to_string(),
+            // The next read of the conversations catches up.
+            Err(e) => {
+                tracing::warn!("could not read the favorites for the feed: {e}");
+                return;
+            }
+        };
+        if self.sent_favorites.as_deref() == Some(data.as_str()) {
+            return;
+        }
+        self.pending
+            .push_back(Event::default().event("favorites").data(data.clone()));
+        self.sent_favorites = Some(data);
+    }
 }
 
 fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
@@ -807,6 +832,10 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
                     Ok(()) | Err(RecvError::Lagged(_)) => feed.queue_host_labels(),
                     Err(RecvError::Closed) => return None,
                 },
+                tick = feed.favorite_changes.recv() => match tick {
+                    Ok(()) | Err(RecvError::Lagged(_)) => feed.queue_favorites(),
+                    Err(RecvError::Closed) => return None,
+                },
                 // The panel reads the tasks again.
                 tick = feed.task_changes.recv() => match tick {
                     Ok(()) | Err(RecvError::Lagged(_)) => feed.pending.push_back(
@@ -828,7 +857,8 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
 /// `GET /api/v1/admin/events`: server-sent events with every agent card
 /// (`snapshot`), then each change (`card`, `removed`) and each message the
 /// operator sends or receives (`message`), and the pending tool approvals
-/// (`approvals`) and the host labels (`host_labels`) at the start and
+/// (`approvals`), the host labels (`host_labels`) and the favorite chats
+/// (`favorites`, the whole list) at the start and
 /// whenever they change, and `tasks` whenever the group tasks change.
 pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
@@ -846,6 +876,9 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
         messages: state.operator.subscribe(),
         approvals: state.operator.follow_approvals(),
         label_changes: state.host_labels.follow(),
+        favorite_changes: state.favorites.follow(),
+        favorites: state.favorites.clone(),
+        sent_favorites: None,
         task_changes: state.tasks.follow(),
         host_labels: state.host_labels.clone(),
         sent_approvals: None,
@@ -857,6 +890,7 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
     };
     feed.queue_approvals();
     feed.queue_host_labels();
+    feed.queue_favorites();
     Sse::new(card_feed(feed))
         .keep_alive(KeepAlive::default())
         .into_response()

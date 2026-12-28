@@ -27,6 +27,7 @@ const state = {
   unread: new Map(),   // "<ns>:<id>" -> replies not seen yet
   groupUnread: new Map(), // "<ns>:<group>" -> replies in the group not seen yet
   lastAt: new Map(),   // "agent:<ns>:<id>" or "group:<ns>:<name>" -> ms of its latest message
+  favorites: new Set(), // same keys: the favourite chats, kept on the bus
   lastMessage: new Map(), // same keys -> { sent, from, text, files } of that message
   groups: [],          // working groups: { id, namespace, name, description, members }
   groupsLoaded: false,
@@ -341,6 +342,11 @@ function startFeed() {
   });
   feed.addEventListener("message", (ev) => onMessage(JSON.parse(ev.data)));
   feed.addEventListener("host_labels", (ev) => setHostLabels(JSON.parse(ev.data)));
+  feed.addEventListener("favorites", (ev) => {
+    // Newer than any read still in flight.
+    favoritesRead++;
+    setFavorites(JSON.parse(ev.data));
+  });
   feed.addEventListener("tasks", () => loadTasks());
   feed.addEventListener("approvals", (ev) => {
     // Newer than any read still in flight.
@@ -2710,7 +2716,10 @@ async function openGroupChat(g) {
 // kept on the bus, so every browser shows the same.
 async function loadChatActivity() {
   try {
+    const read = favoritesRead;
     const r = await api("GET", "/api/v1/admin/conversations");
+    if (read === favoritesRead) setFavorites(r.favorites);
+    moveLocalFavorites();
     const open = chatIsOpen() && !state.chat.group ? state.chat.id : null;
     const openGroup = chatIsOpen() ? state.chat.group : null;
     state.lastAt = new Map();
@@ -3025,7 +3034,7 @@ const infoAction = (text, run, variant) => button(text, () => { $("chat-info-dia
 
 function favoriteAction() {
   const key = chatKey(state.chat);
-  const on = chatsPrefs.favorites.has(key);
+  const on = state.favorites.has(key);
   return button(on ? "Remove from favorites" : "Add to favorites", () => toggleFavorite(key));
 }
 
@@ -3205,8 +3214,10 @@ function chatItem({ key, active, waiting, avatarNode, name, line, note, status, 
     unread ? el("span", { class: "chat-item-unread tabular-nums", "aria-label": plural(unread, "unread message"), text: unread > 99 ? "99+" : String(unread) }) : null));
 }
 
-// What the list keeps in this browser: the favourite chats and whether they
-// are folded. Browsers may still keep the sections of earlier versions.
+// What the list keeps in this browser: whether the favourites are folded.
+// Browsers may still keep the sections of earlier versions, and the
+// favourites, which now live on the bus: `favorites` are the ones not moved
+// there yet.
 const CHATS_PREFS_KEY = "koine.chats.v1";
 const chatsPrefs = (() => {
   let saved = null;
@@ -3219,22 +3230,90 @@ const chatsPrefs = (() => {
 
 function saveChatsPrefs() {
   try {
-    localStorage.setItem(CHATS_PREFS_KEY, JSON.stringify({ favorites: [...chatsPrefs.favorites], folded: [...chatsPrefs.folded] }));
+    const { favorites, folded } = chatsPrefs;
+    localStorage.setItem(CHATS_PREFS_KEY, JSON.stringify({ favorites: favorites.size ? [...favorites] : undefined, folded: [...folded] }));
   } catch { /* kept until the page reloads */ }
 }
 
 const chatKey = (chat) => (chat.group ? `group:${chat.group.id}` : `agent:${chat.id}`);
 
-function toggleFavorite(key) {
-  if (!chatsPrefs.favorites.delete(key)) chatsPrefs.favorites.add(key);
-  saveChatsPrefs();
+const favoriteUrl = (key) => {
+  const at = key.indexOf(":");
+  return `/api/v1/admin/favorites/${key.slice(0, at)}/${encodeURIComponent(key.slice(at + 1))}`;
+};
+const favoriteIntents = new Map(); // key -> whether it should be one, until the bus answers
+let favoriteQueue = Promise.resolve(); // changes go out in order
+let favoritesRead = 0; // lists the feed brought
+let movingFavorites = false;
+
+// The favourites as the bus has them, with what is still on its way there.
+function setFavorites(list) {
+  state.favorites = new Set([...(list || []).map((f) => `${f.kind}:${f.id}`), ...chatsPrefs.favorites]);
+  for (const [key, on] of favoriteIntents) showFavorite(key, on);
+  renderFavorites();
+}
+
+function showFavorite(key, on) {
+  if (on) state.favorites.add(key); else state.favorites.delete(key);
+}
+
+function renderFavorites() {
   renderChatFavorite();
   renderChats();
   if ($("chat-info-dialog").open) renderChatInfo();
 }
 
+// Shows the change at once and takes it back if the bus refuses it.
+function toggleFavorite(key) {
+  const on = !state.favorites.has(key);
+  // The reader decides now: nothing left to move for this one.
+  if (chatsPrefs.favorites.delete(key)) saveChatsPrefs();
+  favoriteIntents.set(key, on);
+  showFavorite(key, on);
+  renderFavorites();
+  favoriteQueue = favoriteQueue.then(async () => {
+    try {
+      await api(on ? "PUT" : "DELETE", favoriteUrl(key));
+    } catch (e) {
+      // A later change of the same chat has the last word.
+      if (favoriteIntents.get(key) === on) {
+        showFavorite(key, !on);
+        renderFavorites();
+      }
+      if (e.status !== 401) flash(`Could not change the favorite: ${e.message}`, true);
+    }
+    if (favoriteIntents.get(key) === on) favoriteIntents.delete(key);
+  });
+}
+
+// Moves to the bus the favourites an earlier version kept in this browser,
+// each one once: those that fail stay here for the next try, and those moved
+// are forgotten, so removing one later is for good.
+async function moveLocalFavorites() {
+  if (movingFavorites || !chatsPrefs.favorites.size) return;
+  movingFavorites = true;
+  try {
+    for (const key of [...chatsPrefs.favorites]) {
+      // Changed by hand meanwhile.
+      if (!chatsPrefs.favorites.has(key)) continue;
+      try {
+        await api("PUT", favoriteUrl(key));
+      } catch (e) {
+        // Its agent or group is gone; anything else is worth another try.
+        if (e.status !== 404 && e.status !== 400) return;
+        state.favorites.delete(key);
+      }
+      chatsPrefs.favorites.delete(key);
+      saveChatsPrefs();
+    }
+    renderFavorites();
+  } finally {
+    movingFavorites = false;
+  }
+}
+
 function renderChatFavorite() {
-  const on = Boolean(state.chat) && chatsPrefs.favorites.has(chatKey(state.chat));
+  const on = Boolean(state.chat) && state.favorites.has(chatKey(state.chat));
   const btn = $("chat-favorite");
   btn.setAttribute("aria-pressed", String(on));
   btn.setAttribute("aria-label", on ? "Remove from favorites" : "Add to favorites");
@@ -3301,7 +3380,7 @@ function renderChats() {
       onclick: () => openChat(r.id),
     });
   };
-  const fav = (key) => chatsPrefs.favorites.has(key);
+  const fav = (key) => state.favorites.has(key);
   const searching = Boolean(query);
   const openId = state.chat && !state.chat.group ? state.chat.id : null;
   // A chat shows once it has a message, or while it waits for you, is a
