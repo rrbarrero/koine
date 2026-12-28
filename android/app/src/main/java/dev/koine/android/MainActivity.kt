@@ -52,7 +52,10 @@ import dev.koine.android.data.push.KoineNotificationHelper
 import dev.koine.android.ui.AppScreen
 import dev.koine.android.ui.AppViewModel
 import dev.koine.android.ui.MainShell
+import dev.koine.android.ui.agents.QuotasScreen
 import dev.koine.android.ui.chats.ChatThreadScreen
+import dev.koine.android.ui.chats.CreateGroupScreen
+import dev.koine.android.ui.chats.GroupDetailSheet
 import dev.koine.android.ui.components.KoineBrandMark
 import dev.koine.android.ui.devices.BiometricEnrollmentOfferDialog
 import dev.koine.android.ui.devices.DevicesScreen
@@ -227,6 +230,30 @@ class MainActivity : FragmentActivity() {
                                 onRefresh = viewModel::refreshDevices,
                                 onRevoke = viewModel::revokeDevice,
                             )
+                        } else if (state.showQuotasScreen) {
+                            BackHandler { viewModel.closeQuotas() }
+                            QuotasScreen(
+                                cards = state.cards,
+                                adminAgents = state.adminAgents,
+                                hostLabels = state.hostLabels,
+                                onBack = viewModel::closeQuotas,
+                                onRefresh = viewModel::refreshAdminAgents,
+                            )
+                        } else if (state.showCreateGroupScreen) {
+                            BackHandler { viewModel.closeCreateGroup() }
+                            CreateGroupScreen(
+                                namespaces = state.namespaces,
+                                cards = state.cards,
+                                adminAgents = state.adminAgents,
+                                hostLabels = state.hostLabels,
+                                createState = state.createGroupState,
+                                draft = state.createGroupDraft,
+                                onDraftChange = viewModel::updateCreateGroupDraft,
+                                onBack = viewModel::closeCreateGroup,
+                                onCreate = viewModel::createGroup,
+                                onRetryFailedMembers = viewModel::retryFailedGroupMembers,
+                                onOpenCreatedGroup = viewModel::openCreatedGroup,
+                            )
                         } else {
                             val openTarget = state.openChat
                             if (openTarget != null) {
@@ -291,7 +318,24 @@ class MainActivity : FragmentActivity() {
                                     onRetryFailed = viewModel::retryFailedMessage,
                                     onDiscardFailed = { viewModel.discardFailedMessage(openTarget, it) },
                                     onDownloadAttachment = viewModel::downloadAttachment,
+                                    onOpenGroupDetail = viewModel::openGroupDetail,
                                 )
+
+                                if (state.showGroupDetailSheet && group != null) {
+                                    GroupDetailSheet(
+                                        group = group,
+                                        cards = state.cards,
+                                        adminAgents = state.adminAgents,
+                                        hostLabels = state.hostLabels,
+                                        mutatingMemberIds = state.mutatingGroupMemberIds,
+                                        isDeleting = state.isDeletingGroup,
+                                        errorMessage = state.groupDetailErrorMessage,
+                                        onAddMember = { agentId -> viewModel.addMemberToGroup(group.id, agentId) },
+                                        onRemoveMember = { agentId -> viewModel.removeMemberFromGroup(group.id, agentId) },
+                                        onDeleteGroup = { viewModel.deleteGroup(group) },
+                                        onDismiss = viewModel::closeGroupDetail,
+                                    )
+                                }
                             } else {
                                 MainShell(
                                     username = state.session?.username.orEmpty(),
@@ -316,6 +360,8 @@ class MainActivity : FragmentActivity() {
                                     onRefreshChats = viewModel::refreshChatsList,
                                     onRefreshAgents = viewModel::refreshAdminAgents,
                                     onOpenChat = viewModel::openChat,
+                                    onCreateGroup = viewModel::openCreateGroup,
+                                    onOpenQuotas = viewModel::openQuotas,
                                     onOpenDevices = viewModel::openDevices,
                                     onLogout = viewModel::logout,
                                 )
@@ -423,8 +469,8 @@ class MainActivity : FragmentActivity() {
                     ?: chatId.substringAfter(':', chatId)
                 viewModel.queueOpenChat(ChatTarget.Group(chatId, ns, name))
             }
-            tab == "approvals" -> viewModel.selectTab(dev.koine.android.ui.MainTab.Approvals)
-            tab == "chats" -> viewModel.selectTab(dev.koine.android.ui.MainTab.Chats)
+            tab == "approvals" -> viewModel.queueSelectTabFromNotification(dev.koine.android.ui.MainTab.Approvals)
+            tab == "chats" -> viewModel.queueSelectTabFromNotification(dev.koine.android.ui.MainTab.Chats)
         }
     }
 }

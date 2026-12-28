@@ -301,6 +301,85 @@ class DevServerE2eTest {
         File(dir, "fcm_device_id.txt").writeText(created.id)
     }
 
+    @Test
+    fun groupsCrudAndQuotaReadE2e(): Unit = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Pass -e groupsE2e true", args.getString("groupsE2e") == "true")
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = SecureSessionStore(context)
+        store.clearSessionKeepServerUrl()
+        val client = KoineHttpClient(storage = store, allowDevLocalhostTls = true)
+
+        val loginRes = client.login(DEV_URL, DEV_USER, DEV_PASSWORD) as ApiResult.Success
+        val ticket = (loginRes.value as LoginStepResult.RequireCode).ticket
+        val totpRes = client.verifyTotp(DEV_URL, ticket, generateTotp(DEV_TOTP_SECRET))
+        assertTrue("TOTP failed: $totpRes", totpRes is ApiResult.Success)
+
+        // 1. Namespaces
+        val nsRes = client.fetchNamespaces()
+        assertTrue("fetchNamespaces failed: $nsRes", nsRes is ApiResult.Success)
+        val namespaces = (nsRes as ApiResult.Success).value
+        assertTrue("Expected at least 1 namespace", namespaces.isNotEmpty())
+        val ns = namespaces.first().name
+
+        // 2. Admin agents (checks quota_override_until parsing)
+        val agentsRes = client.fetchAdminAgents()
+        assertTrue("fetchAdminAgents failed: $agentsRes", agentsRes is ApiResult.Success)
+        val agents = (agentsRes as ApiResult.Success).value
+        val candidateAgent = agents.firstOrNull { it.namespace == ns && it.enabled && it.agentId != "operator" }
+
+        // 3. Create group (201), duplicate (409), invalid name (400)
+        val groupName = "e2e-grp-${System.currentTimeMillis() % 100000}"
+        val groupId = "$ns:$groupName"
+        val createRes = client.createGroup(ns, groupName, "E2E test group")
+        assertTrue("createGroup failed: $createRes", createRes is ApiResult.Success)
+
+        val dupRes = client.createGroup(ns, groupName, "dup")
+        assertTrue(
+            "Expected Conflict on duplicate group, got $dupRes",
+            dupRes is ApiResult.Failure && dupRes.error is dev.koine.android.data.model.ApiError.Conflict,
+        )
+
+        val invalidRes = client.createGroup(ns, "Invalid Name!", "")
+        assertTrue(
+            "Expected BadRequest on invalid group name, got $invalidRes",
+            invalidRes is ApiResult.Failure && invalidRes.error is dev.koine.android.data.model.ApiError.BadRequest,
+        )
+
+        // 4. Reload GET /groups and verify presence
+        val groupsAfterCreate = (client.fetchGroups() as ApiResult.Success).value
+        assertTrue("Created group missing", groupsAfterCreate.any { it.id == groupId })
+
+        // 5. Add & remove real agent member if present
+        if (candidateAgent != null) {
+            val addRes = client.addGroupMember(groupId, candidateAgent.agentId)
+            assertTrue("addGroupMember failed: $addRes", addRes is ApiResult.Success)
+            val groupsWithMember = (client.fetchGroups() as ApiResult.Success).value
+            val createdGroup = groupsWithMember.first { it.id == groupId }
+            assertTrue("Member missing after PUT", candidateAgent.agentId in createdGroup.members)
+
+            val remRes = client.removeGroupMember(groupId, candidateAgent.agentId)
+            assertTrue("removeGroupMember failed: $remRes", remRes is ApiResult.Success)
+            val groupsAfterRemove = (client.fetchGroups() as ApiResult.Success).value
+            val updatedGroup = groupsAfterRemove.first { it.id == groupId }
+            assertTrue("Member still present after DELETE", candidateAgent.agentId !in updatedGroup.members)
+        }
+
+        // 6. Delete group (204) and verify 404 on second delete
+        val delRes = client.deleteGroup(groupId)
+        assertTrue("deleteGroup failed: $delRes", delRes is ApiResult.Success)
+
+        val delAgain = client.deleteGroup(groupId)
+        assertTrue(
+            "Expected NotFound on second delete, got $delAgain",
+            delAgain is ApiResult.Failure && delAgain.error is dev.koine.android.data.model.ApiError.NotFound,
+        )
+
+        val groupsAfterDelete = (client.fetchGroups() as ApiResult.Success).value
+        assertTrue("Deleted group still present", groupsAfterDelete.none { it.id == groupId })
+    }
+
     private fun generateTotp(base32Secret: String, timeStepSeconds: Long = 30L, digits: Int = 6): String {
         val key = decodeBase32(base32Secret)
         val counter = (System.currentTimeMillis() / 1000L) / timeStepSeconds

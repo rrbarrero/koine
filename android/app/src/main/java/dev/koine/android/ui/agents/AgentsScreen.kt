@@ -23,10 +23,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -56,6 +59,10 @@ import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.model.QuotaPause
+import dev.koine.android.data.quota.QuotaLogic
+import dev.koine.android.data.quota.QuotaStateInfo
+import dev.koine.android.data.quota.TightestQuotaResult
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
 import dev.koine.android.ui.theme.KoineTheme
 
@@ -70,6 +77,10 @@ data class AgentDirectoryEntry(
     val online: Boolean,
     val enabled: Boolean,
     val pendingApprovalsCount: Int,
+    val quotaState: QuotaStateInfo? = null,
+    val tightestQuota: TightestQuotaResult? = null,
+    val quotaPause: QuotaPause? = null,
+    val quotaOverrideUntil: String? = null,
 )
 
 @Composable
@@ -81,15 +92,18 @@ fun AgentsScreen(
     onRefresh: () -> Unit,
     onOpenChat: (ChatTarget.Agent) -> Unit,
     onOpenApprovals: () -> Unit,
+    onOpenQuotas: () -> Unit = {},
+    nowMs: Long = System.currentTimeMillis(),
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
     var query by rememberSaveable { mutableStateOf("") }
     var onlineOnly by rememberSaveable { mutableStateOf(false) }
+    var selectedQuotaAgentId by remember { mutableStateOf<String?>(null) }
     val unassignedLabel = stringResource(R.string.agents_unassigned_machine)
 
-    val entries = remember(cards, adminAgents, hostLabels, approvals, unassignedLabel) {
-        buildAgentEntries(cards, adminAgents, hostLabels, approvals, unassignedLabel)
+    val entries = remember(cards, adminAgents, hostLabels, approvals, unassignedLabel, nowMs) {
+        buildAgentEntries(cards, adminAgents, hostLabels, approvals, unassignedLabel, nowMs)
     }
 
     val filtered = remember(entries, query, onlineOnly) {
@@ -137,12 +151,37 @@ fun AgentsScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                IconButton(onClick = onRefresh) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = stringResource(R.string.chats_refresh_cd),
-                        tint = colors.mutedForeground,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onOpenQuotas,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = colors.brandSoft,
+                            contentColor = colors.brandInk,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DataUsage,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.agents_quotas_button),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.chats_refresh_cd),
+                            tint = colors.mutedForeground,
+                        )
+                    }
                 }
             }
         }
@@ -274,8 +313,14 @@ fun AgentsScreen(
                 items(machineAgents, key = { it.identity }) { entry ->
                     AgentDirectoryCard(
                         entry = entry,
+                        nowMs = nowMs,
                         onOpenChat = { onOpenChat(ChatTarget.Agent(entry.identity)) },
                         onOpenApprovals = onOpenApprovals,
+                        onOpenQuotaDetail = {
+                            if (entry.quotaState != null || entry.quotaPause != null) {
+                                selectedQuotaAgentId = entry.identity
+                            }
+                        },
                     )
                 }
             }
@@ -285,22 +330,52 @@ fun AgentsScreen(
             Spacer(Modifier.height(12.dp))
         }
     }
+
+    val quotaAgentId = selectedQuotaAgentId
+    if (quotaAgentId != null) {
+        val entry = entries.find { it.identity == quotaAgentId }
+        QuotaDetailSheet(
+            displayName = entry?.displayName ?: quotaAgentId.substringAfter(':', quotaAgentId),
+            identity = quotaAgentId,
+            machineLabel = entry?.machineLabel.orEmpty(),
+            card = cards[quotaAgentId],
+            overrideUntil = entry?.quotaOverrideUntil,
+            onDismiss = { selectedQuotaAgentId = null },
+            nowMs = nowMs,
+        )
+    }
 }
 
 @Composable
 private fun AgentDirectoryCard(
     entry: AgentDirectoryEntry,
+    nowMs: Long,
     onOpenChat: () -> Unit,
     onOpenApprovals: () -> Unit,
+    onOpenQuotaDetail: () -> Unit,
 ) {
     val colors = KoineTheme.colors
+    val hasQuotaDetail = entry.quotaState != null || entry.quotaPause != null
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .then(
+                if (hasQuotaDetail) {
+                    Modifier.clickable(onClick = onOpenQuotaDetail)
+                } else {
+                    Modifier
+                },
+            ),
         shape = RoundedCornerShape(16.dp),
         color = colors.card,
         border = BorderStroke(
             width = 1.dp,
-            color = if (entry.pendingApprovalsCount > 0) colors.amberBorder else colors.border,
+            color = when {
+                entry.quotaPause != null -> colors.dangerBorder
+                entry.pendingApprovalsCount > 0 -> colors.amberBorder
+                else -> colors.border
+            },
         ),
     ) {
         Column(
@@ -423,6 +498,22 @@ private fun AgentDirectoryCard(
                 }
             }
 
+            if (entry.quotaPause != null) {
+                QuotaPauseBanner(pause = entry.quotaPause, nowMs = nowMs, showDetails = false)
+            }
+
+            if (!entry.quotaOverrideUntil.isNullOrBlank()) {
+                QuotaOverrideBanner(overrideUntil = entry.quotaOverrideUntil, nowMs = nowMs)
+            }
+
+            if (entry.quotaState != null && entry.tightestQuota != null && !entry.quotaState.veryOld) {
+                AgentQuotaCompactStrip(
+                    state = entry.quotaState,
+                    tightest = entry.tightestQuota,
+                    nowMs = nowMs,
+                )
+            }
+
             if (entry.pendingApprovalsCount > 0) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -462,6 +553,7 @@ internal fun buildAgentEntries(
     hostLabels: Map<String, String>,
     approvals: List<ApprovalItem>,
     unassignedLabel: String,
+    nowMs: Long = System.currentTimeMillis(),
 ): List<AgentDirectoryEntry> {
     val approvalsByAgent = approvals.groupingBy { it.agent }.eachCount()
     val adminById = adminAgents.associateBy { it.id }
@@ -482,6 +574,8 @@ internal fun buildAgentEntries(
         } else {
             unassignedLabel
         }
+        val quotaState = QuotaLogic.quotaState(card, nowMs)
+        val tightest = quotaState?.let { QuotaLogic.tightestQuota(it, nowMs) }
         AgentDirectoryEntry(
             identity = identity,
             displayName = displayName,
@@ -493,6 +587,10 @@ internal fun buildAgentEntries(
             online = card?.online == true,
             enabled = admin?.enabled ?: true,
             pendingApprovalsCount = approvalsByAgent[identity] ?: 0,
+            quotaState = quotaState,
+            tightestQuota = tightest,
+            quotaPause = QuotaLogic.activeQuotaPause(card),
+            quotaOverrideUntil = QuotaLogic.activeQuotaOverrideUntil(admin, nowMs),
         )
     }.sortedWith(
         compareByDescending<AgentDirectoryEntry> { it.pendingApprovalsCount > 0 }

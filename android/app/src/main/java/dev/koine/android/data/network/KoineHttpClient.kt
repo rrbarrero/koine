@@ -13,6 +13,7 @@ import dev.koine.android.data.model.ConversationResponse
 import dev.koine.android.data.model.ConversationsActivityResponse
 import dev.koine.android.data.model.CreateDeviceRequest
 import dev.koine.android.data.model.CreateDeviceResponse
+import dev.koine.android.data.model.CreateGroupRequest
 import dev.koine.android.data.model.DeviceLoginRequest
 import dev.koine.android.data.model.DevicesListResponse
 import dev.koine.android.data.model.ErrorResponse
@@ -22,6 +23,7 @@ import dev.koine.android.data.model.KoineJson
 import dev.koine.android.data.model.LoginRequest
 import dev.koine.android.data.model.LoginResponse
 import dev.koine.android.data.model.LoginStepResult
+import dev.koine.android.data.model.NamespaceRecord
 import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.model.PushTokenRequest
 import dev.koine.android.data.model.SessionResponse
@@ -61,6 +63,11 @@ interface KoineApi {
     suspend fun decideApproval(id: String, approved: Boolean, reason: String? = null): ApiResult<Unit>
     suspend fun fetchConversationsActivity(): ApiResult<ConversationsActivityResponse>
     suspend fun fetchGroups(): ApiResult<List<GroupInfo>>
+    suspend fun fetchNamespaces(): ApiResult<List<NamespaceRecord>>
+    suspend fun createGroup(namespace: String, name: String, description: String): ApiResult<Unit>
+    suspend fun addGroupMember(groupId: String, agentId: String): ApiResult<Unit>
+    suspend fun removeGroupMember(groupId: String, agentId: String): ApiResult<Unit>
+    suspend fun deleteGroup(groupId: String): ApiResult<Unit>
     suspend fun fetchAgentConversation(agentIdentity: String): ApiResult<ConversationResponse>
     suspend fun fetchGroupConversation(groupId: String): ApiResult<ConversationResponse>
     suspend fun sendAgentMessage(
@@ -296,6 +303,78 @@ class KoineHttpClient(
             .build()
         return execute(request) { _, rawBody ->
             KoineJson.decodeFromString<List<GroupInfo>>(rawBody)
+        }
+    }
+
+    override suspend fun fetchNamespaces(): ApiResult<List<NamespaceRecord>> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/namespaces")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<List<NamespaceRecord>>(rawBody)
+        }
+    }
+
+    override suspend fun createGroup(
+        namespace: String,
+        name: String,
+        description: String,
+    ): ApiResult<Unit> {
+        val payload = KoineJson.encodeToString(
+            CreateGroupRequest(
+                namespace = namespace,
+                name = name,
+                description = description,
+            ),
+        )
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/groups")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        }
+    }
+
+    override suspend fun addGroupMember(groupId: String, agentId: String): ApiResult<Unit> {
+        val encodedGroup = encodePathSegment(groupId)
+        val encodedAgent = encodePathSegment(agentId)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/groups/$encodedGroup/members/$encodedAgent")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .put(EMPTY_JSON_BODY)
+                .build()
+        }
+    }
+
+    override suspend fun removeGroupMember(groupId: String, agentId: String): ApiResult<Unit> {
+        val encodedGroup = encodePathSegment(groupId)
+        val encodedAgent = encodePathSegment(agentId)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/groups/$encodedGroup/members/$encodedAgent")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .delete()
+                .build()
+        }
+    }
+
+    override suspend fun deleteGroup(groupId: String): ApiResult<Unit> {
+        val encodedGroup = encodePathSegment(groupId)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/groups/$encodedGroup")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .delete()
+                .build()
         }
     }
 
@@ -656,6 +735,7 @@ class KoineHttpClient(
             400 -> ApiError.BadRequest(message)
             401 -> ApiError.Unauthorized(message)
             403 -> ApiError.CsrfInvalid(message)
+            404 -> ApiError.NotFound(message)
             409 -> ApiError.Conflict(message)
             413 -> ApiError.PayloadTooLarge(message)
             429, 503 -> {

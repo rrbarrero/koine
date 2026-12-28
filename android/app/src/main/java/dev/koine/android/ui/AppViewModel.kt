@@ -28,12 +28,15 @@ import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.LoginStepResult
 import dev.koine.android.data.model.MessageAttachment
+import dev.koine.android.data.model.NamespaceRecord
 import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.SseEvent
 import dev.koine.android.data.push.FcmTokenHelper
 import dev.koine.android.data.storage.DecryptedDeviceCredential
 import javax.crypto.Cipher
+import dev.koine.android.ui.chats.CreateGroupDraft
+import dev.koine.android.ui.chats.CreateGroupUiState
 import dev.koine.android.ui.components.ConnectionIndicator
 import dev.koine.android.ui.login.LoginUiState
 import dev.koine.android.ui.login.LoginUiStep
@@ -98,6 +101,16 @@ data class AppUiState(
     val requestNotificationPermission: Boolean = false,
     val restoreErrorMessage: String? = null,
     val isRetryingRestore: Boolean = false,
+    // Quotas & Groups management
+    val showQuotasScreen: Boolean = false,
+    val showCreateGroupScreen: Boolean = false,
+    val namespaces: List<NamespaceRecord> = emptyList(),
+    val createGroupDraft: CreateGroupDraft = CreateGroupDraft(),
+    val createGroupState: CreateGroupUiState = CreateGroupUiState(),
+    val showGroupDetailSheet: Boolean = false,
+    val groupDetailErrorMessage: String? = null,
+    val mutatingGroupMemberIds: Set<String> = emptySet(),
+    val isDeletingGroup: Boolean = false,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -121,6 +134,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var sseJob: Job? = null
     private var approvalRefreshJob: Job? = null
     private var pendingDeepLinkChat: ChatTarget? = null
+    private var pendingDeepLinkTab: MainTab? = null
 
     init {
         restoreSession()
@@ -182,6 +196,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         isInForeground = true
         if (_uiState.value.screen == AppScreen.Main) {
             startLiveLoops()
+            viewModelScope.launch {
+                refreshGroupsOnly()
+            }
         }
     }
 
@@ -553,7 +570,329 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- Quotas ----
+
+    fun openQuotas() {
+        _uiState.update { it.copy(showQuotasScreen = true) }
+        refreshAdminAgents()
+    }
+
+    fun closeQuotas() {
+        _uiState.update { it.copy(showQuotasScreen = false) }
+    }
+
+    // ---- Groups management ----
+
+    fun openCreateGroup() {
+        _uiState.update {
+            it.copy(
+                showCreateGroupScreen = true,
+                createGroupState = it.createGroupState.copy(errorMessage = null),
+            )
+        }
+        viewModelScope.launch {
+            refreshNamespaces()
+            refreshAdminAgents()
+        }
+    }
+
+    fun updateCreateGroupDraft(draft: CreateGroupDraft) {
+        _uiState.update {
+            it.copy(
+                createGroupDraft = draft,
+                createGroupState = it.createGroupState.copy(errorMessage = null),
+            )
+        }
+    }
+
+    fun closeCreateGroup() {
+        _uiState.update {
+            it.copy(
+                showCreateGroupScreen = false,
+                createGroupState = CreateGroupUiState(),
+            )
+        }
+    }
+
+    fun createGroup(
+        namespace: String,
+        name: String,
+        description: String,
+        memberIds: List<String>,
+    ) {
+        if (_uiState.value.createGroupState.isSubmitting) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    createGroupState = it.createGroupState.copy(
+                        isSubmitting = true,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            when (val res = httpClient.createGroup(namespace, name, description)) {
+                is ApiResult.Success -> {
+                    val groupId = "$namespace:$name"
+                    refreshGroupsOnly()
+                    val failed = LinkedHashMap<String, String>()
+                    for (memberId in memberIds) {
+                        when (val addRes = httpClient.addGroupMember(groupId, memberId)) {
+                            is ApiResult.Success -> Unit
+                            is ApiResult.Failure -> {
+                                if (addRes.error is ApiError.Unauthorized) {
+                                    handleSessionExpired()
+                                    return@launch
+                                }
+                                failed[memberId] = formatGeneralError(addRes.error)
+                            }
+                        }
+                    }
+                    refreshGroupsOnly()
+                    if (failed.isEmpty()) {
+                        _uiState.update {
+                            it.copy(
+                                showCreateGroupScreen = false,
+                                createGroupDraft = CreateGroupDraft(),
+                                createGroupState = CreateGroupUiState(),
+                                toastMessage = app.getString(R.string.groups_created_toast, name),
+                            )
+                        }
+                        openChat(ChatTarget.Group(groupId = groupId, namespace = namespace, name = name))
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                createGroupDraft = CreateGroupDraft(),
+                                createGroupState = CreateGroupUiState(
+                                    isSubmitting = false,
+                                    createdGroupId = groupId,
+                                    createdNamespace = namespace,
+                                    createdGroupName = name,
+                                    failedMembers = failed,
+                                ),
+                            )
+                        }
+                    }
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                        return@launch
+                    }
+                    val msg = when (res.error) {
+                        is ApiError.Conflict -> app.getString(R.string.groups_error_already_exists)
+                        is ApiError.BadRequest -> res.error.message.ifBlank { formatGeneralError(res.error) }
+                        else -> formatGeneralError(res.error)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            createGroupState = it.createGroupState.copy(
+                                isSubmitting = false,
+                                errorMessage = msg,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun retryFailedGroupMembers() {
+        val current = _uiState.value.createGroupState
+        val groupId = current.createdGroupId ?: return
+        if (current.isSubmitting || current.failedMembers.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(createGroupState = it.createGroupState.copy(isSubmitting = true))
+            }
+            val stillFailed = LinkedHashMap<String, String>()
+            for (memberId in current.failedMembers.keys) {
+                when (val addRes = httpClient.addGroupMember(groupId, memberId)) {
+                    is ApiResult.Success -> Unit
+                    is ApiResult.Failure -> {
+                        if (addRes.error is ApiError.Unauthorized) {
+                            handleSessionExpired()
+                            return@launch
+                        }
+                        stillFailed[memberId] = formatGeneralError(addRes.error)
+                    }
+                }
+            }
+            refreshGroupsOnly()
+            if (stillFailed.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        showCreateGroupScreen = false,
+                        createGroupState = CreateGroupUiState(),
+                        toastMessage = app.getString(R.string.groups_created_toast, current.createdGroupName),
+                    )
+                }
+                openChat(
+                    ChatTarget.Group(
+                        groupId = groupId,
+                        namespace = current.createdNamespace,
+                        name = current.createdGroupName,
+                    ),
+                )
+            } else {
+                _uiState.update {
+                    it.copy(
+                        createGroupState = current.copy(
+                            isSubmitting = false,
+                            failedMembers = stillFailed,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun openCreatedGroup() {
+        val current = _uiState.value.createGroupState
+        val groupId = current.createdGroupId ?: return
+        _uiState.update {
+            it.copy(
+                showCreateGroupScreen = false,
+                createGroupState = CreateGroupUiState(),
+            )
+        }
+        openChat(
+            ChatTarget.Group(
+                groupId = groupId,
+                namespace = current.createdNamespace,
+                name = current.createdGroupName,
+            ),
+        )
+    }
+
+    fun openGroupDetail() {
+        _uiState.update { it.copy(showGroupDetailSheet = true, groupDetailErrorMessage = null) }
+        refreshAdminAgents()
+    }
+
+    fun closeGroupDetail() {
+        _uiState.update { it.copy(showGroupDetailSheet = false, groupDetailErrorMessage = null) }
+    }
+
+    fun addMemberToGroup(groupId: String, agentId: String) {
+        if (agentId in _uiState.value.mutatingGroupMemberIds) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    mutatingGroupMemberIds = it.mutatingGroupMemberIds + agentId,
+                    groupDetailErrorMessage = null,
+                )
+            }
+            when (val res = httpClient.addGroupMember(groupId, agentId)) {
+                is ApiResult.Success -> {
+                    refreshGroupsOnly()
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                    } else {
+                        _uiState.update { it.copy(groupDetailErrorMessage = formatGeneralError(res.error)) }
+                    }
+                }
+            }
+            _uiState.update { it.copy(mutatingGroupMemberIds = it.mutatingGroupMemberIds - agentId) }
+        }
+    }
+
+    fun removeMemberFromGroup(groupId: String, agentId: String) {
+        if (agentId in _uiState.value.mutatingGroupMemberIds) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    mutatingGroupMemberIds = it.mutatingGroupMemberIds + agentId,
+                    groupDetailErrorMessage = null,
+                )
+            }
+            when (val res = httpClient.removeGroupMember(groupId, agentId)) {
+                is ApiResult.Success -> {
+                    refreshGroupsOnly()
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                    } else {
+                        _uiState.update { it.copy(groupDetailErrorMessage = formatGeneralError(res.error)) }
+                    }
+                }
+            }
+            _uiState.update { it.copy(mutatingGroupMemberIds = it.mutatingGroupMemberIds - agentId) }
+        }
+    }
+
+    fun deleteGroup(group: GroupInfo) {
+        if (_uiState.value.isDeletingGroup) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDeletingGroup = true, groupDetailErrorMessage = null) }
+            when (val res = httpClient.deleteGroup(group.id)) {
+                is ApiResult.Success -> {
+                    refreshGroupsOnly()
+                    _uiState.update {
+                        it.copy(
+                            isDeletingGroup = false,
+                            showGroupDetailSheet = false,
+                            groupDetailErrorMessage = null,
+                            openChat = null,
+                            threadMessages = emptyList(),
+                            threadErrorMessage = null,
+                            toastMessage = app.getString(R.string.groups_deleted_toast, group.displayName),
+                        )
+                    }
+                }
+                is ApiResult.Failure -> {
+                    when (res.error) {
+                        is ApiError.Unauthorized -> handleSessionExpired()
+                        is ApiError.NotFound -> {
+                            refreshGroupsOnly()
+                            _uiState.update {
+                                it.copy(
+                                    isDeletingGroup = false,
+                                    showGroupDetailSheet = false,
+                                    groupDetailErrorMessage = null,
+                                    openChat = null,
+                                    threadMessages = emptyList(),
+                                    threadErrorMessage = null,
+                                    toastMessage = app.getString(
+                                        R.string.groups_already_deleted_toast,
+                                        group.displayName,
+                                    ),
+                                )
+                            }
+                        }
+                        else -> {
+                            _uiState.update {
+                                it.copy(
+                                    isDeletingGroup = false,
+                                    groupDetailErrorMessage = formatGeneralError(res.error),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshNamespaces() {
+        when (val res = httpClient.fetchNamespaces()) {
+            is ApiResult.Success -> _uiState.update { it.copy(namespaces = res.value) }
+            is ApiResult.Failure -> if (res.error is ApiError.Unauthorized) handleSessionExpired()
+        }
+    }
+
+    private suspend fun refreshGroupsOnly() {
+        when (val grp = httpClient.fetchGroups()) {
+            is ApiResult.Success -> _uiState.update { it.copy(groups = grp.value) }
+            is ApiResult.Failure -> if (grp.error is ApiError.Unauthorized) handleSessionExpired()
+        }
+    }
+
     fun queueOpenChat(target: ChatTarget) {
+        pendingDeepLinkTab = null
         if (_uiState.value.screen == AppScreen.Main) {
             openChat(target)
         } else {
@@ -561,18 +900,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openChat(target: ChatTarget) {
-        _uiState.update {
-            it.copy(
-                selectedTab = MainTab.Chats,
-                hasChosenInitialTab = true,
-                openChat = target,
-                threadMessages = emptyList(),
-                threadAttachmentsEnabled = false,
-                isLoadingThread = true,
-                threadErrorMessage = null,
-            )
+    fun queueSelectTabFromNotification(tab: MainTab) {
+        pendingDeepLinkChat = null
+        if (_uiState.value.screen == AppScreen.Main) {
+            openTabFromNotification(tab)
+        } else {
+            pendingDeepLinkTab = tab
         }
+    }
+
+    fun openTabFromNotification(tab: MainTab) {
+        _uiState.update { SessionStateLogic.applyNotificationTabNavigation(it, tab) }
+        if (tab == MainTab.Approvals) refreshApprovals()
+        if (tab == MainTab.Chats) refreshChatsList()
+        if (tab == MainTab.Agents) refreshAdminAgents()
+    }
+
+    fun openChat(target: ChatTarget) {
+        _uiState.update { SessionStateLogic.applyOpenChatNavigation(it, target) }
         viewModelScope.launch {
             loadOpenChatThread(target, markRead = true)
         }
@@ -937,6 +1282,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             pendingDeepLinkChat?.let { target ->
                 pendingDeepLinkChat = null
                 openChat(target)
+            } ?: pendingDeepLinkTab?.let { tab ->
+                pendingDeepLinkTab = null
+                openTabFromNotification(tab)
             }
         }
         if (isInForeground) {
@@ -1273,6 +1621,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is ApiError.Network -> app.getString(R.string.error_network)
             is ApiError.BadRequest -> error.message.ifBlank { app.getString(R.string.error_invalid_url) }
             is ApiError.CsrfInvalid -> app.getString(R.string.error_generic, error.message)
+            is ApiError.NotFound -> app.getString(R.string.error_generic, error.message)
             is ApiError.Conflict -> app.getString(R.string.error_generic, error.message)
             is ApiError.PayloadTooLarge -> app.getString(R.string.error_generic, error.message)
             is ApiError.Http -> app.getString(R.string.error_generic, error.message)
@@ -1286,6 +1635,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is ApiError.Network -> app.getString(R.string.error_network)
             is ApiError.Unauthorized -> app.getString(R.string.status_session_expired)
             is ApiError.CsrfInvalid -> app.getString(R.string.error_generic, error.message)
+            is ApiError.NotFound -> app.getString(R.string.error_generic, error.message)
             is ApiError.Conflict -> app.getString(R.string.approvals_resolved_conflict)
             is ApiError.BadRequest -> app.getString(R.string.error_generic, error.message)
             is ApiError.PayloadTooLarge -> app.getString(R.string.chats_file_too_large)

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
@@ -112,6 +113,7 @@ fun ChatThreadScreen(
     onRetryFailed: (FailedOutgoingMessage) -> Unit,
     onDiscardFailed: (String) -> Unit,
     onDownloadAttachment: (MessageAttachment) -> Unit,
+    onOpenGroupDetail: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
@@ -230,7 +232,17 @@ fun ChatThreadScreen(
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (group != null) {
+                                Modifier.clickable(onClick = onOpenGroupDetail)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
@@ -254,6 +266,19 @@ fun ChatThreadScreen(
                             color = colors.mutedForeground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (group != null) {
+                    IconButton(
+                        onClick = onOpenGroupDetail,
+                        modifier = Modifier.testTag("group_detail_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = stringResource(R.string.groups_detail_cd),
+                            tint = colors.mutedForeground,
                         )
                     }
                 }

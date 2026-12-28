@@ -93,6 +93,8 @@ fun MainShell(
     onRefreshChats: () -> Unit = {},
     onRefreshAgents: () -> Unit = {},
     onOpenChat: (ChatTarget) -> Unit = {},
+    onCreateGroup: () -> Unit = {},
+    onOpenQuotas: () -> Unit = {},
     onOpenDevices: () -> Unit = {},
     onLogout: () -> Unit,
 ) {
@@ -335,6 +337,7 @@ fun MainShell(
                     isLoading = isLoadingChats,
                     onRefresh = onRefreshChats,
                     onOpenChat = onOpenChat,
+                    onCreateGroup = onCreateGroup,
                 )
                 MainTab.Agents -> AgentsScreen(
                     cards = cards,
@@ -344,6 +347,7 @@ fun MainShell(
                     onRefresh = onRefreshAgents,
                     onOpenChat = onOpenChat,
                     onOpenApprovals = { onSelectTab(MainTab.Approvals) },
+                    onOpenQuotas = onOpenQuotas,
                 )
             }
         }

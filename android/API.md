@@ -74,6 +74,11 @@ Opcionales: `alias, version, approvals[], group_modes, wake, quota, quota_pause,
 - No muestres `operator` ni `launcher` como agentes con los que conversar.
 - Nombre visible: el alias; si no hay, el id. Máquina: su `host_label`; si no hay, `host`.
 - `GET /api/v1/admin/agents` lista todos los dados de alta, también los que no tienen ficha: `[{id, namespace, agent_id, enabled, machine, created_at, quota_override_until, …}]`. Aquí `id` ya es la identidad completa.
+- Cuotas (solo lectura en la app):
+  - `card.quota`: `{source, plan?, measured_at, windows:[{id, label?, remaining (0.0-1.0), resets_at?, window_secs?, disabled?, other_model?}]}`.
+  - `card.quota_pause`: `{since, until?, windows[]}` (vigente solo mientras el agente está conectado).
+  - `quota_override_until` en `GET /api/v1/admin/agents`: muestra aviso informativo mientras la fecha sea futura.
+  - Umbrales y reglas alineados con `crates/koined/web/app.js`: `<20 %` rojo, `<=50 %` ámbar, `>=15 min` o desconectado atenuado con texto, `resets_at` pasado indicado explícitamente; las ventanas `disabled` y `other_model` no cuentan para la ventana más ajustada.
 
 ## 5. Conversaciones
 
@@ -84,6 +89,11 @@ Opcionales: `alias, version, approvals[], group_modes, wake, quota, quota_pause,
 | `POST /api/v1/admin/conversations/{id}` | Multipart: `text` y hasta 10 `file`. 201 con el mensaje; 409 si el agente está desconectado |
 | `POST /api/v1/admin/conversations/{id}/read` | Marca todo como leído. 204 |
 | `GET /api/v1/admin/groups` | `[{id, namespace, name, alias, description, members[], mode}]` |
+| `POST /api/v1/admin/groups` | `{namespace, name, description}` → 201 sin cuerpo. `name`: `^[a-z0-9][a-z0-9_-]{0,31}$` (inmutable); `description`: máx. 4.096 bytes. 400 no válido, 409 ya existe |
+| `PUT /api/v1/admin/groups/{id}/members/{agent_id}` | Añade miembro del mismo namespace (`agent_id` sin namespace) → 204 |
+| `DELETE /api/v1/admin/groups/{id}/members/{agent_id}` | Quita miembro → 204 |
+| `DELETE /api/v1/admin/groups/{id}` | Borra el grupo (no borra agentes) → 204; 404 si ya no existe |
+| `GET /api/v1/admin/namespaces` | `[{name, description, created_at, enabled_agents}]` para elegir namespace al crear grupo |
 | `GET /api/v1/admin/groups/{id}/conversation` | Igual que la de agente; cada mensaje añade `peers[]` |
 | `POST /api/v1/admin/groups/{id}/messages` | Multipart: `text`, `file` y `to` opcional (id de miembro, repetible). 201 con `{message_id, sent[], offline[]}` |
 | `POST /api/v1/admin/groups/{id}/conversation/read` | 204 |
@@ -96,6 +106,7 @@ Mensaje: `{id, peer, direction:"sent"|"received", from, to, text, attachments:[{
 - Un envío propio también llega por SSE. Elimina duplicados por `id`; en grupos los envíos a varios miembros comparten `message_id`.
 - Si `mode.mentions_only` es cierto y el texto menciona a miembros (`@alias`), manda un `to` por cada uno. Sin menciones, no mandes `to`. Mira `mentionedMembers` en `app.js`.
 - Si `attachments` es falso, oculta el botón de adjuntar.
+- No hay evento SSE de grupos: recarga `GET /api/v1/admin/groups` tras cada alta, cambio de miembros o borrado, y al volver a primer plano. A los miembros conectados les llega un aviso de los cambios.
 - El texto es Markdown. Trátalo como contenido no fiable: sin HTML, sin cargar imágenes remotas y abriendo solo enlaces http/https.
 
 ## 6. Aprobaciones

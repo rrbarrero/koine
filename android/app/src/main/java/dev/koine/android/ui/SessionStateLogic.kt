@@ -3,6 +3,7 @@ package dev.koine.android.ui
 import dev.koine.android.data.model.ActiveSession
 import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
+import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.ui.login.LoginUiState
 
 sealed interface RestoreOutcome {
@@ -62,6 +63,47 @@ object SessionStateLogic {
                 serverUrl = lastServerUrl,
                 canBiometricSignIn = hasEnrolledBiometricDevice,
             ),
+        )
+    }
+
+    /**
+     * Opens a chat thread and dismisses any full-screen overlay (Devices, Quotas,
+     * Create Group, Group Detail) that would cover it, while preserving createGroupDraft.
+     */
+    fun applyOpenChatNavigation(state: AppUiState, target: ChatTarget): AppUiState {
+        return state.copy(
+            selectedTab = MainTab.Chats,
+            hasChosenInitialTab = true,
+            showDevicesScreen = false,
+            showQuotasScreen = false,
+            showCreateGroupScreen = false,
+            showGroupDetailSheet = false,
+            groupDetailErrorMessage = null,
+            openChat = target,
+            threadMessages = emptyList(),
+            threadAttachmentsEnabled = false,
+            isLoadingThread = true,
+            threadErrorMessage = null,
+        )
+    }
+
+    /**
+     * Navigates to a main tab from a notification tap, dismissing any overlay or open chat
+     * that would cover the destination while preserving createGroupDraft.
+     */
+    fun applyNotificationTabNavigation(state: AppUiState, tab: MainTab): AppUiState {
+        return state.copy(
+            selectedTab = tab,
+            hasChosenInitialTab = true,
+            showDevicesScreen = false,
+            showQuotasScreen = false,
+            showCreateGroupScreen = false,
+            showGroupDetailSheet = false,
+            groupDetailErrorMessage = null,
+            openChat = null,
+            threadMessages = emptyList(),
+            threadErrorMessage = null,
+            isLoadingThread = false,
         )
     }
 }

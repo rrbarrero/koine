@@ -68,6 +68,36 @@ data class ApprovalDecisionRequest(
 )
 
 @Serializable
+data class QuotaWindow(
+    val id: String,
+    val label: String? = null,
+    val remaining: Double = 0.0,
+    @SerialName("resets_at")
+    val resetsAt: String? = null,
+    @SerialName("window_secs")
+    val windowSecs: Long? = null,
+    val disabled: Boolean = false,
+    @SerialName("other_model")
+    val otherModel: Boolean = false,
+)
+
+@Serializable
+data class AgentQuota(
+    val source: String = "",
+    val plan: String? = null,
+    @SerialName("measured_at")
+    val measuredAt: String = "",
+    val windows: List<QuotaWindow> = emptyList(),
+)
+
+@Serializable
+data class QuotaPause(
+    val since: String = "",
+    val until: String? = null,
+    val windows: List<String> = emptyList(),
+)
+
+@Serializable
 data class AgentCard(
     val id: String,
     val namespace: String = "default",
@@ -80,6 +110,9 @@ data class AgentCard(
     val alias: String? = null,
     val version: String? = null,
     val approvals: List<String> = emptyList(),
+    val quota: AgentQuota? = null,
+    @SerialName("quota_pause")
+    val quotaPause: QuotaPause? = null,
 ) {
     val identity: String
         get() = "$namespace:$id"
@@ -204,6 +237,25 @@ data class AdminAgentRecord(
     val machine: String? = null,
     @SerialName("created_at")
     val createdAt: String? = null,
+    @SerialName("quota_override_until")
+    val quotaOverrideUntil: String? = null,
+)
+
+@Serializable
+data class NamespaceRecord(
+    val name: String,
+    val description: String = "",
+    @SerialName("created_at")
+    val createdAt: String? = null,
+    @SerialName("enabled_agents")
+    val enabledAgents: Int = 0,
+)
+
+@Serializable
+data class CreateGroupRequest(
+    val namespace: String,
+    val name: String,
+    val description: String = "",
 )
 
 @Serializable
@@ -297,6 +349,7 @@ sealed interface LoginStepResult {
 sealed interface ApiError {
     data class Unauthorized(val message: String) : ApiError
     data class CsrfInvalid(val message: String) : ApiError
+    data class NotFound(val message: String) : ApiError
     data class Conflict(val message: String) : ApiError
     data class BadRequest(val message: String) : ApiError
     data class PayloadTooLarge(val message: String) : ApiError
