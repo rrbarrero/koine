@@ -77,8 +77,9 @@ pub async fn conversation(
 }
 
 /// `GET /api/v1/admin/conversations`: when each chat last had a message,
-/// and how many the operator has not read, for the panel's list of chats.
-/// A message of a group counts for the group, not for its agent.
+/// that message's beginning, and how many the operator has not read, for a
+/// list of chats. A message of a group counts for the group, not for its
+/// agent.
 pub async fn activity(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return admin_error(&e);
@@ -86,11 +87,15 @@ pub async fn activity(State(state): State<Arc<PublicState>>, headers: HeaderMap)
     match state.operator.activity() {
         Ok((chats, groups)) => Json(json!({
             "agents": chats.iter().map(|c| json!({
-                "peer": c.peer.to_string(), "last_at": c.last_at, "unread": c.unread,
+                "peer": c.peer.to_string(), "unread": c.unread, "last_at": c.last.at,
+                "last_text": c.last.text, "last_direction": c.last.direction.as_str(),
+                "last_from": c.last.from, "last_files": c.last.files,
             })).collect::<Vec<_>>(),
             "groups": groups.iter().map(|g| json!({
-                "namespace": g.namespace, "name": g.group, "last_at": g.last_at,
-                "unread": g.unread,
+                "namespace": g.namespace, "name": g.group, "unread": g.unread,
+                "last_at": g.last.at, "last_text": g.last.text,
+                "last_direction": g.last.direction.as_str(), "last_from": g.last.from,
+                "last_files": g.last.files,
             })).collect::<Vec<_>>(),
         }))
         .into_response(),

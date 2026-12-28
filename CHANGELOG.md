@@ -6,6 +6,16 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The panel's list of chats mixes agents and groups, the one with the latest
+  message first, whether they are online or not. The sections Agents, Offline
+  and Groups are gone; the agents waiting for you and the favorites stay on
+  top. Each chat shows the beginning of its latest message.
+- `GET /api/v1/admin/conversations` gives, for each agent and group, the
+  latest message's `last_text` (at most 160 characters, on one line),
+  `last_direction`, `last_from` and `last_files`.
+
 ## [0.26.0] - 2026-12-27
 
 ### Added

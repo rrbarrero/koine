@@ -106,29 +106,71 @@ pub struct OperatorMessage {
     pub group: Option<GroupName>,
 }
 
+/// Longest [`LastMessage::text`], in characters.
+pub const PREVIEW_CHARS: usize = 160;
+
+/// The beginning of `text` for a list of chats: at most [`PREVIEW_CHARS`]
+/// characters, with every run of whitespace as one space.
+pub fn preview(text: &str) -> String {
+    let mut out = String::new();
+    let mut left = PREVIEW_CHARS;
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            // The space and at least one more character.
+            if left < 2 {
+                break;
+            }
+            out.push(' ');
+            left -= 1;
+        }
+        for c in word.chars().take(left) {
+            out.push(c);
+            left -= 1;
+        }
+        if left == 0 {
+            break;
+        }
+    }
+    out
+}
+
+/// The latest message of a chat, as a list of chats shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastMessage {
+    /// When it was sent or received.
+    pub at: DateTime<Utc>,
+    /// Which way it went.
+    pub direction: Direction,
+    /// Who wrote it.
+    pub from: AgentId,
+    /// Its beginning (see [`preview`]).
+    pub text: String,
+    /// How many files it carries.
+    pub files: usize,
+}
+
 /// The operator's chat with one agent, as the panel's list of chats shows
 /// it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatActivity {
     /// The agent on the other side.
     pub peer: AgentIdentity,
-    /// When the latest message with it was sent or received.
-    pub last_at: DateTime<Utc>,
+    /// The latest message with it.
+    pub last: LastMessage,
     /// Messages received from it since the operator last read the chat;
     /// informative copies do not count.
     pub unread: u32,
 }
 
-/// When the latest message of a working group's conversation was sent or
-/// received.
+/// A working group's conversation, as the panel's list of chats shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupActivity {
     /// The group's namespace.
     pub namespace: Namespace,
     /// The group.
     pub group: GroupName,
-    /// When its latest message was sent or received.
-    pub last_at: DateTime<Utc>,
+    /// Its latest message.
+    pub last: LastMessage,
     /// Messages received in it since the operator last read it;
     /// informative copies do not count.
     pub unread: u32,
@@ -173,6 +215,18 @@ mod tests {
     use koine_protocol::{MessageId, SigningKey};
 
     use super::*;
+
+    #[test]
+    fn a_preview_is_the_beginning_on_one_line() {
+        assert_eq!(preview(" a\n\n  b\tc "), "a b c");
+        assert_eq!(preview(" \n "), "");
+        // Characters, not bytes, and no trailing space at the cut.
+        assert_eq!(preview(&"ñ".repeat(200)), "ñ".repeat(PREVIEW_CHARS));
+        let word = "x".repeat(PREVIEW_CHARS - 1);
+        assert_eq!(preview(&format!("{word} y")), word);
+        let word = "x".repeat(PREVIEW_CHARS - 2);
+        assert_eq!(preview(&format!("{word} yz")), format!("{word} y"));
+    }
 
     fn ns() -> Namespace {
         Namespace::parse("team").unwrap()

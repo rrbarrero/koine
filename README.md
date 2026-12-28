@@ -277,16 +277,18 @@ path (mode `0600`).
 
 The panel opens on **Chats**: a list of conversations beside the open one,
 like a messaging app. Agents waiting for your approval come first, then
-your favorites, then the agents you have talked to (online, then offline,
-folded), and the working groups last. An agent with no conversation yet
-shows only while it waits for you, is a favorite or is open: search for it
-in the list, or open it from **Agents**, to start one. The star in a conversation's header adds it to **Favorites**, a
-section at the top of the list. Every section but the agents waiting for
-you folds with a click on its title; the browser keeps the favorites and
-the folded sections. Within each section the conversation with the latest
-message comes first, with its time, and a count shows the messages an
-agent or a group's members sent you that you have not read. The bus keeps what you have read,
-so every browser shows the same. In a conversation, its picture or name in the header
+your favorites, then everything else, agents and groups together, online or
+not: the conversation with the latest message comes first. Each one shows
+the beginning of that message (`You:` if you wrote it; in a group, who
+did), its time, and how many messages you have not read, which does not
+change the order. The dot by it tells whether the agent, or some member of
+the group, is online; a quota pause or a disabled agent is said in words.
+Groups with no messages yet are at the end. An agent with no conversation
+yet shows only while it waits for you, is a favorite or is open: search for
+it in the list, or open it from **Agents**, to start one. The star in a
+conversation's header adds it to **Favorites**, a section you can fold with
+a click on its title; the browser keeps the favorites. The bus keeps what
+you have read, so every browser shows the same. In a conversation, its picture or name in the header
 opens its info: an agent's details and groups, or a group's purpose,
 members and names. Each agent shows its client's icon and how it is
 (online and in which project, paused for quota, disabled). Click one, or an agent in **Agents**,

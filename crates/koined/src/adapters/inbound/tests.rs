@@ -2187,6 +2187,11 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
     let chats = get(&api, &s, "/api/v1/admin/conversations").await;
     assert_eq!(chats.status, StatusCode::OK);
     assert_eq!(unread(&chats.body), Some(json!(2)));
+    let bob = &chats.body["agents"][0];
+    assert_eq!(bob["last_text"], "reply r2");
+    assert_eq!(bob["last_direction"], "received");
+    assert_eq!(bob["last_from"], "m-bob");
+    assert_eq!(bob["last_files"], 0);
     let read = "/api/v1/admin/conversations/team:m-bob/read";
     let r2 = call(
         &api.public,
@@ -2654,6 +2659,8 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
     assert_eq!(activity.body["agents"], json!([]));
     assert_eq!(activity.body["groups"][0]["name"], "payments");
     assert_eq!(activity.body["groups"][0]["unread"], 1);
+    assert_eq!(activity.body["groups"][0]["last_text"], messages[1]["text"]);
+    assert_eq!(activity.body["groups"][0]["last_from"], "m-api");
     let read = call(
         &api.public,
         "POST",

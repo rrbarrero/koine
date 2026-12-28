@@ -20,7 +20,7 @@ use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
 use crate::domain::operator::{
-    ChatActivity, Direction, GroupActivity, GroupEntry, OperatorMessage,
+    ChatActivity, Direction, GroupActivity, GroupEntry, LastMessage, OperatorMessage, preview,
 };
 use crate::domain::task::{Coordinators, Task};
 use crate::domain::telemetry::{Counters, EventQuery, StoredEvent};
@@ -448,6 +448,59 @@ fn group_id(peer: &AgentIdentity, group: &GroupName) -> String {
 fn group_of(id: &str) -> rusqlite::Result<GroupName> {
     let name = id.split_once(':').map_or(id, |(_, name)| name);
     GroupName::parse(name).map_err(invalid)
+}
+
+/// Each chat with an agent, its latest message and what is unread. The
+/// envelope is read only for that message, by its id: one can take 1 MiB.
+const CHAT_ACTIVITY: &str = "
+    SELECT m.peer, m.direction, m.envelope, m.at, chat.unread, chat.peer
+    FROM (SELECT m.peer, MAX(m.id) AS last,
+                 SUM(m.direction = 'received' AND m.fyi = 0
+                     AND m.id > COALESCE(r.last_read, 0)) AS unread
+          FROM operator_messages m LEFT JOIN operator_reads r ON r.peer = m.peer
+          WHERE m.group_id IS NULL
+          GROUP BY m.peer) chat
+    CROSS JOIN operator_messages m ON m.id = chat.last";
+/// The same for the conversation of each working group.
+const GROUP_ACTIVITY: &str = "
+    SELECT m.peer, m.direction, m.envelope, m.at, chat.unread, chat.group_id
+    FROM (SELECT m.group_id, MAX(m.id) AS last,
+                 SUM(m.direction = 'received' AND m.fyi = 0
+                     AND m.id > COALESCE(r.last_read, 0)) AS unread
+          FROM operator_messages m
+          LEFT JOIN operator_reads r ON r.peer = 'group:' || m.group_id
+          WHERE m.group_id IS NOT NULL GROUP BY m.group_id) chat
+    CROSS JOIN operator_messages m ON m.id = chat.last";
+
+/// What a list of chats shows of a message, from its `peer`, `direction`,
+/// `envelope` and `at` (columns 0 to 3).
+fn last_message(row: &Row<'_>) -> rusqlite::Result<LastMessage> {
+    /// The rest of the envelope is skipped.
+    #[derive(serde::Deserialize)]
+    struct Shown {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        attachments: Vec<serde::de::IgnoredAny>,
+    }
+    let peer = AgentIdentity::parse(&row.get::<_, String>(0)?).map_err(invalid)?;
+    let direction: String = row.get(1)?;
+    let direction = Direction::parse(&direction).ok_or_else(|| {
+        invalid(StoreError::Backend(format!(
+            "unknown direction {direction}"
+        )))
+    })?;
+    let shown: Shown = serde_json::from_str(&row.get::<_, String>(2)?).map_err(invalid)?;
+    Ok(LastMessage {
+        at: parse_ts(&row.get::<_, String>(3)?)?,
+        direction,
+        from: match direction {
+            Direction::Sent => AgentId::operator(),
+            Direction::Received => peer.agent_id().clone(),
+        },
+        text: preview(&shown.text),
+        files: shown.attachments.len(),
+    })
 }
 
 fn observation_row(row: &Row<'_>) -> rusqlite::Result<Observation> {
@@ -1753,48 +1806,28 @@ impl Store for SqliteStore {
 
     fn activity(&self) -> Result<(Vec<ChatActivity>, Vec<GroupActivity>), StoreError> {
         self.with(|c| {
-            // With MAX(), SQLite takes the other bare columns from the row
-            // holding the maximum: `at` is the latest message's.
-            let mut stmt = c
-                .prepare(
-                    "SELECT m.peer, MAX(m.id), m.at,
-                            SUM(m.direction = 'received' AND m.fyi = 0
-                                AND m.id > COALESCE(r.last_read, 0))
-                     FROM operator_messages m LEFT JOIN operator_reads r ON r.peer = m.peer
-                     WHERE m.group_id IS NULL
-                     GROUP BY m.peer",
-                )
-                .map_err(backend)?;
+            let mut stmt = c.prepare(CHAT_ACTIVITY).map_err(backend)?;
             let chats = stmt
                 .query_map([], |row| {
                     Ok(ChatActivity {
-                        peer: AgentIdentity::parse(&row.get::<_, String>(0)?).map_err(invalid)?,
-                        last_at: parse_ts(&row.get::<_, String>(2)?)?,
-                        unread: row.get(3)?,
+                        peer: AgentIdentity::parse(&row.get::<_, String>(5)?).map_err(invalid)?,
+                        last: last_message(row)?,
+                        unread: row.get(4)?,
                     })
                 })
                 .map_err(backend)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(backend)?;
-            let mut stmt = c
-                .prepare(
-                    "SELECT m.group_id, MAX(m.id), m.at,
-                            SUM(m.direction = 'received' AND m.fyi = 0
-                                AND m.id > COALESCE(r.last_read, 0))
-                     FROM operator_messages m
-                     LEFT JOIN operator_reads r ON r.peer = 'group:' || m.group_id
-                     WHERE m.group_id IS NOT NULL GROUP BY m.group_id",
-                )
-                .map_err(backend)?;
+            let mut stmt = c.prepare(GROUP_ACTIVITY).map_err(backend)?;
             let groups = stmt
                 .query_map([], |row| {
-                    let id: String = row.get(0)?;
+                    let id: String = row.get(5)?;
                     let namespace = id.split_once(':').map_or("", |(ns, _)| ns);
                     Ok(GroupActivity {
                         namespace: Namespace::parse(namespace.to_owned()).map_err(invalid)?,
                         group: group_of(&id)?,
-                        last_at: parse_ts(&row.get::<_, String>(2)?)?,
-                        unread: row.get(3)?,
+                        last: last_message(row)?,
+                        unread: row.get(4)?,
                     })
                 })
                 .map_err(backend)?
@@ -2317,11 +2350,11 @@ mod tests {
             chats.sort_by_key(|c| c.peer.to_string());
             let groups: Vec<_> = groups
                 .iter()
-                .map(|g| (format!("{}:{}", g.namespace, g.group), g.last_at, g.unread))
+                .map(|g| (format!("{}:{}", g.namespace, g.group), g.last.at, g.unread))
                 .collect();
             let chats: Vec<_> = chats
                 .iter()
-                .map(|c| (c.peer.to_string(), c.last_at, c.unread))
+                .map(|c| (c.peer.to_string(), c.last.at, c.unread))
                 .collect();
             (chats, groups)
         };
@@ -2363,6 +2396,67 @@ mod tests {
         .unwrap();
         assert_eq!(chats(&s).1[0], ("team:payments".to_owned(), at(7), 1));
         assert_eq!(chats(&s).0.len(), 2, "still no chat with bob");
+    }
+
+    #[test]
+    fn activity_shows_the_latest_message_of_each_chat() {
+        use Direction::{Received, Sent};
+        let s = SqliteStore::in_memory().unwrap();
+        let mut long = chat_message("ann", "a2", Received, false, None, 2);
+        long.envelope.text = format!("  **Done**\n\n{}", "ñ".repeat(400));
+        let mut files = chat_message("bob", "g2", Received, false, Some("payments"), 4);
+        files.envelope.text = String::new();
+        files.envelope.attachments = serde_json::from_value(serde_json::json!([
+            {"key": "koine/team/bob/g2/a.txt", "name": "a.txt", "size": 1, "sha256": "0".repeat(64)},
+            {"key": "koine/team/bob/g2/b.txt", "name": "b.txt", "size": 1, "sha256": "0".repeat(64)},
+        ]))
+        .unwrap();
+        for m in [
+            chat_message("ann", "a1", Sent, false, None, 0),
+            long,
+            // Later, but the group's: not ann's latest.
+            chat_message("ann", "g1", Sent, false, Some("payments"), 3),
+            files,
+            chat_message("cid", "c1", Sent, false, None, 5),
+        ] {
+            s.record_message(&m).unwrap();
+        }
+        let (mut chats, groups) = s.activity().unwrap();
+        chats.sort_by_key(|c| c.peer.to_string());
+        let ann = &chats[0].last;
+        assert_eq!(ann.at, now() + chrono::Duration::minutes(2));
+        assert_eq!((ann.direction, ann.from.as_str()), (Received, "ann"));
+        assert_eq!(ann.text, format!("**Done** {}", "ñ".repeat(151)));
+        assert_eq!(ann.files, 0);
+        let cid = &chats[1].last;
+        assert_eq!((cid.direction, cid.from.as_str()), (Sent, "operator"));
+        assert_eq!(cid.text, "c1");
+        assert_eq!(groups.len(), 1);
+        let last = &groups[0].last;
+        assert_eq!((last.direction, last.from.as_str()), (Received, "bob"));
+        assert_eq!((last.text.as_str(), last.files), ("", 2));
+    }
+
+    #[test]
+    fn activity_finds_the_latest_messages_by_their_id() {
+        let s = SqliteStore::in_memory().unwrap();
+        s.record_message(&chat_message("ann", "a1", Direction::Sent, false, None, 0))
+            .unwrap();
+        for sql in [CHAT_ACTIVITY, GROUP_ACTIVITY] {
+            let plan: Vec<String> = s
+                .with(|c| {
+                    let mut stmt = c
+                        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                        .map_err(backend)?;
+                    let rows = stmt.query_map([], |r| r.get(3)).map_err(backend)?;
+                    rows.collect::<Result<_, _>>().map_err(backend)
+                })
+                .unwrap();
+            let by_id = plan
+                .iter()
+                .filter(|l| l.contains("SEARCH m USING INTEGER PRIMARY KEY"));
+            assert_eq!(by_id.count(), 1, "{plan:?}");
+        }
     }
 
     #[test]
