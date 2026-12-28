@@ -106,7 +106,7 @@ class HttpTimeoutCancellationTest {
                 fetchConversationsActivity = { client.fetchConversationsActivity() },
                 onCancelApproval = {},
                 onShowApproval = {},
-                onShowMessageUnread = { _, _ -> },
+                onConversations = {},
                 onShowGeneric = { ch, _, _ -> generics += ch },
                 timeoutMs = 500L,
             )

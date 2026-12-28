@@ -35,6 +35,7 @@ class KoineFirebaseMessagingService : FirebaseMessagingService() {
         val event = FcmPayloadParser.parse(message.data) ?: return
         val app = application as? KoineApplication ?: return
 
+        val request = app.messageNotifications.beginFetch()
         val processor = PushNotificationProcessor(
             getCurrentSession = { app.httpClient.currentSession() },
             restoreSession = { app.httpClient.restoreSession() },
@@ -46,11 +47,13 @@ class KoineFirebaseMessagingService : FirebaseMessagingService() {
             onShowApproval = { approval ->
                 KoineNotificationHelper.showApprovalNotification(this, approval)
             },
-            onShowMessageUnread = { totalUnread, target ->
-                KoineNotificationHelper.showMessageUnreadNotification(this, totalUnread, target)
-            },
+            onConversations = { app.messageNotifications.reconcile(request, it, push = true) },
             onShowGeneric = { channelId, tag, notifId ->
-                KoineNotificationHelper.showGenericNotification(this, channelId, tag, notifId)
+                if (channelId == KoineNotificationHelper.CHANNEL_MESSAGES) {
+                    app.messageNotifications.showGeneric(request)
+                } else {
+                    KoineNotificationHelper.showGenericNotification(this, channelId, tag, notifId)
+                }
             },
         )
 

@@ -25,6 +25,10 @@ uses [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- Android groups unread message notifications by chat. Opening a chat clears
+  its notification. Reading it in the panel clears the notification on the
+  next push or when the app refreshes the conversation list.
+
 - A bridge with `--on-wake` restarted while the old one was still closing
   ended with "wake state directory is already in use". It now waits for it,
   up to five seconds.

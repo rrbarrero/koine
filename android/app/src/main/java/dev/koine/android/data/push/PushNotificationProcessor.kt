@@ -3,7 +3,6 @@ package dev.koine.android.data.push
 import dev.koine.android.data.model.ActiveSession
 import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalItem
-import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.ConversationsActivityResponse
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -25,7 +24,7 @@ internal class PushNotificationProcessor(
     private val fetchConversationsActivity: suspend () -> ApiResult<ConversationsActivityResponse>,
     private val onCancelApproval: (String) -> Unit,
     private val onShowApproval: (ApprovalItem) -> Unit,
-    private val onShowMessageUnread: (Int, ChatTarget?) -> Unit,
+    private val onConversations: (ConversationsActivityResponse) -> Unit,
     private val onShowGeneric: (channelId: String, tag: String?, notifId: Int) -> Unit,
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
 ) {
@@ -84,33 +83,7 @@ internal class PushNotificationProcessor(
             return
         }
         when (val res = fetchConversationsActivity()) {
-            is ApiResult.Success -> {
-                val activity = res.value
-                val unreadAgents = activity.agents.filter { it.unread > 0 }
-                val unreadGroups = activity.groups.filter { it.unread > 0 }
-                val totalUnread = unreadAgents.sumOf { it.unread } + unreadGroups.sumOf { it.unread }
-                if (totalUnread > 0) {
-                    val latestAgent = unreadAgents.maxByOrNull { it.lastAt }
-                    val latestGroup = unreadGroups.maxByOrNull { it.lastAt }
-                    val target: ChatTarget? = when {
-                        latestAgent != null && latestGroup != null -> {
-                            if (latestGroup.lastAt >= latestAgent.lastAt) {
-                                ChatTarget.Group(latestGroup.groupId, latestGroup.namespace, latestGroup.name)
-                            } else {
-                                ChatTarget.Agent(latestAgent.peer)
-                            }
-                        }
-                        latestGroup != null -> ChatTarget.Group(
-                            latestGroup.groupId,
-                            latestGroup.namespace,
-                            latestGroup.name,
-                        )
-                        latestAgent != null -> ChatTarget.Agent(latestAgent.peer)
-                        else -> null
-                    }
-                    onShowMessageUnread(totalUnread, target)
-                }
-            }
+            is ApiResult.Success -> onConversations(res.value)
             is ApiResult.Failure -> {
                 showGenericMessage()
             }
@@ -133,12 +106,11 @@ internal class PushNotificationProcessor(
         onShowGeneric(
             KoineNotificationHelper.CHANNEL_MESSAGES,
             null,
-            MESSAGE_NOTIF_ID,
+            MessageNotifications.GENERIC_ID,
         )
     }
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 8_000L
-        const val MESSAGE_NOTIF_ID = 42001
     }
 }

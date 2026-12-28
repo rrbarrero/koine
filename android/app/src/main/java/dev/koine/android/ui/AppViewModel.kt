@@ -24,6 +24,7 @@ import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.model.ConversationsActivityResponse
 import dev.koine.android.data.model.DeviceRecord
 import dev.koine.android.data.model.FailedOutgoingMessage
 import dev.koine.android.data.model.GroupConversationSummary
@@ -134,6 +135,7 @@ class AppViewModel internal constructor(
     )
 
     private val app = application
+    private val notifications = (application as? KoineApplication)?.messageNotifications
 
     private val _uiState = MutableStateFlow(
         AppUiState(
@@ -210,6 +212,7 @@ class AppViewModel internal constructor(
     }
 
     fun signInWithAnotherAccount() {
+        notifications?.clear()
         httpClient.clearLocalSession()
         _uiState.update {
             SessionStateLogic.buildLoggedOutState(
@@ -221,6 +224,7 @@ class AppViewModel internal constructor(
 
     fun onForegroundStart() {
         isInForeground = true
+        notifications?.showing(_uiState.value.openChat)
         if (_uiState.value.screen == AppScreen.Main) {
             startLiveLoops()
             viewModelScope.launch {
@@ -231,6 +235,7 @@ class AppViewModel internal constructor(
 
     fun onForegroundStop() {
         isInForeground = false
+        notifications?.showing(null)
         stopLiveLoops()
     }
 
@@ -915,6 +920,7 @@ class AppViewModel internal constructor(
             when (val res = httpClient.deleteGroup(group.id)) {
                 is ApiResult.Success -> {
                     refreshGroupsOnly()
+                    notifications?.showing(null)
                     _uiState.update {
                         it.copy(
                             isDeletingGroup = false,
@@ -932,6 +938,7 @@ class AppViewModel internal constructor(
                         is ApiError.Unauthorized -> handleSessionExpired()
                         is ApiError.NotFound -> {
                             refreshGroupsOnly()
+                            notifications?.showing(null)
                             _uiState.update {
                                 it.copy(
                                     isDeletingGroup = false,
@@ -994,6 +1001,7 @@ class AppViewModel internal constructor(
     }
 
     fun openTabFromNotification(tab: MainTab) {
+        notifications?.showing(null)
         _uiState.update { SessionStateLogic.applyNotificationTabNavigation(it, tab) }
         if (tab == MainTab.Approvals) refreshApprovals()
         if (tab == MainTab.Chats) refreshChatsList()
@@ -1002,12 +1010,14 @@ class AppViewModel internal constructor(
 
     fun openChat(target: ChatTarget) {
         _uiState.update { SessionStateLogic.applyOpenChatNavigation(it, target) }
+        if (isInForeground) notifications?.showing(target)
         viewModelScope.launch {
             loadOpenChatThread(target, markRead = true)
         }
     }
 
     fun closeChat() {
+        notifications?.showing(null)
         _uiState.update {
             it.copy(
                 openChat = null,
@@ -1605,6 +1615,7 @@ class AppViewModel internal constructor(
         }
         activeSends.forEach { it.job.cancel() }
 
+        notifications?.clear()
         chatSync = ChatSyncLogic.resetForSessionEnd(chatSync)
         return recoveredDrafts
     }
@@ -1616,9 +1627,22 @@ class AppViewModel internal constructor(
         val (nextSync, fetchToken) = ChatSyncLogic.beginConversationsFetch(chatSync)
         chatSync = nextSync
 
+        val request = notifications?.beginFetch()
         when (val conv = httpClient.fetchConversationsActivity()) {
             is ApiResult.Success -> {
                 chatSync = ChatSyncLogic.applyConversationsResponse(chatSync, fetchToken, conv.value)
+                if (request != null && chatSync.lastAppliedConversationsSeq == fetchToken.requestSeq &&
+                    chatSync.sessionGeneration == fetchToken.sessionGeneration
+                ) {
+                    notifications?.reconcile(
+                        request,
+                        ConversationsActivityResponse(
+                            agents = chatSync.agentSummaries,
+                            groups = chatSync.groupSummaries,
+                        ),
+                        push = false,
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         agentSummaries = chatSync.agentSummaries,
@@ -1661,14 +1685,19 @@ class AppViewModel internal constructor(
                         )
                     }
                     if (markRead) {
+                        val generation = chatSync.sessionGeneration
                         when (target) {
                             is ChatTarget.Agent -> {
-                                httpClient.markAgentConversationRead(target.identity)
+                                val result = httpClient.markAgentConversationRead(target.identity)
+                                if (generation != chatSync.sessionGeneration) return
+                                if (result is ApiResult.Success) notifications?.read(target)
                                 chatSync = ChatSyncLogic.markAgentRead(chatSync, target.identity)
                                 _uiState.update { st -> st.copy(agentSummaries = chatSync.agentSummaries) }
                             }
                             is ChatTarget.Group -> {
-                                httpClient.markGroupConversationRead(target.groupId)
+                                val result = httpClient.markGroupConversationRead(target.groupId)
+                                if (generation != chatSync.sessionGeneration) return
+                                if (result is ApiResult.Success) notifications?.read(target)
                                 chatSync = ChatSyncLogic.markGroupRead(chatSync, target.groupId)
                                 _uiState.update { st -> st.copy(groupSummaries = chatSync.groupSummaries) }
                             }
@@ -1819,6 +1848,7 @@ class AppViewModel internal constructor(
     }
 
     override fun onCleared() {
+        notifications?.showing(null)
         stopLiveLoops()
         super.onCleared()
     }

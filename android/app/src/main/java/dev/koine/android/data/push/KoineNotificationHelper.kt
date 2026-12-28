@@ -15,7 +15,6 @@ import androidx.core.content.ContextCompat
 import dev.koine.android.MainActivity
 import dev.koine.android.R
 import dev.koine.android.data.model.ApprovalItem
-import dev.koine.android.data.model.ChatTarget
 
 object KoineNotificationHelper {
 
@@ -202,64 +201,6 @@ object KoineNotificationHelper {
             .notify(approvalTag(approvalId), approvalId.hashCode(), notification)
     }
 
-    fun showMessageUnreadNotification(
-        context: Context,
-        unreadTotal: Int,
-        targetChat: ChatTarget? = null,
-    ) {
-        if (!hasNotificationPermission(context) || unreadTotal <= 0) return
-        ensureChannels(context)
-
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_OPEN_TAB, "chats")
-            when (targetChat) {
-                is ChatTarget.Agent -> {
-                    putExtra(EXTRA_CHAT_TYPE, "agent")
-                    putExtra(EXTRA_CHAT_ID, targetChat.identity)
-                }
-                is ChatTarget.Group -> {
-                    putExtra(EXTRA_CHAT_TYPE, "group")
-                    putExtra(EXTRA_CHAT_ID, targetChat.groupId)
-                    putExtra(EXTRA_CHAT_NS, targetChat.namespace)
-                    putExtra(EXTRA_CHAT_NAME, targetChat.name)
-                }
-                null -> Unit
-            }
-        }
-        val openIntent = PendingIntent.getActivity(
-            context,
-            MESSAGE_NOTIF_ID,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val publicNotification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(context.getString(R.string.notif_public_message_body))
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .build()
-
-        val body = if (unreadTotal == 1) {
-            context.getString(R.string.notif_message_unread_one)
-        } else {
-            context.getString(R.string.notif_message_unread_other, unreadTotal)
-        }
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(context.getString(R.string.notif_message_title))
-            .setContentText(body)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(publicNotification)
-            .setContentIntent(openIntent)
-            .setAutoCancel(true)
-            .build()
-
-        NotificationManagerCompat.from(context).notify(MESSAGE_NOTIF_ID, notification)
-    }
-
     fun showGenericNotification(context: Context, channelId: String, tag: String?, notifId: Int) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -373,5 +314,4 @@ object KoineNotificationHelper {
     }
 
     private fun approvalTag(id: String): String = "approval:$id"
-    private const val MESSAGE_NOTIF_ID = 42001
 }

@@ -512,7 +512,7 @@ object ChatSyncLogic {
         return result
     }
 
-    private fun isStrictlyNewer(candidateIso: String, baselineIso: String): Boolean {
+    internal fun isStrictlyNewer(candidateIso: String, baselineIso: String): Boolean {
         val cand = parseInstant(candidateIso) ?: return false
         val base = parseInstant(baselineIso) ?: return true
         return cand.isAfter(base)

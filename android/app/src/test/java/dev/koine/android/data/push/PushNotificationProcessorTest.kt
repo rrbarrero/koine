@@ -5,7 +5,6 @@ import dev.koine.android.data.model.AgentConversationSummary
 import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalItem
-import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.ConversationsActivityResponse
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -43,7 +42,7 @@ class PushNotificationProcessorTest {
             fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
             onCancelApproval = {},
             onShowApproval = { shownApprovals += it },
-            onShowMessageUnread = { _, _ -> },
+            onConversations = {},
             onShowGeneric = { ch, tag, id -> generics += Triple(ch, tag, id) },
         )
 
@@ -65,7 +64,7 @@ class PushNotificationProcessorTest {
             fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
             onCancelApproval = {},
             onShowApproval = {},
-            onShowMessageUnread = { _, _ -> },
+            onConversations = {},
             onShowGeneric = { ch, _, _ -> generics += ch },
         )
 
@@ -87,7 +86,7 @@ class PushNotificationProcessorTest {
             fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
             onCancelApproval = {},
             onShowApproval = {},
-            onShowMessageUnread = { _, _ -> },
+            onConversations = {},
             onShowGeneric = { ch, _, _ -> generics += ch },
             timeoutMs = 50L,
         )
@@ -108,7 +107,7 @@ class PushNotificationProcessorTest {
             fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
             onCancelApproval = {},
             onShowApproval = { shownApprovals += it },
-            onShowMessageUnread = { _, _ -> },
+            onConversations = {},
             onShowGeneric = { ch, _, _ -> generics += ch },
         )
 
@@ -121,7 +120,7 @@ class PushNotificationProcessorTest {
     @Test
     fun messageFetchFailureShowsGenericNotification() = runBlocking {
         val generics = mutableListOf<String>()
-        val shownMessages = mutableListOf<Pair<Int, ChatTarget?>>()
+        val shownMessages = mutableListOf<ConversationsActivityResponse>()
         val processor = PushNotificationProcessor(
             getCurrentSession = { session },
             restoreSession = { ApiResult.Success(session) },
@@ -129,7 +128,7 @@ class PushNotificationProcessorTest {
             fetchConversationsActivity = { ApiResult.Failure(ApiError.Network("timeout")) },
             onCancelApproval = {},
             onShowApproval = {},
-            onShowMessageUnread = { n, target -> shownMessages += n to target },
+            onConversations = { shownMessages += it },
             onShowGeneric = { ch, _, _ -> generics += ch },
         )
 
@@ -141,7 +140,7 @@ class PushNotificationProcessorTest {
 
     @Test
     fun messageFetchSuccessWithUnreadShowsTargetedNotification() = runBlocking {
-        val shownMessages = mutableListOf<Pair<Int, ChatTarget?>>()
+        val shownMessages = mutableListOf<ConversationsActivityResponse>()
         val processor = PushNotificationProcessor(
             getCurrentSession = { session },
             restoreSession = { ApiResult.Success(session) },
@@ -161,14 +160,14 @@ class PushNotificationProcessorTest {
             },
             onCancelApproval = {},
             onShowApproval = {},
-            onShowMessageUnread = { n, target -> shownMessages += n to target },
+            onConversations = { shownMessages += it },
             onShowGeneric = { _, _, _ -> },
         )
 
         processor.handleEvent(KoinePushEvent.Message("msg-1"))
 
         assertEquals(1, shownMessages.size)
-        assertEquals(2, shownMessages[0].first)
-        assertEquals(ChatTarget.Agent("default:alpha"), shownMessages[0].second)
+        assertEquals(2, shownMessages.single().agents.single().unread)
+        assertEquals("default:alpha", shownMessages.single().agents.single().peer)
     }
 }
