@@ -6,6 +6,20 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The Android app (0.4.4) shows the favorite chats, the same as the panel, and
+  changes them: with the star of an open chat, or by holding one in the list.
+  It needs koined 0.27.0; with an earlier one the star does not appear.
+
+### Changed
+
+- The Android app's list of chats is ordered like the panel's: the agents
+  waiting for your approval, the favorites, then agents and groups together,
+  the one with the latest message first. Each chat shows the beginning of its
+  latest message. An agent with no conversation shows only while it waits for
+  you, is a favorite or is searched for.
+
 ### Fixed
 
 - A bridge with `--on-wake` restarted while the old one was still closing
