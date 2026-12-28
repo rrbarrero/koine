@@ -633,7 +633,7 @@ fn save(path: &Path, state: &State) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::app::inbox::Inbox;
-    use crate::testing::{FakeTarget, inbound};
+    use crate::testing::{FakeTarget, eventually, inbound};
     use async_trait::async_trait;
 
     #[derive(Default)]
@@ -647,14 +647,27 @@ mod tests {
         }
     }
 
-    fn open(dir: &Path, trigger: Arc<RecordingTrigger>) -> Wake {
+    fn try_open(dir: &Path, trigger: Arc<RecordingTrigger>) -> anyhow::Result<Wake> {
         Wake::open(
             dir,
             AgentIdentity::parse("default:me").unwrap(),
             HashSet::from([AgentId::parse("allowed").unwrap()]),
             trigger,
         )
-        .unwrap()
+    }
+
+    fn open(dir: &Path, trigger: Arc<RecordingTrigger>) -> Wake {
+        try_open(dir, trigger).unwrap()
+    }
+
+    /// Opens again what was just dropped, once its lock is free.
+    async fn reopen(dir: &Path, trigger: Arc<RecordingTrigger>) -> Wake {
+        eventually(|| match try_open(dir, trigger.clone()) {
+            Ok(wake) => Some(wake),
+            Err(e) if e.is::<fs::TryLockError>() => None,
+            Err(e) => panic!("{e:#}"),
+        })
+        .await
     }
 
     fn message(id: &str, from: &str, marked: bool) -> Inbound {
@@ -885,7 +898,7 @@ mod tests {
         trigger.dispatch(&id).await.unwrap();
         drop(wake);
 
-        let restored = open(dir.path(), trigger.clone());
+        let restored = reopen(dir.path(), trigger.clone()).await;
         assert_eq!(
             restored.inner.state.lock().await.messages[&id].stage,
             Stage::Uncertain

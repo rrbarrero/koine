@@ -16,6 +16,24 @@ use crate::ports::{
     BlobStore, BusPort, Delivered, Inbound, PushError, TargetAdapter, ToolSet, Verification,
 };
 
+/// Tries until `attempt` gives something, for a few seconds.
+///
+/// For tests that release a file lock and take it again: while another test
+/// starts a process, the child holds a copy of every open file until it
+/// executes its program, so a lock can outlive the file that held it.
+pub async fn eventually<T>(mut attempt: impl FnMut() -> Option<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(done) = attempt() {
+                return done;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("it did not happen in time")
+}
+
 /// Card for agent `id` in the default namespace.
 pub fn card(id: &str) -> AgentCard {
     AgentCard {

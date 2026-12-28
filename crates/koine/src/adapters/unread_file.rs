@@ -140,6 +140,7 @@ pub fn read(state_dir: &Path, identity: &AgentIdentity) -> io::Result<Option<Unr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::eventually;
 
     fn id() -> AgentIdentity {
         AgentIdentity::parse("default:me").unwrap()
@@ -163,9 +164,10 @@ mod tests {
         assert_eq!(read(dir.path(), &id()).unwrap(), Some(unread(2)));
         // Its file stays, and counts for nothing.
         drop(file);
-        assert_eq!(read(dir.path(), &id()).unwrap(), None);
+        eventually(|| read(dir.path(), &id()).unwrap().is_none().then_some(())).await;
         let _file = UnreadFile::open(dir.path(), &id()).unwrap();
-        assert_eq!(read(dir.path(), &id()).unwrap(), Some(Unread::default()));
+        let announced = eventually(|| read(dir.path(), &id()).unwrap()).await;
+        assert_eq!(announced, Unread::default());
     }
 
     #[tokio::test]
@@ -176,8 +178,11 @@ mod tests {
         new.announce(unread(3));
         assert_eq!(read(dir.path(), &id()).unwrap(), Some(Unread::default()));
         drop(old);
-        tokio::time::sleep(LEASE_RETRY * 3).await;
-        assert_eq!(read(dir.path(), &id()).unwrap(), Some(unread(3)));
+        eventually(|| {
+            let announced = read(dir.path(), &id()).unwrap()?;
+            (announced == unread(3)).then_some(())
+        })
+        .await;
     }
 
     #[cfg(unix)]

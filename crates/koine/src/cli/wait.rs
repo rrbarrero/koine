@@ -174,7 +174,7 @@ mod tests {
     use super::*;
     use crate::adapters::unread_file::UnreadFile;
     use crate::app::inbox::Inbox;
-    use crate::testing::{FakeTarget, inbound};
+    use crate::testing::{FakeTarget, eventually, inbound};
 
     const PACE: Pace = Pace {
         every: Duration::from_millis(5),
@@ -269,7 +269,14 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         drop(first);
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let second = bridge(dir.path());
+        // Its lock may be busy for an instant; it would try again by itself,
+        // but too close to the end of the grace.
+        let second = eventually(|| {
+            let second = bridge(dir.path());
+            let announces = unread_file::read(dir.path(), &me()).unwrap().is_some();
+            announces.then_some(second)
+        })
+        .await;
         tokio::time::sleep(PACE.grace).await;
         assert!(!waiting.is_finished(), "it follows the new bridge");
         drop(second);
