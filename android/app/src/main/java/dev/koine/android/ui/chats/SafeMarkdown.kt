@@ -114,7 +114,12 @@ object SafeMarkdownParser {
                     i += 2
                     while (i < lines.size && looksLikeTableRow(lines[i].trimStart())) {
                         val rawCells = splitTableRow(lines[i].trimStart())
-                        val normalized = List(colCount) { col -> rawCells.getOrElse(col) { "" } }
+                        val normalized = if (rawCells.size <= colCount) {
+                            List(colCount) { col -> rawCells.getOrElse(col) { "" } }
+                        } else {
+                            rawCells.take(colCount - 1) +
+                                listOf(rawCells.drop(colCount - 1).joinToString(" | "))
+                        }
                         rows += normalized
                         i++
                     }
@@ -174,8 +179,32 @@ object SafeMarkdownParser {
     }
 
     internal fun splitTableRow(trimmed: String): List<String> {
-        val stripped = trimmed.trim().removePrefix("|").removeSuffix("|")
-        return stripped.split('|').map { it.trim() }
+        val row = trimmed.trim().removePrefix("|")
+        val cells = mutableListOf<String>()
+        val current = StringBuilder()
+        var backslashes = 0
+        for (char in row) {
+            if (char == '\\') {
+                backslashes++
+                continue
+            }
+            if (char == '|') {
+                repeat(backslashes / 2) { current.append('\\') }
+                if (backslashes % 2 == 0) {
+                    cells += current.toString().trim()
+                    current.clear()
+                } else {
+                    current.append('|')
+                }
+            } else {
+                repeat(backslashes) { current.append('\\') }
+                current.append(char)
+            }
+            backslashes = 0
+        }
+        repeat(backslashes) { current.append('\\') }
+        if (current.isNotEmpty() || cells.isEmpty()) cells += current.toString().trim()
+        return cells
     }
 
     fun isSafeHttpUrl(url: String): Boolean {

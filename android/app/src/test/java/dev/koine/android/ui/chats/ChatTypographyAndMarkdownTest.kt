@@ -115,4 +115,54 @@ class ChatTypographyAndMarkdownTest {
             blocks,
         )
     }
+
+    @Test
+    fun tableTreatsEscapedPipesAsLiteralText() {
+        val md = """
+            | Comando \| Filtro | Salida |
+            | --- | --- |
+            | echo ok \| wc -l | 1 \| |
+            | `a\|b` | C:\\|
+            Esto tiene a \| b fuera de tabla.
+        """.trimIndent()
+
+        val blocks = SafeMarkdownParser.parseBlocks(md)
+        assertEquals(
+            listOf(
+                MarkdownBlock.Table(
+                    headers = listOf("Comando | Filtro", "Salida"),
+                    rows = listOf(
+                        listOf("echo ok | wc -l", "1 |"),
+                        listOf("`a|b`", "C:\\"),
+                    ),
+                ),
+                MarkdownBlock.Paragraph("Esto tiene a \\| b fuera de tabla."),
+            ),
+            blocks,
+        )
+    }
+
+    @Test
+    fun tableJoinsOverflowCellsIntoLastColumnWithoutLosingText() {
+        val md = """
+            | Campo | Valor |
+            | --- | --- |
+            | filtro | a|b |
+            | tubería | uno | dos | tres |
+        """.trimIndent()
+
+        val blocks = SafeMarkdownParser.parseBlocks(md)
+        assertEquals(
+            listOf(
+                MarkdownBlock.Table(
+                    headers = listOf("Campo", "Valor"),
+                    rows = listOf(
+                        listOf("filtro", "a | b"),
+                        listOf("tubería", "uno | dos | tres"),
+                    ),
+                ),
+            ),
+            blocks,
+        )
+    }
 }

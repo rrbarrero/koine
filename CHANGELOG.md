@@ -8,9 +8,10 @@ uses [semantic versioning](https://semver.org/).
 
 ### Added
 
-- The Android app (0.4.4) shows the favorite chats, the same as the panel, and
+- The Android app (0.4.6) shows the favorite chats, the same as the panel, and
   changes them: with the star of an open chat, or by holding one in the list.
   It needs koined 0.27.0; with an earlier one the star does not appear.
+- Messages in the Android app render Markdown tables and numbered lists.
 
 ### Changed
 
@@ -19,6 +20,8 @@ uses [semantic versioning](https://semver.org/).
   the one with the latest message first. Each chat shows the beginning of its
   latest message. An agent with no conversation shows only while it waits for
   you, is a favorite or is searched for.
+- Larger text in the Android app's chats: messages, previews, code, sender
+  names, timestamps and tags.
 
 ### Fixed
 
