@@ -267,7 +267,7 @@ fun ChatThreadScreen(
                         )
                         Text(
                             text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = ChatTypography.threadMeta,
                             color = colors.mutedForeground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -385,7 +385,7 @@ fun ChatThreadScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.chats_empty_thread),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = ChatTypography.messageBody,
                         color = colors.mutedForeground,
                     )
                 }
@@ -555,14 +555,16 @@ fun ChatThreadScreen(
                 OutlinedTextField(
                     value = draftText,
                     onValueChange = onDraftChange,
+                    textStyle = ChatTypography.composerInput,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("chat_composer_input"),
                     placeholder = {
                         Text(
-                            stringResource(
+                            text = stringResource(
                                 if (group != null) R.string.chats_composer_group_placeholder else R.string.chats_composer_placeholder,
                             ),
+                            style = ChatTypography.composerInput,
                         )
                     },
                     maxLines = 5,
@@ -632,7 +634,7 @@ private fun GroupRecipientsStrip(
         ) {
             Text(
                 text = stringResource(R.string.chats_group_to_prefix),
-                style = MaterialTheme.typography.labelSmall,
+                style = ChatTypography.threadMeta,
                 color = colors.mutedForeground,
             )
             if (mentionedIds.isNotEmpty()) {
@@ -655,7 +657,7 @@ private fun GroupRecipientsStrip(
                             )
                             Text(
                                 text = "@$name",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = ChatTypography.threadBadge,
                                 color = colors.brandInk,
                             )
                         }
@@ -673,7 +675,7 @@ private fun GroupRecipientsStrip(
                 ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = ChatTypography.threadBadge,
                         color = colors.onlineInk,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
@@ -681,7 +683,7 @@ private fun GroupRecipientsStrip(
             } else {
                 Text(
                     text = stringResource(R.string.chats_group_to_nobody),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = ChatTypography.threadBadge,
                     color = colors.dangerInk,
                 )
             }
@@ -692,7 +694,7 @@ private fun GroupRecipientsStrip(
                 }
                 Text(
                     text = "· ${stringResource(R.string.chats_group_offline_skipped, names)}",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = ChatTypography.threadMeta,
                     color = colors.mutedForeground,
                 )
             }
@@ -731,7 +733,7 @@ private fun GroupRecipientsStrip(
                             )
                             Text(
                                 text = "@$name",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = ChatTypography.threadBadge,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -770,7 +772,7 @@ private fun MessageBubble(
                         ?: senderId.substringAfter(':', senderId)
                     Text(
                         text = senderName,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        style = ChatTypography.senderName,
                         color = colors.mutedForeground,
                     )
                 }
@@ -782,8 +784,10 @@ private fun MessageBubble(
                     ) {
                         Text(
                             text = stringResource(R.string.chats_fyi_badge),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = ChatTypography.threadBadge,
                             color = colors.mutedForeground,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }
@@ -833,7 +837,7 @@ private fun MessageBubble(
                         }
                         Text(
                             text = "→ $names",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = ChatTypography.threadMeta,
                             color = Color.White.copy(alpha = 0.78f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -844,8 +848,10 @@ private fun MessageBubble(
                     if (time.isNotEmpty()) {
                         Text(
                             text = time,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = ChatTypography.threadMeta,
                             color = if (isSent) Color.White.copy(alpha = 0.78f) else colors.mutedForeground,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -897,7 +903,7 @@ private fun AttachmentChip(
                 if (attachment.size > 0) {
                     Text(
                         text = formatFileSize(attachment.size),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = ChatTypography.threadMeta,
                         color = sub,
                     )
                 }
@@ -943,7 +949,7 @@ private fun FailedMessageBubble(
                 if (failed.text.isNotBlank()) {
                     Text(
                         text = failed.text,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = ChatTypography.messageBody,
                         color = colors.dangerInk,
                     )
                 }
@@ -959,7 +965,7 @@ private fun FailedMessageBubble(
                     )
                     Text(
                         text = stringResource(R.string.chats_send_failed, failed.errorMessage),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = ChatTypography.threadMeta,
                         color = colors.dangerInk,
                     )
                 }
@@ -1017,7 +1023,7 @@ private fun DaySeparator(date: LocalDate) {
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = ChatTypography.threadBadge,
                 color = colors.mutedForeground,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             )

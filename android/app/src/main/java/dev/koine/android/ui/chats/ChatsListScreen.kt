@@ -539,9 +539,9 @@ private fun ChatRowCard(
                         Text(
                             text = row.title,
                             style = if (hasUnread) {
-                                MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                ChatTypography.listTitle.copy(fontWeight = FontWeight.Bold)
                             } else {
-                                MaterialTheme.typography.titleMedium
+                                ChatTypography.listTitle
                             },
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -570,8 +570,11 @@ private fun ChatRowCard(
                             ) {
                                 Text(
                                     text = resolvedTag,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = ChatTypography.listTag,
                                     color = colors.brandInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
@@ -591,8 +594,10 @@ private fun ChatRowCard(
                             ) {
                                 Text(
                                     text = stringResource(R.string.chats_quota_paused_tag),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    style = ChatTypography.listTag.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.dangerInk,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                 )
                             }
@@ -602,9 +607,9 @@ private fun ChatRowCard(
                         Text(
                             text = lineText,
                             style = if (hasUnread && !isWaiting) {
-                                MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                                ChatTypography.listPreview.copy(fontWeight = FontWeight.SemiBold)
                             } else {
-                                MaterialTheme.typography.bodySmall
+                                ChatTypography.listPreview
                             },
                             color = when {
                                 isWaiting -> colors.amberInk
@@ -613,6 +618,7 @@ private fun ChatRowCard(
                             },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -629,10 +635,12 @@ private fun ChatRowCard(
                     if (rightTime.isNotEmpty()) {
                         Text(
                             text = rightTime,
-                            style = MaterialTheme.typography.labelSmall.copy(
+                            style = ChatTypography.listTime.copy(
                                 fontWeight = if (isWaiting || hasUnread) FontWeight.SemiBold else FontWeight.Normal,
                             ),
                             color = if (isWaiting) colors.amberInk else colors.mutedForeground,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     if (row.unreadCount > 0) {
@@ -642,8 +650,10 @@ private fun ChatRowCard(
                         ) {
                             Text(
                                 text = if (row.unreadCount > 99) "99+" else row.unreadCount.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                style = ChatTypography.listUnreadCount,
                                 color = Color(0xFF451A03),
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         }

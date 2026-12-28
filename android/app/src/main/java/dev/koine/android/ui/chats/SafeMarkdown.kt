@@ -5,12 +5,15 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -18,7 +21,6 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,9 +31,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -43,9 +50,9 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import dev.koine.android.R
-import dev.koine.android.ui.theme.KoineCodeStyle
 import dev.koine.android.ui.theme.KoineTheme
 import dev.koine.android.ui.theme.MartianMonoFontFamily
 import kotlinx.coroutines.delay
@@ -55,7 +62,9 @@ sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
     data class BulletItem(val text: String) : MarkdownBlock
+    data class NumberedItem(val marker: String, val text: String) : MarkdownBlock
     data class Quote(val text: String) : MarkdownBlock
+    data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
 }
 
 /**
@@ -65,6 +74,9 @@ sealed interface MarkdownBlock {
  * - Only http:// and https:// links are made clickable
  */
 object SafeMarkdownParser {
+    private val NUMBERED_ITEM_REGEX = Regex("""^(\d+\.)\s+(.+)$""")
+    private val TABLE_SEP_CELL_REGEX = Regex("""^:?-{3,}:?$""")
+
     fun parseBlocks(markdown: String): List<MarkdownBlock> {
         val blocks = mutableListOf<MarkdownBlock>()
         val lines = markdown.replace("\r\n", "\n").split('\n')
@@ -81,6 +93,7 @@ object SafeMarkdownParser {
         while (i < lines.size) {
             val line = lines[i]
             val trimmed = line.trimStart()
+            val numberedMatch = NUMBERED_ITEM_REGEX.matchEntire(trimmed)
             when {
                 trimmed.startsWith("```") -> {
                     flushParagraph()
@@ -92,6 +105,21 @@ object SafeMarkdownParser {
                         i++
                     }
                     blocks += MarkdownBlock.CodeBlock(lang, codeLines.joinToString("\n"))
+                }
+                i + 1 < lines.size && isTableHeaderAndSeparator(trimmed, lines[i + 1].trimStart()) -> {
+                    flushParagraph()
+                    val headers = splitTableRow(trimmed)
+                    val colCount = headers.size
+                    val rows = mutableListOf<List<String>>()
+                    i += 2
+                    while (i < lines.size && looksLikeTableRow(lines[i].trimStart())) {
+                        val rawCells = splitTableRow(lines[i].trimStart())
+                        val normalized = List(colCount) { col -> rawCells.getOrElse(col) { "" } }
+                        rows += normalized
+                        i++
+                    }
+                    blocks += MarkdownBlock.Table(headers = headers, rows = rows)
+                    continue
                 }
                 trimmed.startsWith("### ") -> {
                     flushParagraph()
@@ -113,6 +141,13 @@ object SafeMarkdownParser {
                     flushParagraph()
                     blocks += MarkdownBlock.BulletItem(trimmed.drop(2))
                 }
+                numberedMatch != null -> {
+                    flushParagraph()
+                    blocks += MarkdownBlock.NumberedItem(
+                        marker = numberedMatch.groupValues[1],
+                        text = numberedMatch.groupValues[2],
+                    )
+                }
                 trimmed.isEmpty() -> {
                     flushParagraph()
                 }
@@ -124,6 +159,23 @@ object SafeMarkdownParser {
         }
         flushParagraph()
         return blocks
+    }
+
+    private fun looksLikeTableRow(trimmed: String): Boolean {
+        return trimmed.contains('|') && splitTableRow(trimmed).size >= 2
+    }
+
+    private fun isTableHeaderAndSeparator(headerLine: String, separatorLine: String): Boolean {
+        if (!headerLine.contains('|') || !separatorLine.contains('|')) return false
+        val headers = splitTableRow(headerLine)
+        val sepCells = splitTableRow(separatorLine)
+        if (headers.size < 2 || headers.size != sepCells.size) return false
+        return sepCells.all { TABLE_SEP_CELL_REGEX.matches(it) }
+    }
+
+    internal fun splitTableRow(trimmed: String): List<String> {
+        val stripped = trimmed.trim().removePrefix("|").removeSuffix("|")
+        return stripped.split('|').map { it.trim() }
     }
 
     fun isSafeHttpUrl(url: String): Boolean {
@@ -160,15 +212,15 @@ fun SafeMarkdownText(
                     }
                     Text(
                         text = annotated,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = ChatTypography.messageBody,
                         color = textColor,
                     )
                 }
                 is MarkdownBlock.Heading -> {
                     val style = when (block.level) {
-                        1 -> MaterialTheme.typography.titleLarge
-                        2 -> MaterialTheme.typography.titleMedium
-                        else -> MaterialTheme.typography.titleSmall
+                        1 -> ChatTypography.heading1
+                        2 -> ChatTypography.heading2
+                        else -> ChatTypography.heading3
                     }
                     val annotated = remember(block.text, linkColor, inlineCodeBg) {
                         buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
@@ -186,12 +238,29 @@ fun SafeMarkdownText(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "•",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                            style = ChatTypography.messageBody.copy(fontWeight = FontWeight.Bold),
                             color = textColor,
                         )
                         Text(
                             text = annotated,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = ChatTypography.messageBody,
+                            color = textColor,
+                        )
+                    }
+                }
+                is MarkdownBlock.NumberedItem -> {
+                    val annotated = remember(block.text, linkColor, inlineCodeBg) {
+                        buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = block.marker,
+                            style = ChatTypography.messageBody.copy(fontWeight = FontWeight.SemiBold),
+                            color = textColor,
+                        )
+                        Text(
+                            text = annotated,
+                            style = ChatTypography.messageBody,
                             color = textColor,
                         )
                     }
@@ -207,14 +276,23 @@ fun SafeMarkdownText(
                             .background(
                                 if (isOnBrandSurface) Color.White.copy(alpha = 0.12f) else colors.cardSubtle,
                             )
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                     ) {
                         Text(
                             text = annotated,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
-                            color = textColor.copy(alpha = 0.9f),
+                            style = ChatTypography.messageQuote,
+                            color = textColor.copy(alpha = 0.92f),
                         )
                     }
+                }
+                is MarkdownBlock.Table -> {
+                    MarkdownTableBlock(
+                        table = block,
+                        textColor = textColor,
+                        linkColor = linkColor,
+                        inlineCodeBg = inlineCodeBg,
+                        isOnBrandSurface = isOnBrandSurface,
+                    )
                 }
                 is MarkdownBlock.CodeBlock -> {
                     MarkdownCodeBlock(
@@ -222,6 +300,119 @@ fun SafeMarkdownText(
                         code = block.code,
                         isOnBrandSurface = isOnBrandSurface,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTableBlock(
+    table: MarkdownBlock.Table,
+    textColor: Color,
+    linkColor: Color,
+    inlineCodeBg: Color,
+    isOnBrandSurface: Boolean,
+) {
+    val colors = KoineTheme.colors
+    val borderColor = if (isOnBrandSurface) Color.White.copy(alpha = 0.24f) else colors.border
+    val headerBg = if (isOnBrandSurface) Color.White.copy(alpha = 0.14f) else colors.cardSubtle
+    val density = LocalDensity.current
+    val minColPx = with(density) { 64.dp.roundToPx() }
+    val maxColPx = with(density) { 220.dp.roundToPx() }
+    val strokePx = with(density) { 1.dp.toPx() }
+    val colCount = table.headers.size
+    val allRows = remember(table) { listOf(table.headers) + table.rows }
+    val rowCount = allRows.size
+
+    var gridColWidths by remember { mutableStateOf(IntArray(0)) }
+    var gridRowHeights by remember { mutableStateOf(IntArray(0)) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+    ) {
+        Layout(
+            content = {
+                allRows.forEachIndexed { rowIdx, row ->
+                    val cellStyle = if (rowIdx == 0) ChatTypography.tableHeader else ChatTypography.tableCell
+                    for (colIdx in 0 until colCount) {
+                        val cellText = row.getOrElse(colIdx) { "" }
+                        val annotated = remember(cellText, linkColor, inlineCodeBg) {
+                            buildInlineAnnotated(cellText, linkColor, inlineCodeBg)
+                        }
+                        Text(
+                            text = annotated,
+                            style = cellStyle,
+                            color = textColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            },
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+                .drawBehind {
+                    val headerH = gridRowHeights.firstOrNull()?.toFloat() ?: 0f
+                    if (headerH > 0f) {
+                        drawRect(
+                            color = headerBg,
+                            topLeft = Offset.Zero,
+                            size = Size(size.width, headerH),
+                        )
+                    }
+                    var y = 0f
+                    for (r in 0 until gridRowHeights.size - 1) {
+                        y += gridRowHeights[r]
+                        drawLine(
+                            color = borderColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = strokePx,
+                        )
+                    }
+                    var x = 0f
+                    for (c in 0 until gridColWidths.size - 1) {
+                        x += gridColWidths[c]
+                        drawLine(
+                            color = borderColor,
+                            start = Offset(x, 0f),
+                            end = Offset(x, size.height),
+                            strokeWidth = strokePx,
+                        )
+                    }
+                },
+        ) { measurables, _ ->
+            val cellConstraints = Constraints(minWidth = 0, maxWidth = maxColPx)
+            val placeables = measurables.map { it.measure(cellConstraints) }
+            val colWidths = IntArray(colCount) { minColPx }
+            val rowHeights = IntArray(rowCount)
+
+            for (r in 0 until rowCount) {
+                for (c in 0 until colCount) {
+                    val p = placeables[r * colCount + c]
+                    if (p.width > colWidths[c]) colWidths[c] = p.width
+                    if (p.height > rowHeights[r]) rowHeights[r] = p.height
+                }
+            }
+
+            gridColWidths = colWidths
+            gridRowHeights = rowHeights
+
+            val totalWidth = colWidths.sum()
+            val totalHeight = rowHeights.sum()
+
+            layout(totalWidth, totalHeight) {
+                var yPos = 0
+                for (r in 0 until rowCount) {
+                    var xPos = 0
+                    for (c in 0 until colCount) {
+                        placeables[r * colCount + c].placeRelative(xPos, yPos)
+                        xPos += colWidths[c]
+                    }
+                    yPos += rowHeights[r]
                 }
             }
         }
@@ -276,7 +467,7 @@ private fun MarkdownCodeBlock(
                 )
                 Text(
                     text = language.ifBlank { stringResource(R.string.chats_code_label) },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = ChatTypography.threadBadge,
                     color = labelColor,
                 )
             }
@@ -299,7 +490,7 @@ private fun MarkdownCodeBlock(
         }
         Text(
             text = code,
-            style = KoineCodeStyle,
+            style = ChatTypography.codeBlock,
             color = fg,
             modifier = Modifier.padding(end = 6.dp),
         )
@@ -326,6 +517,7 @@ private fun buildInlineAnnotated(
                 withStyle(
                     SpanStyle(
                         fontFamily = MartianMonoFontFamily,
+                        fontSize = ChatTypography.inlineCodeSize,
                         background = inlineCodeBg,
                     ),
                 ) {
