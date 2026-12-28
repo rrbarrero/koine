@@ -1359,13 +1359,9 @@ class AppViewModel internal constructor(
         error: ApiError,
     ) {
         if (error is ApiError.Unauthorized) {
-            // Preserve unsent text as draft before redirecting to login!
-            _uiState.update { state ->
-                state.copy(
-                    drafts = state.drafts + (target.key to text),
-                    isSendingMessage = false,
-                )
-            }
+            // Do not write drafts here: handleSessionExpired() recovers active inFlightSends
+            // without duplicating text or overwriting any newer draft typed while sending.
+            _uiState.update { it.copy(isSendingMessage = false) }
             handleSessionExpired()
             return
         }

@@ -229,4 +229,127 @@ class AppViewModelSessionCancelTest {
             finalState.drafts[target.key],
         )
     }
+
+    @Test
+    fun sendOwn401PreservesSingleDraftAndMergesNewDraftForAgent() = runBlocking {
+        assertOwn401DraftBehavior(
+            target = ChatTarget.Agent("default:a1"),
+            withNewDraft = null,
+            expectedDraft = "hola",
+        )
+        assertOwn401DraftBehavior(
+            target = ChatTarget.Agent("default:a1"),
+            withNewDraft = "nuevo borrador",
+            expectedDraft = "hola\nnuevo borrador",
+        )
+    }
+
+    @Test
+    fun sendOwn401PreservesSingleDraftAndMergesNewDraftForGroup() = runBlocking {
+        assertOwn401DraftBehavior(
+            target = ChatTarget.Group("default:ops", "default", "ops"),
+            withNewDraft = null,
+            expectedDraft = "hola grupo",
+        )
+        assertOwn401DraftBehavior(
+            target = ChatTarget.Group("default:ops", "default", "ops"),
+            withNewDraft = "segundo mensaje",
+            expectedDraft = "hola grupo\nsegundo mensaje",
+        )
+    }
+
+    private suspend fun assertOwn401DraftBehavior(
+        target: ChatTarget,
+        withNewDraft: String?,
+        expectedDraft: String,
+    ) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as KoineApplication
+        val baseUrl = "https://localhost:18443"
+        val sendStarted = CountDownLatch(1)
+        val releaseSend = CountDownLatch(1)
+        val initialText = if (target is ChatTarget.Group) "hola grupo" else "hola"
+
+        val jsonType = "application/json; charset=utf-8".toMediaType()
+        val fakeOkHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val (code, body) = when {
+                    path == "/api/v1/auth/session" -> 200 to
+                        """{"username":"admin","csrf":"csrf1","expires_at":"2026-12-29T00:00:00Z"}"""
+                    path == "/api/v1/admin/approvals" -> 200 to "[]"
+                    path == "/api/v1/admin/groups" -> 200 to
+                        """[{"id":"default:ops","namespace":"default","name":"ops","members":["a1"]}]"""
+                    path == "/api/v1/admin/agents" -> 200 to "[]"
+                    path == "/api/v1/admin/conversations" -> 200 to
+                        """{"agents":[],"groups":[],"favorites":[]}"""
+                    req.method == "GET" && (path.startsWith("/api/v1/admin/conversations/") || path.endsWith("/conversation")) -> 200 to
+                        """{"attachments":false,"messages":[]}"""
+                    req.method == "POST" && (path.startsWith("/api/v1/admin/conversations/") || path.endsWith("/messages")) -> {
+                        sendStarted.countDown()
+                        releaseSend.await(3, TimeUnit.SECONDS)
+                        401 to """{"error":"expired"}"""
+                    }
+                    else -> 200 to "{}"
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("OK")
+                    .body(body.toResponseBody(jsonType))
+                    .build()
+            }
+            .build()
+
+        val storage = object : SessionStorage {
+            private var stored: StoredSession? = StoredSession(baseUrl, "sess1", "admin")
+            private var lastUrl = baseUrl
+            override fun saveLastServerUrl(serverUrl: String) { lastUrl = serverUrl }
+            override fun loadLastServerUrl(): String = lastUrl
+            override fun saveSession(serverUrl: String, cookie: String, username: String) {
+                stored = StoredSession(serverUrl, cookie, username)
+                lastUrl = serverUrl
+            }
+            override fun loadSession(): StoredSession? = stored
+            override fun clearSessionKeepServerUrl() { stored = null }
+        }
+        val httpClient = KoineHttpClient(
+            storage = storage,
+            allowDevLocalhostTls = false,
+            customClient = fakeOkHttp,
+        )
+        val vm = AppViewModel(
+            application = app,
+            httpClient = httpClient,
+            sseClient = KoineSseClient(httpClient.sseClient),
+            biometricStore = BiometricDeviceStore(app),
+            autoRestoreSession = false,
+        )
+
+        vm.retryRestoreSession()
+        repeat(40) {
+            if (vm.uiState.value.screen == AppScreen.Main) return@repeat
+            delay(50)
+        }
+        assertEquals(AppScreen.Main, vm.uiState.value.screen)
+
+        vm.openChat(target)
+        vm.onDraftChange(target, initialText)
+        vm.sendCurrentMessage()
+        assertTrue("Send HTTP call did not start", sendStarted.await(2, TimeUnit.SECONDS))
+
+        if (withNewDraft != null) {
+            vm.onDraftChange(target, withNewDraft)
+        }
+        releaseSend.countDown()
+
+        repeat(40) {
+            if (vm.uiState.value.screen == AppScreen.Login) return@repeat
+            delay(50)
+        }
+        assertEquals(AppScreen.Login, vm.uiState.value.screen)
+        assertTrue(vm.uiState.value.loginState.sessionExpiredNotice)
+        assertEquals(expectedDraft, vm.uiState.value.drafts[target.key])
+    }
 }
