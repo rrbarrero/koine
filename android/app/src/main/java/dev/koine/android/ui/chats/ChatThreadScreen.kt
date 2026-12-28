@@ -828,7 +828,9 @@ private fun MessageBubble(
                 }
 
                 Row(
-                    modifier = Modifier.align(Alignment.End),
+                    modifier = Modifier.align(Alignment.End).then(
+                        if (isSent) Modifier else Modifier.height(26.dp),
+                    ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {

@@ -16,16 +16,26 @@ internal data class Phrase(val text: String, val pauseAfter: Boolean = false)
 private val tokens = Regex(
     """\[([^\]]*)\]\([^)]+\)|https?://[^\s<>()]+|(?i:\b(?:[a-f0-9]{16,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\b)|(?:[A-Za-z]:)?(?:[~/\\]|[.\w-]+[/\\])(?:[^\s/\\]+[/\\])+[^\s/\\]+""",
 )
-private val formatting = Regex("""(\*\*|__|~~|[*_\x60])([^\n]+?)\1""")
+private val formatting = Regex(
+    """(?<![\p{L}\p{N}_])(\*\*|__|\*|_)(?=\S)([^\n]+?)(?<!\s)\1(?![\p{L}\p{N}_])|(\x60|~~)([^\n]+?)\3""",
+)
 
 private fun plainText(text: String, labels: SpeechLabels): String {
-    val unformatted = formatting.replace(text) { it.groupValues[2] }
+    var unformatted = text
+    while (true) {
+        val stripped = formatting.replace(unformatted) { it.groupValues[2].ifEmpty { it.groupValues[4] } }
+        if (stripped == unformatted) break
+        unformatted = stripped
+    }
     return tokens.replace(unformatted) { match ->
         val value = match.value
         when {
             value.startsWith("[") -> match.groupValues[1].ifBlank { labels.link }
             value.startsWith("http", ignoreCase = true) -> labels.link
-            '/' in value || '\\' in value -> value.substringAfterLast('/').substringAfterLast('\\')
+            '/' in value || '\\' in value -> {
+                if (value.all { it.isDigit() || it == '/' || it == '\\' }) value
+                else value.substringAfterLast('/').substringAfterLast('\\')
+            }
             else -> labels.identifier
         }
     }.trim()

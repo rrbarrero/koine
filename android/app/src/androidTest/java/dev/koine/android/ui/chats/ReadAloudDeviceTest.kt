@@ -43,12 +43,11 @@ class ReadAloudDeviceTest {
     @Test
     fun playSwitchStopLockAndLogout() {
         val messages = listOf(
-            ChatMessage("one", "default:alpha", text = "The first part of the report is ready. " +
-                "We have reviewed the changes and verified the results. The final checks are running now."),
+            ChatMessage("one", "default:alpha", text = "The report is ready.", at = "2026-12-28T15:22:00Z"),
             ChatMessage("two", "default:alpha", text = "The next step is to review the documentation. " +
                 "The tests are complete and the new version is available for review. " +
-                "Please check that the latest changes work on your phone."),
-            ChatMessage("sent", direction = "sent", text = "Thank you!"),
+                "Please check that the latest changes work on your phone.", at = "2026-12-28T15:24:00Z"),
+            ChatMessage("sent", direction = "sent", text = "Thank you!", at = "2026-12-28T15:25:00Z"),
         )
         compose.setContent {
             KoineTheme(darkTheme = false) {
@@ -67,16 +66,26 @@ class ReadAloudDeviceTest {
             val buttons = compose.onAllNodesWithContentDescription(play)
             assertEquals(2, buttons.fetchSemanticsNodes().size)
             capture("idle")
-            buttons[0].performClick()
+            buttons[1].performClick()
             compose.waitUntil(5000) { notification() != null || ReadAloud.notice.value != null }
             SystemClock.sleep(1000)
             assertNull("Offline speech engine unavailable", ReadAloud.notice.value)
-            assertEquals("one", ReadAloud.current.value?.id)
+            assertEquals("two", ReadAloud.current.value?.id)
+            assertNotNull(notification()?.contentIntent)
             capture("reading")
             compose.onNodeWithContentDescription(play).performClick()
-            assertEquals("two", ReadAloud.current.value?.id)
+            assertEquals("one", ReadAloud.current.value?.id)
             compose.onNodeWithContentDescription(stop).performClick()
             compose.waitUntil(5000) { notification() == null }
+            repeat(3) {
+                buttons[0].performClick()
+                compose.onNodeWithContentDescription(stop).performClick()
+                compose.waitUntil(5000) { notification() == null }
+            }
+            compose.runOnIdle {
+                ReadAloud.play(app, messages.first())
+                ReadAloud.stop()
+            }
             buttons[1].performClick()
             compose.waitUntil(5000) { notification() != null }
             val automation = instrumentation.uiAutomation
@@ -90,7 +99,7 @@ class ReadAloudDeviceTest {
             compose.waitUntil(5000) { notification() == null }
             assertNull(ReadAloud.current.value)
         } finally {
-            ReadAloud.stop(app)
+            ReadAloud.stop()
         }
     }
 }

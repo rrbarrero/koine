@@ -298,7 +298,10 @@
     <string name="speech_code">Code block</string>
     <string name="speech_link">Link</string>
     <string name="speech_identifier">Identifier</string>
-    <string name="speech_attachments">%1$d attached files</string>
+    <plurals name="speech_attachments">
+        <item quantity="one">%1$d attached file</item>
+        <item quantity="other">%1$d attached files</item>
+    </plurals>
     <string name="speech_playing">Reading a message</string>
     <string name="speech_channel">Read aloud</string>
     <string name="speech_unavailable">No installed offline voice is available. Install a voice in text-to-speech settings.</string>

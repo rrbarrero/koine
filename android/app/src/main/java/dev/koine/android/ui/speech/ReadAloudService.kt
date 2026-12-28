@@ -20,6 +20,7 @@ import android.view.textclassifier.TextClassificationManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import dev.koine.android.MainActivity
 import dev.koine.android.R
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.ui.chats.SafeMarkdownParser
@@ -42,7 +43,7 @@ class ReadAloudService : Service() {
     private var engine: TextToSpeech? = null
     private var ready = false
     private var preparation: Job? = null
-    private var message: ChatMessage? = null
+    private var start: ReadingStart? = null
     private var paused = false
     private var focused = false
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -91,6 +92,12 @@ class ReadAloudService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         scope.launch {
+            ReadAloud.current.collect { next ->
+                // A stop before Android delivers onStartCommand must wait for startForeground.
+                if (next == null && start != null) finish()
+            }
+        }
+        scope.launch {
             ReadAloud.speed.collect { speed ->
                 if (ready) {
                     engine?.setSpeechRate(speed)
@@ -104,15 +111,15 @@ class ReadAloudService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        showNotification()
         val next = ReadAloud.current.value
+        start = ReadingStart(startId, next)
         if (intent?.action == STOP || next == null) {
             finish()
             return START_NOT_STICKY
         }
-        showNotification()
         preparation?.cancel()
         playback.stop()
-        message = next
         if (ready) {
             prepare(next)
         } else if (engine == null) {
@@ -147,7 +154,7 @@ class ReadAloudService : Service() {
                 }
             }
         })
-        message?.let(::prepare)
+        start?.message?.let(::prepare)
     }
 
     private fun prepare(next: ChatMessage) {
@@ -155,7 +162,9 @@ class ReadAloudService : Service() {
         val labels = SpeechLabels(
             getString(R.string.speech_code), getString(R.string.speech_link),
             getString(R.string.speech_identifier),
-            if (next.attachments.isEmpty()) "" else getString(R.string.speech_attachments, next.attachments.size),
+            if (next.attachments.isEmpty()) "" else resources.getQuantityString(
+                R.plurals.speech_attachments, next.attachments.size, next.attachments.size,
+            ),
         )
         preparation = scope.launch {
             val blocks = withContext(Dispatchers.Default) {
@@ -170,13 +179,13 @@ class ReadAloudService : Service() {
             val voices = tts.voices.orEmpty().associateBy { it.name }
             val local = selectVoice(voices.values.map {
                 LocalVoice(it.name, it.locale, it.isNetworkConnectionRequired,
-                    TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED in it.features.orEmpty())
-            }, language, locale)
+                    TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED in it.features.orEmpty(), it.quality)
+            }, language, locale, tts.defaultVoice?.name)
             if (local == null || tts.setVoice(voices.getValue(local.name)) != TextToSpeech.SUCCESS) {
                 finish(R.string.speech_unavailable)
                 return@launch
             }
-            if (local.locale.language != language.language) ReadAloud.notice.value = R.string.speech_fallback
+            if (local.locale.languageKey() != language.languageKey()) ReadAloud.warnFallback(language.languageKey())
             val phrases = withContext(Dispatchers.Default) {
                 splitSpeech(blocks, local.locale, TextToSpeech.getMaxSpeechInputLength())
             }
@@ -213,7 +222,13 @@ class ReadAloudService : Service() {
             this, 0, Intent(this, ReadAloudService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }, PendingIntent.FLAG_IMMUTABLE,
+        )
         val notification = NotificationCompat.Builder(this, CHANNEL)
+            .setContentIntent(open)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(getString(R.string.speech_playing))
             .setOngoing(true)
@@ -224,13 +239,15 @@ class ReadAloudService : Service() {
     }
 
     private fun finish(notice: Int? = null) {
+        val finished = start ?: return
+        start = null
         preparation?.cancel()
         playback.stop()
-        if (ReadAloud.current.value === message) {
+        if (finished.owns(ReadAloud.current.value)) {
             ReadAloud.current.value = null
             if (notice != null) ReadAloud.notice.value = notice
         }
-        stopSelf()
+        stopSelf(finished.id)
     }
 
     override fun onDestroy() {
@@ -239,7 +256,7 @@ class ReadAloudService : Service() {
         playback.stop()
         if (focused) audio.abandonAudioFocusRequest(focus)
         engine?.shutdown()
-        if (ReadAloud.current.value === message) ReadAloud.current.value = null
+        if (start?.owns(ReadAloud.current.value) == true) ReadAloud.current.value = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

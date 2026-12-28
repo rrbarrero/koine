@@ -213,7 +213,7 @@ class AppViewModel internal constructor(
     }
 
     fun signInWithAnotherAccount() {
-        ReadAloud.stop(app)
+        ReadAloud.stop()
         notifications?.clear()
         httpClient.clearLocalSession()
         _uiState.update {
@@ -1617,7 +1617,7 @@ class AppViewModel internal constructor(
         }
         activeSends.forEach { it.job.cancel() }
 
-        ReadAloud.stop(app)
+        ReadAloud.stop()
         notifications?.clear()
         chatSync = ChatSyncLogic.resetForSessionEnd(chatSync)
         return recoveredDrafts

@@ -298,7 +298,10 @@
     <string name="speech_code">Bloque de código</string>
     <string name="speech_link">Enlace</string>
     <string name="speech_identifier">Identificador</string>
-    <string name="speech_attachments">%1$d ficheros adjuntos</string>
+    <plurals name="speech_attachments">
+        <item quantity="one">%1$d fichero adjunto</item>
+        <item quantity="other">%1$d ficheros adjuntos</item>
+    </plurals>
     <string name="speech_playing">Leyendo un mensaje</string>
     <string name="speech_channel">Lectura en voz alta</string>
     <string name="speech_unavailable">No hay ninguna voz local disponible. Instala una voz en los ajustes de síntesis de voz.</string>

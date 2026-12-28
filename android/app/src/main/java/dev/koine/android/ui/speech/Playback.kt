@@ -1,20 +1,39 @@
 package dev.koine.android.ui.speech
 
+import dev.koine.android.data.model.ChatMessage
 import java.util.Locale
+
+internal data class ReadingStart(val id: Int, val message: ChatMessage?) {
+    fun owns(current: ChatMessage?) = message === current
+}
 
 internal data class LocalVoice(
     val name: String,
     val locale: Locale,
     val network: Boolean,
     val missing: Boolean,
+    val quality: Int = 0,
 )
 
-internal fun selectVoice(voices: List<LocalVoice>, language: Locale, fallback: Locale): LocalVoice? {
+internal fun Locale.languageKey(): String =
+    runCatching { isO3Language }.getOrDefault(language)
+
+internal fun selectVoice(
+    voices: List<LocalVoice>,
+    language: Locale,
+    fallback: Locale,
+    defaultName: String? = null,
+): LocalVoice? {
+    val requested = language.languageKey()
     val available = voices.filterNot { it.network || it.missing }
-    return available.firstOrNull { it.locale == language }
-        ?: available.firstOrNull { it.locale.language == language.language }
-        ?: available.firstOrNull { it.locale.language == fallback.language }
-        ?: available.firstOrNull()
+    return available.minWithOrNull(
+        compareByDescending<LocalVoice> { it.locale.languageKey() == requested }
+            .thenByDescending { it.name == defaultName && it.locale.languageKey() == requested }
+            .thenByDescending { it.locale.languageKey() == fallback.languageKey() }
+            .thenByDescending { fallback.country.isNotEmpty() && it.locale.country == fallback.country }
+            .thenByDescending { it.quality }
+            .thenBy { it.name },
+    )
 }
 
 internal interface SpeechEngine {

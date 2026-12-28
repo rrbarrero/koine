@@ -1,5 +1,6 @@
 package dev.koine.android.ui.speech
 
+import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.ui.chats.SafeMarkdownParser
 import java.util.Locale
 import org.junit.Assert.*
@@ -82,5 +83,47 @@ class ReadAloudTest {
         playback.complete(stopped)
         assertEquals(1, completed)
         assertTrue(queue.isEmpty())
+    }
+
+    @Test
+    fun keepsDatesAndIdentifiersAndUnwrapsNestedFormatting() {
+        assertEquals(listOf("24/12/2026 y 1/2/3"), read("24/12/2026 y 1/2/3"))
+        assertEquals(listOf("mark_read y last_at, a*b*c"), read("mark_read y last_at, a*b*c"))
+        assertEquals(listOf("mark_read y last_at"), read("**`mark_read`** y _`last_at`_"))
+        assertEquals(listOf("código y texto"), read("**`código`** y *texto*"))
+        assertEquals(listOf("log.txt"), read("/var/2026/12/log.txt"))
+    }
+
+    @Test
+    fun prefersDefaultThenRegionQualityAndNameRegardlessOfEngineOrder() {
+        val spanish = Locale.forLanguageTag("es-ES")
+        val chosen = LocalVoice("chosen", Locale.forLanguageTag("spa-MX"), false, false, 100)
+        val regional = LocalVoice("regional", spanish, false, false, 200)
+        val higher = regional.copy(name = "higher", quality = 300)
+        val alphabetic = higher.copy(name = "alpha")
+        val foreign = LocalVoice("foreign", Locale.ENGLISH, false, false, 500)
+        val voices = listOf(chosen, regional, higher, alphabetic, foreign)
+        for (order in listOf(voices, voices.reversed())) {
+            assertEquals(chosen, selectVoice(order, spanish, spanish, "chosen"))
+            assertEquals(alphabetic, selectVoice(order, spanish, spanish, "foreign"))
+            assertEquals(regional, selectVoice(listOf(chosen.copy(quality = 500), regional), spanish, spanish))
+            assertEquals(higher, selectVoice(listOf(regional, higher), spanish, spanish))
+            assertEquals(alphabetic, selectVoice(order.map { it.copy(network = it == chosen) }, spanish, spanish, "chosen"))
+        }
+        assertEquals(spanish.languageKey(), chosen.locale.languageKey())
+    }
+
+    @Test
+    fun finishingAnOldStartCannotClearTheNextRequest() {
+        val first = ChatMessage("first")
+        val second = ChatMessage("second")
+        val start = ReadingStart(4, first)
+        assertTrue(start.owns(first))
+        assertFalse(start.owns(second))
+        assertFalse(start.owns(first.copy()))
+        assertFalse(start.owns(null))
+        val cancelled = ReadingStart(5, null)
+        assertFalse(cancelled.owns(second))
+        assertTrue(cancelled.owns(null))
     }
 }
