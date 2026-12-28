@@ -292,4 +292,17 @@
     <string name="placeholder_chats_body">Las conversaciones con agentes y grupos se añadirán en el siguiente hito.</string>
     <string name="placeholder_agents_title">Agentes</string>
     <string name="placeholder_agents_body">La lista de agentes y su estado en directo se añadirá después de Chats.</string>
+    <string name="speech_play">Leer mensaje en voz alta</string>
+    <string name="speech_stop">Detener lectura</string>
+    <string name="speech_speed">Velocidad de lectura</string>
+    <string name="speech_code">Bloque de código</string>
+    <string name="speech_link">Enlace</string>
+    <string name="speech_identifier">Identificador</string>
+    <string name="speech_attachments">%1$d ficheros adjuntos</string>
+    <string name="speech_playing">Leyendo un mensaje</string>
+    <string name="speech_channel">Lectura en voz alta</string>
+    <string name="speech_unavailable">No hay ninguna voz local disponible. Instala una voz en los ajustes de síntesis de voz.</string>
+    <string name="speech_fallback">Se está usando una voz local de otro idioma.</string>
+    <string name="speech_settings">Ajustes de voz</string>
+    <string name="speech_close">Cerrar</string>
 </resources>

@@ -100,6 +100,7 @@ class MainActivity : FragmentActivity() {
             }
 
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            dev.koine.android.ui.speech.SpeechNotice()
             val context = LocalContext.current
 
             LaunchedEffect(state.toastMessage) {

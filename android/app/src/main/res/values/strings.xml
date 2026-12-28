@@ -292,4 +292,17 @@
     <string name="placeholder_chats_body">Agent and working group conversations will be added in the next milestone.</string>
     <string name="placeholder_agents_title">Agents</string>
     <string name="placeholder_agents_body">Live agent status and machine directory will be added after Chats.</string>
+    <string name="speech_play">Read message aloud</string>
+    <string name="speech_stop">Stop reading</string>
+    <string name="speech_speed">Playback speed</string>
+    <string name="speech_code">Code block</string>
+    <string name="speech_link">Link</string>
+    <string name="speech_identifier">Identifier</string>
+    <string name="speech_attachments">%1$d attached files</string>
+    <string name="speech_playing">Reading a message</string>
+    <string name="speech_channel">Read aloud</string>
+    <string name="speech_unavailable">No installed offline voice is available. Install a voice in text-to-speech settings.</string>
+    <string name="speech_fallback">A local voice in a different language is being used.</string>
+    <string name="speech_settings">Voice settings</string>
+    <string name="speech_close">Close</string>
 </resources>

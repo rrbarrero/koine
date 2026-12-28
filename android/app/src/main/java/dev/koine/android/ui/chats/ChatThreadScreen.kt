@@ -84,6 +84,7 @@ import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.MessageAttachment
 import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.ui.theme.KoineTheme
+import dev.koine.android.ui.speech.ReadAloudButton
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -844,6 +845,7 @@ private fun MessageBubble(
                             modifier = Modifier.widthIn(max = 180.dp),
                         )
                     }
+                    if (!isSent) ReadAloudButton(message)
                     val time = formatTimeOnly(message.at)
                     if (time.isNotEmpty()) {
                         Text(

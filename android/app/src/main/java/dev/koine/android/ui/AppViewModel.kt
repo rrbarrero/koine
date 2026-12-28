@@ -38,6 +38,7 @@ import dev.koine.android.data.network.SseEvent
 import dev.koine.android.data.push.FcmTokenHelper
 import dev.koine.android.data.storage.DecryptedDeviceCredential
 import javax.crypto.Cipher
+import dev.koine.android.ui.speech.ReadAloud
 import dev.koine.android.ui.chats.CreateGroupDraft
 import dev.koine.android.ui.chats.CreateGroupUiState
 import dev.koine.android.ui.components.ConnectionIndicator
@@ -212,6 +213,7 @@ class AppViewModel internal constructor(
     }
 
     fun signInWithAnotherAccount() {
+        ReadAloud.stop(app)
         notifications?.clear()
         httpClient.clearLocalSession()
         _uiState.update {
@@ -1615,6 +1617,7 @@ class AppViewModel internal constructor(
         }
         activeSends.forEach { it.job.cancel() }
 
+        ReadAloud.stop(app)
         notifications?.clear()
         chatSync = ChatSyncLogic.resetForSessionEnd(chatSync)
         return recoveredDrafts

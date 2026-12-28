@@ -8,6 +8,10 @@ uses [semantic versioning](https://semver.org/).
 
 ### Added
 
+- Android 0.5.0 reads incoming chat and group messages aloud using installed
+  voices. Playback continues with the screen locked and remembers the chosen
+  speed. You can stop it from the message or the notification.
+
 - The Android app (0.4.6) shows the favorite chats, the same as the panel, and
   changes them: with the star of an open chat, or by holding one in the list.
   It needs koined 0.27.0; with an earlier one the star does not appear.
