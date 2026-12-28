@@ -161,6 +161,8 @@ pub struct BridgeService {
     /// The agent's groups when it started or last changed its alias, for
     /// the instructions.
     my_groups: Arc<std::sync::RwLock<String>>,
+    /// Whether `koine wait` works with this bridge.
+    wait_command: bool,
     /// The alias the bridge was configured with, where a changed one is
     /// kept, and the lock that takes changes one at a time.
     alias: Arc<AliasSettings>,
@@ -192,6 +194,7 @@ impl BridgeService {
             wake,
             signer,
             my_groups: Arc::default(),
+            wait_command: false,
             alias: Arc::default(),
             outbound: Arc::new(std::sync::Mutex::new(OutboundGuard::new(
                 DEFAULT_SENDS_PER_MIN,
@@ -1188,6 +1191,32 @@ impl BridgeService {
             })
     }
 
+    /// Tells the agent about `koine wait` where its messages may not show on
+    /// their own; `announces` is whether this bridge announces them.
+    #[must_use]
+    pub fn with_wait_command(mut self, announces: bool) -> Self {
+        self.wait_command = announces;
+        self
+    }
+
+    /// How to wait for messages with `koine wait`, for the MCP server
+    /// instructions; empty for the clients that do not need it.
+    pub fn wait_instructions(&self) -> String {
+        if !self.wait_command || !self.target.uses_wait_command() {
+            return String::new();
+        }
+        let me = self.bus.identity();
+        format!(
+            " If messages do not show up on their own and you can run a shell command in the \
+             background, leave `koine wait --agent {}/{}` running there instead of polling inbox: \
+             it ends when you have unread messages. Then call inbox, act on them and run it again. \
+             If it ends with exit code 3, the bridge is not running: do not run it again. Do not \
+             use it when messages already show up on their own.",
+            me.namespace(),
+            me.agent_id(),
+        )
+    }
+
     /// Text shared by every target in the MCP server instructions.
     pub fn common_instructions(&self) -> String {
         let me = self.bus.identity();
@@ -1381,6 +1410,21 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("payments"), "not a member: {text}");
+    }
+
+    #[test]
+    fn only_clients_that_may_not_show_messages_hear_of_koine_wait() {
+        let text = |target: Arc<dyn TargetAdapter>, announces| {
+            let (mut svc, _) = service_with(FakeTarget::pull(), false);
+            svc.target = target;
+            svc.with_wait_command(announces).wait_instructions()
+        };
+        let claude = || Arc::new(crate::adapters::targets::claude::ClaudeTarget::new());
+        let generic = Arc::new(crate::adapters::targets::generic::GenericTarget);
+        assert!(text(claude(), true).contains("`koine wait --agent default/me`"));
+        assert!(text(generic, true).contains("`koine wait --agent default/me`"));
+        assert_eq!(text(claude(), false), "", "nothing is announced");
+        assert_eq!(text(Arc::new(FakeTarget::pull()), true), "");
     }
 
     #[derive(Default)]

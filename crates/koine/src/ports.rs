@@ -58,6 +58,32 @@ pub trait AliasStore: Send + Sync {
     fn save(&self, alias: &Alias) -> anyhow::Result<()>;
 }
 
+/// What an agent has not read yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Unread {
+    /// Messages to act on; informative copies do not count.
+    pub count: usize,
+    /// Who sent them, without repeats.
+    pub from: Vec<String>,
+    /// When every one is over the turn limit: not before this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Unread {
+    /// Whether the agent should read them now.
+    pub fn ready(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.count > 0 && self.ready_at.is_none_or(|at| at <= now)
+    }
+}
+
+/// Tells `koine wait`, on the same host, what the agent has not read.
+pub trait UnreadSignal: Send + Sync {
+    /// Replaces what was announced. On return the change is visible: a wait
+    /// started after reading the inbox must not end for what was just read.
+    fn announce(&self, unread: Unread);
+}
+
 /// Store for message attachments.
 #[async_trait]
 pub trait BlobStore: Send + Sync {
@@ -132,6 +158,11 @@ pub trait TargetAdapter: Send + Sync {
     /// Whether every pushed message is also kept for `inbox` (Claude: the
     /// server cannot tell whether its channel is shown).
     fn keeps_inbox_copy(&self) -> bool {
+        false
+    }
+    /// Whether messages may not show on their own, so the agent should leave
+    /// `koine wait` in the background.
+    fn uses_wait_command(&self) -> bool {
         false
     }
     /// Whether the bridge may serve this target over loopback HTTP.

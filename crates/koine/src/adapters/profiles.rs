@@ -290,6 +290,13 @@ impl ProfileDir {
         )
     }
 
+    /// A binding without the profile behind it.
+    #[cfg(test)]
+    pub(crate) fn bind_unchecked(&self, target: Target, root: &Path, profile: &ProfileRef) {
+        let path = self.project_binding_path(target, root);
+        write_private(&path, profile.to_string().as_bytes()).unwrap();
+    }
+
     /// The profile bound to this canonical project root and target, if any.
     pub fn project_binding(
         &self,

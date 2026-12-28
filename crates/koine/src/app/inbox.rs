@@ -8,13 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::app::guard::{DEFAULT_TURNS_PER_HOUR, TurnBudget};
 use crate::app::reserve::{QuotaGate, describe};
 use crate::app::telemetry::Telemetry;
 use crate::app::wake::{Admission, Wake};
-use crate::ports::{Delivered, Inbound, PushError, TargetAdapter};
+use crate::ports::{Delivered, Inbound, PushError, TargetAdapter, Unread, UnreadSignal};
 use koine_protocol::reserve::QuotaPause;
 use koine_protocol::telemetry::{DeliveryOutcome, Event, FailureClass, TurnOutcome};
 
@@ -90,6 +91,8 @@ struct InboxState {
     order: VecDeque<String>,
     /// Messages not yet pushed into the session.
     pending: VecDeque<Inbound>,
+    /// Pending messages over the turn limit, and when the next turn is due.
+    held: HashMap<String, DateTime<Utc>>,
     session: Option<String>,
     /// Session of the last successful push.
     last_delivery: Option<String>,
@@ -110,6 +113,24 @@ impl InboxState {
         let id = msg.envelope.id.to_string();
         self.order.push_back(id.clone());
         self.received.insert(id, msg);
+    }
+
+    /// What the agent has not read, without the informative copies: they
+    /// never start a turn.
+    fn unread(&self) -> Unread {
+        let mut unread = Unread::default();
+        let mut ready = Vec::new();
+        for msg in self.pending.iter().filter(|m| !m.envelope.fyi) {
+            unread.count += 1;
+            let from = msg.envelope.from.as_str();
+            if !unread.from.iter().any(|f| f == from) {
+                unread.from.push(from.to_owned());
+            }
+            ready.push(self.held.get(msg.envelope.id.as_str()).copied());
+        }
+        // `None`, a message that is not held, comes before any time.
+        unread.ready_at = ready.into_iter().min().flatten();
+        unread
     }
 
     fn set_session(&mut self, session: &str) -> bool {
@@ -159,6 +180,8 @@ pub struct Inbox {
     last_refusal: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     /// The quota reserve brake, for clients whose quota the bridge reads.
     quota: Option<QuotaGate>,
+    /// Where `koine wait` sees what is unread.
+    unread: Option<Arc<dyn UnreadSignal>>,
 }
 
 /// Why a message waits instead of starting a turn.
@@ -168,6 +191,19 @@ enum TurnWait {
     Budget(u64),
     /// A quota window is below its reserve.
     Quota(QuotaPause),
+}
+
+impl TurnWait {
+    /// When a turn may start again.
+    fn until(&self) -> DateTime<Utc> {
+        /// For a pause with no known end.
+        const UNKNOWN: Duration = Duration::from_secs(15 * 60);
+        let now = Utc::now();
+        match self {
+            Self::Budget(retry) => now + Duration::from_secs(*retry),
+            Self::Quota(pause) => pause.until.unwrap_or(now + UNKNOWN),
+        }
+    }
 }
 
 impl std::fmt::Display for TurnWait {
@@ -210,6 +246,7 @@ impl Inbox {
             telemetry: Telemetry::disabled(),
             last_refusal: Arc::default(),
             quota: None,
+            unread: None,
         }
     }
 
@@ -218,6 +255,29 @@ impl Inbox {
     pub fn with_quota_gate(mut self, gate: QuotaGate) -> Self {
         self.quota = Some(gate);
         self
+    }
+
+    /// Announces what the agent has not read to `koine wait`.
+    #[must_use]
+    pub fn with_unread_signal(mut self, signal: Arc<dyn UnreadSignal>) -> Self {
+        self.unread = Some(signal);
+        self
+    }
+
+    /// Announces the pending messages of `st`. Called before its lock is
+    /// released, so announcements keep the order of the changes.
+    fn announce(&self, st: &InboxState) {
+        if let Some(signal) = &self.unread {
+            signal.announce(st.unread());
+        }
+    }
+
+    /// Hands every pending message to the agent.
+    fn drain(&self, st: &mut InboxState) -> Vec<Inbound> {
+        let messages = settled(st.pending.drain(..).collect());
+        st.held.clear();
+        self.announce(st);
+        messages
     }
 
     /// Reports deliveries and turns to `telemetry`.
@@ -415,6 +475,7 @@ impl Inbox {
             st.remember(msg.clone());
             if !self.pushes() || msg.envelope.fyi {
                 keep_pending(&mut st, msg.clone());
+                self.announce(&st);
             }
         }
         self.received_version.send_modify(|v| *v += 1);
@@ -431,6 +492,7 @@ impl Inbox {
             Self::record_turn_wait(&mut st, &wait);
             tracing::warn!(id = %msg.envelope.id, "{wait}; message kept pending");
             keep_pending(&mut st, msg);
+            self.announce(&st);
             return;
         }
         let session = self.state.lock().await.session.clone();
@@ -448,7 +510,9 @@ impl Inbox {
                 tracing::warn!(id = %msg.envelope.id, "not pushed, kept pending: {e}");
                 self.refund_turn(&msg, &e);
                 self.record_failure(&e).await;
-                self.state.lock().await.pending.push_back(msg);
+                let mut st = self.state.lock().await;
+                st.pending.push_back(msg);
+                self.announce(&st);
             }
         }
     }
@@ -460,6 +524,7 @@ impl Inbox {
             msg.ack.settle();
             let mut st = self.state.lock().await;
             Self::record_turn_wait(&mut st, &wait);
+            st.held.insert(msg.envelope.id.to_string(), wait.until());
         } else {
             let started = Instant::now();
             let result = self.target.push(&msg, None).await;
@@ -478,8 +543,10 @@ impl Inbox {
             // Over the cap on purpose: the broker need not keep it either.
             if let Some(old) = st.pending.pop_front() {
                 old.ack.settle();
+                st.held.remove(old.envelope.id.as_str());
             }
         }
+        self.announce(&st);
     }
 
     /// Periodic retry: keeps draining while batches make progress.
@@ -558,11 +625,11 @@ impl Inbox {
                     .cloned()
             };
             if let Some(msg) = found {
-                self.state
-                    .lock()
-                    .await
-                    .pending
-                    .retain(|p| p.envelope.id != msg.envelope.id);
+                let mut st = self.state.lock().await;
+                st.pending.retain(|p| p.envelope.id != msg.envelope.id);
+                st.held.remove(msg.envelope.id.as_str());
+                self.announce(&st);
+                drop(st);
                 msg.ack.settle();
                 return Ok(Some(msg));
             }
@@ -585,7 +652,7 @@ impl Inbox {
         {
             self.bound(session);
         }
-        settled(st.pending.drain(..).collect())
+        self.drain(&mut st)
     }
 
     /// Waits for at least one inbound message and drains `pending`.
@@ -648,9 +715,7 @@ impl Inbox {
                     return Ok(WaitMessageOutcome::Cancelled);
                 }
                 if !st.pending.is_empty() {
-                    return Ok(WaitMessageOutcome::Messages(settled(
-                        st.pending.drain(..).collect(),
-                    )));
+                    return Ok(WaitMessageOutcome::Messages(self.drain(&mut st)));
                 }
             }
             let changed = match deadline {
@@ -832,7 +897,9 @@ impl Inbox {
             st.hard_fail = false;
         }
         requeue.extend(pending[attempted..].iter().cloned());
-        self.state.lock().await.pending.extend(requeue);
+        let mut st = self.state.lock().await;
+        st.pending.extend(requeue);
+        self.announce(&st);
         delivered
     }
 }
@@ -1450,5 +1517,65 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, TimeoutOutOfRange);
+    }
+
+    #[derive(Default)]
+    struct Announced(std::sync::Mutex<Vec<Unread>>);
+
+    impl UnreadSignal for Announced {
+        fn announce(&self, unread: Unread) {
+            self.0.lock().unwrap().push(unread);
+        }
+    }
+
+    impl Announced {
+        fn last(&self) -> Unread {
+            self.0.lock().unwrap().last().cloned().unwrap_or_default()
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_unread_is_announced_until_it_is_read() {
+        for target in [FakeTarget::claude_like(), FakeTarget::pull()] {
+            let signal = Arc::new(Announced::default());
+            let inbox = inbox(target, None).0.with_unread_signal(signal.clone());
+            let mut fyi = inbound("f1", "eve", None);
+            fyi.envelope.fyi = true;
+            inbox.receive(fyi).await;
+            assert_eq!(signal.last().count, 0, "a copy to read, nothing to do");
+            for (id, from) in [("m1", "bob"), ("m2", "ann"), ("m3", "bob")] {
+                inbox.receive(inbound(id, from, None)).await;
+            }
+            let unread = signal.last();
+            assert_eq!((unread.count, unread.ready_at), (3, None));
+            assert_eq!(unread.from, ["bob", "ann"]);
+            // One read on its own, by wait_reply.
+            inbox.receive(inbound("m4", "cid", Some("p1"))).await;
+            let reply = inbox.wait_reply("p1", Duration::ZERO).await.unwrap();
+            assert!(reply.is_some());
+            assert_eq!(signal.last().count, 3);
+            assert_eq!(inbox.take_pending(None).await.len(), 4);
+            assert_eq!(signal.last(), Unread::default());
+        }
+    }
+
+    #[tokio::test]
+    async fn messages_over_the_turn_limit_wait_for_the_next_turn() {
+        let signal = Arc::new(Announced::default());
+        let inbox = inbox(FakeTarget::claude_like(), None)
+            .0
+            .with_turn_limit(1)
+            .with_unread_signal(signal.clone());
+        inbox.receive(inbound("m0", "bob", None)).await;
+        inbox.take_pending(None).await;
+        inbox.receive(inbound("m1", "bob", None)).await;
+        let held = signal.last();
+        let at = held.ready_at.expect("held");
+        assert!(!held.ready(Utc::now()) && held.ready(at));
+        // The operator's go through, and then all can be read.
+        let mut urgent = inbound("m2", "operator", None);
+        urgent.from_user = true;
+        inbox.receive(urgent).await;
+        assert_eq!((signal.last().count, signal.last().ready_at), (2, None));
     }
 }

@@ -77,6 +77,10 @@ impl TargetAdapter for ClaudeTarget {
         true
     }
 
+    fn uses_wait_command(&self) -> bool {
+        true
+    }
+
     fn exposes_tools(&self) -> ToolSet {
         ToolSet::default()
     }

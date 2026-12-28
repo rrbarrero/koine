@@ -22,6 +22,7 @@ use koine::adapters::profiles::{ProfileDir, project_root, read_signing_key};
 use koine::adapters::quota_reserve::{self, HttpReserves, PauseFile};
 use koine::adapters::secrets::{Secret, read_secret_file};
 use koine::adapters::telemetry_http::HttpTelemetry;
+use koine::adapters::unread_file::UnreadFile;
 use koine::adapters::{quota, targets, targets::codex, tls, wake::CommandTrigger};
 use koine::app::inbox::Inbox;
 use koine::app::intake::Intake;
@@ -30,7 +31,7 @@ use koine::app::reserve::{self as reserve_app, GateSettings, QuotaGate};
 use koine::app::service::BridgeService;
 use koine::app::telemetry::{self, Telemetry, TelemetryTask};
 use koine::app::wake::Wake;
-use koine::cli::{clients, init, launcher, status};
+use koine::cli::{clients, init, launcher, status, wait};
 use koine::config::{BridgeArgs, Cli, Command, HookClient, InitArgs, VERSION, default_id};
 use koine::ports::{BlobStore, BusPort};
 use koine_protocol::telemetry::{Event as TelemetryEvent, field};
@@ -53,6 +54,10 @@ fn main() -> anyhow::Result<()> {
             std::process::exit(code);
         }
         return Ok(());
+    }
+    // Nor does `koine wait`: it sleeps in the background, maybe for days.
+    if let Command::Wait(args) = &command {
+        std::process::exit(wait::run(args)?);
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -126,7 +131,9 @@ async fn async_main(command: Command) -> anyhow::Result<()> {
     init_tracing(&journal);
     tls::install_crypto_provider();
     match command {
-        Command::Statusline(_) => unreachable!("handled before starting Tokio"),
+        Command::Statusline(_) | Command::Wait(_) => {
+            unreachable!("handled before starting Tokio")
+        }
         Command::Bridge(args) => {
             args.validate()?;
             let telemetry = TelemetrySlot::default();
@@ -602,6 +609,15 @@ async fn bridge(
     if let Some(gate) = &gate {
         inbox = inbox.with_quota_gate(gate.clone());
     }
+    let unread = state_dir.as_deref().and_then(|dir| {
+        UnreadFile::open(dir, &identity)
+            .inspect_err(|e| tracing::warn!("`koine wait` will not work: {e:#}"))
+            .ok()
+    });
+    let announces = unread.is_some();
+    if let Some(unread) = unread {
+        inbox = inbox.with_unread_signal(unread);
+    }
     let (inbox_tx, inbox_rx) = tokio::sync::mpsc::channel(mqtt::INBOUND_CAPACITY);
     let intake = Intake::new(agent_id, args.allow_from.clone(), args.verify_mode());
     tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
@@ -726,6 +742,7 @@ async fn bridge(
         alias_file.map(|f| Arc::new(f) as Arc<dyn koine::ports::AliasStore>),
     )
     .with_send_limit(args.max_sends_per_min)
+    .with_wait_command(announces)
     .with_quota_gate(gate.clone())
     .with_tasks(tasks)
     .with_task_work(task_work);

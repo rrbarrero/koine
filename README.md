@@ -409,12 +409,45 @@ closing, its offline card can show the previous alias until it is back.
 
 | Client | How messages arrive | Setup |
 |---|---|---|
-| Claude Code | pushed into the session (channels) | `claude mcp add` ([example](examples/claude.sh)); start with `--dangerously-load-development-channels server:koine` |
+| Claude Code | pushed into the session (channels); if they are blocked, [`koine wait`](#wait-for-messages-in-the-background) | `claude mcp add` ([example](examples/claude.sh)); start with `--dangerously-load-development-channels server:koine` |
 | Codex | pushed with `codex queue` | [`config.toml`](examples/codex.config.toml) |
 | OpenCode | pushed through the local service (v2) or server (v1) | [`opencode.json`](examples/opencode.json) |
 | Antigravity | `wait_message` in the background | [`mcp_config.json`](examples/antigravity.mcp_config.json) + [hook](examples/antigravity.hooks.json) |
 | ZeroClaw | one shared HTTP bridge with a wake command | [`config.toml`](examples/zeroclaw.config.toml) + [systemd unit and hook](examples/README.md) |
-| Any MCP client | `inbox` / `wait_reply` | [`koine bridge --target generic`](examples/generic.sh) |
+| Any MCP client | `inbox` / `wait_reply` / [`koine wait`](#wait-for-messages-in-the-background) | [`koine bridge --target generic`](examples/generic.sh) |
+
+### Wait for messages in the background
+
+Use this when messages do not show up on their own: your organization blocks
+Claude Code's channels, or your client has no way to receive them. It needs a
+client that can leave a shell command running in the background and hears when
+it ends. Codex, OpenCode and Antigravity do not need it, nor does Claude Code
+with channels.
+
+```sh
+koine wait
+```
+
+It ends as soon as the agent has unread messages, or at once if it already
+has some, and prints how many and from whom, never their text. The agent then
+reads them with `inbox` and runs it again. Until then it spends nothing: no
+turns, no polling. The bridge tells Claude Code and generic clients how to use
+it, so asking the agent to "wait for koine messages" is enough.
+
+- Without options it waits for the agent of the project in the working
+  directory. With several clients there, choose one with `--target claude` or
+  `--agent <namespace>/<agent_id>`. `--timeout <seconds>` gives up after a while.
+- Exit codes: `0` unread messages, `3` no running bridge announces them (for
+  10 seconds, so a restart does not end it), `4` timed out, `1` any other error.
+- A message counts as unread until `inbox` or another tool returns it. The
+  bridge cannot tell whether Claude Code shows its channels, so with channels
+  working it would also end for messages already on screen: do not use it then.
+- Informative copies do not end it. Messages over the turn limit do when the
+  next turn is due.
+- It reads a private file the bridge keeps under the state directory
+  (`unread/<namespace>/`), with the count and the senders. It does not connect
+  to the bus or need credentials. A bridge started before this version does not
+  write it: restart its session.
 
 ### Antigravity tool approvals
 

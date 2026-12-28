@@ -47,6 +47,11 @@ pub enum Command {
     Configure(ConfigureArgs),
     /// Check enrolled profiles: API, broker, card and running bridge.
     Status(StatusArgs),
+    /// Wait until the agent has unread messages, then say how many and from
+    /// whom. For clients that do not show messages on their own and can run
+    /// a command in the background. Exit codes: 0 unread messages, 3 no
+    /// running bridge announces them, 4 timed out, 1 any other error.
+    Wait(WaitArgs),
     /// Capture client quota from a statusLine JSON payload and optionally chain an existing command.
     Statusline(StatuslineArgs),
     /// Open and close client sessions (in tmux) that the operator asks for
@@ -262,6 +267,21 @@ pub struct StatusArgs {
     /// Profile to check (<namespace>/<agent_id>). Default: every profile.
     #[arg(long)]
     pub profile: Option<String>,
+}
+
+/// Options of `koine wait`.
+#[derive(Debug, Args)]
+pub struct WaitArgs {
+    /// Agent to wait for (<namespace>/<agent_id>). Default: the one of the
+    /// project in the working directory.
+    #[arg(long, env = "KOINE_PROFILE")]
+    pub agent: Option<String>,
+    /// The project's agent for this client, when it has several.
+    #[arg(long, value_enum, conflicts_with = "agent")]
+    pub target: Option<Target>,
+    /// Give up after this many seconds. Default: never.
+    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..))]
+    pub timeout: Option<u64>,
 }
 
 /// Client that launches the bridge.

@@ -13,6 +13,11 @@ uses [semantic versioning](https://semver.org/).
   list in `GET /api/v1/admin/conversations` (`favorites`) and in the live
   feed (`favorites`). At most 200. Each browser moves there, once, the ones
   it kept. Deleting an agent or a group removes its favorite.
+- `koine wait` blocks until the agent has unread messages, then says how many
+  and from whom. It is for clients that do not show messages on their own but
+  can run a command in the background, such as Claude Code where the
+  organization blocks channels: no polling while nothing arrives. The bridge
+  tells Claude Code and generic clients about it.
 
 ### Changed
 

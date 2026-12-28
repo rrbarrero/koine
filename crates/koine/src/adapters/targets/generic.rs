@@ -24,6 +24,10 @@ impl TargetAdapter for GenericTarget {
         true
     }
 
+    fn uses_wait_command(&self) -> bool {
+        true
+    }
+
     fn exposes_tools(&self) -> ToolSet {
         ToolSet {
             wait_message: true,

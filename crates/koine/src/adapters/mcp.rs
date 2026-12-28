@@ -989,9 +989,10 @@ impl McpServer {
     fn instructions(&self) -> String {
         let tools = self.tool_names().join(", ");
         format!(
-            "{}\nTools: {tools}.\n\n{}",
+            "{}\nTools: {tools}.\n\n{}{}",
             self.service.common_instructions(),
-            self.service.target().instructions()
+            self.service.target().instructions(),
+            self.service.wait_instructions()
         )
     }
 }
