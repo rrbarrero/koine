@@ -6,13 +6,19 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-28
+
 ### Added
 
-- Favorite chats are kept on the bus, so every browser and the app share
-  them: `PUT` and `DELETE /api/v1/admin/favorites/{agent|group}/{id}`, the
-  list in `GET /api/v1/admin/conversations` (`favorites`) and in the live
-  feed (`favorites`). At most 200. Each browser moves there, once, the ones
-  it kept. Deleting an agent or a group removes its favorite.
+- The Android app shows the agents' quotas, read-only: what is left in each
+  window, when it resets, and which agents are paused for quota. It also
+  creates and deletes groups, and adds and removes their members.
+- Favorite chats are kept on the bus, so every browser shows the same ones;
+  the Android app does not show them yet. The API: `PUT` and
+  `DELETE /api/v1/admin/favorites/{agent|group}/{id}`, the list in
+  `GET /api/v1/admin/conversations` (`favorites`) and in the live feed
+  (`favorites`). At most 200. Each browser moves there, once, the ones it
+  kept. Deleting an agent or a group removes its favorite.
 - `koine wait` blocks until the agent has unread messages, then says how many
   and from whom. It is for clients that do not show messages on their own but
   can run a command in the background, such as Claude Code where the
