@@ -7,10 +7,15 @@ import dev.koine.android.data.model.FavoriteItem
 import dev.koine.android.data.model.GroupConversationSummary
 import java.time.Instant
 
+data class LocalUnreadEvent(
+    val seq: Long,
+    val atIso: String,
+)
+
 /**
  * Pure, immutable state for conversations summaries and shared favorites synchronization.
- * Isolates all concurrency/ordering invariants from Android/ViewModel so every race
- * condition is deterministically unit-testable.
+ * Uses strictly monotonic local counters (no phone clock comparisons) so every race
+ * condition is deterministically unit-testable and immune to clock skew.
  */
 data class ChatSyncState(
     val sessionGeneration: Long = 0L,
@@ -22,6 +27,9 @@ data class ChatSyncState(
     val favoritesEpoch: Long = 0L,
     val conversationsRequestSeq: Long = 0L,
     val lastAppliedConversationsSeq: Long = 0L,
+    val messageSeq: Long = 0L,
+    val lastMessageSeqByChat: Map<String, Long> = emptyMap(),
+    val unreadEventsByChat: Map<String, List<LocalUnreadEvent>> = emptyMap(),
 ) {
     val visibleFavorites: Set<String>
         get() = if (!favoritesSupported) {
@@ -35,7 +43,7 @@ data class ConversationsFetchToken(
     val sessionGeneration: Long,
     val requestSeq: Long,
     val startFavoritesEpoch: Long,
-    val startedAtMs: Long,
+    val startMessageSeq: Long,
 )
 
 object ChatSyncLogic {
@@ -63,10 +71,10 @@ object ChatSyncLogic {
 
     /**
      * Starts a GET /conversations request and returns the updated state + token.
+     * Captures monotonic local counters (no phone clock).
      */
     fun beginConversationsFetch(
         state: ChatSyncState,
-        nowMs: Long = System.currentTimeMillis(),
     ): Pair<ChatSyncState, ConversationsFetchToken> {
         val nextSeq = state.conversationsRequestSeq + 1L
         val nextState = state.copy(conversationsRequestSeq = nextSeq)
@@ -74,7 +82,7 @@ object ChatSyncLogic {
             sessionGeneration = state.sessionGeneration,
             requestSeq = nextSeq,
             startFavoritesEpoch = state.favoritesEpoch,
-            startedAtMs = nowMs,
+            startMessageSeq = state.messageSeq,
         )
         return nextState to token
     }
@@ -82,11 +90,14 @@ object ChatSyncLogic {
     /**
      * Applies a GET /conversations response while preserving concurrency invariants:
      * - Ignores responses from an older sessionGeneration.
-     * - Ignores out-of-order responses older than lastAppliedConversationsSeq (Bug 2).
-     * - Merges per-chat summaries keeping whichever Instant is newer so SSE messages
-     *   received while GET was in flight are never overwritten (Bug 2).
+     * - Ignores out-of-order responses older than lastAppliedConversationsSeq.
+     * - Uses monotonic local `messageSeq` (never phone clock) to preserve chats and
+     *   messages that arrived via SSE while GET was in flight.
+     * - Computes unread as `GET.unread + postFetchUnreads` where each post-fetch unread
+     *   has `seq > startMessageSeq` AND `atIso` strictly newer than `GET.lastAt` (avoiding
+     *   double counting messages already included in GET).
      * - Ignores GET's favorites list if an SSE `favorites` or confirmed local PUT/DELETE
-     *   advanced favoritesEpoch while the GET was in flight (Bug 1).
+     *   advanced favoritesEpoch while the GET was in flight.
      */
     fun applyConversationsResponse(
         state: ChatSyncState,
@@ -96,22 +107,27 @@ object ChatSyncLogic {
         if (token.sessionGeneration != state.sessionGeneration) return state
         if (token.requestSeq < state.lastAppliedConversationsSeq) return state
 
+        val nextUnreadEvents = state.unreadEventsByChat.toMutableMap()
+
         val mergedAgents = mergeAgentSummaries(
             existing = state.agentSummaries,
             incoming = response.agents,
-            fetchStartedAtMs = token.startedAtMs,
+            lastMessageSeqByChat = state.lastMessageSeqByChat,
+            unreadEventsByChat = nextUnreadEvents,
+            startMessageSeq = token.startMessageSeq,
         )
         val mergedGroups = mergeGroupSummaries(
             existing = state.groupSummaries,
             incoming = response.groups,
-            fetchStartedAtMs = token.startedAtMs,
+            lastMessageSeqByChat = state.lastMessageSeqByChat,
+            unreadEventsByChat = nextUnreadEvents,
+            startMessageSeq = token.startMessageSeq,
         )
 
         val serverFavs = response.favorites
         val (supported, nextServerFavorites) = when {
             serverFavs == null -> false to emptySet()
             state.favoritesEpoch != token.startFavoritesEpoch -> {
-                // Newer SSE favorites or confirmed local toggle happened while GET was in flight.
                 true to state.serverFavorites
             }
             else -> true to serverFavs.map { it.key }.toSet()
@@ -123,12 +139,10 @@ object ChatSyncLogic {
             favoritesSupported = supported,
             serverFavorites = nextServerFavorites,
             lastAppliedConversationsSeq = token.requestSeq,
+            unreadEventsByChat = nextUnreadEvents,
         )
     }
 
-    /**
-     * Applies an SSE `favorites` event: replaces serverFavorites and advances favoritesEpoch.
-     */
     fun applySseFavorites(
         state: ChatSyncState,
         items: List<FavoriteItem>,
@@ -140,10 +154,6 @@ object ChatSyncLogic {
         )
     }
 
-    /**
-     * Records an optimistic favorite toggle in favoriteIntents.
-     * Returns updated state and the target boolean (`nextOn`).
-     */
     fun beginFavoriteToggle(
         state: ChatSyncState,
         key: String,
@@ -153,11 +163,6 @@ object ChatSyncLogic {
         return state.copy(favoriteIntents = state.favoriteIntents + (key to nextOn)) to nextOn
     }
 
-    /**
-     * Confirms a successful PUT/DELETE favorite mutation: updates authoritative
-     * serverFavorites, advances favoritesEpoch (so in-flight GET /conversations won't
-     * revert it), and clears the matching pending intent.
-     */
     fun completeFavoriteToggleSuccess(
         state: ChatSyncState,
         sessionGeneration: Long,
@@ -178,11 +183,6 @@ object ChatSyncLogic {
         )
     }
 
-    /**
-     * Handles a failed PUT/DELETE favorite mutation: removes only the matching pending
-     * intent (falling back to serverFavorites + remaining intents; never mutating
-     * serverFavorites directly, and caller reloads GET /conversations to reconcile).
-     */
     fun completeFavoriteToggleFailure(
         state: ChatSyncState,
         sessionGeneration: Long,
@@ -194,11 +194,6 @@ object ChatSyncLogic {
         return state.copy(favoriteIntents = state.favoriteIntents - key)
     }
 
-    /**
-     * Extracts `<namespace>` and `<name>` for a group message.
-     * `msg.group` from SSE carries only the group name; namespace comes from `msg.peer`
-     * (which is always `<namespace>:<agent_id>`).
-     */
     fun resolveGroupIdentity(msg: ChatMessage): Pair<String, String>? {
         val rawGroup = msg.group?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (':' in rawGroup) {
@@ -213,10 +208,111 @@ object ChatSyncLogic {
     }
 
     /**
-     * Upserts an agent summary comparing Instants (never strings).
-     * If existing.lastAt is strictly newer than incoming `at`, keeps existing lastAt/text/direction/from/files
-     * untouched, while still counting unread if `incrementUnread` is true (Bug 4).
+     * Records an incoming SSE or locally sent agent message, advancing the monotonic
+     * `messageSeq` counter and tracking unread events for accurate GET reconciliation.
      */
+    fun recordAgentMessage(
+        state: ChatSyncState,
+        sessionGeneration: Long = state.sessionGeneration,
+        peer: String,
+        at: String,
+        text: String,
+        direction: String,
+        from: String,
+        filesCount: Int,
+        incrementUnread: Boolean,
+    ): ChatSyncState {
+        if (sessionGeneration != state.sessionGeneration) return state
+        val nextSeq = state.messageSeq + 1L
+        val chatKey = "agent:$peer"
+        val updatedSummaries = upsertAgentSummary(
+            current = state.agentSummaries,
+            peer = peer,
+            at = at,
+            text = text,
+            direction = direction,
+            from = from,
+            filesCount = filesCount,
+            incrementUnread = incrementUnread,
+        )
+        val nextUnreads = if (incrementUnread) {
+            val existingEvents = state.unreadEventsByChat[chatKey].orEmpty()
+            state.unreadEventsByChat + (chatKey to (existingEvents + LocalUnreadEvent(nextSeq, at)))
+        } else {
+            state.unreadEventsByChat
+        }
+        return state.copy(
+            agentSummaries = updatedSummaries,
+            messageSeq = nextSeq,
+            lastMessageSeqByChat = state.lastMessageSeqByChat + (chatKey to nextSeq),
+            unreadEventsByChat = nextUnreads,
+        )
+    }
+
+    /**
+     * Records an incoming SSE or locally sent group message, advancing the monotonic
+     * `messageSeq` counter and tracking unread events for accurate GET reconciliation.
+     */
+    fun recordGroupMessage(
+        state: ChatSyncState,
+        sessionGeneration: Long = state.sessionGeneration,
+        namespace: String,
+        name: String,
+        at: String,
+        text: String,
+        direction: String,
+        from: String,
+        filesCount: Int,
+        incrementUnread: Boolean,
+    ): ChatSyncState {
+        if (sessionGeneration != state.sessionGeneration) return state
+        val nextSeq = state.messageSeq + 1L
+        val chatKey = "group:$namespace:$name"
+        val updatedSummaries = upsertGroupSummary(
+            current = state.groupSummaries,
+            namespace = namespace,
+            name = name,
+            at = at,
+            text = text,
+            direction = direction,
+            from = from,
+            filesCount = filesCount,
+            incrementUnread = incrementUnread,
+        )
+        val nextUnreads = if (incrementUnread) {
+            val existingEvents = state.unreadEventsByChat[chatKey].orEmpty()
+            state.unreadEventsByChat + (chatKey to (existingEvents + LocalUnreadEvent(nextSeq, at)))
+        } else {
+            state.unreadEventsByChat
+        }
+        return state.copy(
+            groupSummaries = updatedSummaries,
+            messageSeq = nextSeq,
+            lastMessageSeqByChat = state.lastMessageSeqByChat + (chatKey to nextSeq),
+            unreadEventsByChat = nextUnreads,
+        )
+    }
+
+    fun markAgentRead(state: ChatSyncState, peer: String): ChatSyncState {
+        val chatKey = "agent:$peer"
+        return state.copy(
+            agentSummaries = state.agentSummaries.map {
+                if (it.peer == peer) it.copy(unread = 0) else it
+            },
+            unreadEventsByChat = state.unreadEventsByChat - chatKey,
+        )
+    }
+
+    fun markGroupRead(state: ChatSyncState, groupId: String): ChatSyncState {
+        val chatKey = "group:$groupId"
+        return state.copy(
+            groupSummaries = state.groupSummaries.map {
+                if (it.groupId == groupId) it.copy(unread = 0) else it
+            },
+            unreadEventsByChat = state.unreadEventsByChat - chatKey,
+        )
+    }
+
     fun upsertAgentSummary(
         current: List<AgentConversationSummary>,
         peer: String,
@@ -260,10 +356,6 @@ object ChatSyncLogic {
         return list
     }
 
-    /**
-     * Upserts a group summary matched strictly by full `<namespace>:<name>` (Bug 3),
-     * comparing Instants so older messages never overwrite newer previews (Bug 4).
-     */
     fun upsertGroupSummary(
         current: List<GroupConversationSummary>,
         namespace: String,
@@ -313,7 +405,9 @@ object ChatSyncLogic {
     private fun mergeAgentSummaries(
         existing: List<AgentConversationSummary>,
         incoming: List<AgentConversationSummary>,
-        fetchStartedAtMs: Long,
+        lastMessageSeqByChat: Map<String, Long>,
+        unreadEventsByChat: MutableMap<String, List<LocalUnreadEvent>>,
+        startMessageSeq: Long,
     ): List<AgentConversationSummary> {
         val existingByPeer = existing.associateBy { it.peer }
         val result = mutableListOf<AgentConversationSummary>()
@@ -321,19 +415,33 @@ object ChatSyncLogic {
 
         for (inc in incoming) {
             seen.add(inc.peer)
+            val chatKey = "agent:${inc.peer}"
             val prev = existingByPeer[inc.peer]
-            if (prev != null && isStrictlyNewer(prev.lastAt, inc.lastAt)) {
-                result += prev.copy(unread = maxOf(prev.unread, inc.unread))
+            val chatSeq = lastMessageSeqByChat[chatKey] ?: 0L
+            val postFetchUnreads = unreadEventsByChat[chatKey].orEmpty().filter { ev ->
+                ev.seq > startMessageSeq && isStrictlyNewer(ev.atIso, inc.lastAt)
+            }
+            if (postFetchUnreads.isEmpty()) {
+                unreadEventsByChat.remove(chatKey)
             } else {
-                result += inc
+                unreadEventsByChat[chatKey] = postFetchUnreads
+            }
+            val mergedUnread = inc.unread + postFetchUnreads.size
+
+            if (prev != null && chatSeq > startMessageSeq && isStrictlyNewer(prev.lastAt, inc.lastAt)) {
+                result += prev.copy(unread = mergedUnread)
+            } else {
+                result += inc.copy(unread = mergedUnread)
             }
         }
-        // Preserve brand-new SSE chats that arrived after GET started.
+        // Preserve brand-new chats that arrived via SSE after GET started (using local counter, no clock).
         for (prev in existing) {
             if (prev.peer !in seen) {
-                val prevMs = parseIsoMillis(prev.lastAt)
-                if (prevMs != null && prevMs >= fetchStartedAtMs) {
+                val chatKey = "agent:${prev.peer}"
+                if ((lastMessageSeqByChat[chatKey] ?: 0L) > startMessageSeq) {
                     result += prev
+                } else {
+                    unreadEventsByChat.remove(chatKey)
                 }
             }
         }
@@ -343,7 +451,9 @@ object ChatSyncLogic {
     private fun mergeGroupSummaries(
         existing: List<GroupConversationSummary>,
         incoming: List<GroupConversationSummary>,
-        fetchStartedAtMs: Long,
+        lastMessageSeqByChat: Map<String, Long>,
+        unreadEventsByChat: MutableMap<String, List<LocalUnreadEvent>>,
+        startMessageSeq: Long,
     ): List<GroupConversationSummary> {
         val existingById = existing.associateBy { it.groupId }
         val result = mutableListOf<GroupConversationSummary>()
@@ -351,18 +461,32 @@ object ChatSyncLogic {
 
         for (inc in incoming) {
             seen.add(inc.groupId)
+            val chatKey = "group:${inc.groupId}"
             val prev = existingById[inc.groupId]
-            if (prev != null && isStrictlyNewer(prev.lastAt, inc.lastAt)) {
-                result += prev.copy(unread = maxOf(prev.unread, inc.unread))
+            val chatSeq = lastMessageSeqByChat[chatKey] ?: 0L
+            val postFetchUnreads = unreadEventsByChat[chatKey].orEmpty().filter { ev ->
+                ev.seq > startMessageSeq && isStrictlyNewer(ev.atIso, inc.lastAt)
+            }
+            if (postFetchUnreads.isEmpty()) {
+                unreadEventsByChat.remove(chatKey)
             } else {
-                result += inc
+                unreadEventsByChat[chatKey] = postFetchUnreads
+            }
+            val mergedUnread = inc.unread + postFetchUnreads.size
+
+            if (prev != null && chatSeq > startMessageSeq && isStrictlyNewer(prev.lastAt, inc.lastAt)) {
+                result += prev.copy(unread = mergedUnread)
+            } else {
+                result += inc.copy(unread = mergedUnread)
             }
         }
         for (prev in existing) {
             if (prev.groupId !in seen) {
-                val prevMs = parseIsoMillis(prev.lastAt)
-                if (prevMs != null && prevMs >= fetchStartedAtMs) {
+                val chatKey = "group:${prev.groupId}"
+                if ((lastMessageSeqByChat[chatKey] ?: 0L) > startMessageSeq) {
                     result += prev
+                } else {
+                    unreadEventsByChat.remove(chatKey)
                 }
             }
         }

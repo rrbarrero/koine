@@ -10,7 +10,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.Instant
 
 class ChatSyncLogicTest {
 
@@ -20,11 +19,9 @@ class ChatSyncLogicTest {
             favoritesSupported = true,
             serverFavorites = emptySet(),
         )
-        // GET /conversations starts before the user stars a chat
-        val (s1, getToken) = ChatSyncLogic.beginConversationsFetch(state, nowMs = 1_000L)
+        val (s1, getToken) = ChatSyncLogic.beginConversationsFetch(state)
         state = s1
 
-        // User stars agent:default:a1 and PUT confirms while GET is still in flight
         val (s2, nextOn) = ChatSyncLogic.beginFavoriteToggle(state, "agent:default:a1")
         assertTrue(nextOn)
         state = ChatSyncLogic.completeFavoriteToggleSuccess(
@@ -35,17 +32,14 @@ class ChatSyncLogicTest {
         )
         assertEquals(setOf("agent:default:a1"), state.visibleFavorites)
 
-        // Late GET /conversations returns empty favorites list from before the PUT
         state = ChatSyncLogic.applyConversationsResponse(
             state = state,
             token = getToken,
             response = ConversationsActivityResponse(favorites = emptyList()),
         )
-        // Must NOT wipe out the confirmed favorite!
         assertEquals(setOf("agent:default:a1"), state.visibleFavorites)
 
-        // Also test SSE favorites arriving while a second GET is in flight
-        val (s3, getToken2) = ChatSyncLogic.beginConversationsFetch(state, nowMs = 2_000L)
+        val (s3, getToken2) = ChatSyncLogic.beginConversationsFetch(state)
         state = ChatSyncLogic.applySseFavorites(
             s3,
             listOf(FavoriteItem("group", "default:ops")),
@@ -61,30 +55,146 @@ class ChatSyncLogicTest {
     }
 
     @Test
-    fun `bug2 out of order GET is discarded and SSE newer summary survives GET in flight`() {
-        val t0 = Instant.parse("2026-12-28T10:00:00Z").toEpochMilli()
+    fun `bug1_clockSkew brand new agent and group SSE chats during GET survive even when server clock is behind phone`() {
         var state = ChatSyncState()
+        val (s1, getToken) = ChatSyncLogic.beginConversationsFetch(state)
+        state = s1
 
-        // Two concurrent GETs start: GET #1 and GET #2
-        val (s1, tok1) = ChatSyncLogic.beginConversationsFetch(state, nowMs = t0)
-        val (s2, tok2) = ChatSyncLogic.beginConversationsFetch(s1, nowMs = t0 + 500L)
-        state = s2
+        // Server clock is 5 minutes behind the phone (e.g. 2020 timestamp), and neither chat is in the GET response!
+        state = ChatSyncLogic.recordAgentMessage(
+            state = state,
+            peer = "default:brand-new-agent",
+            at = "2020-01-01T00:00:01Z",
+            text = "Hello new agent",
+            direction = "received",
+            from = "brand-new-agent",
+            filesCount = 0,
+            incrementUnread = true,
+        )
+        state = ChatSyncLogic.recordGroupMessage(
+            state = state,
+            namespace = "default",
+            name = "brand-new-group",
+            at = "2020-01-01T00:00:02Z",
+            text = "Hello new group",
+            direction = "received",
+            from = "a1",
+            filesCount = 0,
+            incrementUnread = true,
+        )
 
-        // An SSE message arrives for a1 while GETs are in flight
-        state = state.copy(
-            agentSummaries = ChatSyncLogic.upsertAgentSummary(
-                current = state.agentSummaries,
-                peer = "default:a1",
-                at = "2026-12-28T10:00:05Z",
-                text = "Fresh from SSE",
-                direction = "received",
-                from = "a1",
-                filesCount = 0,
-                incrementUnread = true,
+        // GET /conversations returns an empty list (captured right before those SSE messages)
+        state = ChatSyncLogic.applyConversationsResponse(
+            state = state,
+            token = getToken,
+            response = ConversationsActivityResponse(agents = emptyList(), groups = emptyList()),
+        )
+
+        assertEquals(listOf("default:brand-new-agent"), state.agentSummaries.map { it.peer })
+        assertEquals(listOf("default:brand-new-group"), state.groupSummaries.map { it.groupId })
+    }
+
+    @Test
+    fun `bug2 unread uses GET count plus post-fetch SSE unreads without double counting`() {
+        // User had 5 unread locally in agent a1
+        var state = ChatSyncState(
+            agentSummaries = listOf(
+                AgentConversationSummary(
+                    peer = "default:a1",
+                    lastAt = "2026-12-28T10:00:00Z",
+                    unread = 5,
+                    lastText = "Old msg",
+                ),
             ),
         )
 
-        // GET #2 returns with older snapshot for a1 (10:00:01Z) and another chat a2
+        // User reads all 5 in the web panel; app starts GET /conversations
+        val (s1, getToken) = ChatSyncLogic.beginConversationsFetch(state)
+        state = s1
+
+        // While GET is in flight, 1 brand-new unread arrives via SSE at 10:05:00Z
+        state = ChatSyncLogic.recordAgentMessage(
+            state = state,
+            peer = "default:a1",
+            at = "2026-12-28T10:05:00Z",
+            text = "New after panel read",
+            direction = "received",
+            from = "a1",
+            filesCount = 0,
+            incrementUnread = true,
+        )
+        // Before GET finishes, local count was 5 + 1 = 6
+        assertEquals(6, state.agentSummaries.first { it.peer == "default:a1" }.unread)
+
+        // GET returns 0 unread (panel read the 5) and lastAt = 10:00:00Z (before the 10:05:00Z SSE msg)
+        state = ChatSyncLogic.applyConversationsResponse(
+            state = state,
+            token = getToken,
+            response = ConversationsActivityResponse(
+                agents = listOf(
+                    AgentConversationSummary(
+                        peer = "default:a1",
+                        lastAt = "2026-12-28T10:00:00Z",
+                        unread = 0,
+                        lastText = "Old msg",
+                    ),
+                ),
+            ),
+        )
+        // Must be 0 + 1 = 1, NOT maxOf(6, 0) = 6!
+        val afterFirstGet = state.agentSummaries.first { it.peer == "default:a1" }
+        assertEquals(1, afterFirstGet.unread)
+        assertEquals("New after panel read", afterFirstGet.lastText)
+
+        // Now test no double-counting when GET ALREADY includes the SSE message (lastAt == 10:06:00Z)
+        val (s2, getToken2) = ChatSyncLogic.beginConversationsFetch(state)
+        state = ChatSyncLogic.recordAgentMessage(
+            state = s2,
+            peer = "default:a1",
+            at = "2026-12-28T10:06:00Z",
+            text = "Included in GET 2",
+            direction = "received",
+            from = "a1",
+            filesCount = 0,
+            incrementUnread = true,
+        )
+        state = ChatSyncLogic.applyConversationsResponse(
+            state = state,
+            token = getToken2,
+            response = ConversationsActivityResponse(
+                agents = listOf(
+                    AgentConversationSummary(
+                        peer = "default:a1",
+                        lastAt = "2026-12-28T10:06:00Z",
+                        unread = 2, // GET already includes both the 10:05 and 10:06 messages!
+                        lastText = "Included in GET 2",
+                    ),
+                ),
+            ),
+        )
+        // Must be 2 (NOT 3!)
+        assertEquals(2, state.agentSummaries.first { it.peer == "default:a1" }.unread)
+    }
+
+    @Test
+    fun `bug2_outOfOrder GET is discarded and SSE newer summary survives GET in flight`() {
+        var state = ChatSyncState()
+
+        val (s1, tok1) = ChatSyncLogic.beginConversationsFetch(state)
+        val (s2, tok2) = ChatSyncLogic.beginConversationsFetch(s1)
+        state = s2
+
+        state = ChatSyncLogic.recordAgentMessage(
+            state = state,
+            peer = "default:a1",
+            at = "2026-12-28T10:00:05Z",
+            text = "Fresh from SSE",
+            direction = "received",
+            from = "a1",
+            filesCount = 0,
+            incrementUnread = true,
+        )
+
         state = ChatSyncLogic.applyConversationsResponse(
             state = state,
             token = tok2,
@@ -109,7 +219,6 @@ class ChatSyncLogicTest {
         assertEquals("2026-12-28T10:00:05Z", a1AfterGet2.lastAt)
         assertEquals(1, a1AfterGet2.unread)
 
-        // Late GET #1 returns with even older data -> must be completely discarded!
         state = ChatSyncLogic.applyConversationsResponse(
             state = state,
             token = tok1,
@@ -132,7 +241,6 @@ class ChatSyncLogicTest {
         val alphaOps = GroupInfo(id = "alpha:ops", namespace = "alpha", name = "ops")
         val betaOps = GroupInfo(id = "beta:ops", namespace = "beta", name = "ops")
 
-        // SSE message carries only group name ("ops") and peer "<ns>:<agent>"
         val msg = ChatMessage(
             id = "m1",
             peer = "beta:agent-1",
@@ -168,7 +276,6 @@ class ChatSyncLogicTest {
 
     @Test
     fun `bug4 older message does not overwrite newer lastAt or lastText but still counts unread`() {
-        // Agent reply arrived via SSE at 10:00:05Z (note different offset/precision formats too)
         var summaries = ChatSyncLogic.upsertAgentSummary(
             current = emptyList(),
             peer = "default:a1",
@@ -180,7 +287,6 @@ class ChatSyncLogicTest {
             incrementUnread = true,
         )
 
-        // HTTP response for our earlier sent message (10:00:01Z) arrives afterwards
         summaries = ChatSyncLogic.upsertAgentSummary(
             current = summaries,
             peer = "default:a1",
@@ -195,7 +301,6 @@ class ChatSyncLogicTest {
         assertEquals("2026-12-28T10:00:05.500Z", summaries[0].lastAt)
         assertEquals(1, summaries[0].unread)
 
-        // An older unread message (10:00:02Z) arrives out of order -> preview stays newer, unread increments
         summaries = ChatSyncLogic.upsertAgentSummary(
             current = summaries,
             peer = "default:a1",
@@ -220,9 +325,7 @@ class ChatSyncLogicTest {
         assertTrue(nextOn)
         assertEquals(setOf("agent:default:a1"), s1.visibleFavorites)
 
-        // Suppose SSE already confirmed server saved it before HTTP response dropped
         val s2 = ChatSyncLogic.applySseFavorites(s1, listOf(FavoriteItem("agent", "default:a1")))
-        // Now the HTTP call fails (timeout/lost response): clearing intent must NOT remove serverFavorites!
         state = ChatSyncLogic.completeFavoriteToggleFailure(
             state = s2,
             sessionGeneration = s2.sessionGeneration,
@@ -234,7 +337,7 @@ class ChatSyncLogicTest {
     }
 
     @Test
-    fun `bug7 session reset clears pending intents and ignores stale session callbacks`() {
+    fun `bug7 session reset clears pending intents and ignores stale favorites, GET, and sends`() {
         var state = ChatSyncState(
             sessionGeneration = 1L,
             favoritesSupported = true,
@@ -244,13 +347,11 @@ class ChatSyncLogicTest {
         val (s2, oldFetchToken) = ChatSyncLogic.beginConversationsFetch(s1)
         val oldGen = s2.sessionGeneration
 
-        // User logs out -> state resets and sessionGeneration advances
         state = ChatSyncLogic.resetForSessionEnd(s2)
         assertTrue(state.favoriteIntents.isEmpty())
         assertTrue(state.serverFavorites.isEmpty())
         assertEquals(oldGen + 1L, state.sessionGeneration)
 
-        // Late favorite completion and late GET from previous session are ignored
         val afterLateFav = ChatSyncLogic.completeFavoriteToggleSuccess(
             state = state,
             sessionGeneration = oldGen,
@@ -258,6 +359,19 @@ class ChatSyncLogicTest {
             appliedOn = true,
         )
         assertEquals(state, afterLateFav)
+
+        val afterLateSend = ChatSyncLogic.recordAgentMessage(
+            state = state,
+            sessionGeneration = oldGen,
+            peer = "default:a1",
+            at = "2026-12-28T10:00:00Z",
+            text = "Late send response",
+            direction = "sent",
+            from = "operator",
+            filesCount = 0,
+            incrementUnread = false,
+        )
+        assertEquals(state, afterLateSend)
 
         val afterLateGet = ChatSyncLogic.applyConversationsResponse(
             state = state,

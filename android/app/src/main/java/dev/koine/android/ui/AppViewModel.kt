@@ -117,12 +117,23 @@ data class AppUiState(
     val isDeletingGroup: Boolean = false,
 )
 
-class AppViewModel(application: Application) : AndroidViewModel(application) {
+class AppViewModel internal constructor(
+    application: Application,
+    private val httpClient: KoineHttpClient,
+    private val sseClient: dev.koine.android.data.network.KoineSseClient,
+    val biometricStore: dev.koine.android.data.storage.BiometricDeviceStore,
+    autoRestoreSession: Boolean,
+) : AndroidViewModel(application) {
 
-    private val app = application as KoineApplication
-    private val httpClient = app.httpClient
-    private val sseClient = app.sseClient
-    val biometricStore = app.biometricDeviceStore
+    constructor(application: Application) : this(
+        application = application,
+        httpClient = (application as KoineApplication).httpClient,
+        sseClient = application.sseClient,
+        biometricStore = application.biometricDeviceStore,
+        autoRestoreSession = true,
+    )
+
+    private val app = application
 
     private val _uiState = MutableStateFlow(
         AppUiState(
@@ -141,10 +152,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingDeepLinkTab: MainTab? = null
     private var chatSync = ChatSyncState()
     private val favoriteJobs = mutableListOf<Job>()
+    private val sendJobs = mutableListOf<Job>()
     private val favoriteMutex = kotlinx.coroutines.sync.Mutex()
 
     init {
-        restoreSession()
+        if (autoRestoreSession) {
+            restoreSession()
+        }
     }
 
     private fun restoreSession() {
@@ -1110,9 +1124,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        viewModelScope.launch {
+        val sendJob = viewModelScope.launch {
             performSend(target = target, text = text, attachments = attachments)
         }
+        sendJobs.add(sendJob)
+        sendJob.invokeOnCompletion { sendJobs.remove(sendJob) }
     }
 
     fun retryFailedMessage(failed: FailedOutgoingMessage) {
@@ -1124,9 +1140,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 threadErrorMessage = null,
             )
         }
-        viewModelScope.launch {
+        val sendJob = viewModelScope.launch {
             performSend(target = failed.target, text = failed.text, attachments = failed.attachments)
         }
+        sendJobs.add(sendJob)
+        sendJob.invokeOnCompletion { sendJobs.remove(sendJob) }
     }
 
     fun discardFailedMessage(target: ChatTarget, localId: String) {
@@ -1239,22 +1257,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         text: String,
         attachments: List<PendingAttachment>,
     ) {
+        val sendGeneration = chatSync.sessionGeneration
         when (target) {
             is ChatTarget.Agent -> {
                 when (val res = httpClient.sendAgentMessage(target.identity, text, attachments)) {
                     is ApiResult.Success -> {
+                        if (sendGeneration != chatSync.sessionGeneration) return
                         val sentMsg = res.value
-                        chatSync = chatSync.copy(
-                            agentSummaries = ChatSyncLogic.upsertAgentSummary(
-                                current = chatSync.agentSummaries,
-                                peer = target.identity,
-                                at = sentMsg.at.ifBlank { Instant.now().toString() },
-                                text = sentMsg.text,
-                                direction = "sent",
-                                from = "operator",
-                                filesCount = sentMsg.attachments.size,
-                                incrementUnread = false,
-                            ),
+                        chatSync = ChatSyncLogic.recordAgentMessage(
+                            state = chatSync,
+                            sessionGeneration = sendGeneration,
+                            peer = target.identity,
+                            at = sentMsg.at.ifBlank { Instant.now().toString() },
+                            text = sentMsg.text,
+                            direction = "sent",
+                            from = "operator",
+                            filesCount = sentMsg.attachments.size,
+                            incrementUnread = false,
                         )
                         _uiState.update { state ->
                             val updated = if (state.openChat == target) {
@@ -1269,7 +1288,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
-                    is ApiResult.Failure -> handleSendFailure(target, text, attachments, res.error)
+                    is ApiResult.Failure -> {
+                        if (sendGeneration != chatSync.sessionGeneration) return
+                        handleSendFailure(target, text, attachments, res.error)
+                    }
                 }
             }
 
@@ -1282,23 +1304,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 when (val res = httpClient.sendGroupMessage(target.groupId, text, attachments, toMembers)) {
                     is ApiResult.Success -> {
+                        if (sendGeneration != chatSync.sessionGeneration) return
                         val firstSent = res.value.sent.firstOrNull()
                         val mergedSent = firstSent?.copy(
                             id = res.value.messageId,
                             peers = res.value.sent.map { it.peer.substringAfter(':', it.peer) }.distinct(),
                         )
-                        chatSync = chatSync.copy(
-                            groupSummaries = ChatSyncLogic.upsertGroupSummary(
-                                current = chatSync.groupSummaries,
-                                namespace = target.namespace,
-                                name = target.name,
-                                at = mergedSent?.at?.ifBlank { Instant.now().toString() } ?: Instant.now().toString(),
-                                text = text,
-                                direction = "sent",
-                                from = "operator",
-                                filesCount = attachments.size,
-                                incrementUnread = false,
-                            ),
+                        chatSync = ChatSyncLogic.recordGroupMessage(
+                            state = chatSync,
+                            sessionGeneration = sendGeneration,
+                            namespace = target.namespace,
+                            name = target.name,
+                            at = mergedSent?.at?.ifBlank { Instant.now().toString() } ?: Instant.now().toString(),
+                            text = text,
+                            direction = "sent",
+                            from = "operator",
+                            filesCount = attachments.size,
+                            incrementUnread = false,
                         )
                         _uiState.update { state ->
                             val updated = if (state.openChat == target && mergedSent != null) {
@@ -1313,7 +1335,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
-                    is ApiResult.Failure -> handleSendFailure(target, text, attachments, res.error)
+                    is ApiResult.Failure -> {
+                        if (sendGeneration != chatSync.sessionGeneration) return
+                        handleSendFailure(target, text, attachments, res.error)
+                    }
                 }
             }
         }
@@ -1494,18 +1519,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val isOpen = open is ChatTarget.Group && open.groupId == fullGroupId
             val incrementUnread = !isOpen && ChatLogic.countsAsUnread(msg)
 
-            chatSync = chatSync.copy(
-                groupSummaries = ChatSyncLogic.upsertGroupSummary(
-                    current = chatSync.groupSummaries,
-                    namespace = groupNs,
-                    name = groupName,
-                    at = msg.at,
-                    text = msg.text,
-                    direction = direction,
-                    from = senderId,
-                    filesCount = msg.attachments.size,
-                    incrementUnread = incrementUnread,
-                ),
+            chatSync = ChatSyncLogic.recordGroupMessage(
+                state = chatSync,
+                namespace = groupNs,
+                name = groupName,
+                at = msg.at,
+                text = msg.text,
+                direction = direction,
+                from = senderId,
+                filesCount = msg.attachments.size,
+                incrementUnread = incrementUnread,
             )
             _uiState.update { cur ->
                 val updatedThread = if (isOpen) {
@@ -1522,17 +1545,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val isOpen = open is ChatTarget.Agent && ChatLogic.belongsToAgentChat(msg, open.identity)
             val incrementUnread = !isOpen && ChatLogic.countsAsUnread(msg)
 
-            chatSync = chatSync.copy(
-                agentSummaries = ChatSyncLogic.upsertAgentSummary(
-                    current = chatSync.agentSummaries,
-                    peer = msg.peer,
-                    at = msg.at,
-                    text = msg.text,
-                    direction = direction,
-                    from = senderId,
-                    filesCount = msg.attachments.size,
-                    incrementUnread = incrementUnread,
-                ),
+            chatSync = ChatSyncLogic.recordAgentMessage(
+                state = chatSync,
+                peer = msg.peer,
+                at = msg.at,
+                text = msg.text,
+                direction = direction,
+                from = senderId,
+                filesCount = msg.attachments.size,
+                incrementUnread = incrementUnread,
             )
             _uiState.update { cur ->
                 val updatedThread = if (isOpen) {
@@ -1560,9 +1581,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun cancelAndResetChatSync() {
-        val toCancel = favoriteJobs.toList()
+        val toCancelFavs = favoriteJobs.toList()
         favoriteJobs.clear()
-        toCancel.forEach { it.cancel() }
+        toCancelFavs.forEach { it.cancel() }
+
+        val toCancelSends = sendJobs.toList()
+        sendJobs.clear()
+        toCancelSends.forEach { it.cancel() }
+
         chatSync = ChatSyncLogic.resetForSessionEnd(chatSync)
     }
 
@@ -1621,20 +1647,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         when (target) {
                             is ChatTarget.Agent -> {
                                 httpClient.markAgentConversationRead(target.identity)
-                                chatSync = chatSync.copy(
-                                    agentSummaries = chatSync.agentSummaries.map {
-                                        if (it.peer == target.identity) it.copy(unread = 0) else it
-                                    },
-                                )
+                                chatSync = ChatSyncLogic.markAgentRead(chatSync, target.identity)
                                 _uiState.update { st -> st.copy(agentSummaries = chatSync.agentSummaries) }
                             }
                             is ChatTarget.Group -> {
                                 httpClient.markGroupConversationRead(target.groupId)
-                                chatSync = chatSync.copy(
-                                    groupSummaries = chatSync.groupSummaries.map {
-                                        if (it.groupId == target.groupId) it.copy(unread = 0) else it
-                                    },
-                                )
+                                chatSync = ChatSyncLogic.markGroupRead(chatSync, target.groupId)
                                 _uiState.update { st -> st.copy(groupSummaries = chatSync.groupSummaries) }
                             }
                         }

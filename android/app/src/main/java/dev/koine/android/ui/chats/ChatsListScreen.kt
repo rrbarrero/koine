@@ -160,33 +160,74 @@ fun ChatsListScreen(
     val listState = rememberLazyListState()
     val hasAnyChatsOrGroups = groups.isNotEmpty() || cards.values.any { ChatLogic.isChatCapableAgent(it.kind) }
 
-    // Prevent LazyColumn from following a key upward when the user is scrolled down and
-    // the first visible chat receives a new message and moves to the top.
-    val rowOrderKeys = remember(sections) {
-        sections.waiting.map { "wait_${it.target.key}" } +
-            sections.favorites.map { it.target.key } +
-            sections.recent.map { it.target.key }
-    }
-    val currentOrderKeys by rememberUpdatedState(rowOrderKeys)
-    var lastStableOrder by remember { mutableStateOf(rowOrderKeys) }
-    var lastStableScroll by remember { mutableStateOf(0 to 0) }
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .collect { pos ->
-                if (lastStableOrder == currentOrderKeys) {
-                    lastStableScroll = pos
+    // Prevent LazyColumn from jumping to the top ONLY when the user is scrolled down AND
+    // the previously first-visible chat itself moved upward; anchor to the next visible chat
+    // using non-suspending requestScrollToItem so dragging never freezes saved scroll state.
+    val allItemKeys = remember(sections, isLoading) {
+        buildList<Any> {
+            add("chats_header")
+            add("chats_search")
+            if (isLoading && sections.isEmpty) {
+                repeat(4) { add("chat_skeleton_$it") }
+            } else if (sections.isEmpty) {
+                add("chats_empty")
+            } else {
+                if (sections.waiting.isNotEmpty()) {
+                    add("section_waiting")
+                    sections.waiting.forEach { add("wait_${it.target.key}") }
+                }
+                if (sections.favorites.isNotEmpty()) {
+                    add("section_favorites")
+                    sections.favorites.forEach { add(it.target.key) }
+                }
+                if (sections.recent.isNotEmpty()) {
+                    if (sections.waiting.isNotEmpty() || sections.favorites.isNotEmpty()) {
+                        add("section_recent")
+                    }
+                    sections.recent.forEach { add(it.target.key) }
                 }
             }
-    }
-    LaunchedEffect(rowOrderKeys) {
-        val (savedIndex, savedOffset) = lastStableScroll
-        val wasScrolledDown = savedIndex > 0 || savedOffset > 0
-        if (wasScrolledDown && rowOrderKeys != lastStableOrder && rowOrderKeys.isNotEmpty()) {
-            val maxIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-            listState.scrollToItem(savedIndex.coerceAtMost(maxIndex), savedOffset)
+            add("chats_bottom_spacer")
         }
-        lastStableOrder = rowOrderKeys
-        lastStableScroll = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+    }
+    val currentAllItemKeys by rememberUpdatedState(allItemKeys)
+    var lastStableOrder by remember { mutableStateOf(allItemKeys) }
+    var lastVisibleAnchor by remember { mutableStateOf<Triple<Any?, Any?, Int>>(Triple(null, null, 0)) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val idx = listState.firstVisibleItemIndex
+            val off = listState.firstVisibleItemScrollOffset
+            val keys = currentAllItemKeys
+            val firstKey = keys.getOrNull(idx)
+            val nextKey = keys.getOrNull(idx + 1)
+            Triple(firstKey, nextKey, if (idx == 0 && off == 0) 0 else idx.coerceAtLeast(1))
+        }.collect { anchor ->
+            if (lastStableOrder == currentAllItemKeys) {
+                lastVisibleAnchor = anchor
+            }
+        }
+    }
+    LaunchedEffect(allItemKeys) {
+        val (prevFirstKey, prevNextKey, prevScrollMarker) = lastVisibleAnchor
+        val wasScrolledDown = prevScrollMarker > 0
+        if (wasScrolledDown && allItemKeys != lastStableOrder && prevFirstKey != null) {
+            val oldFirstIdx = lastStableOrder.indexOf(prevFirstKey)
+            val newFirstIdx = allItemKeys.indexOf(prevFirstKey)
+            // Act ONLY if the previously first-visible chat itself moved UP toward the top!
+            if (oldFirstIdx > 0 && newFirstIdx in 0 until oldFirstIdx) {
+                val nextTargetIdx = prevNextKey?.let { allItemKeys.indexOf(it) }?.takeIf { it >= 0 }
+                    ?: oldFirstIdx.coerceAtMost((allItemKeys.size - 1).coerceAtLeast(0))
+                listState.requestScrollToItem(nextTargetIdx, 0)
+            }
+        }
+        lastStableOrder = allItemKeys
+        val curIdx = listState.firstVisibleItemIndex
+        val curOff = listState.firstVisibleItemScrollOffset
+        lastVisibleAnchor = Triple(
+            allItemKeys.getOrNull(curIdx),
+            allItemKeys.getOrNull(curIdx + 1),
+            if (curIdx == 0 && curOff == 0) 0 else curIdx.coerceAtLeast(1),
+        )
     }
 
     LazyColumn(
