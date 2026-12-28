@@ -129,5 +129,104 @@ class AppViewModelSessionCancelTest {
         assertTrue("Favorites must stay empty after logout", finalState.favorites.isEmpty())
         assertTrue("Agent summaries must stay empty after logout", finalState.agentSummaries.isEmpty())
         assertTrue("Failed messages must stay empty after logout", finalState.failedMessages.isEmpty())
+        assertTrue("Voluntary logout must NOT restore in-flight send to drafts", finalState.drafts.isEmpty())
+    }
+
+    @Test
+    fun sessionExpiryCancelsInFlightSendAndPreservesTextAsDraft() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as KoineApplication
+        val baseUrl = "https://localhost:18443"
+        val sendStarted = CountDownLatch(1)
+        val releaseSend = CountDownLatch(1)
+
+        val jsonType = "application/json; charset=utf-8".toMediaType()
+        val fakeOkHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val (code, body) = when {
+                    path == "/api/v1/auth/session" -> 200 to
+                        """{"username":"admin","csrf":"csrf1","expires_at":"2026-12-29T00:00:00Z"}"""
+                    path == "/api/v1/admin/approvals" -> 200 to "[]"
+                    path == "/api/v1/admin/groups" -> 200 to "[]"
+                    path == "/api/v1/admin/agents" -> 200 to "[]"
+                    path == "/api/v1/admin/conversations" -> 200 to
+                        """{"agents":[],"groups":[],"favorites":[]}"""
+                    path.startsWith("/api/v1/admin/conversations/") && req.method == "GET" -> 200 to
+                        """{"attachments":false,"messages":[]}"""
+                    path.startsWith("/api/v1/admin/conversations/") && req.method == "POST" -> {
+                        sendStarted.countDown()
+                        releaseSend.await(3, TimeUnit.SECONDS)
+                        201 to """{"id":"m1","peer":"default:a1","direction":"sent","from":"operator","to":"default:a1","text":"Unsent draft text","at":"2026-12-28T10:00:00Z"}"""
+                    }
+                    // Another request triggers 401 session expiry while send is in flight!
+                    path.startsWith("/api/v1/admin/favorites/") -> 401 to """{"error":"expired"}"""
+                    else -> 200 to "{}"
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("OK")
+                    .body(body.toResponseBody(jsonType))
+                    .build()
+            }
+            .build()
+
+        val storage = object : SessionStorage {
+            private var stored: StoredSession? = StoredSession(baseUrl, "sess1", "admin")
+            private var lastUrl = baseUrl
+            override fun saveLastServerUrl(serverUrl: String) { lastUrl = serverUrl }
+            override fun loadLastServerUrl(): String = lastUrl
+            override fun saveSession(serverUrl: String, cookie: String, username: String) {
+                stored = StoredSession(serverUrl, cookie, username)
+                lastUrl = serverUrl
+            }
+            override fun loadSession(): StoredSession? = stored
+            override fun clearSessionKeepServerUrl() { stored = null }
+        }
+        val httpClient = KoineHttpClient(
+            storage = storage,
+            allowDevLocalhostTls = false,
+            customClient = fakeOkHttp,
+        )
+        val vm = AppViewModel(
+            application = app,
+            httpClient = httpClient,
+            sseClient = KoineSseClient(httpClient.sseClient),
+            biometricStore = BiometricDeviceStore(app),
+            autoRestoreSession = false,
+        )
+
+        vm.retryRestoreSession()
+        repeat(40) {
+            if (vm.uiState.value.screen == AppScreen.Main && vm.uiState.value.favoritesSupported) return@repeat
+            delay(50)
+        }
+        assertEquals(AppScreen.Main, vm.uiState.value.screen)
+
+        val target = ChatTarget.Agent("default:a1")
+        vm.openChat(target)
+        vm.onDraftChange(target, "Unsent draft text")
+        vm.sendCurrentMessage()
+        assertTrue("Send HTTP call did not start", sendStarted.await(2, TimeUnit.SECONDS))
+
+        // Another request (toggleFavorite) gets 401 -> triggers handleSessionExpired while send is in flight
+        vm.toggleFavorite(target)
+        repeat(40) {
+            if (vm.uiState.value.screen == AppScreen.Login) return@repeat
+            delay(50)
+        }
+        releaseSend.countDown()
+        delay(200)
+
+        val finalState = vm.uiState.value
+        assertEquals(AppScreen.Login, finalState.screen)
+        assertTrue("Expected sessionExpiredNotice", finalState.loginState.sessionExpiredNotice)
+        assertEquals(
+            "In-flight send text must be recovered into drafts on session expiry",
+            "Unsent draft text",
+            finalState.drafts[target.key],
+        )
     }
 }

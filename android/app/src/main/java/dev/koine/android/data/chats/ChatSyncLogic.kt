@@ -29,6 +29,7 @@ data class ChatSyncState(
     val lastAppliedConversationsSeq: Long = 0L,
     val messageSeq: Long = 0L,
     val lastMessageSeqByChat: Map<String, Long> = emptyMap(),
+    val readSeqByChat: Map<String, Long> = emptyMap(),
     val unreadEventsByChat: Map<String, List<LocalUnreadEvent>> = emptyMap(),
 ) {
     val visibleFavorites: Set<String>
@@ -113,6 +114,7 @@ object ChatSyncLogic {
             existing = state.agentSummaries,
             incoming = response.agents,
             lastMessageSeqByChat = state.lastMessageSeqByChat,
+            readSeqByChat = state.readSeqByChat,
             unreadEventsByChat = nextUnreadEvents,
             startMessageSeq = token.startMessageSeq,
         )
@@ -120,6 +122,7 @@ object ChatSyncLogic {
             existing = state.groupSummaries,
             incoming = response.groups,
             lastMessageSeqByChat = state.lastMessageSeqByChat,
+            readSeqByChat = state.readSeqByChat,
             unreadEventsByChat = nextUnreadEvents,
             startMessageSeq = token.startMessageSeq,
         )
@@ -295,20 +298,26 @@ object ChatSyncLogic {
 
     fun markAgentRead(state: ChatSyncState, peer: String): ChatSyncState {
         val chatKey = "agent:$peer"
+        val nextSeq = state.messageSeq + 1L
         return state.copy(
             agentSummaries = state.agentSummaries.map {
                 if (it.peer == peer) it.copy(unread = 0) else it
             },
+            messageSeq = nextSeq,
+            readSeqByChat = state.readSeqByChat + (chatKey to nextSeq),
             unreadEventsByChat = state.unreadEventsByChat - chatKey,
         )
     }
 
     fun markGroupRead(state: ChatSyncState, groupId: String): ChatSyncState {
         val chatKey = "group:$groupId"
+        val nextSeq = state.messageSeq + 1L
         return state.copy(
             groupSummaries = state.groupSummaries.map {
                 if (it.groupId == groupId) it.copy(unread = 0) else it
             },
+            messageSeq = nextSeq,
+            readSeqByChat = state.readSeqByChat + (chatKey to nextSeq),
             unreadEventsByChat = state.unreadEventsByChat - chatKey,
         )
     }
@@ -327,9 +336,9 @@ object ChatSyncLogic {
         val idx = list.indexOfFirst { it.peer == peer }
         if (idx >= 0) {
             val existing = list[idx]
-            val existingMs = parseIsoMillis(existing.lastAt)
-            val incomingMs = parseIsoMillis(at)
-            val isOlder = existingMs != null && incomingMs != null && incomingMs < existingMs
+            val existingInstant = parseInstant(existing.lastAt)
+            val incomingInstant = parseInstant(at)
+            val isOlder = existingInstant != null && incomingInstant != null && incomingInstant.isBefore(existingInstant)
             list[idx] = if (isOlder) {
                 existing.copy(unread = if (incrementUnread) existing.unread + 1 else existing.unread)
             } else {
@@ -372,9 +381,9 @@ object ChatSyncLogic {
         val idx = list.indexOfFirst { it.groupId == groupId }
         if (idx >= 0) {
             val existing = list[idx]
-            val existingMs = parseIsoMillis(existing.lastAt)
-            val incomingMs = parseIsoMillis(at)
-            val isOlder = existingMs != null && incomingMs != null && incomingMs < existingMs
+            val existingInstant = parseInstant(existing.lastAt)
+            val incomingInstant = parseInstant(at)
+            val isOlder = existingInstant != null && incomingInstant != null && incomingInstant.isBefore(existingInstant)
             list[idx] = if (isOlder) {
                 existing.copy(unread = if (incrementUnread) existing.unread + 1 else existing.unread)
             } else {
@@ -406,6 +415,7 @@ object ChatSyncLogic {
         existing: List<AgentConversationSummary>,
         incoming: List<AgentConversationSummary>,
         lastMessageSeqByChat: Map<String, Long>,
+        readSeqByChat: Map<String, Long>,
         unreadEventsByChat: MutableMap<String, List<LocalUnreadEvent>>,
         startMessageSeq: Long,
     ): List<AgentConversationSummary> {
@@ -418,15 +428,19 @@ object ChatSyncLogic {
             val chatKey = "agent:${inc.peer}"
             val prev = existingByPeer[inc.peer]
             val chatSeq = lastMessageSeqByChat[chatKey] ?: 0L
+            val readSeq = readSeqByChat[chatKey] ?: 0L
+            val markedReadAfterFetchStart = readSeq > startMessageSeq
+            val minUnreadSeq = if (markedReadAfterFetchStart) readSeq else startMessageSeq
             val postFetchUnreads = unreadEventsByChat[chatKey].orEmpty().filter { ev ->
-                ev.seq > startMessageSeq && isStrictlyNewer(ev.atIso, inc.lastAt)
+                ev.seq > minUnreadSeq && isStrictlyNewer(ev.atIso, inc.lastAt)
             }
             if (postFetchUnreads.isEmpty()) {
                 unreadEventsByChat.remove(chatKey)
             } else {
                 unreadEventsByChat[chatKey] = postFetchUnreads
             }
-            val mergedUnread = inc.unread + postFetchUnreads.size
+            val baseUnread = if (markedReadAfterFetchStart) 0 else inc.unread
+            val mergedUnread = baseUnread + postFetchUnreads.size
 
             if (prev != null && chatSeq > startMessageSeq && isStrictlyNewer(prev.lastAt, inc.lastAt)) {
                 result += prev.copy(unread = mergedUnread)
@@ -452,6 +466,7 @@ object ChatSyncLogic {
         existing: List<GroupConversationSummary>,
         incoming: List<GroupConversationSummary>,
         lastMessageSeqByChat: Map<String, Long>,
+        readSeqByChat: Map<String, Long>,
         unreadEventsByChat: MutableMap<String, List<LocalUnreadEvent>>,
         startMessageSeq: Long,
     ): List<GroupConversationSummary> {
@@ -464,15 +479,19 @@ object ChatSyncLogic {
             val chatKey = "group:${inc.groupId}"
             val prev = existingById[inc.groupId]
             val chatSeq = lastMessageSeqByChat[chatKey] ?: 0L
+            val readSeq = readSeqByChat[chatKey] ?: 0L
+            val markedReadAfterFetchStart = readSeq > startMessageSeq
+            val minUnreadSeq = if (markedReadAfterFetchStart) readSeq else startMessageSeq
             val postFetchUnreads = unreadEventsByChat[chatKey].orEmpty().filter { ev ->
-                ev.seq > startMessageSeq && isStrictlyNewer(ev.atIso, inc.lastAt)
+                ev.seq > minUnreadSeq && isStrictlyNewer(ev.atIso, inc.lastAt)
             }
             if (postFetchUnreads.isEmpty()) {
                 unreadEventsByChat.remove(chatKey)
             } else {
                 unreadEventsByChat[chatKey] = postFetchUnreads
             }
-            val mergedUnread = inc.unread + postFetchUnreads.size
+            val baseUnread = if (markedReadAfterFetchStart) 0 else inc.unread
+            val mergedUnread = baseUnread + postFetchUnreads.size
 
             if (prev != null && chatSeq > startMessageSeq && isStrictlyNewer(prev.lastAt, inc.lastAt)) {
                 result += prev.copy(unread = mergedUnread)
@@ -494,13 +513,13 @@ object ChatSyncLogic {
     }
 
     private fun isStrictlyNewer(candidateIso: String, baselineIso: String): Boolean {
-        val candMs = parseIsoMillis(candidateIso) ?: return false
-        val baseMs = parseIsoMillis(baselineIso) ?: return true
-        return candMs > baseMs
+        val cand = parseInstant(candidateIso) ?: return false
+        val base = parseInstant(baselineIso) ?: return true
+        return cand.isAfter(base)
     }
 
-    internal fun parseIsoMillis(iso: String?): Long? {
+    internal fun parseInstant(iso: String?): Instant? {
         if (iso.isNullOrBlank()) return null
-        return runCatching { Instant.parse(iso).toEpochMilli() }.getOrNull()
+        return runCatching { Instant.parse(iso) }.getOrNull()
     }
 }

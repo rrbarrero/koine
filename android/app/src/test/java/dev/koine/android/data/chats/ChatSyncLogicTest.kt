@@ -383,4 +383,106 @@ class ChatSyncLogicTest {
         )
         assertEquals(state, afterLateGet)
     }
+
+    @Test
+    fun `item4 compares full Instant precision including nanoseconds`() {
+        val summaries = ChatSyncLogic.upsertAgentSummary(
+            current = emptyList(),
+            peer = "default:a1",
+            at = "2026-12-28T10:00:00.000000900Z",
+            text = "Newer by 800ns",
+            direction = "received",
+            from = "a1",
+            filesCount = 0,
+            incrementUnread = true,
+        )
+        // Same millisecond, 800ns earlier -> must NOT overwrite newer preview
+        val updated = ChatSyncLogic.upsertAgentSummary(
+            current = summaries,
+            peer = "default:a1",
+            at = "2026-12-28T10:00:00.000000100Z",
+            text = "Older by 800ns",
+            direction = "sent",
+            from = "operator",
+            filesCount = 0,
+            incrementUnread = false,
+        )
+        assertEquals("Newer by 800ns", updated[0].lastText)
+        assertEquals("2026-12-28T10:00:00.000000900Z", updated[0].lastAt)
+    }
+
+    @Test
+    fun `item5 marking chat read while GET is in flight ignores stale GET unreads`() {
+        var state = ChatSyncState(
+            agentSummaries = listOf(
+                AgentConversationSummary(peer = "default:a1", lastAt = "2026-12-28T10:00:00Z", unread = 3),
+            ),
+            groupSummaries = listOf(
+                GroupConversationSummary(namespace = "default", name = "ops", lastAt = "2026-12-28T10:00:00Z", unread = 2),
+            ),
+        )
+        val (s1, getToken) = ChatSyncLogic.beginConversationsFetch(state)
+        state = ChatSyncLogic.markAgentRead(s1, "default:a1")
+        state = ChatSyncLogic.markGroupRead(state, "default:ops")
+        assertEquals(0, state.agentSummaries.first().unread)
+        assertEquals(0, state.groupSummaries.first().unread)
+
+        // One brand-new SSE unread arrives in group ops AFTER marking read
+        state = ChatSyncLogic.recordGroupMessage(
+            state = state,
+            namespace = "default",
+            name = "ops",
+            at = "2026-12-28T10:01:00Z",
+            text = "After read",
+            direction = "received",
+            from = "a1",
+            filesCount = 0,
+            incrementUnread = true,
+        )
+
+        // In-flight GET started BEFORE markRead returns old unread counts (3 and 2)
+        state = ChatSyncLogic.applyConversationsResponse(
+            state = state,
+            token = getToken,
+            response = ConversationsActivityResponse(
+                agents = listOf(
+                    AgentConversationSummary(peer = "default:a1", lastAt = "2026-12-28T10:00:00Z", unread = 3),
+                ),
+                groups = listOf(
+                    GroupConversationSummary(namespace = "default", name = "ops", lastAt = "2026-12-28T10:00:00Z", unread = 2),
+                ),
+            ),
+        )
+        // Agent stays 0 (not 3!); Group becomes 1 (only the post-read SSE, not 2+1=3!)
+        assertEquals(0, state.agentSummaries.first { it.peer == "default:a1" }.unread)
+        assertEquals(1, state.groupSummaries.first { it.groupId == "default:ops" }.unread)
+    }
+
+    @Test
+    fun `item2_and_item3 scroll anchor ignores removals above and skips next visible if it also overtook`() {
+        val oldWithApproval = listOf("h", "s", "wait_1", "a1", "a2", "a3", "a4", "a5")
+        // Item 2: approval above disappears; a3 shifts from index 5 to 4 without overtaking anything -> null
+        val afterRemoval = listOf("h", "s", "a1", "a2", "a3", "a4", "a5")
+        assertEquals(
+            null,
+            dev.koine.android.ui.chats.computeScrollAnchorAfterReorder(
+                oldOrder = oldWithApproval,
+                newOrder = afterRemoval,
+                prevFirstVisibleKey = "a3",
+                wasScrolledDown = true,
+            ),
+        )
+
+        // Item 3: BOTH a3 (first visible) AND a4 (next visible) overtake to top -> must anchor to a5!
+        val afterDoubleOvertake = listOf("h", "s", "a3", "a4", "a1", "a2", "a5")
+        assertEquals(
+            afterDoubleOvertake.indexOf("a5"),
+            dev.koine.android.ui.chats.computeScrollAnchorAfterReorder(
+                oldOrder = afterRemoval,
+                newOrder = afterDoubleOvertake,
+                prevFirstVisibleKey = "a3",
+                wasScrolledDown = true,
+            ),
+        )
+    }
 }

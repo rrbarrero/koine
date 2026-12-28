@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -192,42 +193,41 @@ fun ChatsListScreen(
     }
     val currentAllItemKeys by rememberUpdatedState(allItemKeys)
     var lastStableOrder by remember { mutableStateOf(allItemKeys) }
-    var lastVisibleAnchor by remember { mutableStateOf<Triple<Any?, Any?, Int>>(Triple(null, null, 0)) }
+    var lastVisibleAnchor by remember { mutableStateOf<Pair<Any?, Boolean>>(null to false) }
     LaunchedEffect(listState) {
         snapshotFlow {
             val idx = listState.firstVisibleItemIndex
             val off = listState.firstVisibleItemScrollOffset
             val keys = currentAllItemKeys
             val firstKey = keys.getOrNull(idx)
-            val nextKey = keys.getOrNull(idx + 1)
-            Triple(firstKey, nextKey, if (idx == 0 && off == 0) 0 else idx.coerceAtLeast(1))
+            firstKey to (idx > 0 || off > 0)
         }.collect { anchor ->
             if (lastStableOrder == currentAllItemKeys) {
                 lastVisibleAnchor = anchor
             }
         }
     }
-    LaunchedEffect(allItemKeys) {
-        val (prevFirstKey, prevNextKey, prevScrollMarker) = lastVisibleAnchor
-        val wasScrolledDown = prevScrollMarker > 0
-        if (wasScrolledDown && allItemKeys != lastStableOrder && prevFirstKey != null) {
-            val oldFirstIdx = lastStableOrder.indexOf(prevFirstKey)
-            val newFirstIdx = allItemKeys.indexOf(prevFirstKey)
-            // Act ONLY if the previously first-visible chat itself moved UP toward the top!
-            if (oldFirstIdx > 0 && newFirstIdx in 0 until oldFirstIdx) {
-                val nextTargetIdx = prevNextKey?.let { allItemKeys.indexOf(it) }?.takeIf { it >= 0 }
-                    ?: oldFirstIdx.coerceAtMost((allItemKeys.size - 1).coerceAtLeast(0))
-                listState.requestScrollToItem(nextTargetIdx, 0)
+    SideEffect {
+        if (allItemKeys != lastStableOrder) {
+            val (prevFirstKey, wasScrolledDown) = lastVisibleAnchor
+            val targetIdx = if (prevFirstKey != null) {
+                computeScrollAnchorAfterReorder(
+                    oldOrder = lastStableOrder,
+                    newOrder = allItemKeys,
+                    prevFirstVisibleKey = prevFirstKey,
+                    wasScrolledDown = wasScrolledDown,
+                )
+            } else {
+                null
             }
+            if (targetIdx != null) {
+                listState.requestScrollToItem(targetIdx, 0)
+            }
+            lastStableOrder = allItemKeys
+            val curIdx = targetIdx ?: listState.firstVisibleItemIndex
+            val curOff = if (targetIdx != null) 0 else listState.firstVisibleItemScrollOffset
+            lastVisibleAnchor = allItemKeys.getOrNull(curIdx) to (curIdx > 0 || curOff > 0)
         }
-        lastStableOrder = allItemKeys
-        val curIdx = listState.firstVisibleItemIndex
-        val curOff = listState.firstVisibleItemScrollOffset
-        lastVisibleAnchor = Triple(
-            allItemKeys.getOrNull(curIdx),
-            allItemKeys.getOrNull(curIdx + 1),
-            if (curIdx == 0 && curOff == 0) 0 else curIdx.coerceAtLeast(1),
-        )
     }
 
     LazyColumn(
@@ -763,6 +763,47 @@ private fun ChatRowSkeleton() {
             }
         }
     }
+}
+
+internal fun computeScrollAnchorAfterReorder(
+    oldOrder: List<Any>,
+    newOrder: List<Any>,
+    prevFirstVisibleKey: Any,
+    wasScrolledDown: Boolean,
+): Int? {
+    if (!wasScrolledDown) return null
+    val oldIdx = oldOrder.indexOf(prevFirstVisibleKey)
+    val newIdx = newOrder.indexOf(prevFirstVisibleKey)
+    if (oldIdx <= 0 || newIdx < 0) return null
+
+    // Build index map for newOrder for O(1) lookups.
+    val newIndexByKey = HashMap<Any, Int>(newOrder.size)
+    newOrder.forEachIndexed { idx, key -> newIndexByKey[key] = idx }
+
+    fun overtookSomethingAbove(oldPos: Int, newPos: Int): Boolean {
+        for (i in 0 until oldPos) {
+            val aboveKey = oldOrder[i]
+            val aboveNewPos = newIndexByKey[aboveKey]
+            if (aboveNewPos != null && aboveNewPos > newPos) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Only intervene if the previously first-visible chat actually overtook an item above it
+    // (NOT when an item above simply disappeared, like a resolved approval).
+    if (!overtookSomethingAbove(oldIdx, newIdx)) return null
+
+    // Anchor to the first subsequent item from oldOrder that did NOT itself overtake anything above it.
+    for (i in (oldIdx + 1) until oldOrder.size) {
+        val candidateKey = oldOrder[i]
+        val candNewIdx = newIndexByKey[candidateKey] ?: continue
+        if (!overtookSomethingAbove(i, candNewIdx)) {
+            return candNewIdx
+        }
+    }
+    return null
 }
 
 internal fun formatApprovalCountdown(expiresAtIso: String, nowMs: Long = System.currentTimeMillis()): String {

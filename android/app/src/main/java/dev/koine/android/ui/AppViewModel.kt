@@ -148,11 +148,17 @@ class AppViewModel internal constructor(
     private var isInForeground = false
     private var sseJob: Job? = null
     private var approvalRefreshJob: Job? = null
+    private data class InFlightSend(
+        val job: Job,
+        val targetKey: String,
+        val text: String,
+    )
+
     private var pendingDeepLinkChat: ChatTarget? = null
     private var pendingDeepLinkTab: MainTab? = null
     private var chatSync = ChatSyncState()
     private val favoriteJobs = mutableListOf<Job>()
-    private val sendJobs = mutableListOf<Job>()
+    private val inFlightSends = mutableListOf<InFlightSend>()
     private val favoriteMutex = kotlinx.coroutines.sync.Mutex()
 
     init {
@@ -1127,8 +1133,9 @@ class AppViewModel internal constructor(
         val sendJob = viewModelScope.launch {
             performSend(target = target, text = text, attachments = attachments)
         }
-        sendJobs.add(sendJob)
-        sendJob.invokeOnCompletion { sendJobs.remove(sendJob) }
+        val entry = InFlightSend(job = sendJob, targetKey = target.key, text = text)
+        inFlightSends.add(entry)
+        sendJob.invokeOnCompletion { inFlightSends.remove(entry) }
     }
 
     fun retryFailedMessage(failed: FailedOutgoingMessage) {
@@ -1143,8 +1150,9 @@ class AppViewModel internal constructor(
         val sendJob = viewModelScope.launch {
             performSend(target = failed.target, text = failed.text, attachments = failed.attachments)
         }
-        sendJobs.add(sendJob)
-        sendJob.invokeOnCompletion { sendJobs.remove(sendJob) }
+        val entry = InFlightSend(job = sendJob, targetKey = failed.target.key, text = failed.text)
+        inFlightSends.add(entry)
+        sendJob.invokeOnCompletion { inFlightSends.remove(entry) }
     }
 
     fun discardFailedMessage(target: ChatTarget, localId: String) {
@@ -1580,16 +1588,29 @@ class AppViewModel internal constructor(
         }
     }
 
-    private fun cancelAndResetChatSync() {
+    private fun cancelAndResetChatSync(preserveInFlightDrafts: Boolean = false): Map<String, String> {
         val toCancelFavs = favoriteJobs.toList()
         favoriteJobs.clear()
         toCancelFavs.forEach { it.cancel() }
 
-        val toCancelSends = sendJobs.toList()
-        sendJobs.clear()
-        toCancelSends.forEach { it.cancel() }
+        val activeSends = inFlightSends.toList()
+        inFlightSends.clear()
+        val recoveredDrafts = if (preserveInFlightDrafts) {
+            val map = LinkedHashMap<String, String>()
+            for (send in activeSends) {
+                if (send.text.isNotBlank()) {
+                    val prev = map[send.targetKey]
+                    map[send.targetKey] = if (prev.isNullOrBlank()) send.text else "$prev\n${send.text}"
+                }
+            }
+            map
+        } else {
+            emptyMap()
+        }
+        activeSends.forEach { it.job.cancel() }
 
         chatSync = ChatSyncLogic.resetForSessionEnd(chatSync)
+        return recoveredDrafts
     }
 
     private suspend fun fetchConversationsAndGroups(showLoadingIfEmpty: Boolean) {
@@ -1745,9 +1766,17 @@ class AppViewModel internal constructor(
 
     private fun handleSessionExpired() {
         stopLiveLoops()
-        cancelAndResetChatSync()
+        val inFlightDrafts = cancelAndResetChatSync(preserveInFlightDrafts = true)
         httpClient.clearLocalSession()
-        val preservedDrafts = _uiState.value.drafts
+        val preservedDrafts = _uiState.value.drafts.toMutableMap()
+        for ((key, unsentText) in inFlightDrafts) {
+            val existing = preservedDrafts[key]
+            preservedDrafts[key] = if (existing.isNullOrBlank()) {
+                unsentText
+            } else {
+                "$unsentText\n$existing"
+            }
+        }
         _uiState.update {
             AppUiState(
                 screen = AppScreen.Login,

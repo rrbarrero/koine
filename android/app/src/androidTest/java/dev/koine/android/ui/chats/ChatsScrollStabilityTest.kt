@@ -3,6 +3,7 @@ package dev.koine.android.ui.chats
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
@@ -11,9 +12,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeUp
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.AgentConversationSummary
+import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.ui.theme.KoineTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -186,7 +187,93 @@ class ChatsScrollStabilityTest {
     }
 
     @Test
-    fun userDragFollowedByReorderDoesNotJumpBackToStalePosition() {
+    fun resolvedApprovalAboveDoesNotJumpFirstVisibleChat() {
+        val cards = buildCards(20)
+        val summaries = buildSummaries(20)
+        var approvals by mutableStateOf(
+            listOf(
+                ApprovalItem(
+                    id = "apr-1",
+                    agent = "default:agent-01",
+                    tool = "Bash",
+                    summary = "cargo test",
+                    expiresAt = base.plusSeconds(300).toString(),
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            KoineTheme(darkTheme = false) {
+                ChatsListScreen(
+                    agentSummaries = summaries,
+                    groupSummaries = emptyList(),
+                    groups = emptyList(),
+                    cards = cards,
+                    hostLabels = emptyMap(),
+                    approvals = approvals,
+                    isLoading = false,
+                    onRefresh = {},
+                    onOpenChat = {},
+                    nowMsOverride = base.toEpochMilli(),
+                )
+            }
+        }
+
+        // Scroll down so Agent 08 is at top of viewport
+        composeRule.onNodeWithTag("chats_lazy_column").performScrollToIndex(11)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Agent 08").assertIsDisplayed()
+
+        // Approval above resolves and disappears -> Agent 08 did NOT overtake anything, must stay visible!
+        approvals = emptyList()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Agent 08").assertIsDisplayed()
+    }
+
+    @Test
+    fun bothFirstAndSecondVisibleOvertakingAnchorsToThird() {
+        val cards = buildCards(20)
+        var summaries by mutableStateOf(buildSummaries(20))
+
+        composeRule.setContent {
+            KoineTheme(darkTheme = false) {
+                ChatsListScreen(
+                    agentSummaries = summaries,
+                    groupSummaries = emptyList(),
+                    groups = emptyList(),
+                    cards = cards,
+                    hostLabels = emptyMap(),
+                    isLoading = false,
+                    onRefresh = {},
+                    onOpenChat = {},
+                    nowMsOverride = base.toEpochMilli(),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chats_lazy_column").performScrollToIndex(9)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Agent 08").assertIsDisplayed()
+
+        // Both Agent 08 (first visible) and Agent 09 (second visible) receive messages simultaneously
+        summaries = summaries.map { s ->
+            when (s.peer) {
+                "default:agent-08" -> s.copy(lastAt = base.plusSeconds(60).toString(), lastText = "Bump 8")
+                "default:agent-09" -> s.copy(lastAt = base.plusSeconds(61).toString(), lastText = "Bump 9")
+                else -> s
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Must anchor to Agent 10 (not follow Agent 08 or Agent 09 to the top!)
+        composeRule.onNodeWithText("Agent 10").assertIsDisplayed()
+        val agent01Nodes = composeRule.onAllNodes(hasText("Agent 01")).fetchSemanticsNodes()
+        assertTrue("Expected list not to jump to top when both first and second visible moved up", agent01Nodes.isEmpty())
+    }
+
+    @Test
+    fun reorderDuringActiveDragDoesNotFreezeOrJumpBack() {
         val cards = buildCards(25)
         var summaries by mutableStateOf(buildSummaries(25))
 
@@ -206,23 +293,32 @@ class ChatsScrollStabilityTest {
             }
         }
 
-        // Scroll to Agent 08, trigger reorder of Agent 08
         composeRule.onNodeWithTag("chats_lazy_column").performScrollToIndex(9)
         composeRule.waitForIdle()
+
+        // Begin an active finger drag and hold finger down while reorder happens mid-drag!
+        composeRule.onNodeWithTag("chats_lazy_column").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -260f))
+        }
+        // Trigger reorder WHILE the drag gesture is still in progress
         summaries = summaries.map { s ->
             if (s.peer == "default:agent-08") {
-                s.copy(lastAt = base.plusSeconds(60).toString(), lastText = "First bump")
+                s.copy(lastAt = base.plusSeconds(60).toString(), lastText = "Mid-drag bump")
             } else {
                 s
             }
         }
         composeRule.waitForIdle()
 
-        // User drags further down to a new area
-        composeRule.onNodeWithTag("chats_lazy_column").performTouchInput { swipeUp() }
+        // Continue dragging and release
+        composeRule.onNodeWithTag("chats_lazy_column").performTouchInput {
+            moveBy(Offset(0f, -260f))
+            up()
+        }
         composeRule.waitForIdle()
 
-        // Trigger another reorder (Agent 24 moves up)
+        // Trigger another reorder afterwards -> must NOT jump back to Agent 01
         summaries = summaries.map { s ->
             if (s.peer == "default:agent-24") {
                 s.copy(lastAt = base.plusSeconds(120).toString(), lastText = "Second bump")
@@ -232,8 +328,7 @@ class ChatsScrollStabilityTest {
         }
         composeRule.waitForIdle()
 
-        // Must NOT have jumped back to Agent 01 or Agent 08 at top
         val agent01Nodes = composeRule.onAllNodes(hasText("Agent 01")).fetchSemanticsNodes()
-        assertTrue("Expected list not to jump back to top after drag + reorder", agent01Nodes.isEmpty())
+        assertTrue("Expected list not to jump back to top after mid-drag reorder", agent01Nodes.isEmpty())
     }
 }
