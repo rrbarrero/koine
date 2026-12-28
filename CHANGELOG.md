@@ -6,6 +6,12 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A bridge with `--on-wake` restarted while the old one was still closing
+  ended with "wake state directory is already in use". It now waits for it,
+  up to five seconds.
+
 ## [0.27.0] - 2026-12-28
 
 ### Added

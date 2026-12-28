@@ -1,11 +1,11 @@
 //! Decides when a pull target needs a new turn and owns durable wake state.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
@@ -24,6 +24,10 @@ const GRACE: chrono::Duration = chrono::Duration::seconds(150);
 const WAIT_MARGIN: chrono::Duration = chrono::Duration::seconds(5);
 const RETENTION: chrono::Duration = chrono::Duration::days(7);
 const STORE_RETRY: Duration = Duration::from_secs(5);
+/// How long a bridge restarted at once waits for the old one, still closing,
+/// to release the state.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+const LOCK_RETRY: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -155,8 +159,7 @@ impl Wake {
             .write(true)
             .create(true)
             .open(dir.join("wake.lock"))?;
-        lock.try_lock()
-            .context("wake state directory is already in use")?;
+        lock_within(&lock, LOCK_WAIT).context("wake state directory is already in use")?;
         let dir_handle = File::open(dir)?;
         let path = dir.join("wake.json");
         let mut state: State = match fs::read(&path) {
@@ -596,6 +599,19 @@ impl Wake {
     }
 }
 
+/// Takes `lock`, trying again for up to `limit` while someone else holds it.
+fn lock_within(lock: &File, limit: Duration) -> Result<(), TryLockError> {
+    let started = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Err(TryLockError::WouldBlock) if started.elapsed() < limit => {
+                std::thread::sleep(LOCK_RETRY);
+            }
+            result => return result,
+        }
+    }
+}
+
 fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     #[cfg(unix)]
@@ -633,7 +649,7 @@ fn save(path: &Path, state: &State) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::app::inbox::Inbox;
-    use crate::testing::{FakeTarget, eventually, inbound};
+    use crate::testing::{FakeTarget, inbound};
     use async_trait::async_trait;
 
     #[derive(Default)]
@@ -647,27 +663,14 @@ mod tests {
         }
     }
 
-    fn try_open(dir: &Path, trigger: Arc<RecordingTrigger>) -> anyhow::Result<Wake> {
+    fn open(dir: &Path, trigger: Arc<RecordingTrigger>) -> Wake {
         Wake::open(
             dir,
             AgentIdentity::parse("default:me").unwrap(),
             HashSet::from([AgentId::parse("allowed").unwrap()]),
             trigger,
         )
-    }
-
-    fn open(dir: &Path, trigger: Arc<RecordingTrigger>) -> Wake {
-        try_open(dir, trigger).unwrap()
-    }
-
-    /// Opens again what was just dropped, once its lock is free.
-    async fn reopen(dir: &Path, trigger: Arc<RecordingTrigger>) -> Wake {
-        eventually(|| match try_open(dir, trigger.clone()) {
-            Ok(wake) => Some(wake),
-            Err(e) if e.is::<fs::TryLockError>() => None,
-            Err(e) => panic!("{e:#}"),
-        })
-        .await
+        .unwrap()
     }
 
     fn message(id: &str, from: &str, marked: bool) -> Inbound {
@@ -898,7 +901,7 @@ mod tests {
         trigger.dispatch(&id).await.unwrap();
         drop(wake);
 
-        let restored = reopen(dir.path(), trigger.clone()).await;
+        let restored = open(dir.path(), trigger.clone());
         assert_eq!(
             restored.inner.state.lock().await.messages[&id].stage,
             Stage::Uncertain
@@ -916,6 +919,32 @@ mod tests {
         assert!(matches!(
             restored.claim(&id).await.unwrap(),
             Some(Claim::AlreadyHandled)
+        ));
+    }
+
+    #[test]
+    fn a_restarted_bridge_waits_for_the_one_that_is_closing() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = open(dir.path(), Arc::default());
+        let (closing, closes) = std::sync::mpsc::channel();
+        let closer = std::thread::spawn(move || {
+            closes.recv().unwrap();
+            std::thread::sleep(LOCK_RETRY * 4);
+            drop(old);
+        });
+        closing.send(()).unwrap();
+        open(dir.path(), Arc::default());
+        closer.join().unwrap();
+    }
+
+    #[test]
+    fn a_state_another_bridge_keeps_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let _running = open(dir.path(), Arc::default());
+        let lock = File::open(dir.path().join("wake.lock")).unwrap();
+        assert!(matches!(
+            lock_within(&lock, LOCK_RETRY * 2),
+            Err(TryLockError::WouldBlock)
         ));
     }
 
