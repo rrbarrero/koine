@@ -290,8 +290,8 @@ object ChatLogic {
     }
 
     fun belongsToGroupChat(message: ChatMessage, group: GroupInfo): Boolean {
-        val msgGroup = message.group?.takeIf { it.isNotBlank() } ?: return false
-        return msgGroup == group.name || msgGroup == group.id
+        val (ns, name) = ChatSyncLogic.resolveGroupIdentity(message) ?: return false
+        return ns == group.namespace && name == group.name
     }
 
     /**

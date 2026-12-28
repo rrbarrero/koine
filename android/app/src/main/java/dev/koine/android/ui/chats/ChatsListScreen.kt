@@ -43,13 +43,19 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,10 +110,25 @@ fun ChatsListScreen(
             liveNowMs = nowMsOverride
             return@LaunchedEffect
         }
-        if (approvals.isEmpty()) return@LaunchedEffect
+        val intervalMs = if (approvals.isNotEmpty()) 1_000L else 60_000L
         while (true) {
             liveNowMs = System.currentTimeMillis()
-            delay(1_000L)
+            delay(intervalMs)
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, nowMsOverride) {
+        if (nowMsOverride != null) {
+            onDispose {}
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
+                    liveNowMs = System.currentTimeMillis()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
     }
 
@@ -139,11 +160,41 @@ fun ChatsListScreen(
     val listState = rememberLazyListState()
     val hasAnyChatsOrGroups = groups.isNotEmpty() || cards.values.any { ChatLogic.isChatCapableAgent(it.kind) }
 
+    // Prevent LazyColumn from following a key upward when the user is scrolled down and
+    // the first visible chat receives a new message and moves to the top.
+    val rowOrderKeys = remember(sections) {
+        sections.waiting.map { "wait_${it.target.key}" } +
+            sections.favorites.map { it.target.key } +
+            sections.recent.map { it.target.key }
+    }
+    val currentOrderKeys by rememberUpdatedState(rowOrderKeys)
+    var lastStableOrder by remember { mutableStateOf(rowOrderKeys) }
+    var lastStableScroll by remember { mutableStateOf(0 to 0) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { pos ->
+                if (lastStableOrder == currentOrderKeys) {
+                    lastStableScroll = pos
+                }
+            }
+    }
+    LaunchedEffect(rowOrderKeys) {
+        val (savedIndex, savedOffset) = lastStableScroll
+        val wasScrolledDown = savedIndex > 0 || savedOffset > 0
+        if (wasScrolledDown && rowOrderKeys != lastStableOrder && rowOrderKeys.isNotEmpty()) {
+            val maxIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            listState.scrollToItem(savedIndex.coerceAtMost(maxIndex), savedOffset)
+        }
+        lastStableOrder = rowOrderKeys
+        lastStableScroll = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+    }
+
     LazyColumn(
         state = listState,
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas),
+            .background(colors.canvas)
+            .testTag("chats_lazy_column"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

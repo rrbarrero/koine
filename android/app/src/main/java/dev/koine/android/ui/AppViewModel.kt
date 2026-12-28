@@ -13,6 +13,8 @@ import androidx.lifecycle.viewModelScope
 import dev.koine.android.KoineApplication
 import dev.koine.android.R
 import dev.koine.android.data.chats.ChatLogic
+import dev.koine.android.data.chats.ChatSyncLogic
+import dev.koine.android.data.chats.ChatSyncState
 import dev.koine.android.data.model.ActiveSession
 import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
@@ -137,7 +139,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var approvalRefreshJob: Job? = null
     private var pendingDeepLinkChat: ChatTarget? = null
     private var pendingDeepLinkTab: MainTab? = null
-    private val favoriteIntents = mutableMapOf<String, Boolean>()
+    private var chatSync = ChatSyncState()
+    private val favoriteJobs = mutableListOf<Job>()
     private val favoriteMutex = kotlinx.coroutines.sync.Mutex()
 
     init {
@@ -588,50 +591,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Groups management ----
 
     fun toggleFavorite(target: ChatTarget) {
-        val state = _uiState.value
-        if (!state.favoritesSupported) return
+        if (!chatSync.favoritesSupported) return
         val key = target.key
-        val nextOn = key !in state.favorites
-        favoriteIntents[key] = nextOn
-        _uiState.update { cur ->
-            val updated = if (nextOn) cur.favorites + key else cur.favorites - key
-            cur.copy(favorites = updated)
-        }
+        val sessionGen = chatSync.sessionGeneration
+        val (nextSync, nextOn) = ChatSyncLogic.beginFavoriteToggle(chatSync, key)
+        chatSync = nextSync
+        publishChatSyncState()
 
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             favoriteMutex.lock()
             try {
+                if (sessionGen != chatSync.sessionGeneration) return@launch
                 val res = if (nextOn) {
                     httpClient.addFavorite(target.favoriteKind, target.favoriteId)
                 } else {
                     httpClient.removeFavorite(target.favoriteKind, target.favoriteId)
                 }
+                if (sessionGen != chatSync.sessionGeneration) return@launch
                 when (res) {
-                    is ApiResult.Success -> Unit
+                    is ApiResult.Success -> {
+                        chatSync = ChatSyncLogic.completeFavoriteToggleSuccess(
+                            state = chatSync,
+                            sessionGeneration = sessionGen,
+                            key = key,
+                            appliedOn = nextOn,
+                        )
+                        publishChatSyncState()
+                    }
                     is ApiResult.Failure -> {
                         if (res.error is ApiError.Unauthorized) {
                             handleSessionExpired()
                             return@launch
                         }
-                        if (favoriteIntents[key] == nextOn) {
-                            _uiState.update { cur ->
-                                val reverted = if (nextOn) cur.favorites - key else cur.favorites + key
-                                val msg = when (res.error) {
-                                    is ApiError.Conflict -> app.getString(R.string.chats_favorite_limit_error)
-                                    else -> app.getString(R.string.chats_favorite_error, formatGeneralError(res.error))
-                                }
-                                cur.copy(favorites = reverted, toastMessage = msg)
-                            }
+                        chatSync = ChatSyncLogic.completeFavoriteToggleFailure(
+                            state = chatSync,
+                            sessionGeneration = sessionGen,
+                            key = key,
+                            attemptedOn = nextOn,
+                        )
+                        publishChatSyncState()
+                        val msg = when (res.error) {
+                            is ApiError.Conflict -> app.getString(R.string.chats_favorite_limit_error)
+                            else -> app.getString(R.string.chats_favorite_error, formatGeneralError(res.error))
                         }
+                        _uiState.update { it.copy(toastMessage = msg) }
+                        // Reload from server in case the mutation succeeded before the response was lost.
+                        fetchConversationsAndGroups(showLoadingIfEmpty = false)
                     }
                 }
             } finally {
-                if (favoriteIntents[key] == nextOn) {
-                    favoriteIntents.remove(key)
-                }
                 favoriteMutex.unlock()
             }
         }
+        favoriteJobs.add(job)
+        job.invokeOnCompletion { favoriteJobs.remove(job) }
     }
 
     fun openCreateGroup() {
@@ -1209,6 +1222,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logout() {
         stopLiveLoops()
+        cancelAndResetChatSync()
         viewModelScope.launch {
             httpClient.logout()
             _uiState.update {
@@ -1230,14 +1244,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 when (val res = httpClient.sendAgentMessage(target.identity, text, attachments)) {
                     is ApiResult.Success -> {
                         val sentMsg = res.value
-                        _uiState.update { state ->
-                            val updated = if (state.openChat == target) {
-                                ChatLogic.mergeMessage(state.threadMessages, sentMsg, isGroup = false)
-                            } else {
-                                state.threadMessages
-                            }
-                            val updatedSummaries = upsertAgentSummary(
-                                current = state.agentSummaries,
+                        chatSync = chatSync.copy(
+                            agentSummaries = ChatSyncLogic.upsertAgentSummary(
+                                current = chatSync.agentSummaries,
                                 peer = target.identity,
                                 at = sentMsg.at.ifBlank { Instant.now().toString() },
                                 text = sentMsg.text,
@@ -1245,10 +1254,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 from = "operator",
                                 filesCount = sentMsg.attachments.size,
                                 incrementUnread = false,
-                            )
+                            ),
+                        )
+                        _uiState.update { state ->
+                            val updated = if (state.openChat == target) {
+                                ChatLogic.mergeMessage(state.threadMessages, sentMsg, isGroup = false)
+                            } else {
+                                state.threadMessages
+                            }
                             state.copy(
                                 threadMessages = updated,
-                                agentSummaries = updatedSummaries,
+                                agentSummaries = chatSync.agentSummaries,
                                 isSendingMessage = false,
                             )
                         }
@@ -1271,14 +1287,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             id = res.value.messageId,
                             peers = res.value.sent.map { it.peer.substringAfter(':', it.peer) }.distinct(),
                         )
-                        _uiState.update { state ->
-                            val updated = if (state.openChat == target && mergedSent != null) {
-                                ChatLogic.mergeMessage(state.threadMessages, mergedSent, isGroup = true)
-                            } else {
-                                state.threadMessages
-                            }
-                            val updatedGroupSummaries = upsertGroupSummary(
-                                current = state.groupSummaries,
+                        chatSync = chatSync.copy(
+                            groupSummaries = ChatSyncLogic.upsertGroupSummary(
+                                current = chatSync.groupSummaries,
                                 namespace = target.namespace,
                                 name = target.name,
                                 at = mergedSent?.at?.ifBlank { Instant.now().toString() } ?: Instant.now().toString(),
@@ -1287,10 +1298,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 from = "operator",
                                 filesCount = attachments.size,
                                 incrementUnread = false,
-                            )
+                            ),
+                        )
+                        _uiState.update { state ->
+                            val updated = if (state.openChat == target && mergedSent != null) {
+                                ChatLogic.mergeMessage(state.threadMessages, mergedSent, isGroup = true)
+                            } else {
+                                state.threadMessages
+                            }
                             state.copy(
                                 threadMessages = updated,
-                                groupSummaries = updatedGroupSummaries,
+                                groupSummaries = chatSync.groupSummaries,
                                 isSendingMessage = false,
                             )
                         }
@@ -1450,8 +1468,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(hostLabels = labels) }
             }
             is SseEvent.Favorites -> {
-                val merged = mergeFavoritesWithIntents(event.items.map { it.key }.toSet())
-                _uiState.update { it.copy(favorites = merged, favoritesSupported = true) }
+                chatSync = ChatSyncLogic.applySseFavorites(chatSync, event.items)
+                publishChatSyncState()
             }
             is SseEvent.Message -> {
                 handleIncomingSseMessage(event.message)
@@ -1461,7 +1479,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun handleIncomingSseMessage(msg: ChatMessage) {
         val state = _uiState.value
-        val isGroupMsg = !msg.group.isNullOrBlank()
+        val resolvedGroup = ChatSyncLogic.resolveGroupIdentity(msg)
         val open = state.openChat
         val direction = if (msg.isSent) "sent" else "received"
         val senderId = if (msg.isSent) {
@@ -1470,21 +1488,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             msg.from.substringAfter(':', msg.from)
         }
 
-        if (isGroupMsg) {
-            val matchingGroup = state.groups.find { ChatLogic.belongsToGroupChat(msg, it) }
-            val isOpen = open is ChatTarget.Group && matchingGroup != null && open.groupId == matchingGroup.id
-            val groupName = matchingGroup?.name ?: msg.group.orEmpty().substringAfter(':', msg.group.orEmpty())
-            val groupNs = matchingGroup?.namespace ?: msg.group.orEmpty().substringBefore(':', "default")
+        if (resolvedGroup != null) {
+            val (groupNs, groupName) = resolvedGroup
+            val fullGroupId = "$groupNs:$groupName"
+            val isOpen = open is ChatTarget.Group && open.groupId == fullGroupId
             val incrementUnread = !isOpen && ChatLogic.countsAsUnread(msg)
 
-            _uiState.update { cur ->
-                val updatedThread = if (isOpen) {
-                    ChatLogic.mergeMessage(cur.threadMessages, msg, isGroup = true)
-                } else {
-                    cur.threadMessages
-                }
-                val updatedSummaries = upsertGroupSummary(
-                    current = cur.groupSummaries,
+            chatSync = chatSync.copy(
+                groupSummaries = ChatSyncLogic.upsertGroupSummary(
+                    current = chatSync.groupSummaries,
                     namespace = groupNs,
                     name = groupName,
                     at = msg.at,
@@ -1493,8 +1505,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     from = senderId,
                     filesCount = msg.attachments.size,
                     incrementUnread = incrementUnread,
-                )
-                cur.copy(threadMessages = updatedThread, groupSummaries = updatedSummaries)
+                ),
+            )
+            _uiState.update { cur ->
+                val updatedThread = if (isOpen) {
+                    ChatLogic.mergeMessage(cur.threadMessages, msg, isGroup = true)
+                } else {
+                    cur.threadMessages
+                }
+                cur.copy(threadMessages = updatedThread, groupSummaries = chatSync.groupSummaries)
             }
             if (isOpen && ChatLogic.countsAsUnread(msg)) {
                 viewModelScope.launch { httpClient.markGroupConversationRead((open as ChatTarget.Group).groupId) }
@@ -1503,14 +1522,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val isOpen = open is ChatTarget.Agent && ChatLogic.belongsToAgentChat(msg, open.identity)
             val incrementUnread = !isOpen && ChatLogic.countsAsUnread(msg)
 
-            _uiState.update { cur ->
-                val updatedThread = if (isOpen) {
-                    ChatLogic.mergeMessage(cur.threadMessages, msg, isGroup = false)
-                } else {
-                    cur.threadMessages
-                }
-                val updatedSummaries = upsertAgentSummary(
-                    current = cur.agentSummaries,
+            chatSync = chatSync.copy(
+                agentSummaries = ChatSyncLogic.upsertAgentSummary(
+                    current = chatSync.agentSummaries,
                     peer = msg.peer,
                     at = msg.at,
                     text = msg.text,
@@ -1518,8 +1532,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     from = senderId,
                     filesCount = msg.attachments.size,
                     incrementUnread = incrementUnread,
-                )
-                cur.copy(threadMessages = updatedThread, agentSummaries = updatedSummaries)
+                ),
+            )
+            _uiState.update { cur ->
+                val updatedThread = if (isOpen) {
+                    ChatLogic.mergeMessage(cur.threadMessages, msg, isGroup = false)
+                } else {
+                    cur.threadMessages
+                }
+                cur.copy(threadMessages = updatedThread, agentSummaries = chatSync.agentSummaries)
             }
             if (isOpen && ChatLogic.countsAsUnread(msg)) {
                 viewModelScope.launch { httpClient.markAgentConversationRead((open as ChatTarget.Agent).identity) }
@@ -1527,106 +1548,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun upsertAgentSummary(
-        current: List<AgentConversationSummary>,
-        peer: String,
-        at: String,
-        text: String,
-        direction: String,
-        from: String,
-        filesCount: Int,
-        incrementUnread: Boolean,
-    ): List<AgentConversationSummary> {
-        val list = current.toMutableList()
-        val idx = list.indexOfFirst { it.peer == peer }
-        if (idx >= 0) {
-            val existing = list[idx]
-            list[idx] = existing.copy(
-                lastAt = at.ifBlank { existing.lastAt },
-                unread = if (incrementUnread) existing.unread + 1 else existing.unread,
-                lastText = text,
-                lastDirection = direction,
-                lastFrom = from,
-                lastFiles = filesCount,
-            )
-        } else {
-            list += AgentConversationSummary(
-                peer = peer,
-                lastAt = at,
-                unread = if (incrementUnread) 1 else 0,
-                lastText = text,
-                lastDirection = direction,
-                lastFrom = from,
-                lastFiles = filesCount,
+    private fun publishChatSyncState() {
+        _uiState.update {
+            it.copy(
+                agentSummaries = chatSync.agentSummaries,
+                groupSummaries = chatSync.groupSummaries,
+                favoritesSupported = chatSync.favoritesSupported,
+                favorites = chatSync.visibleFavorites,
             )
         }
-        return list
     }
 
-    private fun upsertGroupSummary(
-        current: List<GroupConversationSummary>,
-        namespace: String,
-        name: String,
-        at: String,
-        text: String,
-        direction: String,
-        from: String,
-        filesCount: Int,
-        incrementUnread: Boolean,
-    ): List<GroupConversationSummary> {
-        val list = current.toMutableList()
-        val groupId = "$namespace:$name"
-        val idx = list.indexOfFirst { it.groupId == groupId || it.name == name }
-        if (idx >= 0) {
-            val existing = list[idx]
-            list[idx] = existing.copy(
-                lastAt = at.ifBlank { existing.lastAt },
-                unread = if (incrementUnread) existing.unread + 1 else existing.unread,
-                lastText = text,
-                lastDirection = direction,
-                lastFrom = from,
-                lastFiles = filesCount,
-            )
-        } else {
-            list += GroupConversationSummary(
-                namespace = namespace,
-                name = name,
-                lastAt = at,
-                unread = if (incrementUnread) 1 else 0,
-                lastText = text,
-                lastDirection = direction,
-                lastFrom = from,
-                lastFiles = filesCount,
-            )
-        }
-        return list
-    }
-
-    private fun mergeFavoritesWithIntents(serverKeys: Set<String>): Set<String> {
-        val result = serverKeys.toMutableSet()
-        for ((k, on) in favoriteIntents) {
-            if (on) result.add(k) else result.remove(k)
-        }
-        return result
+    private fun cancelAndResetChatSync() {
+        val toCancel = favoriteJobs.toList()
+        favoriteJobs.clear()
+        toCancel.forEach { it.cancel() }
+        chatSync = ChatSyncLogic.resetForSessionEnd(chatSync)
     }
 
     private suspend fun fetchConversationsAndGroups(showLoadingIfEmpty: Boolean) {
         if (showLoadingIfEmpty && _uiState.value.agentSummaries.isEmpty() && _uiState.value.groups.isEmpty()) {
             _uiState.update { it.copy(isLoadingChats = true) }
         }
+        val (nextSync, fetchToken) = ChatSyncLogic.beginConversationsFetch(chatSync)
+        chatSync = nextSync
+
         when (val conv = httpClient.fetchConversationsActivity()) {
             is ApiResult.Success -> {
-                val serverFavs = conv.value.favorites
+                chatSync = ChatSyncLogic.applyConversationsResponse(chatSync, fetchToken, conv.value)
                 _uiState.update {
                     it.copy(
-                        agentSummaries = conv.value.agents,
-                        groupSummaries = conv.value.groups,
-                        favoritesSupported = serverFavs != null,
-                        favorites = if (serverFavs != null) {
-                            mergeFavoritesWithIntents(serverFavs.map { f -> f.key }.toSet())
-                        } else {
-                            emptySet()
-                        },
+                        agentSummaries = chatSync.agentSummaries,
+                        groupSummaries = chatSync.groupSummaries,
+                        favoritesSupported = chatSync.favoritesSupported,
+                        favorites = chatSync.visibleFavorites,
                         isLoadingChats = false,
                     )
                 }
@@ -1666,27 +1621,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         when (target) {
                             is ChatTarget.Agent -> {
                                 httpClient.markAgentConversationRead(target.identity)
-                                _uiState.update { st ->
-                                    st.copy(
-                                        agentSummaries = st.agentSummaries.map {
-                                            if (it.peer == target.identity) it.copy(unread = 0) else it
-                                        },
-                                    )
-                                }
+                                chatSync = chatSync.copy(
+                                    agentSummaries = chatSync.agentSummaries.map {
+                                        if (it.peer == target.identity) it.copy(unread = 0) else it
+                                    },
+                                )
+                                _uiState.update { st -> st.copy(agentSummaries = chatSync.agentSummaries) }
                             }
                             is ChatTarget.Group -> {
                                 httpClient.markGroupConversationRead(target.groupId)
-                                _uiState.update { st ->
-                                    st.copy(
-                                        groupSummaries = st.groupSummaries.map {
-                                            if (it.groupId == target.groupId || it.name == target.name) {
-                                                it.copy(unread = 0)
-                                            } else {
-                                                it
-                                            }
-                                        },
-                                    )
-                                }
+                                chatSync = chatSync.copy(
+                                    groupSummaries = chatSync.groupSummaries.map {
+                                        if (it.groupId == target.groupId) it.copy(unread = 0) else it
+                                    },
+                                )
+                                _uiState.update { st -> st.copy(groupSummaries = chatSync.groupSummaries) }
                             }
                         }
                     }
@@ -1778,6 +1727,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun handleSessionExpired() {
         stopLiveLoops()
+        cancelAndResetChatSync()
         httpClient.clearLocalSession()
         val preservedDrafts = _uiState.value.drafts
         _uiState.update {
