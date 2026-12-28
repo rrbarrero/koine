@@ -57,6 +57,7 @@ No reintentes solo un envío de mensaje que haya fallado por red: no hay clave d
 | `message` | Un mensaje enviado o recibido (formato en 5) |
 | `approvals` | Lista **completa** de aprobaciones pendientes. Sustituye la tuya |
 | `host_labels` | `[{host, label, updated_at}]`: nombres visibles de las máquinas |
+| `favorites` | `[{kind: "agent"|"group", id: "<namespace>:<nombre>"}]`: lista completa de favoritos compartidos |
 | `tasks` | Ignóralo en esta versión |
 
 - Ignora eventos y campos JSON que no conozcas.
@@ -84,7 +85,9 @@ Opcionales: `alias, version, approvals[], group_modes, wake, quota, quota_pause,
 
 | Método y ruta | Uso |
 |---|---|
-| `GET /api/v1/admin/conversations` | `{agents:[{peer, last_at, unread}], groups:[{namespace, name, last_at, unread}]}` |
+| `GET /api/v1/admin/conversations` | `{agents:[{peer, last_at, unread, last_text?, last_direction?, last_from?, last_files?}], groups:[{namespace, name, last_at, unread, last_text?, last_direction?, last_from?, last_files?}], favorites?:[{kind, id}]}`. Si `favorites` no viene (koined anterior), oculta la UI de favoritos sin error |
+| `PUT /api/v1/admin/favorites/{kind}/{id}` | Añade favorito (`kind`: `agent` o `group`, `id`: `<namespace>:<nombre>`, CSRF) → 204 idempotente; 404 si no existe; 409 si se alcanza el límite (200) |
+| `DELETE /api/v1/admin/favorites/{kind}/{id}` | Quita favorito (CSRF) → 204 idempotente |
 | `GET /api/v1/admin/conversations/{id}` | `{attachments: bool, messages:[…]}`: los últimos 200, del más antiguo al más nuevo. Sin paginación |
 | `POST /api/v1/admin/conversations/{id}` | Multipart: `text` y hasta 10 `file`. 201 con el mensaje; 409 si el agente está desconectado |
 | `POST /api/v1/admin/conversations/{id}/read` | Marca todo como leído. 204 |

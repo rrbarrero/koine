@@ -4,6 +4,7 @@ import dev.koine.android.data.model.ActiveSession
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatMessage
+import dev.koine.android.data.model.FavoriteItem
 import dev.koine.android.data.model.HostLabel
 import dev.koine.android.data.model.KoineJson
 import dev.koine.android.data.model.RemovedCard
@@ -26,6 +27,7 @@ sealed interface SseEvent {
     data class CardRemoved(val id: String) : SseEvent
     data class Approvals(val items: List<ApprovalItem>) : SseEvent
     data class HostLabels(val labels: List<HostLabel>) : SseEvent
+    data class Favorites(val items: List<FavoriteItem>) : SseEvent
     data class Message(val message: ChatMessage) : SseEvent
     data class Disconnected(val statusCode: Int?, val reason: String?) : SseEvent
 }
@@ -47,6 +49,9 @@ object SseEventParser {
             }.getOrNull()
             "host_labels" -> runCatching {
                 SseEvent.HostLabels(KoineJson.decodeFromString<List<HostLabel>>(data))
+            }.getOrNull()
+            "favorites" -> runCatching {
+                SseEvent.Favorites(KoineJson.decodeFromString<List<FavoriteItem>>(data))
             }.getOrNull()
             "message" -> runCatching {
                 SseEvent.Message(KoineJson.decodeFromString<ChatMessage>(data))

@@ -83,6 +83,8 @@ interface KoineApi {
     ): ApiResult<GroupSendResponse>
     suspend fun markAgentConversationRead(agentIdentity: String): ApiResult<Unit>
     suspend fun markGroupConversationRead(groupId: String): ApiResult<Unit>
+    suspend fun addFavorite(kind: String, id: String): ApiResult<Unit>
+    suspend fun removeFavorite(kind: String, id: String): ApiResult<Unit>
     suspend fun downloadAttachment(key: String, destFile: File): ApiResult<File>
     suspend fun fetchAdminAgents(): ApiResult<List<AdminAgentRecord>>
     suspend fun createDevice(name: String): ApiResult<CreateDeviceResponse>
@@ -465,6 +467,32 @@ class KoineHttpClient(
                 .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
                 .header(CSRF_HEADER, session.csrf)
                 .post(EMPTY_JSON_BODY)
+                .build()
+        }
+    }
+
+    override suspend fun addFavorite(kind: String, id: String): ApiResult<Unit> {
+        val encodedKind = encodePathSegment(kind)
+        val encodedId = encodePathSegment(id)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/favorites/$encodedKind/$encodedId")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .put(EMPTY_JSON_BODY)
+                .build()
+        }
+    }
+
+    override suspend fun removeFavorite(kind: String, id: String): ApiResult<Unit> {
+        val encodedKind = encodePathSegment(kind)
+        val encodedId = encodePathSegment(id)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/favorites/$encodedKind/$encodedId")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .delete()
                 .build()
         }
     }

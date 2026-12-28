@@ -1,12 +1,262 @@
 package dev.koine.android.data.chats
 
 import dev.koine.android.data.model.AgentCard
+import dev.koine.android.data.model.AgentConversationSummary
+import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatMessage
+import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
+import dev.koine.android.data.model.QuotaPause
+import dev.koine.android.data.quota.QuotaLogic
+import java.time.Instant
+import java.util.Locale
+
+data class ChatListRow(
+    val target: ChatTarget,
+    val title: String,
+    val subtitle: String,
+    val badgeTag: String?,
+    val isGroup: Boolean,
+    val isOnline: Boolean,
+    val unreadCount: Int,
+    val lastAt: String,
+    val lastAtMs: Long = 0L,
+    val groupOnlineMembers: Int = 0,
+    val groupTotalMembers: Int = 0,
+    val groupDescription: String = "",
+    val mentionsOnly: Boolean = false,
+    val isFavorite: Boolean = false,
+    val waitingApproval: ApprovalItem? = null,
+    val quotaPause: QuotaPause? = null,
+    val lastTextPreview: String? = null,
+    val lastDirection: String? = null,
+    val lastFromDisplayName: String? = null,
+    val lastFilesCount: Int = 0,
+) {
+    val hasLastMessagePreview: Boolean
+        get() = !lastTextPreview.isNullOrBlank() || lastFilesCount > 0
+}
+
+data class ChatListSections(
+    val waiting: List<ChatListRow> = emptyList(),
+    val favorites: List<ChatListRow> = emptyList(),
+    val recent: List<ChatListRow> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = waiting.isEmpty() && favorites.isEmpty() && recent.isEmpty()
+}
 
 object ChatLogic {
 
+    private const val PREVIEW_CHARS = 160
     private val MENTION_REGEX = Regex("""(?:^|[^\w@])@([\w-]+(?:\.[\w-]+)*)""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+    private val FENCED_CODE_REGEX = Regex("""```[\w+-]*""")
+    private val MARKDOWN_LINK_REGEX = Regex("""!?\[([^\]]*)\]\((?:[^)]*\)|[^)]*$)""")
+    private val BOLD_PAIR_REGEX = Regex("""\*\*(\S[^*]*)\*\*""")
+    private val BOLD_OPEN_REGEX = Regex("""(^|\s)\*\*(?=\w)""")
+    private val LEADING_MD_REGEX = Regex("""^(?:#{1,6}|>|[-*+]) """)
+    private val INLINE_HEADING_REGEX = Regex(""" #{1,6} """)
+
+    /**
+     * Exact port of `previewText(text)` from crates/koined/web/app.js.
+     * Strips Markdown syntax and collapses to a single plain-text line (<= 160 chars).
+     */
+    fun previewText(text: String?): String {
+        if (text.isNullOrBlank()) return ""
+        val collapsed = text.take(2000).trim().replace(WHITESPACE_REGEX, " ")
+        val cut = takeCodePoints(collapsed, PREVIEW_CHARS)
+        return cut
+            .replace(FENCED_CODE_REGEX, " ")
+            .replace(MARKDOWN_LINK_REGEX, "$1")
+            .replace(BOLD_PAIR_REGEX, "$1")
+            .replace(BOLD_OPEN_REGEX, "$1")
+            .replace("`", "")
+            .replace(LEADING_MD_REGEX, "")
+            .replace(INLINE_HEADING_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+    }
+
+    private fun takeCodePoints(input: String, maxCodePoints: Int): String {
+        if (input.length <= maxCodePoints) return input
+        var count = 0
+        var offset = 0
+        while (offset < input.length && count < maxCodePoints) {
+            offset += Character.charCount(input.codePointAt(offset))
+            count++
+        }
+        return input.substring(0, offset)
+    }
+
+    /**
+     * Builds the WhatsApp-style recency-ordered chat list matching crates/koined/web/app.js:
+     * 1. Waiting for approval (soonest expiry first)
+     * 2. Favorites (agents + groups mixed, most recent first, ties by name)
+     * 3. Recent (agents + groups mixed, most recent first, ties by name; unread & online do NOT alter order)
+     *
+     * Agents without messages are hidden unless waiting for approval, favorited, or searching.
+     * Groups without messages stay at the end of Recent (or Favorites) ordered by name.
+     */
+    fun buildChatListSections(
+        agentSummaries: List<AgentConversationSummary>,
+        groupSummaries: List<GroupConversationSummary>,
+        groups: List<GroupInfo>,
+        cards: Map<String, AgentCard>,
+        hostLabels: Map<String, String>,
+        approvals: List<ApprovalItem> = emptyList(),
+        favorites: Set<String> = emptySet(),
+        query: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ): ChatListSections {
+        val q = query.trim().lowercase(Locale.ROOT)
+        val searching = q.isNotEmpty()
+        fun matches(vararg values: String?): Boolean {
+            if (!searching) return true
+            return values.any { !it.isNullOrBlank() && it.lowercase(Locale.ROOT).contains(q) }
+        }
+
+        // First active (non-expired) approval per agent identity, ordered by soonest expiry.
+        val pendingByAgent = LinkedHashMap<String, ApprovalItem>()
+        approvals
+            .filter { item ->
+                val exp = parseIsoMillis(item.expiresAt)
+                exp == null || exp > nowMs
+            }
+            .sortedBy { parseIsoMillis(it.expiresAt) ?: Long.MAX_VALUE }
+            .forEach { item ->
+                if (item.agent !in pendingByAgent) {
+                    pendingByAgent[item.agent] = item
+                }
+            }
+
+        val groupActivityById = groupSummaries.associateBy { it.groupId }
+        val groupNamespaces = groups.map { it.namespace }.toSet()
+        val multiNamespaceGroups = groupNamespaces.size > 1
+
+        val groupRows = groups.mapNotNull { g ->
+            val memberNames = g.members.map { id ->
+                cards["${g.namespace}:$id"]?.displayName ?: id
+            }
+            if (!matches(g.displayName, g.name, g.description, *memberNames.toTypedArray())) {
+                return@mapNotNull null
+            }
+            val summary = groupActivityById[g.id] ?: groupActivityById["${g.namespace}:${g.name}"]
+            val onlineMembers = g.members.count { memberId ->
+                cards["${g.namespace}:$memberId"]?.online == true
+            }
+            val title = if (multiNamespaceGroups) "${g.displayName} · ${g.namespace}" else g.displayName
+            val lastAt = summary?.lastAt.orEmpty()
+            val lastAtMs = parseIsoMillis(lastAt) ?: 0L
+            val target = ChatTarget.Group(groupId = g.id, namespace = g.namespace, name = g.name)
+            val cleanedText = previewText(summary?.lastText).takeIf { it.isNotBlank() }
+            val lastFrom = summary?.lastFrom?.takeIf { it.isNotBlank() }
+            val lastFromName = if (summary?.lastDirection != "sent" && lastFrom != null) {
+                cards["${g.namespace}:$lastFrom"]?.displayName ?: lastFrom
+            } else {
+                null
+            }
+            ChatListRow(
+                target = target,
+                title = title,
+                subtitle = g.description,
+                badgeTag = null,
+                isGroup = true,
+                isOnline = onlineMembers > 0,
+                unreadCount = summary?.unread ?: 0,
+                lastAt = lastAt,
+                lastAtMs = lastAtMs,
+                groupOnlineMembers = onlineMembers,
+                groupTotalMembers = g.members.size,
+                groupDescription = g.description,
+                mentionsOnly = g.mentionsChoose,
+                isFavorite = target.key in favorites,
+                lastTextPreview = cleanedText,
+                lastDirection = summary?.lastDirection,
+                lastFromDisplayName = lastFromName,
+                lastFilesCount = summary?.lastFiles ?: 0,
+            )
+        }
+
+        val summaryByPeer = agentSummaries.associateBy { it.peer }
+        val allAgentIds = (summaryByPeer.keys + cards.keys + pendingByAgent.keys).distinct()
+        val waitingRows = mutableListOf<ChatListRow>()
+        val otherAgentRows = mutableListOf<ChatListRow>()
+
+        for (identity in allAgentIds) {
+            val card = cards[identity]
+            if (card != null && !isChatCapableAgent(card.kind)) continue
+            val summary = summaryByPeer[identity]
+            val approval = pendingByAgent[identity]
+            val target = ChatTarget.Agent(identity)
+            val isFav = target.key in favorites
+            val lastAt = summary?.lastAt.orEmpty()
+            val lastAtMs = parseIsoMillis(lastAt) ?: 0L
+            val hasConversation = lastAt.isNotBlank()
+
+            if (!searching && !hasConversation && approval == null && !isFav) {
+                continue
+            }
+
+            val agentId = identity.substringAfter(':', identity)
+            val title = card?.displayName ?: agentId
+            val machine = card?.host?.takeIf { it.isNotBlank() }?.let { hostLabels[it] ?: it }
+            if (!matches(title, identity, agentId, machine, card?.kind, card?.cwd)) {
+                continue
+            }
+
+            val cleanedText = previewText(summary?.lastText).takeIf { it.isNotBlank() }
+            val row = ChatListRow(
+                target = target,
+                title = title,
+                subtitle = machine ?: identity.substringBefore(':', "default"),
+                badgeTag = card?.kind,
+                isGroup = false,
+                isOnline = card?.online == true,
+                unreadCount = summary?.unread ?: 0,
+                lastAt = lastAt,
+                lastAtMs = lastAtMs,
+                isFavorite = isFav,
+                waitingApproval = approval,
+                quotaPause = QuotaLogic.activeQuotaPause(card),
+                lastTextPreview = cleanedText,
+                lastDirection = summary?.lastDirection,
+                lastFromDisplayName = null,
+                lastFilesCount = summary?.lastFiles ?: 0,
+            )
+
+            if (approval != null) {
+                waitingRows += row
+            } else {
+                otherAgentRows += row
+            }
+        }
+
+        val sortedWaiting = waitingRows.sortedWith(
+            compareBy<ChatListRow> { parseIsoMillis(it.waitingApproval?.expiresAt) ?: Long.MAX_VALUE }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
+
+        val combined = (groupRows + otherAgentRows).sortedWith(
+            compareByDescending<ChatListRow> { it.lastAtMs }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
+
+        val favoriteRows = combined.filter { it.isFavorite }
+        val recentRows = combined.filterNot { it.isFavorite }
+
+        return ChatListSections(
+            waiting = sortedWaiting,
+            favorites = favoriteRows,
+            recent = recentRows,
+        )
+    }
+
+    private fun parseIsoMillis(iso: String?): Long? {
+        if (iso.isNullOrBlank()) return null
+        return runCatching { Instant.parse(iso).toEpochMilli() }.getOrNull()
+    }
 
     /**
      * Exact port of `mentionedMembers(g, text)` from crates/koined/web/app.js.

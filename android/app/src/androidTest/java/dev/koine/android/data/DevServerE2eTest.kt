@@ -380,6 +380,78 @@ class DevServerE2eTest {
         assertTrue("Deleted group still present", groupsAfterDelete.none { it.id == groupId })
     }
 
+    @Test
+    fun chatsRecencyAndFavoritesE2e(): Unit = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Pass -e favoritesE2e true", args.getString("favoritesE2e") == "true")
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = SecureSessionStore(context)
+        store.clearSessionKeepServerUrl()
+        val client = KoineHttpClient(storage = store, allowDevLocalhostTls = true)
+
+        val loginRes = client.login(DEV_URL, DEV_USER, DEV_PASSWORD) as ApiResult.Success
+        val ticket = (loginRes.value as LoginStepResult.RequireCode).ticket
+        val totpRes = client.verifyTotp(DEV_URL, ticket, generateTotp(DEV_TOTP_SECRET))
+        assertTrue("TOTP failed: $totpRes", totpRes is ApiResult.Success)
+
+        val ns = (client.fetchNamespaces() as ApiResult.Success).value.first().name
+        val groupName = "e2e-fav-${System.currentTimeMillis() % 100000}"
+        val groupId = "$ns:$groupName"
+        assertTrue(client.createGroup(ns, groupName, "Fav E2E") is ApiResult.Success)
+
+        // 1. Conversations includes non-null favorites list on koined-chats-recency
+        val convBefore = (client.fetchConversationsActivity() as ApiResult.Success).value
+        assertNotNull("Expected favorites field in /conversations", convBefore.favorites)
+
+        // 2. PUT favorite (idempotent 204)
+        assertTrue(client.addFavorite("group", groupId) is ApiResult.Success)
+        assertTrue(client.addFavorite("group", groupId) is ApiResult.Success)
+        val convWithFav = (client.fetchConversationsActivity() as ApiResult.Success).value
+        assertTrue(
+            "Expected group in favorites",
+            convWithFav.favorites.orEmpty().any { it.kind == "group" && it.id == groupId },
+        )
+
+        // 3. PUT unknown favorite -> 404
+        val missingRes = client.addFavorite("group", "$ns:does-not-exist-999")
+        assertTrue(
+            "Expected NotFound on missing favorite, got $missingRes",
+            missingRes is ApiResult.Failure && missingRes.error is dev.koine.android.data.model.ApiError.NotFound,
+        )
+
+        // 4. DELETE favorite (idempotent 204)
+        assertTrue(client.removeFavorite("group", groupId) is ApiResult.Success)
+        assertTrue(client.removeFavorite("group", groupId) is ApiResult.Success)
+        val convAfter = (client.fetchConversationsActivity() as ApiResult.Success).value
+        assertTrue(
+            "Expected group removed from favorites",
+            convAfter.favorites.orEmpty().none { it.kind == "group" && it.id == groupId },
+        )
+
+        // Clean up group
+        assertTrue(client.deleteGroup(groupId) is ApiResult.Success)
+    }
+
+    @Test
+    fun legacyConversationsWithoutFavoritesE2e(): Unit = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Pass -e legacyFavE2e true", args.getString("legacyFavE2e") == "true")
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = SecureSessionStore(context)
+        store.clearSessionKeepServerUrl()
+        val client = KoineHttpClient(storage = store, allowDevLocalhostTls = true)
+
+        val loginRes = client.login(DEV_URL, DEV_USER, DEV_PASSWORD) as ApiResult.Success
+        val ticket = (loginRes.value as LoginStepResult.RequireCode).ticket
+        val totpRes = client.verifyTotp(DEV_URL, ticket, generateTotp(DEV_TOTP_SECRET))
+        assertTrue("TOTP failed: $totpRes", totpRes is ApiResult.Success)
+
+        val conv = (client.fetchConversationsActivity() as ApiResult.Success).value
+        assertNull("Expected null favorites on legacy koined v0.26.0", conv.favorites)
+    }
+
     private fun generateTotp(base32Secret: String, timeStepSeconds: Long = 30L, digits: Int = 6): String {
         val key = decodeBase32(base32Secret)
         val counter = (System.currentTimeMillis() / 1000L) / timeStepSeconds

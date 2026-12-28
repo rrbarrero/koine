@@ -319,6 +319,9 @@ class MainActivity : FragmentActivity() {
                                     onDiscardFailed = { viewModel.discardFailedMessage(openTarget, it) },
                                     onDownloadAttachment = viewModel::downloadAttachment,
                                     onOpenGroupDetail = viewModel::openGroupDetail,
+                                    favoritesSupported = state.favoritesSupported,
+                                    isFavorite = openTarget.key in state.favorites,
+                                    onToggleFavorite = { viewModel.toggleFavorite(openTarget) },
                                 )
 
                                 if (state.showGroupDetailSheet && group != null) {
@@ -351,6 +354,8 @@ class MainActivity : FragmentActivity() {
                                     groupSummaries = state.groupSummaries,
                                     groups = state.groups,
                                     adminAgents = state.adminAgents,
+                                    favorites = state.favorites,
+                                    favoritesSupported = state.favoritesSupported,
                                     isLoadingChats = state.isLoadingChats,
                                     onSelectTab = viewModel::selectTab,
                                     onRefreshApprovals = viewModel::refreshApprovals,
@@ -360,6 +365,7 @@ class MainActivity : FragmentActivity() {
                                     onRefreshChats = viewModel::refreshChatsList,
                                     onRefreshAgents = viewModel::refreshAdminAgents,
                                     onOpenChat = viewModel::openChat,
+                                    onToggleFavorite = viewModel::toggleFavorite,
                                     onCreateGroup = viewModel::openCreateGroup,
                                     onOpenQuotas = viewModel::openQuotas,
                                     onOpenDevices = viewModel::openDevices,

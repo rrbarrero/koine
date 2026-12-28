@@ -1,9 +1,10 @@
 package dev.koine.android.ui.chats
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,18 +16,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,9 +42,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,36 +55,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.koine.android.R
+import dev.koine.android.data.chats.ChatListRow
 import dev.koine.android.data.chats.ChatLogic
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.AgentConversationSummary
+import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.ui.theme.KoineTheme
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-
-data class ChatListRow(
-    val target: ChatTarget,
-    val title: String,
-    val subtitle: String,
-    val badgeTag: String?,
-    val isGroup: Boolean,
-    val isOnline: Boolean,
-    val unreadCount: Int,
-    val lastAt: String,
-    val groupOnlineMembers: Int = 0,
-    val groupTotalMembers: Int = 0,
-    val mentionsOnly: Boolean = false,
-)
 
 @Composable
 fun ChatsListScreen(
@@ -85,37 +83,64 @@ fun ChatsListScreen(
     groups: List<GroupInfo>,
     cards: Map<String, AgentCard>,
     hostLabels: Map<String, String>,
+    approvals: List<ApprovalItem> = emptyList(),
+    favorites: Set<String> = emptySet(),
+    favoritesSupported: Boolean = false,
     isLoading: Boolean,
     onRefresh: () -> Unit,
     onOpenChat: (ChatTarget) -> Unit,
+    onOpenApprovals: () -> Unit = {},
+    onToggleFavorite: (ChatTarget) -> Unit = {},
     onCreateGroup: () -> Unit = {},
+    nowMsOverride: Long? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
     var query by rememberSaveable { mutableStateOf("") }
+    var liveNowMs by remember { mutableLongStateOf(nowMsOverride ?: System.currentTimeMillis()) }
 
-    val groupMembersFmt = stringResource(R.string.chats_group_members_online, 0, 0)
-    val rows = remember(agentSummaries, groupSummaries, groups, cards, hostLabels, groupMembersFmt) {
-        buildChatRows(agentSummaries, groupSummaries, groups, cards, hostLabels)
-    }
-
-    val filtered = remember(rows, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) {
-            rows
-        } else {
-            rows.filter {
-                it.title.lowercase().contains(q) ||
-                    it.subtitle.lowercase().contains(q) ||
-                    (it.badgeTag?.lowercase()?.contains(q) == true)
-            }
+    LaunchedEffect(approvals.isNotEmpty(), nowMsOverride) {
+        if (nowMsOverride != null) {
+            liveNowMs = nowMsOverride
+            return@LaunchedEffect
+        }
+        if (approvals.isEmpty()) return@LaunchedEffect
+        while (true) {
+            liveNowMs = System.currentTimeMillis()
+            delay(1_000L)
         }
     }
 
-    val groupRows = remember(filtered) { filtered.filter { it.isGroup } }
-    val agentRows = remember(filtered) { filtered.filterNot { it.isGroup } }
+    val effectiveFavorites = if (favoritesSupported) favorites else emptySet()
+    val sections = remember(
+        agentSummaries,
+        groupSummaries,
+        groups,
+        cards,
+        hostLabels,
+        approvals,
+        effectiveFavorites,
+        query,
+        liveNowMs,
+    ) {
+        ChatLogic.buildChatListSections(
+            agentSummaries = agentSummaries,
+            groupSummaries = groupSummaries,
+            groups = groups,
+            cards = cards,
+            hostLabels = hostLabels,
+            approvals = approvals,
+            favorites = effectiveFavorites,
+            query = query,
+            nowMs = liveNowMs,
+        )
+    }
+
+    val listState = rememberLazyListState()
+    val hasAnyChatsOrGroups = groups.isNotEmpty() || cards.values.any { ChatLogic.isChatCapableAgent(it.kind) }
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas),
@@ -204,12 +229,13 @@ fun ChatsListScreen(
             )
         }
 
-        if (isLoading && rows.isEmpty()) {
+        if (isLoading && sections.isEmpty) {
             items(4, key = { "chat_skeleton_$it" }) {
                 ChatRowSkeleton()
             }
-        } else if (filtered.isEmpty()) {
+        } else if (sections.isEmpty) {
             item(key = "chats_empty") {
+                val searching = query.isNotBlank()
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -238,11 +264,19 @@ fun ChatsListScreen(
                             )
                         }
                         Text(
-                            text = stringResource(R.string.chats_empty_title),
+                            text = stringResource(
+                                if (searching) R.string.chats_empty_search_title else R.string.chats_empty_title,
+                            ),
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Text(
-                            text = stringResource(R.string.chats_empty_body),
+                            text = stringResource(
+                                when {
+                                    searching -> R.string.chats_empty_search_body
+                                    hasAnyChatsOrGroups -> R.string.chats_empty_hint_agents
+                                    else -> R.string.chats_empty_body
+                                },
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.mutedForeground,
                             textAlign = TextAlign.Center,
@@ -251,21 +285,50 @@ fun ChatsListScreen(
                 }
             }
         } else {
-            if (groupRows.isNotEmpty()) {
-                item(key = "section_groups") {
-                    SectionLabel(stringResource(R.string.chats_section_groups))
+            if (sections.waiting.isNotEmpty()) {
+                item(key = "section_waiting") {
+                    SectionLabel(stringResource(R.string.chats_section_waiting))
                 }
-                items(groupRows, key = { it.target.key }) { row ->
-                    ChatRowCard(row = row, onClick = { onOpenChat(row.target) })
+                items(sections.waiting, key = { "wait_${it.target.key}" }) { row ->
+                    ChatRowCard(
+                        row = row,
+                        favoritesSupported = favoritesSupported,
+                        nowMs = liveNowMs,
+                        onClick = onOpenApprovals,
+                        onToggleFavorite = { onToggleFavorite(row.target) },
+                    )
                 }
             }
 
-            if (agentRows.isNotEmpty()) {
-                item(key = "section_agents") {
-                    SectionLabel(stringResource(R.string.chats_section_agents))
+            if (sections.favorites.isNotEmpty()) {
+                item(key = "section_favorites") {
+                    SectionLabel(stringResource(R.string.chats_section_favorites))
                 }
-                items(agentRows, key = { it.target.key }) { row ->
-                    ChatRowCard(row = row, onClick = { onOpenChat(row.target) })
+                items(sections.favorites, key = { it.target.key }) { row ->
+                    ChatRowCard(
+                        row = row,
+                        favoritesSupported = favoritesSupported,
+                        nowMs = liveNowMs,
+                        onClick = { onOpenChat(row.target) },
+                        onToggleFavorite = { onToggleFavorite(row.target) },
+                    )
+                }
+            }
+
+            if (sections.recent.isNotEmpty()) {
+                if (sections.waiting.isNotEmpty() || sections.favorites.isNotEmpty()) {
+                    item(key = "section_recent") {
+                        SectionLabel(stringResource(R.string.chats_section_recent))
+                    }
+                }
+                items(sections.recent, key = { it.target.key }) { row ->
+                    ChatRowCard(
+                        row = row,
+                        favoritesSupported = favoritesSupported,
+                        nowMs = liveNowMs,
+                        onClick = { onOpenChat(row.target) },
+                        onToggleFavorite = { onToggleFavorite(row.target) },
+                    )
                 }
             }
         }
@@ -286,147 +349,285 @@ private fun SectionLabel(text: String) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatRowCard(
     row: ChatListRow,
+    favoritesSupported: Boolean,
+    nowMs: Long,
     onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
 ) {
     val colors = KoineTheme.colors
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .testTag("chat_row_${row.target.key}"),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.card,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (row.unreadCount > 0) colors.amberBorder else colors.border,
-        ),
-    ) {
-        Row(
+    var menuExpanded by remember { mutableStateOf(false) }
+    val isWaiting = row.waitingApproval != null
+    val hasUnread = row.unreadCount > 0
+
+    Box {
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Avatar with live dot
-            Box(modifier = Modifier.size(44.dp)) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (row.isGroup) colors.brandSoft else colors.cardSubtle)
-                        .border(1.dp, colors.border, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (row.isGroup) {
-                        Icon(
-                            imageVector = Icons.Outlined.Groups,
-                            contentDescription = null,
-                            tint = colors.brandInk,
-                            modifier = Modifier.size(22.dp),
-                        )
+                .clip(RoundedCornerShape(16.dp))
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = if (favoritesSupported) {
+                        { menuExpanded = true }
                     } else {
+                        null
+                    },
+                )
+                .testTag("chat_row_${row.target.key}"),
+            shape = RoundedCornerShape(16.dp),
+            color = colors.card,
+            border = BorderStroke(
+                width = 1.dp,
+                color = when {
+                    isWaiting -> colors.amberBorder
+                    hasUnread -> colors.amberBorder
+                    else -> colors.border
+                },
+            ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Avatar with live status dot
+                Box(modifier = Modifier.size(44.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (row.isGroup) colors.brandSoft else colors.cardSubtle)
+                            .border(1.dp, colors.border, RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (row.isGroup) {
+                            Icon(
+                                imageVector = Icons.Outlined.Groups,
+                                contentDescription = null,
+                                tint = colors.brandInk,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        } else {
+                            Text(
+                                text = row.title.firstOrNull()?.uppercaseChar()?.toString() ?: "A",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isWaiting -> colors.amber
+                                    row.isOnline -> colors.online
+                                    else -> colors.mutedForeground.copy(alpha = 0.5f)
+                                },
+                            )
+                            .border(2.dp, colors.card, CircleShape),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Text(
-                            text = row.title.firstOrNull()?.uppercaseChar()?.toString() ?: "A",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = row.title,
+                            style = if (hasUnread) {
+                                MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            } else {
+                                MaterialTheme.typography.titleMedium
+                            },
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (favoritesSupported && row.isFavorite) {
+                            Icon(
+                                imageVector = Icons.Filled.Star,
+                                contentDescription = stringResource(R.string.chats_favorite_cd),
+                                tint = colors.amber,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        val resolvedTag = if (row.isGroup && row.mentionsOnly) {
+                            stringResource(R.string.chats_mentions_only_badge)
+                        } else if (!isWaiting) {
+                            row.badgeTag
+                        } else {
+                            null
+                        }
+                        if (!resolvedTag.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.brandSoft,
+                            ) {
+                                Text(
+                                    text = resolvedTag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.brandInk,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Second line: waiting approval / (quota pause tag + last message preview) / fallback status
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (!isWaiting && row.quotaPause != null) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.dangerSoft,
+                                border = BorderStroke(1.dp, colors.dangerBorder),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.chats_quota_paused_tag),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.dangerInk,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+
+                        val lineText = buildChatSecondLine(row)
+                        Text(
+                            text = lineText,
+                            style = if (hasUnread && !isWaiting) {
+                                MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                            } else {
+                                MaterialTheme.typography.bodySmall
+                            },
+                            color = when {
+                                isWaiting -> colors.amberInk
+                                hasUnread -> MaterialTheme.colorScheme.onSurface
+                                else -> colors.mutedForeground
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(12.dp)
-                        .clip(CircleShape)
-                        .background(if (row.isOnline) colors.online else colors.mutedForeground.copy(alpha = 0.5f))
-                        .border(2.dp, colors.card, CircleShape),
-                )
-            }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = row.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    val resolvedTag = if (row.isGroup && row.mentionsOnly) {
-                        stringResource(R.string.chats_mentions_only_badge)
+                    val rightTime = if (isWaiting) {
+                        formatApprovalCountdown(row.waitingApproval!!.expiresAt, nowMs)
                     } else {
-                        row.badgeTag
+                        formatShortTimestamp(row.lastAt, nowMs)
                     }
-                    if (!resolvedTag.isNullOrBlank()) {
+                    if (rightTime.isNotEmpty()) {
+                        Text(
+                            text = rightTime,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isWaiting || hasUnread) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isWaiting) colors.amberInk else colors.mutedForeground,
+                        )
+                    }
+                    if (row.unreadCount > 0) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = colors.brandSoft,
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.amber,
                         ) {
                             Text(
-                                text = resolvedTag,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.brandInk,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                text = if (row.unreadCount > 99) "99+" else row.unreadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color(0xFF451A03),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         }
                     }
                 }
-                val subtitleText = if (row.isGroup && row.groupTotalMembers > 0) {
-                    stringResource(
-                        R.string.chats_group_members_online,
-                        row.groupOnlineMembers,
-                        row.groupTotalMembers,
-                    )
-                } else {
-                    row.subtitle
-                }
-                Text(
-                    text = subtitleText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.mutedForeground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val timeLabel = formatShortTimestamp(row.lastAt)
-                if (timeLabel.isNotEmpty()) {
-                    Text(
-                        text = timeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.mutedForeground,
-                    )
-                }
-                if (row.unreadCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = colors.amber,
-                    ) {
-                        Text(
-                            text = if (row.unreadCount > 99) "99+" else row.unreadCount.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF451A03),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
-                }
             }
         }
+
+        if (favoritesSupported) {
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(
+                                if (row.isFavorite) R.string.chats_favorite_remove else R.string.chats_favorite_add,
+                            ),
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (row.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                            contentDescription = null,
+                            tint = if (row.isFavorite) colors.amber else colors.mutedForeground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onToggleFavorite()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun buildChatSecondLine(row: ChatListRow): String {
+    val approval = row.waitingApproval
+    if (approval != null) {
+        val summary = ChatLogic.previewText(approval.summary).ifBlank { approval.summary }
+        return if (approval.tool.isNotBlank()) {
+            stringResource(R.string.chats_waiting_line, approval.tool, summary)
+        } else {
+            stringResource(R.string.chats_waiting_line_no_tool, summary)
+        }
+    }
+
+    if (row.hasLastMessagePreview) {
+        val body = row.lastTextPreview?.takeIf { it.isNotBlank() }
+            ?: pluralStringResource(R.plurals.chats_preview_files, row.lastFilesCount, row.lastFilesCount)
+        return when {
+            row.lastDirection == "sent" -> stringResource(R.string.chats_preview_you, body)
+            row.isGroup && !row.lastFromDisplayName.isNullOrBlank() -> {
+                stringResource(R.string.chats_preview_from, row.lastFromDisplayName, body)
+            }
+            else -> body
+        }
+    }
+
+    // Fallback when no messages yet or server is older (v0.26.0 without last_* fields)
+    return if (row.isGroup) {
+        val onlineStr = stringResource(
+            R.string.chats_group_members_online,
+            row.groupOnlineMembers,
+            row.groupTotalMembers,
+        )
+        if (row.groupDescription.isNotBlank()) "$onlineStr · ${row.groupDescription}" else onlineStr
+    } else {
+        val statusStr = stringResource(
+            if (row.isOnline) R.string.chats_agent_online else R.string.chats_agent_offline,
+        )
+        if (row.subtitle.isNotBlank()) "$statusStr · ${row.subtitle}" else statusStr
     }
 }
 
@@ -472,68 +673,21 @@ private fun ChatRowSkeleton() {
     }
 }
 
-internal fun buildChatRows(
-    agentSummaries: List<AgentConversationSummary>,
-    groupSummaries: List<GroupConversationSummary>,
-    groups: List<GroupInfo>,
-    cards: Map<String, AgentCard>,
-    hostLabels: Map<String, String>,
-): List<ChatListRow> {
-    val groupActivityById = groupSummaries.associateBy { it.groupId }
-    val groupRows = groups.map { g ->
-        val summary = groupActivityById[g.id] ?: groupActivityById["${g.namespace}:${g.name}"]
-        val onlineMembers = g.members.count { memberId ->
-            cards["${g.namespace}:$memberId"]?.online == true
-        }
-        ChatListRow(
-            target = ChatTarget.Group(groupId = g.id, namespace = g.namespace, name = g.name),
-            title = g.displayName,
-            subtitle = "${g.members.size} members · $onlineMembers online",
-            badgeTag = null,
-            isGroup = true,
-            isOnline = onlineMembers > 0,
-            unreadCount = summary?.unread ?: 0,
-            lastAt = summary?.lastAt.orEmpty(),
-            groupOnlineMembers = onlineMembers,
-            groupTotalMembers = g.members.size,
-            mentionsOnly = g.mentionsChoose,
-        )
-    }.sortedWith(compareByDescending<ChatListRow> { it.unreadCount > 0 }.thenByDescending { it.lastAt }.thenBy { it.title })
-
-    val summaryByPeer = agentSummaries.associateBy { it.peer }
-    val allAgentIds = (summaryByPeer.keys + cards.keys).distinct()
-    val agentRows = allAgentIds.mapNotNull { identity ->
-        val card = cards[identity]
-        if (card != null && !ChatLogic.isChatCapableAgent(card.kind)) return@mapNotNull null
-        val summary = summaryByPeer[identity]
-        val title = card?.displayName ?: identity.substringAfter(':', identity)
-        val machine = card?.host?.takeIf { it.isNotBlank() }?.let { hostLabels[it] ?: it }
-        ChatListRow(
-            target = ChatTarget.Agent(identity),
-            title = title,
-            subtitle = machine ?: identity.substringBefore(':', "default"),
-            badgeTag = card?.kind,
-            isGroup = false,
-            isOnline = card?.online == true,
-            unreadCount = summary?.unread ?: 0,
-            lastAt = summary?.lastAt.orEmpty(),
-        )
-    }.sortedWith(
-        compareByDescending<ChatListRow> { it.unreadCount > 0 }
-            .thenByDescending { it.lastAt }
-            .thenByDescending { it.isOnline }
-            .thenBy { it.title.lowercase() },
-    )
-
-    return groupRows + agentRows
+internal fun formatApprovalCountdown(expiresAtIso: String, nowMs: Long = System.currentTimeMillis()): String {
+    val expMs = runCatching { Instant.parse(expiresAtIso).toEpochMilli() }.getOrNull() ?: return ""
+    val secs = ((expMs - nowMs) / 1000L).coerceAtLeast(0L)
+    if (secs <= 0L) return "0s"
+    val mins = secs / 60L
+    val remSecs = secs % 60L
+    return if (mins > 0L) "${mins}m ${remSecs}s" else "${remSecs}s"
 }
 
-internal fun formatShortTimestamp(iso: String): String {
+internal fun formatShortTimestamp(iso: String, nowMs: Long = System.currentTimeMillis()): String {
     if (iso.isBlank()) return ""
     val instant = runCatching { Instant.parse(iso) }.getOrNull() ?: return ""
     val zone = ZoneId.systemDefault()
     val local = instant.atZone(zone)
-    val now = Instant.now().atZone(zone)
+    val now = Instant.ofEpochMilli(nowMs).atZone(zone)
     return if (local.toLocalDate() == now.toLocalDate()) {
         DateTimeFormatter.ofPattern("HH:mm").format(local)
     } else {

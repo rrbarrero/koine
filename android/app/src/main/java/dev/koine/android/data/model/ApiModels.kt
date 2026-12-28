@@ -135,9 +135,19 @@ data class HostLabel(
 )
 
 @Serializable
+data class FavoriteItem(
+    val kind: String,
+    val id: String,
+) {
+    val key: String
+        get() = "$kind:$id"
+}
+
+@Serializable
 data class ConversationsActivityResponse(
     val agents: List<AgentConversationSummary> = emptyList(),
     val groups: List<GroupConversationSummary> = emptyList(),
+    val favorites: List<FavoriteItem>? = null,
 )
 
 @Serializable
@@ -146,6 +156,14 @@ data class AgentConversationSummary(
     @SerialName("last_at")
     val lastAt: String = "",
     val unread: Int = 0,
+    @SerialName("last_text")
+    val lastText: String? = null,
+    @SerialName("last_direction")
+    val lastDirection: String? = null,
+    @SerialName("last_from")
+    val lastFrom: String? = null,
+    @SerialName("last_files")
+    val lastFiles: Int = 0,
 )
 
 @Serializable
@@ -155,6 +173,14 @@ data class GroupConversationSummary(
     @SerialName("last_at")
     val lastAt: String = "",
     val unread: Int = 0,
+    @SerialName("last_text")
+    val lastText: String? = null,
+    @SerialName("last_direction")
+    val lastDirection: String? = null,
+    @SerialName("last_from")
+    val lastFrom: String? = null,
+    @SerialName("last_files")
+    val lastFiles: Int = 0,
 ) {
     val groupId: String
         get() = "$namespace:$name"
@@ -307,13 +333,19 @@ data class PushTokenRequest(
 
 sealed interface ChatTarget {
     val key: String
+    val favoriteKind: String
+    val favoriteId: String
 
     data class Agent(val identity: String) : ChatTarget {
         override val key: String get() = "agent:$identity"
+        override val favoriteKind: String get() = "agent"
+        override val favoriteId: String get() = identity
     }
 
     data class Group(val groupId: String, val namespace: String, val name: String) : ChatTarget {
         override val key: String get() = "group:$groupId"
+        override val favoriteKind: String get() = "group"
+        override val favoriteId: String get() = groupId
     }
 }
 
