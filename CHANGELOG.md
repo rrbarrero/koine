@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-29
+
 ### Changed
 
 - The panel lists each machine once, with all its agents. One whose hostname
