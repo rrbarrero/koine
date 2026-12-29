@@ -6,13 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-29
+
 ### Added
 
-- Android 0.5.0 reads incoming chat and group messages aloud using installed
+- The Android app (0.5.0) reads incoming chat and group messages aloud using installed
   voices. Playback continues with the screen locked and remembers the chosen
   speed. You can stop it from the message or the notification.
-
-- The Android app (0.4.6) shows the favorite chats, the same as the panel, and
+- The Android app shows the favorite chats, the same as the panel, and
   changes them: with the star of an open chat, or by holding one in the list.
   It needs koined 0.27.0; with an earlier one the star does not appear.
 - Messages in the Android app render Markdown tables and numbered lists.
@@ -43,7 +44,6 @@ uses [semantic versioning](https://semver.org/).
 - Android groups unread message notifications by chat. Opening a chat clears
   its notification. Reading it in the panel clears the notification on the
   next push or when the app refreshes the conversation list.
-
 - A bridge with `--on-wake` restarted while the old one was still closing
   ended with "wake state directory is already in use". It now waits for it,
   up to five seconds.
