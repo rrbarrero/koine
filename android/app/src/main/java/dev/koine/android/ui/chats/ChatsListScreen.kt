@@ -77,6 +77,7 @@ import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
+import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.theme.KoineTheme
 import kotlinx.coroutines.delay
 import java.time.Instant
@@ -556,20 +557,13 @@ private fun ChatRowCard(
                                 modifier = Modifier.size(15.dp),
                             )
                         }
-                        val resolvedTag = if (row.isGroup && row.mentionsOnly) {
-                            stringResource(R.string.chats_mentions_only_badge)
-                        } else if (!isWaiting) {
-                            row.badgeTag
-                        } else {
-                            null
-                        }
-                        if (!resolvedTag.isNullOrBlank()) {
+                        if (row.isGroup && row.mentionsOnly) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = colors.brandSoft,
                             ) {
                                 Text(
-                                    text = resolvedTag,
+                                    text = stringResource(R.string.chats_mentions_only_badge),
                                     style = ChatTypography.listTag,
                                     color = colors.brandInk,
                                     maxLines = 1,
@@ -578,6 +572,11 @@ private fun ChatRowCard(
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
+                        } else if (!row.isGroup && !isWaiting && !row.badgeTag.isNullOrBlank()) {
+                            ClientIcon(
+                                kind = row.badgeTag,
+                                fallbackTagStyle = ChatTypography.listTag,
+                            )
                         }
                     }
 

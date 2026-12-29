@@ -49,6 +49,7 @@ import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.quota.QuotaLogic
 import dev.koine.android.data.quota.QuotaOverviewEntry
+import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.theme.KoineTheme
 
 @Composable
@@ -268,17 +269,7 @@ private fun QuotaOverviewCard(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         if (entry.kind.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = colors.brandSoft,
-                            ) {
-                                Text(
-                                    text = entry.kind,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.brandInk,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
+                            ClientIcon(kind = entry.kind)
                         }
                     }
 

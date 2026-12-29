@@ -57,6 +57,7 @@ import dev.koine.android.R
 import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.GroupInfo
+import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
 import dev.koine.android.ui.theme.KoineTheme
 
@@ -93,6 +94,7 @@ fun GroupDetailSheet(
                     q.isEmpty() ||
                         c.displayName.lowercase().contains(q) ||
                         c.agentId.lowercase().contains(q) ||
+                        (c.kind?.lowercase()?.contains(q) == true) ||
                         c.machineLabel.lowercase().contains(q)
                     )
         }
@@ -271,12 +273,21 @@ fun GroupDetailSheet(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = candidate.displayName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = candidate.displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (!candidate.kind.isNullOrBlank()) {
+                                                ClientIcon(kind = candidate.kind)
+                                            }
+                                        }
                                         val status = stringResource(
                                             if (candidate.online) R.string.agents_status_online else R.string.agents_status_offline,
                                         )
@@ -353,12 +364,21 @@ fun GroupDetailSheet(
                                             ),
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = displayName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (!card?.kind.isNullOrBlank()) {
+                                                ClientIcon(kind = card?.kind)
+                                            }
+                                        }
                                         val statusText = stringResource(
                                             if (online) R.string.agents_status_online else R.string.agents_status_offline,
                                         )

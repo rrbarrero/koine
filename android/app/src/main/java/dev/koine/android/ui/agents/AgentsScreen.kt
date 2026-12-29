@@ -63,6 +63,7 @@ import dev.koine.android.data.model.QuotaPause
 import dev.koine.android.data.quota.QuotaLogic
 import dev.koine.android.data.quota.QuotaStateInfo
 import dev.koine.android.data.quota.TightestQuotaResult
+import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
 import dev.koine.android.ui.theme.KoineTheme
 
@@ -406,17 +407,7 @@ private fun AgentDirectoryCard(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         if (!entry.kind.isNullOrBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = colors.brandSoft,
-                            ) {
-                                Text(
-                                    text = entry.kind,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.brandInk,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
+                            ClientIcon(kind = entry.kind)
                         }
                     }
 

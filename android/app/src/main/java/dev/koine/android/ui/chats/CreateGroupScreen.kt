@@ -68,6 +68,7 @@ import dev.koine.android.data.groups.GroupNameValidationError
 import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.NamespaceRecord
+import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.theme.KoineTheme
 
 data class GroupMemberCandidate(
@@ -607,17 +608,7 @@ fun CreateGroupScreen(
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (!candidate.kind.isNullOrBlank()) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = colors.brandSoft,
-                                        ) {
-                                            Text(
-                                                text = candidate.kind,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.brandInk,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
-                                        }
+                                        ClientIcon(kind = candidate.kind)
                                     }
                                 }
                                 val statusStr = stringResource(
