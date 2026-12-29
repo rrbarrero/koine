@@ -3076,11 +3076,11 @@ function chatName(key) {
   return g ? groupLabel(g) : name;
 }
 
-const starred = { list: null, limit: 0, chat: "", reads: 0 };
+const starred = { list: null, limit: 0, chat: "", reads: 0, failed: false };
 
 // The starred messages of every chat, or of the chat `key`.
 function openStarred(key = "") {
-  Object.assign(starred, { list: null, chat: key });
+  Object.assign(starred, { list: null, chat: key, failed: false });
   renderStarred();
   if (!$("starred-dialog").open) $("starred-dialog").showModal();
   $("starred-heading").focus();
@@ -3094,10 +3094,13 @@ async function loadStarred() {
     if (read !== starred.reads) return;
     starred.list = r.messages;
     starred.limit = r.limit;
+    starred.failed = false;
     renderStarred();
   } catch (e) {
     if (e.status === 401 || read !== starred.reads) return;
-    if (starred.list === null) starred.list = [];
+    // What was read before stays; without it, the dialog says so.
+    starred.failed = starred.list === null;
+    renderStarred();
     flash(`Could not load the starred messages: ${e.message}`, true);
   }
 }
@@ -3119,7 +3122,7 @@ function renderStarred() {
   const focused = body.contains(document.activeElement) ? document.activeElement : null;
   const [at, tool] = focused ? [focused.closest(".starred-item")?.dataset.key, focused.matches(".starred-remove")] : [];
   const was = [...body.querySelectorAll(".starred-item")].findIndex((n) => n.dataset.key === at);
-  if (!list) body.replaceChildren(el("p", { class: "starred-empty", text: "Loading…" }));
+  if (!list) body.replaceChildren(el("p", { class: "starred-empty", text: starred.failed ? "The starred messages could not be loaded. Close this and try again." : "Loading…" }));
   else if (!shown.length) {
     body.replaceChildren(el("p", { class: "starred-empty",
       text: chat ? "No starred messages in this chat. Star one from its ⋯ menu." : "No starred messages. Star one from its ⋯ menu to find it here; it is kept until you remove its star." }));
