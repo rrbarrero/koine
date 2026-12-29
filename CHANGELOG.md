@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-30
+
 ### Added
 
 - Starred messages. **Star message**, in the **⋯** menu of any message of a
