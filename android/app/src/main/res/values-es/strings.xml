@@ -308,4 +308,33 @@
     <string name="speech_fallback">Se está usando una voz local de otro idioma.</string>
     <string name="speech_settings">Ajustes de voz</string>
     <string name="speech_close">Cerrar</string>
+
+    <!-- Sesiones (Launchers) -->
+    <string name="agents_sessions_button">Sesiones</string>
+    <string name="sessions_title">Sesiones</string>
+    <string name="sessions_no_launchers_title">Ningún lanzador conectado</string>
+    <string name="sessions_no_launchers_body">Arranca un lanzador en una máquina para abrir sesiones de clientes desde el móvil.</string>
+    <string name="sessions_machine_label">Máquina</string>
+    <string name="sessions_client_label">Cliente</string>
+    <string name="sessions_no_clients">Este lanzador no tiene clientes configurados.</string>
+    <string name="sessions_project_label">Proyecto</string>
+    <string name="sessions_no_projects">Este lanzador no ofrece proyectos.</string>
+    <string name="sessions_project_search_placeholder">Buscar proyectos…</string>
+    <string name="sessions_project_no_match">Ningún proyecto coincide.</string>
+    <string name="sessions_first_message_label">Primer mensaje (opcional)</string>
+    <string name="sessions_first_message_placeholder">Se envía en cuanto se conecte el agente…</string>
+    <string name="sessions_first_message_hint">Se entrega automáticamente cuando el agente de la nueva sesión se conecte.</string>
+    <string name="sessions_open_button">Abrir sesión</string>
+    <string name="sessions_open_list_title">Sesiones abiertas en %1$s</string>
+    <string name="sessions_open_list_empty">No hay sesiones abiertas en esta máquina.</string>
+    <string name="sessions_status_opening">Abriendo sesión… esperando al lanzador y a que el agente se conecte.</string>
+    <string name="sessions_status_opened_agent">Sesión abierta. %1$s ya está conectado.</string>
+    <string name="sessions_status_opened_waiting_agent">Sesión abierta en el lanzador. Esperando a que se conecte el agente.</string>
+    <string name="sessions_status_launcher_error">El lanzador respondió con error: %1$s</string>
+    <string name="sessions_status_launcher_disconnected">El lanzador se desconectó antes de confirmar la sesión.</string>
+    <string name="sessions_status_timeout">El lanzador o el agente no han respondido aún. Revisa la máquina o actualiza.</string>
+    <string name="sessions_go_to_chat">Ir al chat</string>
+    <string name="sessions_rate_limited">Demasiadas sesiones abiertas. Inténtalo de nuevo en %1$d s.</string>
+    <string name="action_close">Cerrar</string>
+    <string name="action_back">Volver</string>
 </resources>

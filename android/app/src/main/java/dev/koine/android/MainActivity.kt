@@ -53,6 +53,7 @@ import dev.koine.android.ui.AppScreen
 import dev.koine.android.ui.AppViewModel
 import dev.koine.android.ui.MainShell
 import dev.koine.android.ui.agents.QuotasScreen
+import dev.koine.android.ui.agents.SessionsScreen
 import dev.koine.android.ui.chats.ChatThreadScreen
 import dev.koine.android.ui.chats.CreateGroupScreen
 import dev.koine.android.ui.chats.GroupDetailSheet
@@ -240,6 +241,21 @@ class MainActivity : FragmentActivity() {
                                 onBack = viewModel::closeQuotas,
                                 onRefresh = viewModel::refreshAdminAgents,
                             )
+                        } else if (state.showSessionsScreen) {
+                            BackHandler { viewModel.closeSessions() }
+                            SessionsScreen(
+                                launchers = state.launchers,
+                                hostLabels = state.hostLabels,
+                                isLoading = state.isLoadingLaunchers,
+                                isSubmitting = state.isSubmittingSession,
+                                errorMessage = state.sessionsErrorMessage,
+                                openStatus = state.sessionOpenStatus,
+                                onBack = viewModel::closeSessions,
+                                onRefresh = viewModel::refreshLaunchers,
+                                onStartSession = viewModel::startLauncherSession,
+                                onOpenChat = viewModel::openChatFromSessions,
+                                onDismissStatus = viewModel::dismissSessionOpenStatus,
+                            )
                         } else if (state.showCreateGroupScreen) {
                             BackHandler { viewModel.closeCreateGroup() }
                             CreateGroupScreen(
@@ -369,6 +385,7 @@ class MainActivity : FragmentActivity() {
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onCreateGroup = viewModel::openCreateGroup,
                                     onOpenQuotas = viewModel::openQuotas,
+                                    onOpenSessions = viewModel::openSessions,
                                     onOpenDevices = viewModel::openDevices,
                                     onLogout = viewModel::logout,
                                 )

@@ -15,6 +15,9 @@ import dev.koine.android.R
 import dev.koine.android.data.chats.ChatLogic
 import dev.koine.android.data.chats.ChatSyncLogic
 import dev.koine.android.data.chats.ChatSyncState
+import dev.koine.android.data.launch.LaunchLogic
+import dev.koine.android.data.launch.PendingSessionOpen
+import dev.koine.android.data.launch.SessionOpenStatus
 import dev.koine.android.data.model.ActiveSession
 import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
@@ -29,6 +32,7 @@ import dev.koine.android.data.model.DeviceRecord
 import dev.koine.android.data.model.FailedOutgoingMessage
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
+import dev.koine.android.data.model.LauncherInfo
 import dev.koine.android.data.model.LoginStepResult
 import dev.koine.android.data.model.MessageAttachment
 import dev.koine.android.data.model.NamespaceRecord
@@ -109,6 +113,12 @@ data class AppUiState(
     val isRetryingRestore: Boolean = false,
     // Quotas & Groups management
     val showQuotasScreen: Boolean = false,
+    val showSessionsScreen: Boolean = false,
+    val launchers: List<LauncherInfo> = emptyList(),
+    val isLoadingLaunchers: Boolean = false,
+    val isSubmittingSession: Boolean = false,
+    val sessionsErrorMessage: String? = null,
+    val sessionOpenStatus: SessionOpenStatus? = null,
     val showCreateGroupScreen: Boolean = false,
     val namespaces: List<NamespaceRecord> = emptyList(),
     val createGroupDraft: CreateGroupDraft = CreateGroupDraft(),
@@ -151,6 +161,9 @@ class AppViewModel internal constructor(
     private var isInForeground = false
     private var sseJob: Job? = null
     private var approvalRefreshJob: Job? = null
+    private var sessionWatchJob: Job? = null
+    private var pendingSessionOpen: PendingSessionOpen? = null
+    private var lastLauncherReply: ChatMessage? = null
     private data class InFlightSend(
         val job: Job,
         val targetKey: String,
@@ -613,6 +626,179 @@ class AppViewModel internal constructor(
 
     fun closeQuotas() {
         _uiState.update { it.copy(showQuotasScreen = false) }
+    }
+
+    // ---- Sessions (Launchers) ----
+
+    fun openSessions() {
+        _uiState.update { it.copy(showSessionsScreen = true, sessionsErrorMessage = null) }
+        refreshLaunchers()
+    }
+
+    fun closeSessions() {
+        sessionWatchJob?.cancel()
+        sessionWatchJob = null
+        _uiState.update { it.copy(showSessionsScreen = false, sessionsErrorMessage = null) }
+    }
+
+    fun dismissSessionOpenStatus() {
+        sessionWatchJob?.cancel()
+        sessionWatchJob = null
+        pendingSessionOpen = null
+        lastLauncherReply = null
+        _uiState.update { it.copy(sessionOpenStatus = null) }
+    }
+
+    fun openChatFromSessions(target: ChatTarget.Agent) {
+        closeSessions()
+        dismissSessionOpenStatus()
+        openChat(target)
+    }
+
+    fun refreshLaunchers() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingLaunchers = true) }
+            when (val res = httpClient.fetchLaunchers()) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            launchers = res.value,
+                            isLoadingLaunchers = false,
+                            sessionsErrorMessage = null,
+                        )
+                    }
+                    reevaluatePendingSessionOpen()
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingLaunchers = false,
+                                sessionsErrorMessage = formatGeneralError(res.error),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun startLauncherSession(
+        launcherId: String,
+        client: String,
+        project: String,
+        firstMessage: String?,
+    ) {
+        val current = _uiState.value
+        if (current.isSubmittingSession || current.sessionOpenStatus is SessionOpenStatus.Opening) {
+            return
+        }
+        val launcher = current.launchers.firstOrNull { it.id == launcherId }
+        val baselineSessions = launcher?.sessions?.mapTo(mutableSetOf()) { it.name }.orEmpty()
+        val baselineOnlineAgents = current.cards.values
+            .filter { it.online }
+            .mapTo(mutableSetOf()) { it.identity }
+
+        _uiState.update {
+            it.copy(
+                isSubmittingSession = true,
+                sessionsErrorMessage = null,
+                sessionOpenStatus = null,
+            )
+        }
+        viewModelScope.launch {
+            when (val res = httpClient.startLauncherSession(launcherId, client, project, firstMessage)) {
+                is ApiResult.Success -> {
+                    val pending = PendingSessionOpen(
+                        commandMessageId = res.value.id,
+                        launcherId = launcherId,
+                        host = launcher?.host.orEmpty(),
+                        client = client,
+                        project = project,
+                        startedAtMs = System.currentTimeMillis(),
+                        baselineSessionNames = baselineSessions,
+                        baselineOnlineAgentIds = baselineOnlineAgents,
+                    )
+                    pendingSessionOpen = pending
+                    lastLauncherReply = null
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingSession = false,
+                            sessionOpenStatus = SessionOpenStatus.Opening,
+                        )
+                    }
+                    startSessionOpenWatch()
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                    } else {
+                        val msg = when (val err = res.error) {
+                            is ApiError.RateLimited -> app.getString(R.string.sessions_rate_limited, err.retryAfterSeconds)
+                            is ApiError.BadRequest -> err.message.ifBlank { formatGeneralError(err) }
+                            else -> formatGeneralError(err)
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isSubmittingSession = false,
+                                sessionsErrorMessage = msg,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startSessionOpenWatch() {
+        sessionWatchJob?.cancel()
+        sessionWatchJob = viewModelScope.launch {
+            while (isActive) {
+                delay(2_500L)
+                val pending = pendingSessionOpen ?: break
+                val statusBefore = _uiState.value.sessionOpenStatus
+                val stillWaitingForAgent = statusBefore is SessionOpenStatus.Opened && statusBefore.agentIdentity == null
+                if (statusBefore !is SessionOpenStatus.Opening && !stillWaitingForAgent) {
+                    break
+                }
+                when (val res = httpClient.fetchLaunchers()) {
+                    is ApiResult.Success -> {
+                        _uiState.update { it.copy(launchers = res.value) }
+                    }
+                    is ApiResult.Failure -> {
+                        if (res.error is ApiError.Unauthorized) {
+                            handleSessionExpired()
+                            break
+                        }
+                    }
+                }
+                val nextStatus = reevaluatePendingSessionOpen()
+                if (nextStatus !is SessionOpenStatus.Opening &&
+                    !(nextStatus is SessionOpenStatus.Opened && nextStatus.agentIdentity == null)
+                ) {
+                    break
+                }
+                if (stillWaitingForAgent && System.currentTimeMillis() - pending.startedAtMs >= LaunchLogic.OPEN_TIMEOUT_MS) {
+                    break
+                }
+            }
+        }
+    }
+
+    private fun reevaluatePendingSessionOpen(): SessionOpenStatus? {
+        val pending = pendingSessionOpen ?: return null
+        val state = _uiState.value
+        val nextStatus = LaunchLogic.evaluatePendingOpen(
+            pending = pending,
+            launchers = state.launchers,
+            cards = state.cards,
+            replyMessage = lastLauncherReply,
+            nowMs = System.currentTimeMillis(),
+        )
+        _uiState.update { it.copy(sessionOpenStatus = nextStatus) }
+        return nextStatus
     }
 
     // ---- Groups management ----
@@ -1490,16 +1676,19 @@ class AppViewModel internal constructor(
             is SseEvent.Snapshot -> {
                 val map = event.cards.associateBy { it.identity }
                 _uiState.update { it.copy(cards = map) }
+                reevaluatePendingSessionOpen()
             }
             is SseEvent.CardUpdated -> {
                 _uiState.update { state ->
                     state.copy(cards = state.cards + (event.card.identity to event.card))
                 }
+                reevaluatePendingSessionOpen()
             }
             is SseEvent.CardRemoved -> {
                 _uiState.update { state ->
                     state.copy(cards = state.cards - event.id)
                 }
+                reevaluatePendingSessionOpen()
             }
             is SseEvent.Approvals -> {
                 updateApprovalsList(event.items)
@@ -1513,6 +1702,14 @@ class AppViewModel internal constructor(
                 publishChatSyncState()
             }
             is SseEvent.Message -> {
+                val pending = pendingSessionOpen
+                if (pending != null &&
+                    event.message.direction == "received" &&
+                    event.message.inReplyTo == pending.commandMessageId
+                ) {
+                    lastLauncherReply = event.message
+                    reevaluatePendingSessionOpen()
+                }
                 handleIncomingSseMessage(event.message)
             }
         }

@@ -20,6 +20,7 @@ import dev.koine.android.data.model.ErrorResponse
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.GroupSendResponse
 import dev.koine.android.data.model.KoineJson
+import dev.koine.android.data.model.LauncherInfo
 import dev.koine.android.data.model.LoginRequest
 import dev.koine.android.data.model.LoginResponse
 import dev.koine.android.data.model.LoginStepResult
@@ -27,6 +28,7 @@ import dev.koine.android.data.model.NamespaceRecord
 import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.model.PushTokenRequest
 import dev.koine.android.data.model.SessionResponse
+import dev.koine.android.data.model.StartSessionRequest
 import dev.koine.android.data.model.TotpRequest
 import dev.koine.android.data.storage.SessionStorage
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +94,13 @@ interface KoineApi {
     suspend fun revokeDevice(deviceId: String): ApiResult<Unit>
     suspend fun setPushToken(deviceId: String, fcmToken: String): ApiResult<Unit>
     suspend fun clearPushToken(deviceId: String): ApiResult<Unit>
+    suspend fun fetchLaunchers(): ApiResult<List<LauncherInfo>>
+    suspend fun startLauncherSession(
+        launcherId: String,
+        client: String,
+        project: String,
+        firstMessage: String? = null,
+    ): ApiResult<ChatMessage>
 }
 
 class KoineHttpClient(
@@ -601,6 +610,48 @@ class KoineHttpClient(
                 .delete()
                 .build()
         }
+    }
+
+    override suspend fun fetchLaunchers(): ApiResult<List<LauncherInfo>> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/launchers")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<List<LauncherInfo>>(rawBody)
+        }
+    }
+
+    override suspend fun startLauncherSession(
+        launcherId: String,
+        client: String,
+        project: String,
+        firstMessage: String?,
+    ): ApiResult<ChatMessage> {
+        val encoded = encodePathSegment(launcherId)
+        val trimmedFirst = firstMessage?.trim()?.takeIf { it.isNotEmpty() }
+        val payload = KoineJson.encodeToString(
+            StartSessionRequest(
+                client = client,
+                project = project,
+                firstMessage = trimmedFirst,
+            ),
+        )
+        return executeJsonMutationWithCsrfRetry(
+            buildRequest = { session ->
+                Request.Builder()
+                    .url("${session.serverUrl}/api/v1/admin/launchers/$encoded/sessions")
+                    .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                    .header(CSRF_HEADER, session.csrf)
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+            },
+            parse = { _, rawBody ->
+                KoineJson.decodeFromString<ChatMessage>(rawBody)
+            },
+        )
     }
 
     private fun buildMultipart(

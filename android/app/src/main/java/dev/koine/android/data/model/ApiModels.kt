@@ -331,6 +331,36 @@ data class PushTokenRequest(
     val fcmToken: String,
 )
 
+@Serializable
+data class LauncherSession(
+    val name: String,
+    val client: String = "",
+    val project: String = "",
+    @SerialName("started_at")
+    val startedAt: String = "",
+)
+
+@Serializable
+data class LauncherInfo(
+    val id: String,
+    val host: String = "",
+    val version: String? = null,
+    val os: String? = null,
+    val arch: String? = null,
+    val clients: List<String> = emptyList(),
+    val projects: List<String> = emptyList(),
+    val sessions: List<LauncherSession> = emptyList(),
+    val terminal: String? = null,
+)
+
+@Serializable
+data class StartSessionRequest(
+    val client: String,
+    val project: String,
+    @SerialName("first_message")
+    val firstMessage: String? = null,
+)
+
 sealed interface ChatTarget {
     val key: String
     val favoriteKind: String

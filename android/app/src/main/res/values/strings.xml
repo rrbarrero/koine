@@ -308,4 +308,33 @@
     <string name="speech_fallback">A local voice in a different language is being used.</string>
     <string name="speech_settings">Voice settings</string>
     <string name="speech_close">Close</string>
+
+    <!-- Sessions (Launchers) -->
+    <string name="agents_sessions_button">Sessions</string>
+    <string name="sessions_title">Sessions</string>
+    <string name="sessions_no_launchers_title">No launcher online</string>
+    <string name="sessions_no_launchers_body">Start a launcher on a machine to open client sessions from mobile.</string>
+    <string name="sessions_machine_label">Machine</string>
+    <string name="sessions_client_label">Client</string>
+    <string name="sessions_no_clients">This launcher has no configured clients.</string>
+    <string name="sessions_project_label">Project</string>
+    <string name="sessions_no_projects">This launcher offers no projects.</string>
+    <string name="sessions_project_search_placeholder">Filter projects…</string>
+    <string name="sessions_project_no_match">No matching project.</string>
+    <string name="sessions_first_message_label">First message (optional)</string>
+    <string name="sessions_first_message_placeholder">Sent automatically once the agent connects…</string>
+    <string name="sessions_first_message_hint">Delivered as soon as the new session\'s agent connects.</string>
+    <string name="sessions_open_button">Open session</string>
+    <string name="sessions_open_list_title">Open sessions on %1$s</string>
+    <string name="sessions_open_list_empty">No open sessions on this machine.</string>
+    <string name="sessions_status_opening">Opening session… waiting for the launcher and agent to connect.</string>
+    <string name="sessions_status_opened_agent">Session open. %1$s is connected.</string>
+    <string name="sessions_status_opened_waiting_agent">Session open on the launcher. Waiting for its agent to connect.</string>
+    <string name="sessions_status_launcher_error">Launcher refused: %1$s</string>
+    <string name="sessions_status_launcher_disconnected">The launcher went offline before confirming the session.</string>
+    <string name="sessions_status_timeout">No response from the launcher or agent yet. Check the machine or refresh.</string>
+    <string name="sessions_go_to_chat">Go to chat</string>
+    <string name="sessions_rate_limited">Too many sessions opened. Try again in %1$d s.</string>
+    <string name="action_close">Close</string>
+    <string name="action_back">Back</string>
 </resources>

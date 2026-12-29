@@ -98,6 +98,7 @@ fun MainShell(
     onToggleFavorite: (ChatTarget) -> Unit = {},
     onCreateGroup: () -> Unit = {},
     onOpenQuotas: () -> Unit = {},
+    onOpenSessions: () -> Unit = {},
     onOpenDevices: () -> Unit = {},
     onLogout: () -> Unit,
 ) {
@@ -356,6 +357,7 @@ fun MainShell(
                     onOpenChat = onOpenChat,
                     onOpenApprovals = { onSelectTab(MainTab.Approvals) },
                     onOpenQuotas = onOpenQuotas,
+                    onOpenSessions = onOpenSessions,
                 )
             }
         }

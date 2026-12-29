@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -94,6 +95,7 @@ fun AgentsScreen(
     onOpenChat: (ChatTarget.Agent) -> Unit,
     onOpenApprovals: () -> Unit,
     onOpenQuotas: () -> Unit = {},
+    onOpenSessions: () -> Unit = {},
     nowMs: Long = System.currentTimeMillis(),
     modifier: Modifier = Modifier,
 ) {
@@ -157,20 +159,40 @@ fun AgentsScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     FilledTonalButton(
+                        onClick = onOpenSessions,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = colors.brandSoft,
+                            contentColor = colors.brandInk,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Terminal,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.agents_sessions_button),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    FilledTonalButton(
                         onClick = onOpenQuotas,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = colors.brandSoft,
                             contentColor = colors.brandInk,
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.DataUsage,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text(
                             text = stringResource(R.string.agents_quotas_button),
                             style = MaterialTheme.typography.labelLarge,
