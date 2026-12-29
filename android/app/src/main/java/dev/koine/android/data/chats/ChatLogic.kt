@@ -9,6 +9,7 @@ import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.QuotaPause
 import dev.koine.android.data.quota.QuotaLogic
+import dev.koine.android.data.settings.OfflineVisibilityLogic
 import java.time.Instant
 import java.util.Locale
 
@@ -108,6 +109,7 @@ object ChatLogic {
         approvals: List<ApprovalItem> = emptyList(),
         favorites: Set<String> = emptySet(),
         query: String = "",
+        showOfflineAgents: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
     ): ChatListSections {
         val q = query.trim().lowercase(Locale.ROOT)
@@ -206,6 +208,21 @@ object ChatLogic {
                 continue
             }
 
+            val isOnline = card?.online == true
+            val unreadCount = summary?.unread ?: 0
+            if (!OfflineVisibilityLogic.shouldShowChatRow(
+                    isGroup = false,
+                    online = isOnline,
+                    unreadCount = unreadCount,
+                    pendingApprovalsCount = if (approval != null) 1 else 0,
+                    isFavorite = isFav,
+                    showOfflineAgents = showOfflineAgents,
+                    hasSearchQuery = searching,
+                )
+            ) {
+                continue
+            }
+
             val cleanedText = previewText(summary?.lastText).takeIf { it.isNotBlank() }
             val row = ChatListRow(
                 target = target,
@@ -213,8 +230,8 @@ object ChatLogic {
                 subtitle = machine ?: identity.substringBefore(':', "default"),
                 badgeTag = card?.kind,
                 isGroup = false,
-                isOnline = card?.online == true,
-                unreadCount = summary?.unread ?: 0,
+                isOnline = isOnline,
+                unreadCount = unreadCount,
                 lastAt = lastAt,
                 lastAtMs = lastAtMs,
                 isFavorite = isFav,

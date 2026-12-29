@@ -143,7 +143,6 @@
     <!-- Agentes -->
     <string name="agents_title">Agentes</string>
     <string name="agents_search_placeholder">Filtrar por nombre, máquina o tipo…</string>
-    <string name="agents_only_online">Solo conectados</string>
     <string name="agents_empty_title">No hay agentes</string>
     <string name="agents_empty_body">Los agentes dados de alta aparecerán aquí con su estado en directo y su máquina.</string>
     <string name="agents_status_online">Conectado</string>
@@ -347,4 +346,17 @@
     <string name="notif_reply_uncertain">No se pudo confirmar si llegó. Abre el chat antes de reenviar para no duplicar.</string>
     <string name="notif_reply_failed">No se pudo enviar la respuesta. Toca para abrir el chat con tu texto.</string>
     <string name="notif_reply_failed_detail">No se pudo enviar (%1$s). Toca para abrir el chat.</string>
+
+    <!-- Ajustes y agentes desconectados -->
+    <string name="account_settings">Ajustes</string>
+    <string name="settings_title">Ajustes</string>
+    <string name="settings_show_offline_title">Mostrar agentes desconectados</string>
+    <string name="settings_show_offline_body">Si está apagada, los agentes desconectados se ocultan en Agentes, Cuotas y Chats (salvo no leídos, aprobaciones pendientes y favoritos).</string>
+    <string name="settings_speech_speed_title">Velocidad de lectura en voz alta</string>
+    <string name="settings_speech_speed_body">Velocidad usada al leer mensajes en voz alta.</string>
+    <string name="offline_hidden_empty_title">Todos los agentes están desconectados</string>
+    <string name="offline_hidden_empty_agents_body">Los agentes desconectados están ocultos en Ajustes. La búsqueda sigue encontrándolos.</string>
+    <string name="offline_hidden_empty_chats_body">Todos tus agentes están desconectados y ocultos en Ajustes. La búsqueda sigue encontrándolos.</string>
+    <string name="offline_hidden_empty_quotas_body">Todos los agentes con cuota están desconectados y ocultos en Ajustes. La búsqueda sigue encontrándolos.</string>
+    <string name="offline_hidden_open_settings">Ir a Ajustes</string>
 </resources>

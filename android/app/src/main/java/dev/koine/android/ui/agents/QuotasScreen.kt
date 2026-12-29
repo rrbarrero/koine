@@ -22,17 +22,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,8 +53,10 @@ import androidx.compose.ui.unit.dp
 import dev.koine.android.R
 import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
+import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.quota.QuotaLogic
 import dev.koine.android.data.quota.QuotaOverviewEntry
+import dev.koine.android.data.settings.OfflineVisibilityLogic
 import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.theme.KoineTheme
 
@@ -59,12 +67,16 @@ fun QuotasScreen(
     hostLabels: Map<String, String>,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    approvals: List<ApprovalItem> = emptyList(),
+    showOfflineAgents: Boolean = true,
+    onOpenSettings: () -> Unit = {},
     nowMs: Long = System.currentTimeMillis(),
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
     val unassignedLabel = stringResource(R.string.agents_unassigned_machine)
     var selectedIdentity by remember { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
 
     val entries = remember(cards, adminAgents, hostLabels, unassignedLabel, nowMs) {
         QuotaLogic.buildQuotaOverviewEntries(
@@ -75,6 +87,32 @@ fun QuotasScreen(
             nowMs = nowMs,
         )
     }
+    val pendingCounts = remember(approvals) {
+        approvals.groupingBy { it.agent }.eachCount()
+    }
+    val filteredEntries = remember(entries, pendingCounts, query, showOfflineAgents) {
+        val q = query.trim().lowercase()
+        val searching = q.isNotEmpty()
+        entries.filter { entry ->
+            OfflineVisibilityLogic.shouldShowAgent(
+                online = entry.online,
+                pendingApprovalsCount = pendingCounts[entry.identity] ?: 0,
+                showOfflineAgents = showOfflineAgents,
+                hasSearchQuery = searching,
+            ) && (
+                !searching ||
+                    entry.displayName.lowercase().contains(q) ||
+                    entry.machineLabel.lowercase().contains(q) ||
+                    entry.kind.lowercase().contains(q)
+                )
+        }
+    }
+    val emptyBecauseAllOffline = OfflineVisibilityLogic.isEmptyBecauseAllOffline(
+        totalCount = entries.size,
+        visibleCount = filteredEntries.size,
+        showOfflineAgents = showOfflineAgents,
+        hasSearchQuery = query.trim().isNotEmpty(),
+    )
 
     Column(
         modifier = modifier
@@ -136,7 +174,42 @@ fun QuotasScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (entries.isEmpty()) {
+            item(key = "quotas_search") {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text(stringResource(R.string.agents_search_placeholder)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = colors.mutedForeground,
+                        )
+                    },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = null,
+                                    tint = colors.mutedForeground,
+                                )
+                            }
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.brand,
+                        unfocusedBorderColor = colors.border,
+                        focusedContainerColor = colors.card,
+                        unfocusedContainerColor = colors.card,
+                    ),
+                )
+            }
+
+            if (filteredEntries.isEmpty()) {
                 item(key = "quotas_empty") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -166,20 +239,35 @@ fun QuotasScreen(
                                 )
                             }
                             Text(
-                                text = stringResource(R.string.quotas_empty_title),
+                                text = stringResource(
+                                    if (emptyBecauseAllOffline) R.string.offline_hidden_empty_title
+                                    else R.string.quotas_empty_title,
+                                ),
                                 style = MaterialTheme.typography.titleLarge,
+                                textAlign = TextAlign.Center,
                             )
                             Text(
-                                text = stringResource(R.string.quotas_empty_body),
+                                text = stringResource(
+                                    if (emptyBecauseAllOffline) R.string.offline_hidden_empty_quotas_body
+                                    else R.string.quotas_empty_body,
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.mutedForeground,
                                 textAlign = TextAlign.Center,
                             )
+                            if (emptyBecauseAllOffline) {
+                                OutlinedButton(
+                                    onClick = onOpenSettings,
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(stringResource(R.string.offline_hidden_open_settings))
+                                }
+                            }
                         }
                     }
                 }
             } else {
-                items(entries, key = { it.identity }) { entry ->
+                items(filteredEntries, key = { it.identity }) { entry ->
                     QuotaOverviewCard(
                         entry = entry,
                         nowMs = nowMs,

@@ -5,11 +5,13 @@ import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.KoineSseClient
 import dev.koine.android.data.push.KoineNotificationHelper
 import dev.koine.android.data.push.MessageNotifications
+import dev.koine.android.data.storage.AppSettingsStore
 import dev.koine.android.data.storage.BiometricDeviceStore
 import dev.koine.android.data.storage.SecureSessionStore
 
 class KoineApplication : Application() {
     internal val messageNotifications by lazy { MessageNotifications(this) }
+    val appSettingsStore: AppSettingsStore by lazy { AppSettingsStore(this) }
     val sessionStore: SecureSessionStore by lazy { SecureSessionStore(this) }
     val biometricDeviceStore: BiometricDeviceStore by lazy { BiometricDeviceStore(this) }
     val httpClient: KoineHttpClient by lazy { KoineHttpClient(sessionStore) }

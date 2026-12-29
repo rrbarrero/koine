@@ -54,6 +54,7 @@ import dev.koine.android.ui.AppViewModel
 import dev.koine.android.ui.MainShell
 import dev.koine.android.ui.agents.QuotasScreen
 import dev.koine.android.ui.agents.SessionsScreen
+import dev.koine.android.ui.settings.SettingsScreen
 import dev.koine.android.ui.chats.ChatThreadScreen
 import dev.koine.android.ui.chats.CreateGroupScreen
 import dev.koine.android.ui.chats.GroupDetailSheet
@@ -232,6 +233,15 @@ class MainActivity : FragmentActivity() {
                                 onRefresh = viewModel::refreshDevices,
                                 onRevoke = viewModel::revokeDevice,
                             )
+                        } else if (state.showSettingsScreen) {
+                            BackHandler { viewModel.closeSettings() }
+                            SettingsScreen(
+                                showOfflineAgents = state.showOfflineAgents,
+                                readAloudSpeed = state.readAloudSpeed,
+                                onToggleShowOfflineAgents = viewModel::setShowOfflineAgents,
+                                onSelectReadAloudSpeed = viewModel::setReadAloudSpeed,
+                                onBack = viewModel::closeSettings,
+                            )
                         } else if (state.showQuotasScreen) {
                             BackHandler { viewModel.closeQuotas() }
                             QuotasScreen(
@@ -240,6 +250,9 @@ class MainActivity : FragmentActivity() {
                                 hostLabels = state.hostLabels,
                                 onBack = viewModel::closeQuotas,
                                 onRefresh = viewModel::refreshAdminAgents,
+                                approvals = state.approvals,
+                                showOfflineAgents = state.showOfflineAgents,
+                                onOpenSettings = viewModel::openSettings,
                             )
                         } else if (state.showSessionsScreen) {
                             BackHandler { viewModel.closeSessions() }
@@ -374,6 +387,7 @@ class MainActivity : FragmentActivity() {
                                     favorites = state.favorites,
                                     favoritesSupported = state.favoritesSupported,
                                     isLoadingChats = state.isLoadingChats,
+                                    showOfflineAgents = state.showOfflineAgents,
                                     onSelectTab = viewModel::selectTab,
                                     onRefreshApprovals = viewModel::refreshApprovals,
                                     onApprove = viewModel::approve,
@@ -386,6 +400,7 @@ class MainActivity : FragmentActivity() {
                                     onCreateGroup = viewModel::openCreateGroup,
                                     onOpenQuotas = viewModel::openQuotas,
                                     onOpenSessions = viewModel::openSessions,
+                                    onOpenSettings = viewModel::openSettings,
                                     onOpenDevices = viewModel::openDevices,
                                     onLogout = viewModel::logout,
                                 )

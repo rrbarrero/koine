@@ -31,8 +31,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +62,7 @@ import dev.koine.android.data.model.QuotaPause
 import dev.koine.android.data.quota.QuotaLogic
 import dev.koine.android.data.quota.QuotaStateInfo
 import dev.koine.android.data.quota.TightestQuotaResult
+import dev.koine.android.data.settings.OfflineVisibilityLogic
 import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
 import dev.koine.android.ui.theme.KoineTheme
@@ -96,12 +95,13 @@ fun AgentsScreen(
     onOpenApprovals: () -> Unit,
     onOpenQuotas: () -> Unit = {},
     onOpenSessions: () -> Unit = {},
+    showOfflineAgents: Boolean = true,
+    onOpenSettings: () -> Unit = {},
     nowMs: Long = System.currentTimeMillis(),
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
     var query by rememberSaveable { mutableStateOf("") }
-    var onlineOnly by rememberSaveable { mutableStateOf(false) }
     var selectedQuotaAgentId by remember { mutableStateOf<String?>(null) }
     val unassignedLabel = stringResource(R.string.agents_unassigned_machine)
 
@@ -109,12 +109,18 @@ fun AgentsScreen(
         buildAgentEntries(cards, adminAgents, hostLabels, approvals, unassignedLabel, nowMs)
     }
 
-    val filtered = remember(entries, query, onlineOnly) {
+    val filtered = remember(entries, query, showOfflineAgents) {
         val q = query.trim().lowercase()
+        val searching = q.isNotEmpty()
         entries.filter { e ->
-            (!onlineOnly || e.online) &&
+            OfflineVisibilityLogic.shouldShowAgent(
+                online = e.online,
+                pendingApprovalsCount = e.pendingApprovalsCount,
+                showOfflineAgents = showOfflineAgents,
+                hasSearchQuery = searching,
+            ) &&
                 (
-                    q.isEmpty() ||
+                    !searching ||
                         e.displayName.lowercase().contains(q) ||
                         e.machineLabel.lowercase().contains(q) ||
                         (e.kind?.lowercase()?.contains(q) == true) ||
@@ -122,6 +128,12 @@ fun AgentsScreen(
                     )
         }
     }
+    val emptyBecauseAllOffline = OfflineVisibilityLogic.isEmptyBecauseAllOffline(
+        totalCount = entries.size,
+        visibleCount = filtered.size,
+        showOfflineAgents = showOfflineAgents,
+        hasSearchQuery = query.trim().isNotEmpty(),
+    )
 
     val groupedByMachine = remember(filtered) {
         filtered
@@ -243,21 +255,6 @@ fun AgentsScreen(
                         unfocusedContainerColor = colors.card,
                     ),
                 )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = onlineOnly,
-                        onClick = { onlineOnly = !onlineOnly },
-                        label = { Text(stringResource(R.string.agents_only_online)) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.brandSoft,
-                            selectedLabelColor = colors.brandInk,
-                        ),
-                    )
-                }
             }
         }
 
@@ -291,15 +288,30 @@ fun AgentsScreen(
                             )
                         }
                         Text(
-                            text = stringResource(R.string.agents_empty_title),
+                            text = stringResource(
+                                if (emptyBecauseAllOffline) R.string.offline_hidden_empty_title
+                                else R.string.agents_empty_title,
+                            ),
                             style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = stringResource(R.string.agents_empty_body),
+                            text = stringResource(
+                                if (emptyBecauseAllOffline) R.string.offline_hidden_empty_agents_body
+                                else R.string.agents_empty_body,
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.mutedForeground,
                             textAlign = TextAlign.Center,
                         )
+                        if (emptyBecauseAllOffline) {
+                            OutlinedButton(
+                                onClick = onOpenSettings,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(stringResource(R.string.offline_hidden_open_settings))
+                            }
+                        }
                     }
                 }
             }

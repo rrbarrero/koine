@@ -114,6 +114,9 @@ data class AppUiState(
     // Quotas & Groups management
     val showQuotasScreen: Boolean = false,
     val showSessionsScreen: Boolean = false,
+    val showSettingsScreen: Boolean = false,
+    val showOfflineAgents: Boolean = false,
+    val readAloudSpeed: Float = 1f,
     val launchers: List<LauncherInfo> = emptyList(),
     val isLoadingLaunchers: Boolean = false,
     val isSubmittingSession: Boolean = false,
@@ -147,6 +150,7 @@ class AppViewModel internal constructor(
 
     private val app = application
     private val notifications = (application as? KoineApplication)?.messageNotifications
+    private val settingsStore = (application as? KoineApplication)?.appSettingsStore
 
     private val _uiState = MutableStateFlow(
         AppUiState(
@@ -154,6 +158,8 @@ class AppViewModel internal constructor(
                 serverUrl = httpClient.lastServerUrl(),
                 canBiometricSignIn = biometricStore.hasEnrolledDevice(),
             ),
+            showOfflineAgents = settingsStore?.loadShowOfflineAgents() ?: false,
+            readAloudSpeed = ReadAloud.loadSpeed(application),
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
@@ -229,10 +235,14 @@ class AppViewModel internal constructor(
         ReadAloud.stop()
         notifications?.clear()
         httpClient.clearLocalSession()
+        val showOffline = settingsStore?.loadShowOfflineAgents() ?: _uiState.value.showOfflineAgents
+        val speed = ReadAloud.loadSpeed(app)
         _uiState.update {
             SessionStateLogic.buildLoggedOutState(
                 lastServerUrl = httpClient.lastServerUrl(),
                 hasEnrolledBiometricDevice = biometricStore.hasEnrolledDevice(),
+                showOfflineAgents = showOffline,
+                readAloudSpeed = speed,
             )
         }
     }
@@ -626,6 +636,32 @@ class AppViewModel internal constructor(
 
     fun closeQuotas() {
         _uiState.update { it.copy(showQuotasScreen = false) }
+    }
+
+    // ---- Settings ----
+
+    fun openSettings() {
+        _uiState.update {
+            it.copy(
+                showSettingsScreen = true,
+                showOfflineAgents = settingsStore?.loadShowOfflineAgents() ?: it.showOfflineAgents,
+                readAloudSpeed = ReadAloud.loadSpeed(app),
+            )
+        }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(showSettingsScreen = false) }
+    }
+
+    fun setShowOfflineAgents(show: Boolean) {
+        settingsStore?.saveShowOfflineAgents(show)
+        _uiState.update { it.copy(showOfflineAgents = show) }
+    }
+
+    fun setReadAloudSpeed(rate: Float) {
+        ReadAloud.setSpeed(app, rate)
+        _uiState.update { it.copy(readAloudSpeed = ReadAloud.speed.value) }
     }
 
     // ---- Sessions (Launchers) ----
@@ -1459,10 +1495,14 @@ class AppViewModel internal constructor(
         cancelAndResetChatSync()
         viewModelScope.launch {
             httpClient.logout()
+            val showOffline = settingsStore?.loadShowOfflineAgents() ?: _uiState.value.showOfflineAgents
+            val speed = ReadAloud.loadSpeed(app)
             _uiState.update {
                 SessionStateLogic.buildLoggedOutState(
                     lastServerUrl = httpClient.lastServerUrl(),
                     hasEnrolledBiometricDevice = biometricStore.hasEnrolledDevice(),
+                    showOfflineAgents = showOffline,
+                    readAloudSpeed = speed,
                 )
             }
         }

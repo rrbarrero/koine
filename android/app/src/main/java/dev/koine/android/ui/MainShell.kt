@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Badge
@@ -87,6 +88,7 @@ fun MainShell(
     favorites: Set<String> = emptySet(),
     favoritesSupported: Boolean = false,
     isLoadingChats: Boolean = false,
+    showOfflineAgents: Boolean = true,
     onSelectTab: (MainTab) -> Unit,
     onRefreshApprovals: () -> Unit,
     onApprove: (ApprovalItem) -> Unit,
@@ -99,6 +101,7 @@ fun MainShell(
     onCreateGroup: () -> Unit = {},
     onOpenQuotas: () -> Unit = {},
     onOpenSessions: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onOpenDevices: () -> Unit = {},
     onLogout: () -> Unit,
 ) {
@@ -198,6 +201,20 @@ fun MainShell(
                                 onClick = {
                                     showAccountMenu = false
                                     onOpenDevices()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.account_settings)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Settings,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showAccountMenu = false
+                                    onOpenSettings()
                                 },
                             )
                             DropdownMenuItem(
@@ -347,6 +364,8 @@ fun MainShell(
                     onOpenApprovals = { onSelectTab(MainTab.Approvals) },
                     onToggleFavorite = onToggleFavorite,
                     onCreateGroup = onCreateGroup,
+                    showOfflineAgents = showOfflineAgents,
+                    onOpenSettings = onOpenSettings,
                 )
                 MainTab.Agents -> AgentsScreen(
                     cards = cards,
@@ -358,6 +377,8 @@ fun MainShell(
                     onOpenApprovals = { onSelectTab(MainTab.Approvals) },
                     onOpenQuotas = onOpenQuotas,
                     onOpenSessions = onOpenSessions,
+                    showOfflineAgents = showOfflineAgents,
+                    onOpenSettings = onOpenSettings,
                 )
             }
         }

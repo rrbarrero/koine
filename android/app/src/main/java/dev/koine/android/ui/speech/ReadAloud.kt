@@ -40,11 +40,24 @@ internal object ReadAloud {
         if (warnedLanguages.add(language)) notice.value = R.string.speech_fallback
     }
 
-    private val rates = listOf(1f, 1.25f, 1.5f)
+    val SUPPORTED_RATES = listOf(1f, 1.25f, 1.5f)
     private fun preferences(context: Context) = context.getSharedPreferences("read_aloud", Context.MODE_PRIVATE)
 
+    fun loadSpeed(context: Context): Float {
+        val saved = preferences(context).getFloat("speed", 1f)
+        val normalized = if (saved in SUPPORTED_RATES) saved else 1f
+        speed.value = normalized
+        return normalized
+    }
+
+    fun setSpeed(context: Context, rate: Float) {
+        val normalized = if (rate in SUPPORTED_RATES) rate else 1f
+        speed.value = normalized
+        preferences(context).edit().putFloat("speed", normalized).apply()
+    }
+
     fun play(context: Context, message: ChatMessage) {
-        speed.value = preferences(context).getFloat("speed", 1f)
+        loadSpeed(context)
         notice.value = null
         current.value = message
         try {
@@ -56,8 +69,8 @@ internal object ReadAloud {
     }
 
     fun cycleSpeed(context: Context) {
-        speed.value = rates[(rates.indexOf(speed.value) + 1) % rates.size]
-        preferences(context).edit().putFloat("speed", speed.value).apply()
+        val next = SUPPORTED_RATES[(SUPPORTED_RATES.indexOf(speed.value) + 1) % SUPPORTED_RATES.size]
+        setSpeed(context, next)
     }
 
     fun stop() {

@@ -38,6 +38,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -100,6 +101,8 @@ fun ChatsListScreen(
     onOpenApprovals: () -> Unit = {},
     onToggleFavorite: (ChatTarget) -> Unit = {},
     onCreateGroup: () -> Unit = {},
+    showOfflineAgents: Boolean = true,
+    onOpenSettings: () -> Unit = {},
     nowMsOverride: Long? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -144,6 +147,7 @@ fun ChatsListScreen(
         approvals,
         effectiveFavorites,
         query,
+        showOfflineAgents,
         liveNowMs,
     ) {
         ChatLogic.buildChatListSections(
@@ -155,8 +159,39 @@ fun ChatsListScreen(
             approvals = approvals,
             favorites = effectiveFavorites,
             query = query,
+            showOfflineAgents = showOfflineAgents,
             nowMs = liveNowMs,
         )
+    }
+    val emptyBecauseAllOffline = remember(
+        sections.isEmpty,
+        showOfflineAgents,
+        query,
+        agentSummaries,
+        groupSummaries,
+        groups,
+        cards,
+        hostLabels,
+        approvals,
+        effectiveFavorites,
+        liveNowMs,
+    ) {
+        if (!sections.isEmpty || showOfflineAgents || query.isNotBlank()) {
+            false
+        } else {
+            !ChatLogic.buildChatListSections(
+                agentSummaries = agentSummaries,
+                groupSummaries = groupSummaries,
+                groups = groups,
+                cards = cards,
+                hostLabels = hostLabels,
+                approvals = approvals,
+                favorites = effectiveFavorites,
+                query = "",
+                showOfflineAgents = true,
+                nowMs = liveNowMs,
+            ).isEmpty
+        }
     }
 
     val listState = rememberLazyListState()
@@ -358,14 +393,20 @@ fun ChatsListScreen(
                         }
                         Text(
                             text = stringResource(
-                                if (searching) R.string.chats_empty_search_title else R.string.chats_empty_title,
+                                when {
+                                    searching -> R.string.chats_empty_search_title
+                                    emptyBecauseAllOffline -> R.string.offline_hidden_empty_title
+                                    else -> R.string.chats_empty_title
+                                },
                             ),
                             style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center,
                         )
                         Text(
                             text = stringResource(
                                 when {
                                     searching -> R.string.chats_empty_search_body
+                                    emptyBecauseAllOffline -> R.string.offline_hidden_empty_chats_body
                                     hasAnyChatsOrGroups -> R.string.chats_empty_hint_agents
                                     else -> R.string.chats_empty_body
                                 },
@@ -374,6 +415,14 @@ fun ChatsListScreen(
                             color = colors.mutedForeground,
                             textAlign = TextAlign.Center,
                         )
+                        if (emptyBecauseAllOffline) {
+                            OutlinedButton(
+                                onClick = onOpenSettings,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(stringResource(R.string.offline_hidden_open_settings))
+                            }
+                        }
                     }
                 }
             }

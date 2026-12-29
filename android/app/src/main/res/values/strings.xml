@@ -143,7 +143,6 @@
     <!-- Agents -->
     <string name="agents_title">Agents</string>
     <string name="agents_search_placeholder">Filter by name, machine, or kind…</string>
-    <string name="agents_only_online">Online only</string>
     <string name="agents_empty_title">No agents found</string>
     <string name="agents_empty_body">Enrolled agents will show up here with their live status and machine.</string>
     <string name="agents_status_online">Online</string>
@@ -347,4 +346,17 @@
     <string name="notif_reply_uncertain">Could not confirm delivery. Open chat before resending to avoid duplicates.</string>
     <string name="notif_reply_failed">Could not send reply. Tap to open chat with your draft.</string>
     <string name="notif_reply_failed_detail">Could not send reply (%1$s). Tap to open chat.</string>
+
+    <!-- Settings & offline visibility -->
+    <string name="account_settings">Settings</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_show_offline_title">Show offline agents</string>
+    <string name="settings_show_offline_body">When off, offline agents are hidden in Agents, Quotas, and Chats (except unread, pending approvals, and favorites).</string>
+    <string name="settings_speech_speed_title">Read-aloud speed</string>
+    <string name="settings_speech_speed_body">Playback speed used when reading messages aloud.</string>
+    <string name="offline_hidden_empty_title">All agents are offline</string>
+    <string name="offline_hidden_empty_agents_body">Offline agents are hidden by your Settings. Search still finds them.</string>
+    <string name="offline_hidden_empty_chats_body">All your agents are offline and hidden by Settings. Search still finds them.</string>
+    <string name="offline_hidden_empty_quotas_body">All agents with quotas are offline and hidden by Settings. Search still finds them.</string>
+    <string name="offline_hidden_open_settings">Open Settings</string>
 </resources>

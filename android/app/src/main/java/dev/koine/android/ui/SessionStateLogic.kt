@@ -56,6 +56,8 @@ object SessionStateLogic {
     fun buildLoggedOutState(
         lastServerUrl: String,
         hasEnrolledBiometricDevice: Boolean,
+        showOfflineAgents: Boolean = false,
+        readAloudSpeed: Float = 1f,
     ): AppUiState {
         return AppUiState(
             screen = AppScreen.Login,
@@ -63,6 +65,8 @@ object SessionStateLogic {
                 serverUrl = lastServerUrl,
                 canBiometricSignIn = hasEnrolledBiometricDevice,
             ),
+            showOfflineAgents = showOfflineAgents,
+            readAloudSpeed = readAloudSpeed,
         )
     }
 
@@ -76,6 +80,8 @@ object SessionStateLogic {
             hasChosenInitialTab = true,
             showDevicesScreen = false,
             showQuotasScreen = false,
+            showSessionsScreen = false,
+            showSettingsScreen = false,
             showCreateGroupScreen = false,
             showGroupDetailSheet = false,
             groupDetailErrorMessage = null,
@@ -97,6 +103,8 @@ object SessionStateLogic {
             hasChosenInitialTab = true,
             showDevicesScreen = false,
             showQuotasScreen = false,
+            showSessionsScreen = false,
+            showSettingsScreen = false,
             showCreateGroupScreen = false,
             showGroupDetailSheet = false,
             groupDetailErrorMessage = null,
