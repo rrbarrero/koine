@@ -6,6 +6,11 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A machine without the `hostname` command, such as a Steam Deck, showed as
+  "unknown". Its name now comes from the kernel.
+
 ## [0.28.0] - 2026-12-29
 
 ### Added

@@ -15,6 +15,7 @@ use koine_protocol::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::adapters::host::hostname;
 use crate::adapters::logs::Journal;
 use crate::adapters::machine;
 use crate::adapters::mqtt::{self, BrokerUrl, BusOptions, Connection, MqttBus};
@@ -315,15 +316,4 @@ async fn answer(
     };
     signer.sign(&mut env);
     bus.publish(&env).await
-}
-
-fn hostname() -> String {
-    std::process::Command::new("hostname")
-        .arg("-s")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".into())
 }

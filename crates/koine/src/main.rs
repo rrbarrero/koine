@@ -14,6 +14,7 @@ use koine::adapters::alias_file::{AliasFile, starting_alias};
 use koine::adapters::approvals;
 use koine::adapters::blob_http::{HttpBlobStore, default_cache_dir};
 use koine::adapters::blob_s3::{S3BlobStore, S3Location};
+use koine::adapters::host::hostname;
 use koine::adapters::logs::Journal;
 use koine::adapters::machine;
 use koine::adapters::mcp::McpServer;
@@ -276,17 +277,6 @@ async fn settings(args: &BridgeArgs, cwd: &Path) -> anyhow::Result<Settings> {
             .transpose()?,
         ca_cert: args.ca_cert.clone(),
     })
-}
-
-fn hostname() -> String {
-    std::process::Command::new("hostname")
-        .arg("-s")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".into())
 }
 
 /// The bridge's telemetry, kept where `async_main` can report the stop and

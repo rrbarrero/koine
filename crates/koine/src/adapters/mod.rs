@@ -8,6 +8,7 @@ pub mod approvals;
 pub mod blob_http;
 pub mod blob_s3;
 pub mod git;
+pub mod host;
 pub mod logs;
 pub mod machine;
 pub mod mcp;
