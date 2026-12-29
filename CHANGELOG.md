@@ -6,6 +6,18 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The panel lists each machine once, with all its agents. One whose hostname
+  changed, or with agents that never connected, showed several times, each
+  marked **Same machine as** the others. The entry goes by the host its
+  connected agents report, and keeps the name you gave the earlier one. Only
+  connected agents of a machine that report different hosts at once still get
+  an entry per host, with that mark.
+- **Remove host** takes every agent of the entry, whatever host it last
+  reported, and lists them all first, also those that were never enrolled. It
+  does nothing if one of them connects before you confirm.
+
 ## [0.28.1] - 2026-12-29
 
 ### Fixed

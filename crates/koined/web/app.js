@@ -37,6 +37,9 @@ const state = {
   selecting: false,    // choosing agents to write to several at once
   launchers: [],       // hosts that run `koine launcher`
   hostLabels: new Map(), // detected host name -> name the panel shows instead
+  entries: [],         // the agent list, an entry per machine (see hostEntries)
+  entryHosts: new Map(), // "<ns>:<machine>" -> host its entry shows
+  carriedLabels: new Map(), // host -> label its machine had under an earlier name
   activity: null,      // agent whose events #activity-dialog shows: { id, events, oldest, more }
   summaryWindow: "24h", // window of the Activity view: 1h, 24h, 7d or 30d
   usagePairs: false, // whether every message pair shows, not just the busiest
@@ -46,7 +49,7 @@ const state = {
 const $ = (id) => document.getElementById(id);
 
 // The name the panel shows for a host: its label, or the name it detected.
-const hostName = (host) => state.hostLabels.get(host) || host;
+const hostName = (host) => state.hostLabels.get(host) || state.carriedLabels.get(host) || host;
 
 function el(tag, props, ...children) {
   const node = document.createElement(tag);
@@ -381,7 +384,8 @@ function loadAgentView() {
   }
   return {
     showOffline: saved?.showOffline === true,
-    // Hosts whose agents are folded away ("" is the unknown host).
+    // Entries whose agents are folded away, by every key they have
+    // (entryKeys); "" is the unknown host.
     collapsedHosts: new Set(Array.isArray(saved?.collapsedHosts)
       ? saved.collapsedHosts.filter((host) => typeof host === "string") : []),
   };
@@ -649,16 +653,19 @@ async function restorePair(p) {
 // changed since some of them last connected.
 const machineAgentRows = (m) => agentRows().filter((r) => r.agent?.machine === m.name && r.namespace === m.namespace);
 
-// The hosts the machine's agents report, but `host`.
-const machineOtherHosts = (m, host) => [...new Set(machineAgentRows(m).map((r) => r.host))].filter((h) => h !== host);
-
 // One line per agent an action takes: its name, host and state.
 function affectedAgents(items) {
   return el("ul", { class: "confirm-agents" }, items.map((a) => el("li", { class: "confirm-agent", "data-state": a.online ? "online" : "offline" },
     el("span", { class: "confirm-agent-dot", "aria-hidden": "true" }),
     el("span", { class: "confirm-agent-name", title: a.id, text: a.name }),
-    el("span", { class: "confirm-agent-meta", text: `${hostName(a.host) || "Unknown host"} · ${a.online ? "Online" : "Offline"}` }))));
+    el("span", { class: "confirm-agent-meta", text: `${hostNames(a.host)} · ${a.online ? "Online" : "Offline"}` }))));
 }
+
+// The name a host shows and, when it is another, the one it detected.
+const hostNames = (host) => {
+  const name = hostName(host) || "Unknown host";
+  return host && name !== host ? `${name} (${host})` : name;
+};
 
 const affectedRow = (r) => ({ id: r.id, name: r.card?.alias || r.agentId, host: r.host, online: r.status === "online" });
 
@@ -685,8 +692,8 @@ async function cutMachine(m, disconnect) {
 async function disableMachine(m) {
   const rows = machineAgentRows(m).filter((r) => r.agent.enabled);
   const online = rows.filter((r) => r.status === "online");
-  const hosts = new Set(rows.map((r) => r.host));
-  const where = hosts.size > 1 ? `, on ${hosts.size} hosts,` : "";
+  const hosts = state.entries.filter((e) => [...e.machines].some((x) => x.id === m.id)).length;
+  const where = hosts > 1 ? `, on ${hosts} hosts,` : "";
   const text = rows.length
     ? `Its ${plural(rows.length, "enabled agent")}${where} ${rows.length === 1 ? "is" : "are"} disconnected at once and cannot reconnect${online.length ? `; ${online.length} ${online.length === 1 ? "is" : "are"} online now` : ""}.`
     : "It has no enabled agents. Its bridges cannot create new ones.";
@@ -1189,12 +1196,12 @@ function agentMenu(anchor, row) {
   ], head);
 }
 
-// The launcher sessions an agent may be running in: same host, client and
-// project, on a launcher that shows terminals.
-function agentTerminals({ status, host, kind, card }) {
-  if (status !== "online" || !host || !card.cwd) return [];
-  return state.launchers
-    .filter((l) => l.host === host && (l.terminal === "view" || l.terminal === "control"))
+// The launcher sessions an agent may be running in: same entry of the list,
+// client and project, on a launcher that shows terminals.
+function agentTerminals({ status, kind, card }, entry) {
+  if (status !== "online" || !card.cwd) return [];
+  return entry.launchers
+    .filter((l) => l.terminal === "view" || l.terminal === "control")
     .flatMap((launcher) => launcher.sessions
       .filter((s) => s.client === kind && s.project === card.cwd)
       .map((session) => ({ launcher, session })));
@@ -1202,11 +1209,11 @@ function agentTerminals({ status, host, kind, card }) {
 
 // Opens the agent's terminal. When several sessions match, or another agent
 // matches the same one, the list of sessions opens instead of a guess.
-function terminalButton(row, displayName) {
-  const found = agentTerminals(row);
+function terminalButton(row, entry, displayName) {
+  const found = agentTerminals(row, entry);
   if (!found.length) return null;
   const open = () => {
-    const twins = agentRows().filter((r) => r.status === "online" && r.host === row.host && r.kind === row.kind && r.card.cwd === row.card.cwd);
+    const twins = entry.all.filter((r) => r.status === "online" && r.kind === row.kind && r.card.cwd === row.card.cwd);
     if (found.length === 1 && twins.length <= 1) openTerminal(found[0].launcher, found[0].session);
     else openSessions(found[0].launcher.id);
   };
@@ -1215,7 +1222,7 @@ function terminalButton(row, displayName) {
   return btn;
 }
 
-function renderAgentRow(row, showNamespace) {
+function renderAgentRow(row, entry, showNamespace) {
   const { id, namespace, agentId, agent, card, kind, client, status: presence } = row;
   const online = presence === "online";
   const unread = state.unread.get(id) || 0;
@@ -1230,7 +1237,7 @@ function renderAgentRow(row, showNamespace) {
     agent && !agent.enabled ? el("span", { class: "flag", "data-tone": "danger", text: "Disabled" }) : null,
     !agent ? el("span", { class: "flag", text: "Not enrolled" }) : null,
     key.odd ? el("span", { class: "flag", "data-tone": "danger", text: "Key differs" }) : null,
-    selecting ? null : terminalButton(row, displayName),
+    selecting ? null : terminalButton(row, entry, displayName),
   ].filter(Boolean);
   const pick = selecting
     ? el("input", { type: "checkbox", class: "input agent-pick", "aria-label": `Select ${displayName}`,
@@ -1269,25 +1276,129 @@ function renderAgentRow(row, showNamespace) {
   );
 }
 
-// One section per host: its agents, the machine behind them and its menu.
-function hostSections(all, shown) {
-  const byHost = new Map();
-  const add = (host) => {
-    if (!byHost.has(host)) byHost.set(host, { host, all: [], shown: [], machines: new Set() });
-    return byHost.get(host);
-  };
-  for (const r of all) add(r.host).all.push(r);
-  for (const r of shown) byHost.get(r.host).shown.push(r);
-  // A machine belongs to every host its agents report: after a hostname
-  // change it has agents under both names. One with no agents yet goes
-  // under its own name.
-  for (const m of state.machines) {
-    const mine = [...byHost.values()].filter((s) => s.all.some((r) => r.agent?.machine === m.name && r.namespace === m.namespace));
-    for (const s of mine.length ? mine : [byHost.get(m.name) || add(m.name)]) s.machines.add(m);
+// ---------- one entry per machine ----------
+// From here to entryLabels, functions of what they are given only.
+
+const isOnline = (r) => r.status === "online";
+const machineIdOf = (r) => (r.agent?.machine ? `${r.namespace}:${r.agent.machine}` : null);
+const cardTime = (r) => Date.parse(r.card?.since) || 0;
+// The row with the latest card; the host settles a tie.
+const latestRow = (rows) => rows.reduce((best, r) => (
+  !best || cardTime(r) > cardTime(best) || (cardTime(r) === cardTime(best) && r.host < best.host) ? r : best), null);
+
+// The hosts a machine shows under and the main one, which also takes the
+// agents that report none of them: offline ones from before a hostname
+// change and those without a card. Two at once only when connected agents
+// report them: more than one computer may be using the enrolment. A launcher
+// does not count beside other agents, since it can keep running through a
+// hostname change.
+// `before` is the main one shown last: cards are published again and again,
+// so the latest one alone would move those agents back and forth.
+function machineHosts(rows, before) {
+  const reporting = rows.filter((r) => r.card?.host);
+  const online = reporting.filter(isOnline);
+  const agents = online.filter((r) => r.kind !== "launcher");
+  const deciding = agents.length ? agents : online;
+  if (!deciding.length) {
+    const main = (latestRow(reporting) || rows[0]).host;
+    return { main, hosts: new Set([main]) };
   }
-  for (const l of state.launchers) if (l.host) add(l.host);
-  return [...byHost.values()].sort((a, b) => (a.host === "") - (b.host === "")
-    || hostName(a.host).localeCompare(hostName(b.host)) || a.host.localeCompare(b.host));
+  const hosts = new Set(deciding.map((r) => r.host));
+  return { main: hosts.has(before) ? before : latestRow(deciding).host, hosts };
+}
+
+// The entries of the agent list: one per machine, or per host for agents
+// without one. Machines on the same host share an entry. Each has:
+//   host       the one it goes by
+//   all        its agents; every agent is in one entry
+//   machines   the machines with agents there
+//   launchers  the launchers that run there
+//   hosts      `host` and the earlier ones only it answers for, latest first
+//   alsoOn     hosts of other entries that share a machine with it
+// `before` maps machines to the host their entry had.
+function hostEntries(rows, machines, launchers, before = new Map()) {
+  const byMachine = new Map();
+  for (const r of rows) {
+    const id = machineIdOf(r);
+    if (id) byMachine.set(id, [...(byMachine.get(id) || []), r]);
+  }
+  const placed = new Map([...byMachine].map(([id, mine]) => [id, machineHosts(mine, before.get(id))]));
+  const entries = new Map();
+  const at = (host) => {
+    if (!entries.has(host)) entries.set(host, { host, all: [], machines: new Set(), launchers: [], hosts: [host], alsoOn: new Set() });
+    return entries.get(host);
+  };
+  for (const r of rows) {
+    const place = placed.get(machineIdOf(r));
+    at(!place || place.hosts.has(r.host) ? r.host : place.main).all.push(r);
+  }
+  for (const m of machines) {
+    const mine = [...entries.values()].filter((e) => e.all.some((r) => machineIdOf(r) === m.id));
+    // One with no agents yet goes under its own name.
+    for (const e of mine.length ? mine : [at(m.name)]) {
+      e.machines.add(m);
+      for (const other of mine) if (other !== e) e.alsoOn.add(other.host);
+    }
+  }
+  // An earlier host answers for one entry: the one with its latest agent,
+  // unless it has its own.
+  const claims = new Map();
+  for (const e of entries.values()) {
+    for (const r of e.all) {
+      const held = claims.get(r.host);
+      if (!entries.has(r.host) && (!held || cardTime(r) > held.time)) claims.set(r.host, { entry: e, time: cardTime(r) });
+    }
+  }
+  for (const [host, { entry }] of [...claims].sort((a, b) => b[1].time - a[1].time)) entry.hosts.push(host);
+  for (const l of launchers) {
+    const list = [...entries.values()];
+    const entry = list.find((e) => e.all.some((r) => r.id === l.id)) || list.find((e) => e.hosts.includes(l.host)) || (l.host && at(l.host));
+    if (entry) entry.launchers.push(l);
+  }
+  return { entries: [...entries.values()], main: new Map([...placed].map(([id, p]) => [id, p.main])) };
+}
+
+// What an entry is known by while its host changes: its hosts and, unless
+// another entry has them too, its machines.
+const entryKeys = (e) => [...e.hosts, ...(e.alsoOn.size ? [] : [...e.machines].map((m) => `machine ${m.id}`))];
+
+// The entry that `entry`, drawn before, is now.
+function currentEntry(entries, entry) {
+  const keys = new Set(entryKeys(entry));
+  return entries.find((e) => e.host === entry.host) || entries.find((e) => entryKeys(e).some((k) => keys.has(k)));
+}
+
+// What removing an entry takes: `rows` in all, with the machines that have
+// every agent there. The other machines stay, and only their agents there go.
+function entryRemoval(entry, rows) {
+  const here = new Set(entry.all.map((r) => r.id));
+  const whole = (m) => rows.every((r) => machineIdOf(r) !== m.id || here.has(r.id));
+  const machines = [...entry.machines].filter(whole);
+  const withMachine = (r) => machines.some((m) => m.id === machineIdOf(r));
+  return {
+    rows: entry.all,
+    machines,
+    kept: [...entry.machines].filter((m) => !whole(m)),
+    agents: entry.all.filter((r) => r.agent && !withMachine(r)),
+    cards: entry.all.filter((r) => r.card && !withMachine(r)),
+  };
+}
+
+// Labels an entry keeps from an earlier host while its own has none.
+function entryLabels(entries, labels) {
+  const carried = new Map();
+  for (const e of entries) {
+    const from = labels.has(e.host) ? null : e.hosts.find((h) => labels.has(h));
+    if (from) carried.set(e.host, labels.get(from));
+  }
+  return carried;
+}
+
+function updateEntries() {
+  const { entries, main } = hostEntries(agentRows(), state.machines, state.launchers, state.entryHosts);
+  state.entries = entries;
+  state.entryHosts = main;
+  state.carriedLabels = entryLabels(entries, state.hostLabels);
 }
 
 // Each host gets a mark that is always the same for the same name: a
@@ -1396,7 +1507,7 @@ function hostPlatform(section) {
     seen.set(key, (seen.get(key) || 0) + 1);
   };
   for (const r of section.all) count(r.card?.os, r.card?.arch);
-  for (const l of state.launchers) if (l.host === section.host) count(l.os, l.arch);
+  for (const l of section.entry.launchers) count(l.os, l.arch);
   if (!seen.size) return null;
   const [os, arch] = [...seen].sort((a, b) => b[1] - a[1])[0][0].split("\n");
   return { os, arch };
@@ -1422,17 +1533,19 @@ function hostSystem(platform) {
 }
 
 function hostMenu(anchor, section) {
-  const { host, all } = section;
+  const { entry, all } = section;
+  const { host } = entry;
   const name = hostName(host);
-  const launcher = state.launchers.find((l) => l.host === host);
+  const launcher = entry.launchers[0];
   const online = all.filter((r) => r.status === "online" && r.card).map((r) => r.id);
   // Every namespace, not only the one in view.
-  const anyOnline = agentRows().some((r) => r.host === host && r.status === "online");
-  const machines = [...section.machines];
+  const anyOnline = entry.all.some(isOnline);
+  const machines = [...entry.machines];
   const facts = machines.flatMap((m) => {
     const created = state.agents.filter((a) => a.namespace === m.namespace && a.machine === m.name);
     const prefix = machines.length > 1 ? `${m.name}: ` : "";
-    const elsewhere = machineOtherHosts(m, host).map((h) => hostName(h) || "an unknown host");
+    const elsewhere = state.entries.filter((e) => e.host !== host && [...e.machines].some((x) => x.id === m.id))
+      .map((e) => hostName(e.host) || "an unknown host");
     return [
       [`${prefix}Access`, m.enabled ? "Enabled" : "Disabled"],
       ["Machine", m.name],
@@ -1442,9 +1555,11 @@ function hostMenu(anchor, section) {
       ["Connected", fmtTime(m.created_at)],
     ].filter(Boolean).flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]);
   });
+  const earlier = [...new Set(entry.all.map((r) => r.card?.host))].filter((h) => h && h !== host);
+  if (earlier.length) facts.unshift(el("dt", { text: "Also seen as" }), el("dd", { text: earlier.join(", ") }));
   if (host && name !== host) facts.unshift(el("dt", { text: "Detected as" }), el("dd", { text: host }));
   openMenu(anchor, `Actions for ${name || "unknown host"}`, [
-    host && { label: "Rename host", run: () => openHostRename(host) },
+    host && { label: "Rename host", run: () => openHostRename(entry) },
     host && "-",
     launcher && { label: "Start or see open sessions", run: () => openSessions(launcher.id) },
     online.length && { label: `Write to its ${plural(online.length, "online agent")}`, run: () => openCircular(online) },
@@ -1453,41 +1568,42 @@ function hostMenu(anchor, section) {
     })),
     "-",
     // Only a host with nothing connected can go.
-    !anyOnline && !launcher && { label: "Remove host", run: () => removeHost(section), danger: true },
+    !anyOnline && !launcher && { label: "Remove host", run: () => removeHost(entry), danger: true },
   ], facts.length ? el("dl", { class: "menu-facts" }, facts) : null);
 }
 
-// Removes everything that keeps a host in the list: its agents, their
-// cards, and the machines whose agents are all here. A machine with agents
-// on another host (its hostname changed) stays, with those agents: only
-// its agents here go. Each step goes on when another fails.
-async function removeHost(section) {
-  const name = hostName(section.host) || "this host";
-  const rows = agentRows();
-  const here = rows.filter((r) => r.host === section.host);
-  if (here.some((r) => r.status === "online")) {
+// Removes everything that keeps an entry in the list: its agents, their
+// cards, and the machines whose agents are all there. Each step goes on when
+// another fails.
+async function removeHost(drawn) {
+  // The list may have changed under the menu.
+  const entry = currentEntry(state.entries, drawn);
+  if (!entry) return;
+  const name = hostName(entry.host) || "this host";
+  if (entry.all.some(isOnline)) {
     flash(`${name} has agents online; disconnect them first.`, true);
     return;
   }
-  const ofMachine = (m) => (r) => r.agent?.machine === m.name && r.namespace === m.namespace;
-  const machines = [...section.machines].filter((m) => rows.filter(ofMachine(m)).every((r) => r.host === section.host));
-  const kept = [...section.machines].filter((m) => !machines.includes(m));
-  const fromMachine = (r) => machines.some((m) => ofMachine(m)(r));
-  const agents = here.filter((r) => r.agent);
-  const rest = agents.filter((r) => !fromMachine(r));
-  const cards = here.filter((r) => r.card && !fromMachine(r));
+  const { rows, machines, kept, agents: rest, cards } = entryRemoval(entry, agentRows());
+  const agents = rows.filter((r) => r.agent).length;
   const parts = [
     machines.length && plural(machines.length, "machine"),
-    agents.length && plural(agents.length, "agent"),
+    agents && plural(agents, "agent"),
     cards.length && plural(cards.length, "card"),
   ].filter(Boolean);
   const what = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] || "nothing";
-  const stays = kept.map((m) => `Machine ${m.name} stays, with its agents on ${machineOtherHosts(m, section.host).map((h) => hostName(h) || "an unknown host").join(", ")}.`);
+  const stays = kept.map((m) => `Machine ${m.name} stays, with its agents elsewhere.`);
   if (!await ask(`Remove ${name}?`,
     [`Deletes ${what}.`, ...stays,
       machines.length ? "To come back, the host needs a new invitation." : "An agent that connects again brings it back.",
       "The audit trail keeps its history."].join(" "),
-    "Remove host", true, agents.length ? affectedAgents(agents.map(affectedRow)) : null)) return;
+    "Remove host", true, rows.length ? affectedAgents(rows.map(affectedRow)) : null)) return;
+  // Only what was listed, and only if none of it connected meanwhile.
+  const listed = new Set(rows.map((r) => r.id));
+  if (agentRows().some((r) => (listed.has(r.id) ? isOnline(r) : machines.some((m) => m.id === machineIdOf(r))))) {
+    flash(`${name} was not removed: its agents changed while you decided. Look at them again.`, true);
+    return;
+  }
   const path = encodeURIComponent;
   const steps = [
     ...machines.map((m) => async () => {
@@ -1515,16 +1631,17 @@ async function removeHost(section) {
 }
 
 function renderHost(section, showNamespace, filtered) {
-  const { host, all, shown } = section;
+  const { entry, all, shown } = section;
+  const { host } = entry;
   const name = hostName(host);
   const online = all.filter((r) => r.status === "online").length;
   const offline = all.filter((r) => r.status !== "online" && (r.card || r.agent?.enabled)).length;
   const pending = all.reduce((sum, r) => sum + activeApprovalsForAgent(r.id).length, 0);
   const dormant = shown.length === 0;
-  const open = !dormant && !agentView.collapsedHosts.has(host);
+  const open = !dormant && !isFolded(entry);
   const listId = `host-${host || "unknown"}`.replace(/[^\w-]/g, "_");
-  const disabledMachine = [...section.machines].some((m) => !m.enabled);
-  const sameMachine = [...new Set([...section.machines].flatMap((m) => machineOtherHosts(m, host)))].map((h) => hostName(h) || "an unknown host");
+  const disabledMachine = [...entry.machines].some((m) => !m.enabled);
+  const sameMachine = [...entry.alsoOn].map((h) => hostName(h) || "an unknown host");
   const summary = [
     online ? `${online} online` : "Nothing online",
     offline ? `${offline} offline` : "",
@@ -1546,7 +1663,7 @@ function renderHost(section, showNamespace, filtered) {
           type: "button", class: "host-toggle", "data-host": host,
           "aria-expanded": dormant ? undefined : String(open), "aria-controls": dormant ? undefined : listId,
           disabled: dormant,
-          onclick: () => toggleAgentHost(host),
+          onclick: () => toggleAgentHost(entry),
         },
         dormant ? null : el("span", { class: "host-chevron", "aria-hidden": "true" }),
         hostMark(host, name),
@@ -1554,25 +1671,47 @@ function renderHost(section, showNamespace, filtered) {
         hostSystem(hostPlatform(section)),
         el("span", { class: "host-summary", text: dormant && filtered ? "No matches" : summary }),
         disabledMachine ? el("span", { class: "flag", "data-tone": "danger", text: "Machine disabled" }) : null,
-        sameMachine.length ? el("span", { class: "flag", title: "Its machine also has agents there: the hostname changed, or more than one computer uses it.",
+        sameMachine.length ? el("span", { class: "flag", title: "Agents of its machine are connected under both names at once: more than one computer may be using its enrolment, or some have not restarted since the hostname changed.",
           text: `Same machine as ${sameMachine.join(", ")}` }) : null,
         pending && !open ? el("span", { class: "host-approval-badge tabular-nums" },
           el("span", { class: "approval-pulse", "aria-hidden": "true" }), `${pending} pending`) : null)),
       moreButton(`Machine actions for ${name || "unknown host"}`, (btn) => hostMenu(btn, section))),
-    open ? el("ul", { class: "agent-list", id: listId }, shown.map((r) => renderAgentRow(r, showNamespace))) : null);
+    open ? el("ul", { class: "agent-list", id: listId }, shown.map((r) => renderAgentRow(r, entry, showNamespace))) : null);
 }
 
-function toggleAgentHost(host) {
-  if (!agentView.collapsedHosts.delete(host)) agentView.collapsedHosts.add(host);
+const isFolded = (entry) => entryKeys(entry).some((k) => agentView.collapsedHosts.has(k));
+
+function toggleAgentHost(drawn) {
+  const entry = currentEntry(state.entries, drawn) || drawn;
+  if (isFolded(entry)) {
+    // Its machines too: they were folded with it, if it had them alone.
+    for (const k of [...entryKeys(entry), ...[...entry.machines].map((m) => `machine ${m.id}`)]) agentView.collapsedHosts.delete(k);
+  } else {
+    for (const k of entryKeys(entry)) agentView.collapsedHosts.add(k);
+  }
   saveAgentView();
   renderAgents();
-  // The list is rebuilt: keep the keyboard on the same heading.
-  for (const b of $("agents-hosts").querySelectorAll(".host-toggle")) {
-    if (b.dataset.host === host) { b.focus(); break; }
-  }
 }
 
+// Draws the entries again keeping the keyboard on the same heading or menu
+// button, whatever host the entry goes by now.
+function drawHosts(sections, draw) {
+  const list = $("agents-hosts");
+  const control = ".host-toggle, .host-head > .icon-btn";
+  const focused = document.activeElement?.closest(control);
+  const at = focused && list.contains(focused) ? [...list.children].indexOf(focused.closest(".host")) : -1;
+  const was = drawnEntries[at];
+  drawnEntries = sections.map((s) => s.entry);
+  list.replaceChildren(...sections.map(draw));
+  const now = was && currentEntry(drawnEntries, was);
+  if (!now) return;
+  const toggle = focused.matches(".host-toggle");
+  list.children[drawnEntries.indexOf(now)].querySelector(toggle ? ".host-toggle" : ".host-head > .icon-btn")?.focus({ preventScroll: true });
+}
+let drawnEntries = [];
+
 function renderAgents() {
+  updateEntries();
   renderChatHeader();
   renderQuotaDialog();
   renderApprovalIndicators();
@@ -1585,14 +1724,15 @@ function renderAgents() {
   const filters = [namespace, groupId, kind, accessFilter].filter(Boolean).length;
   const filtered = Boolean(filters || query);
   const group = state.groups.find((g) => g.id === groupId);
-  const inScope = rows.filter((r) => !namespace || r.namespace === namespace);
+  const entryOf = new Map(state.entries.flatMap((e) => e.all.map((r) => [r.id, e])));
   const matches = (r) => {
     if (namespace && r.namespace !== namespace) return false;
     if (groupId && !(group && group.namespace === r.namespace && group.members.includes(r.agentId))) return false;
     if (kind && r.kind !== kind) return false;
     if (accessFilter && r.access !== accessFilter) return false;
     if (!terms.length) return true;
-    const text = [r.id, r.card?.alias, r.client, r.host, hostName(r.host), r.card?.cwd, r.agent?.machine].join(" ").toLowerCase();
+    const entry = entryOf.get(r.id);
+    const text = [r.id, r.card?.alias, r.client, r.host, hostName(r.host), entry.host, hostName(entry.host), r.card?.cwd, r.agent?.machine].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
   };
   const matching = rows.filter(matches);
@@ -1605,11 +1745,18 @@ function renderAgents() {
   const mainNamespace = [...perNamespace].sort((a, b) => b[1] - a[1])[0]?.[0];
   const showNamespace = (r) => perNamespace.size > 1 && r.namespace !== mainNamespace;
 
-  const sections = hostSections(inScope, shown)
-    .filter((s) => s.shown.length || (!filtered && (s.all.length || s.machines.size)));
-  // Hosts with something to show first; the quiet ones close the list.
-  sections.sort((a, b) => (a.shown.length === 0) - (b.shown.length === 0));
-  $("agents-hosts").replaceChildren(...sections.map((s) => renderHost(s, showNamespace, filtered)));
+  const sections = state.entries
+    .map((entry) => ({
+      entry,
+      all: entry.all.filter((r) => !namespace || r.namespace === namespace),
+      shown: shown.filter((r) => entryOf.get(r.id) === entry),
+    }))
+    .filter((s) => s.shown.length || (!filtered && (s.all.length || s.entry.machines.size)))
+    // Hosts with something to show first; the quiet ones close the list.
+    .sort((a, b) => (a.shown.length === 0) - (b.shown.length === 0)
+      || (a.entry.host === "") - (b.entry.host === "")
+      || hostName(a.entry.host).localeCompare(hostName(b.entry.host)) || a.entry.host.localeCompare(b.entry.host));
+  drawHosts(sections, (s) => renderHost(s, showNamespace, filtered));
 
   const ready = state.agentsLoaded || rows.length > 0;
   const online = rows.filter((r) => r.status === "online").length;
@@ -1631,7 +1778,7 @@ function renderAgents() {
   $("agents-filters-count").hidden = !filters;
   $("agents-filters-toggle").setAttribute("aria-label", filters ? `Filters, ${filters} active` : "Filters");
   // Agents of a folded host are out of sight, so "Select all" leaves them alone.
-  state.shownSelectable = shown.filter((r) => r.card && !agentView.collapsedHosts.has(r.host)).map((r) => r.id);
+  state.shownSelectable = shown.filter((r) => r.card && !isFolded(entryOf.get(r.id))).map((r) => r.id);
   renderSelection();
 }
 
@@ -4594,9 +4741,12 @@ async function loadHostLabels() {
 
 const hostRename = $("host-rename-dialog");
 
-function openHostRename(host) {
-  hostRename.dataset.host = host;
-  const label = state.hostLabels.get(host) || "";
+let renamedEntry = null; // the hosts of the entry being renamed, its own first
+
+function openHostRename(entry) {
+  const { host } = entry;
+  renamedEntry = entry.hosts;
+  const label = hostName(host) === host ? "" : hostName(host);
   $("host-rename-detected").textContent = host;
   $("host-rename-label").value = label;
   $("host-rename-label").placeholder = host;
@@ -4606,25 +4756,63 @@ function openHostRename(host) {
   $("host-rename-label").select();
 }
 
+async function putHostLabel(host, label) {
+  const url = `/api/v1/admin/host-labels/${encodeURIComponent(host)}`;
+  const r = label ? await api("PUT", url, { label }) : await api("DELETE", url);
+  state.hostLabels = new Map(state.hostLabels);
+  if (r.label) state.hostLabels.set(host, r.label); else state.hostLabels.delete(host);
+  return r.label;
+}
+
+// Gives the entry's host the label. An earlier host of the entry that has
+// it hands it over: the bus lets only one host show a name.
+async function setEntryLabel([host, ...earlier], label) {
+  const same = (l) => l?.trim().toLowerCase() === label.toLowerCase();
+  const holders = earlier.filter((h) => same(state.hostLabels.get(h))).map((h) => [h, state.hostLabels.get(h)]);
+  for (const [h] of holders) await putHostLabel(h, "");
+  try {
+    return await putHostLabel(host, label);
+  } catch (e) {
+    for (const [h, old] of holders) await putHostLabel(h, old).catch(() => { /* the first error says it */ });
+    throw e;
+  }
+}
+
+// Back to the detected name: no host of the entry keeps a label. One can
+// hold the name another goes back to, so those refused go again after it.
+async function clearEntryLabels(hosts) {
+  let left = hosts.filter((h) => state.hostLabels.has(h));
+  while (left.length) {
+    const refused = [];
+    let error;
+    for (const h of left) {
+      try { await putHostLabel(h, ""); } catch (e) {
+        if (e.status !== 409) throw e;
+        refused.push(h);
+        error = e;
+      }
+    }
+    if (refused.length === left.length) throw error;
+    left = refused;
+  }
+}
+
 // An empty name goes back to the detected one.
 async function saveHostLabel(label) {
-  const host = hostRename.dataset.host;
+  const [host] = renamedEntry;
   const save = $("host-rename-save");
   if (save.disabled) return;
   save.disabled = true;
   $("host-rename-reset").disabled = true;
   $("host-rename-error").textContent = "";
   try {
-    const url = `/api/v1/admin/host-labels/${encodeURIComponent(host)}`;
-    const r = label ? await api("PUT", url, { label }) : await api("DELETE", url);
-    state.hostLabels = new Map(state.hostLabels);
-    if (r.label) state.hostLabels.set(host, r.label); else state.hostLabels.delete(host);
-    renderAgents();
+    const shown = label ? await setEntryLabel(renamedEntry, label) : await clearEntryLabels(renamedEntry);
     hostRename.close();
-    flash(r.label ? `${host} now shows as ${r.label}.` : `${host} shows its detected name again.`);
+    flash(shown ? `${host} now shows as ${shown}.` : `${host} shows its detected name again.`);
   } catch (e) {
     if (e.status !== 401) $("host-rename-error").textContent = e.message;
   } finally {
+    renderAgents();
     save.disabled = false;
     $("host-rename-reset").disabled = false;
   }

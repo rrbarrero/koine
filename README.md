@@ -192,8 +192,10 @@ delivery target at a time.
 
 #### Disable, reactivate, delete, recover
 
-The panel lists agents by host, online ones only unless **Show offline** is
-ticked. Each host carries a mark made from its name (the same colour, shape
+The panel lists agents by machine, online ones only unless **Show offline** is
+ticked: one entry each, under the host name its connected agents report or,
+with none connected, the latest one it reported. Agents no machine created go
+by host, and machines on the same host share an entry. Each host carries a mark made from its name (the same colour, shape
 and two letters every time) and its system: Linux, macOS or Windows, with the
 architecture in the tooltip. Older bridges and launchers do not
 report the system; their hosts show a generic icon. **Rename host** in a
@@ -221,9 +223,12 @@ key.
 agents on it and their cards, so an old host leaves the list; its
 confirmation lists each agent it deletes. A machine goes too only when all
 its agents are on that host; to come back it then needs a new invitation.
-When a machine's hostname changes, its agents show under both names, each
-marked **Same machine as** the other: removing the old name deletes only
-the agents left there, and the machine and its connected agents stay.
+When a machine's hostname changes, its entry takes the new name and keeps
+every agent, and the name you gave the host if the new one has none; its
+**⋯** menu lists the earlier names. If connected agents of one machine report
+different hosts at the same time, each host has an entry, marked **Same
+machine as** the other: two computers may be using its enrolment, or some
+agents have not restarted since the hostname changed.
 
 Deleting cannot be undone. A deleted machine comes back like this:
 
