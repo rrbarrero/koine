@@ -61,6 +61,42 @@ these in `deploy/.env` with `KOINE_MQTT_MAX_OPEN_PER_IP`,
 `KOINE_MQTT_RATE_PER_MIN` and `KOINE_MQTT_RATE_BURST`, respectively. Clients
 that share a source IP, such as behind NAT, share the limits.
 
+#### Deploy a published release
+
+On a server that runs the published images with a Compose file of its own,
+`deploy/docker-compose.ser5.yml`, `deploy/scripts/deploy-release.py` moves
+koined to a release in one command. That file is not in git, is complete on
+its own (`docker-compose.yml` is not used) and pins koined by digest in one
+line, `image: ghcr.io/rrbarrero/koine-koined@sha256:…`. Install the script
+once, outside the checkout it updates:
+
+```sh
+install -m 755 deploy/scripts/deploy-release.py ~/.local/bin/deploy-koined
+deploy-koined --check 0.30.0   # says what it would do; changes nothing
+deploy-koined 0.30.0
+```
+
+It works on `~/koine` and keeps backups in `~/koine-backups`. In order, it:
+
+1. checks that the release is published and that its image was built from the
+   commit of its tag, that koined is healthy, the checkout clean, the public
+   address answering and the disk large enough. It refuses an older version;
+2. compares the running koined with the new one and stops, before touching
+   anything, if a mount, a network or a variable would be lost, or if Compose
+   would touch another container or network. `docker-compose.push.yml` is
+   added by itself when `deploy/secrets/fcm_key` exists;
+3. moves the checkout to the tag, stops koined, copies its database and
+   checks the copy, pins the new digest and starts koined;
+4. verifies its version, health, log and public address.
+
+If anything fails, or it is interrupted, it puts the previous version, pin
+and checkout back and checks them. If it is killed outright, running it again
+does that first. It never restores the database: it prints where the copy is.
+It ends with 0 when done, 1 if it refused and changed nothing, 3 if it
+failed and the previous version is back, and 4 if koined needs a person. Only
+koined is deployed: it tells which other files of `deploy/` the release
+changes.
+
 ### 2. Install `koine` on each machine
 
 The bus serves an installer for its own version (Linux x86-64 and ARM64,

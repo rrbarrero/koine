@@ -6,6 +6,15 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `deploy/scripts/deploy-release.py` deploys a published koined release on a
+  server that pins its image by digest, in one command: `deploy-koined
+  0.30.0`. It stops before touching anything if the new container would lose
+  a mount, a network or a variable, copies and checks the database, and puts
+  the previous version back if the new one is not right. `--check` says what
+  it would do.
+
 ## [0.30.0] - 2026-12-30
 
 ### Added
