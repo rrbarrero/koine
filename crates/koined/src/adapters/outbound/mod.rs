@@ -6,6 +6,7 @@ pub mod mqtt;
 pub mod rustfs;
 pub mod sqlite;
 mod sqlite_approvals;
+mod sqlite_chats;
 mod sqlite_devices;
 mod sqlite_events;
 mod sqlite_favorites;

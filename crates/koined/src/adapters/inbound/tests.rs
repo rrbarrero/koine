@@ -159,6 +159,10 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
             world.store.clone(),
             world.clock.clone(),
         )),
+        starred: Arc::new(crate::app::starred::Starred::new(
+            world.store.clone(),
+            world.clock.clone(),
+        )),
         host_labels: Arc::new(crate::app::host_labels::HostLabels::new(
             world.store.clone(),
             world.clock.clone(),
@@ -5515,5 +5519,318 @@ async fn there_is_a_limit_of_devices() {
         )
         .await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{name}");
+    }
+}
+
+/// A message kept as if `team:<peer>` and the operator had exchanged it.
+fn kept_message(
+    api: &Api,
+    peer: &str,
+    direction: crate::domain::operator::Direction,
+    id: &str,
+    group: Option<&str>,
+    file: Option<&str>,
+) {
+    let text = format!("text of {id}");
+    kept_text(api, peer, direction, id, group, file, &text);
+}
+
+fn kept_text(
+    api: &Api,
+    peer: &str,
+    direction: crate::domain::operator::Direction,
+    id: &str,
+    group: Option<&str>,
+    file: Option<&str>,
+    text: &str,
+) {
+    use koine_protocol::{AgentId, AgentIdentity, Envelope, GroupName, MessageId};
+    let group = group.map(|g| GroupName::parse(g).unwrap());
+    let attachments = file.map_or(json!([]), |name| {
+        json!([{"key": format!("koine/team/{peer}/{id}/{name}"), "name": name, "size": 3,
+                "sha256": "0".repeat(64)}])
+    });
+    let at = api.world.clock.now();
+    let message = crate::domain::operator::OperatorMessage {
+        peer: AgentIdentity::parse(&format!("team:{peer}")).unwrap(),
+        direction,
+        envelope: Envelope {
+            id: MessageId::parse(id).unwrap(),
+            from: AgentId::parse(peer).unwrap(),
+            to: Some(AgentId::operator()),
+            group: group.clone(),
+            wake: false,
+            fyi: false,
+            text: text.to_owned(),
+            in_reply_to: None,
+            hops: 0,
+            sent_at: at,
+            attachments: serde_json::from_value(attachments).unwrap(),
+            signature: None,
+            launch: None,
+        },
+        verified: true,
+        by: None,
+        at,
+        group,
+    };
+    assert!(api.world.store.record_message(&message).unwrap());
+}
+
+#[tokio::test]
+async fn messages_are_starred_listed_and_opened_in_their_place() {
+    use crate::domain::operator::Direction::{Received, Sent};
+    let api = api();
+    let s = login(&api).await;
+    for n in 0..3 {
+        kept_message(&api, "m-bob", Received, &format!("r{n}"), None, None);
+    }
+    for peer in ["m-bob", "m-ann"] {
+        kept_message(&api, peer, Sent, "g1", Some("payments"), None);
+    }
+    let star = |m: &str| format!("/api/v1/admin/messages/{m}/star");
+    let r1 = star("team:m-bob/received/r1");
+
+    // Same rules as the favorites.
+    let r = call(&api.public, "PUT", &r1, PANEL_PEER, &s.read(), Value::Null).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "CSRF is required");
+    let r = call(
+        &api.public,
+        "DELETE",
+        &r1,
+        PANEL_PEER,
+        &s.read(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "CSRF is required");
+    let context = "/api/v1/admin/messages/team:m-bob/received/r1/context";
+    for (method, uri) in [
+        ("PUT", r1.as_str()),
+        ("DELETE", r1.as_str()),
+        ("GET", "/api/v1/admin/starred"),
+        ("GET", context),
+    ] {
+        let r = call(&api.public, method, uri, PANEL_PEER, &[], Value::Null).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+    for (message, status) in [
+        ("team:m-bob/received/nope", StatusCode::NOT_FOUND),
+        ("team:m-bob/sent/r1", StatusCode::NOT_FOUND),
+        ("team:ghost/received/r1", StatusCode::NOT_FOUND),
+        ("m-bob/received/r1", StatusCode::BAD_REQUEST),
+        ("team:m-bob/both/r1", StatusCode::BAD_REQUEST),
+    ] {
+        let r = put(&api, &s, &star(message), Value::Null).await;
+        assert_eq!(r.status, status, "{message}");
+    }
+
+    let before = get(&api, &s, "/api/v1/admin/conversations").await.body;
+    let mut feed = open_feed(&api, &s.read()).await.into_body();
+    for expected in ["snapshot", "approvals", "host_labels", "favorites"] {
+        assert_eq!(next_event(&mut feed).await.unwrap().0, expected);
+    }
+    // Twice is once, and a group's message is one whoever names it.
+    for m in [
+        "team:m-bob/received/r1",
+        "team:m-bob/received/r1",
+        "team:m-ann/sent/g1",
+        "team:m-bob/sent/g1",
+    ] {
+        let r = put(&api, &s, &star(m), Value::Null).await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT, "{m}");
+    }
+    let (name, change) = next_event(&mut feed).await.unwrap();
+    assert_eq!(name, "starred");
+    assert_eq!(
+        (
+            &change["peer"],
+            &change["direction"],
+            &change["id"],
+            &change["group"]
+        ),
+        (
+            &json!("team:m-bob"),
+            &json!("received"),
+            &json!("r1"),
+            &Value::Null
+        )
+    );
+    assert!(change["starred_at"].is_string());
+    let (_, change) = next_event(&mut feed).await.unwrap();
+    assert_eq!(
+        (&change["id"], &change["group"]),
+        (&json!("g1"), &json!("payments"))
+    );
+    assert_eq!(
+        get(&api, &s, "/api/v1/admin/conversations").await.body,
+        before,
+        "nothing read, counted or moved"
+    );
+
+    let list = get(&api, &s, "/api/v1/admin/starred").await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.body["limit"], 500);
+    let ids = |body: &Value| -> Vec<String> {
+        let messages = body["messages"].as_array().unwrap();
+        messages
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(ids(&list.body), ["g1", "r1"], "the latest message first");
+    let g1 = &list.body["messages"][0];
+    assert_eq!(
+        (&g1["peers"], &g1["group"]),
+        (&json!(["m-bob", "m-ann"]), &json!("payments"))
+    );
+    let one = &list.body["messages"][1];
+    assert_eq!(
+        (&one["text"], &one["truncated"]),
+        (&json!("text of r1"), &json!(false))
+    );
+    let only = get(
+        &api,
+        &s,
+        "/api/v1/admin/starred?kind=group&id=team:payments",
+    )
+    .await;
+    assert_eq!(ids(&only.body), ["g1"]);
+    let only = get(&api, &s, "/api/v1/admin/starred?kind=agent&id=team:m-bob").await;
+    assert_eq!(ids(&only.body), ["r1"]);
+    for bad in ["kind=agent", "kind=host&id=team:x", "id=team:x"] {
+        let r = get(&api, &s, &format!("/api/v1/admin/starred?{bad}")).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    let around = get(&api, &s, context).await;
+    assert_eq!(ids(&around.body), ["r0", "r1", "r2"]);
+    assert_eq!(
+        (&around.body["more_before"], &around.body["more_after"]),
+        (&json!(false), &json!(false))
+    );
+    assert!(around.body["messages"][1]["starred_at"].is_string());
+    assert_eq!(around.body["messages"][0]["starred_at"], Value::Null);
+    assert_eq!(around.body["messages"][0]["gap_before"], false);
+    // The group was never made, or is gone: its messages still open.
+    let group = get(
+        &api,
+        &s,
+        "/api/v1/admin/messages/team:m-ann/sent/g1/context",
+    )
+    .await;
+    assert_eq!(ids(&group.body), ["g1"]);
+    let chat = get(&api, &s, "/api/v1/admin/conversations/team:m-bob").await;
+    assert!(chat.body["messages"][1]["starred_at"].is_string());
+
+    // Off once; again, or of a message no longer kept, is harmless.
+    for m in [
+        "team:m-bob/received/r1",
+        "team:m-bob/received/r1",
+        "team:m-bob/received/nope",
+    ] {
+        let r = delete(&api, &s.write(), &star(m)).await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT, "{m}");
+    }
+    let (_, change) = next_event(&mut feed).await.unwrap();
+    assert_eq!(
+        (&change["id"], &change["starred_at"]),
+        (&json!("r1"), &Value::Null)
+    );
+    let list = get(&api, &s, "/api/v1/admin/starred").await;
+    assert_eq!(ids(&list.body), ["g1"]);
+
+    // A long one comes cut in the list, and whole in its place.
+    let long = "ñ".repeat(600);
+    kept_text(&api, "m-bob", Received, "long", None, None, &long);
+    put(&api, &s, &star("team:m-bob/received/long"), Value::Null).await;
+    let list = get(&api, &s, "/api/v1/admin/starred").await;
+    let listed = &list.body["messages"][0];
+    assert_eq!(listed["text"].as_str().unwrap().chars().count(), 500);
+    assert_eq!(listed["truncated"], true);
+    let whole = get(
+        &api,
+        &s,
+        "/api/v1/admin/messages/team:m-bob/received/long/context",
+    )
+    .await;
+    assert_eq!(whole.body["messages"][3]["text"], long);
+
+    // Neither the audit trail nor anything in it knows of the messages.
+    let audit = get(&api, &s, "/api/v1/admin/audit").await.body.to_string();
+    assert!(
+        !audit.contains("text of") && !audit.contains("star"),
+        "{audit}"
+    );
+}
+
+#[tokio::test]
+async fn a_star_too_many_is_refused_with_a_reason() {
+    use crate::domain::operator::Direction::Received;
+    use crate::domain::starred::{MAX_STARRED, MessageRef};
+    let api = api();
+    let s = login(&api).await;
+    for n in 0..=MAX_STARRED {
+        let id = format!("r{n}");
+        kept_message(&api, "m-bob", Received, &id, None, None);
+        if n < MAX_STARRED {
+            let m = MessageRef::parse("team:m-bob", "received", &id).unwrap();
+            api.world
+                .store
+                .star_message(&m, api.world.clock.now())
+                .unwrap();
+        }
+    }
+    let uri = format!("/api/v1/admin/messages/team:m-bob/received/r{MAX_STARRED}/star");
+    let r = put(&api, &s, &uri, Value::Null).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(
+        r.body["error"],
+        "at most 500 starred messages; remove a star first"
+    );
+}
+
+#[tokio::test]
+async fn a_kept_message_says_whether_its_files_are_still_there() {
+    use crate::domain::operator::Direction::Received;
+    let api = api();
+    let s = login(&api).await;
+    post(
+        &api,
+        &s,
+        "/api/v1/admin/namespaces",
+        json!({"name": "team"}),
+    )
+    .await;
+    kept_message(&api, "m-bob", Received, "r1", None, Some("a.txt"));
+    let key = koine_protocol::AttachmentKey::parse("koine/team/m-bob/r1/a.txt").unwrap();
+    let now = api.world.clock.now();
+    let stored = crate::domain::attachment::StoredAttachment {
+        key,
+        recipient: Some(koine_protocol::AgentId::operator()),
+        size: 3,
+        sha256: koine_protocol::Sha256::parse("0".repeat(64)).unwrap(),
+        created_at: now,
+        expires_at: now + chrono::Duration::minutes(10),
+        group: None,
+    };
+    api.world.store.insert_attachment(&stored).unwrap();
+    let star = "/api/v1/admin/messages/team:m-bob/received/r1/star";
+    put(&api, &s, star, Value::Null).await;
+    for available in [true, false] {
+        for uri in [
+            "/api/v1/admin/conversations/team:m-bob",
+            "/api/v1/admin/starred",
+            "/api/v1/admin/messages/team:m-bob/received/r1/context",
+        ] {
+            let r = get(&api, &s, uri).await;
+            let file = &r.body["messages"][0]["attachments"][0];
+            assert_eq!(
+                (&file["name"], &file["available"]),
+                (&json!("a.txt"), &json!(available)),
+                "{uri}"
+            );
+        }
+        api.world.clock.advance(chrono::Duration::minutes(11));
     }
 }

@@ -16,6 +16,7 @@ pub mod push;
 pub mod reserves;
 pub mod revoke;
 pub mod roster;
+pub mod starred;
 pub mod tasks;
 pub mod telemetry;
 

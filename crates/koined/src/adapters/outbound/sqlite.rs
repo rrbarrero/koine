@@ -21,8 +21,9 @@ use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
 use crate::domain::operator::{
-    ChatActivity, Direction, GroupActivity, GroupEntry, LastMessage, OperatorMessage, preview,
+    ChatActivity, ChatEntry, Direction, GroupActivity, LastMessage, OperatorMessage, preview,
 };
+use crate::domain::starred::{MessageContext, MessageRef, StarChange};
 use crate::domain::task::{Coordinators, Task};
 use crate::domain::telemetry::{Counters, EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
@@ -32,6 +33,7 @@ use crate::ports::{
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
 use super::sqlite_approvals;
+use super::sqlite_chats::{self, Chat};
 use super::sqlite_devices;
 use super::sqlite_events;
 use super::sqlite_favorites;
@@ -41,7 +43,7 @@ use super::sqlite_tasks;
 use crate::domain::approval::ApprovalStatus;
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 
-const MIGRATIONS: &[&str] = &[
+pub(super) const MIGRATIONS: &[&str] = &[
     r"
 CREATE TABLE admins (
     id            INTEGER PRIMARY KEY,
@@ -214,6 +216,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
 ",
     sqlite_devices::MIGRATION,
     sqlite_favorites::MIGRATION,
+    sqlite_chats::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -421,7 +424,7 @@ fn attachment_row(row: &Row<'_>) -> rusqlite::Result<StoredAttachment> {
     })
 }
 
-fn message_row(row: &Row<'_>) -> rusqlite::Result<OperatorMessage> {
+pub(super) fn message_row(row: &Row<'_>) -> rusqlite::Result<OperatorMessage> {
     let direction: String = row.get(1)?;
     let envelope: String = row.get(2)?;
     Ok(OperatorMessage {
@@ -448,7 +451,7 @@ fn group_id(peer: &AgentIdentity, group: &GroupName) -> String {
 }
 
 /// The group name of a stored `<namespace>:<group>`.
-fn group_of(id: &str) -> rusqlite::Result<GroupName> {
+pub(super) fn group_of(id: &str) -> rusqlite::Result<GroupName> {
     let name = id.split_once(':').map_or(id, |(_, name)| name);
     GroupName::parse(name).map_err(invalid)
 }
@@ -570,7 +573,7 @@ impl SqliteStore {
         })
     }
 
-    fn with<T>(
+    pub(super) fn with<T>(
         &self,
         f: impl FnOnce(&mut Connection) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
@@ -1763,7 +1766,8 @@ impl Store for SqliteStore {
 
     fn record_message(&self, m: &OperatorMessage) -> Result<bool, StoreError> {
         self.with(|c| {
-            let n = c
+            let tx = c.transaction().map_err(backend)?;
+            let n = tx
                 .execute(
                     "INSERT OR IGNORE INTO operator_messages (peer, direction, message_id, envelope, verified, by_admin, at, group_id, fyi)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -1783,40 +1787,44 @@ impl Store for SqliteStore {
             if n == 0 {
                 return Ok(false);
             }
-            let last = c.last_insert_rowid();
-            c.execute(
-                "DELETE FROM operator_messages WHERE id <= ?1",
-                [last - MESSAGES_KEEP],
-            )
-            .map_err(backend)?;
-            c.execute(
-                "DELETE FROM operator_messages WHERE fyi = 1 AND at < ?1",
-                [ts(m.at - chrono::Duration::days(FYI_KEEP_DAYS))],
-            )
-            .map_err(backend)?;
+            let last = tx.last_insert_rowid();
+            sqlite_chats::share_star(&tx, last)?;
+            sqlite_chats::prune(
+                &tx,
+                last - MESSAGES_KEEP,
+                m.at - chrono::Duration::days(FYI_KEEP_DAYS),
+            )?;
+            tx.commit().map_err(backend)?;
             Ok(true)
         })
     }
 
-    fn conversation(
+    fn conversation(&self, peer: &AgentIdentity, limit: u32) -> Result<Vec<ChatEntry>, StoreError> {
+        self.with(|c| sqlite_chats::latest(c, &Chat::Direct(peer.to_string()), limit))
+    }
+
+    fn star_message(
         &self,
-        peer: &AgentIdentity,
-        limit: u32,
-    ) -> Result<Vec<OperatorMessage>, StoreError> {
-        self.with(|c| {
-            let mut stmt = c
-                .prepare(
-                    "SELECT peer, direction, envelope, verified, by_admin, at, group_id FROM (
-                         SELECT * FROM operator_messages
-                         WHERE peer = ?1 AND group_id IS NULL ORDER BY id DESC LIMIT ?2
-                     ) ORDER BY id",
-                )
-                .map_err(backend)?;
-            let rows = stmt
-                .query_map(params![peer.to_string(), limit], message_row)
-                .map_err(backend)?;
-            rows.collect::<Result<_, _>>().map_err(backend)
-        })
+        message: &MessageRef,
+        now: DateTime<Utc>,
+    ) -> Result<Option<StarChange>, StoreError> {
+        self.with(|c| sqlite_chats::star(c, message, now))
+    }
+
+    fn unstar_message(&self, message: &MessageRef) -> Result<Option<StarChange>, StoreError> {
+        self.with(|c| sqlite_chats::unstar(c, message))
+    }
+
+    fn starred_messages(&self, chat: Option<&Favorite>) -> Result<Vec<ChatEntry>, StoreError> {
+        self.with(|c| sqlite_chats::starred(c, chat))
+    }
+
+    fn message_context(
+        &self,
+        message: &MessageRef,
+        each: u32,
+    ) -> Result<MessageContext, StoreError> {
+        self.with(|c| sqlite_chats::context(c, message, each))
     }
 
     fn activity(&self) -> Result<(Vec<ChatActivity>, Vec<GroupActivity>), StoreError> {
@@ -1907,40 +1915,9 @@ impl Store for SqliteStore {
         namespace: &Namespace,
         group: &GroupName,
         limit: u32,
-    ) -> Result<Vec<GroupEntry>, StoreError> {
-        self.with(|c| {
-            // A message sent to the group is one row per member: they share
-            // the message id and become one entry.
-            let mut stmt = c
-                .prepare(
-                    "SELECT peer, direction, envelope, verified, by_admin, at, group_id, peers FROM (
-                         SELECT MIN(id) AS first, peer, direction, envelope, verified, by_admin, at,
-                                group_id, group_concat(peer, ' ') AS peers
-                         FROM operator_messages WHERE group_id = ?1
-                         GROUP BY direction, message_id,
-                                  CASE direction WHEN 'sent' THEN '' ELSE peer END
-                         ORDER BY first DESC LIMIT ?2
-                     ) ORDER BY first",
-                )
-                .map_err(backend)?;
-            let rows = stmt
-                .query_map(
-                    params![format!("{namespace}:{group}"), limit],
-                    |row| {
-                        let peers: String = row.get(7)?;
-                        Ok(GroupEntry {
-                            message: message_row(row)?,
-                            peers: peers
-                                .split(' ')
-                                .map(|p| AgentIdentity::parse(p).map(|p| p.agent_id().clone()))
-                                .collect::<Result<_, _>>()
-                                .map_err(invalid)?,
-                        })
-                    },
-                )
-                .map_err(backend)?;
-            rows.collect::<Result<_, _>>().map_err(backend)
-        })
+    ) -> Result<Vec<ChatEntry>, StoreError> {
+        let chat = Chat::Group(format!("{namespace}:{group}"));
+        self.with(|c| sqlite_chats::latest(c, &chat, limit))
     }
 }
 
@@ -2259,10 +2236,10 @@ mod tests {
         assert!(s.record_message(&message("m2", Direction::Sent)).unwrap());
         let all = s.conversation(&bob, 10).unwrap();
         assert_eq!(all.len(), 3);
-        assert_eq!(all[0], message("m1", Direction::Sent));
+        assert_eq!(all[0].message, message("m1", Direction::Sent));
         let latest = s.conversation(&bob, 1).unwrap();
         assert_eq!(
-            latest[0].envelope.id.as_str(),
+            latest[0].message.envelope.id.as_str(),
             "m2",
             "the newest, oldest first"
         );
@@ -2305,7 +2282,7 @@ mod tests {
             .conversation(&bob, 10)
             .unwrap()
             .iter()
-            .map(|m| m.envelope.id.to_string())
+            .map(|e| e.message.envelope.id.to_string())
             .collect();
         assert_eq!(ids, ["old-reply", "new"]);
     }
@@ -2525,7 +2502,7 @@ mod tests {
             .conversation(&ann, 10)
             .unwrap()
             .into_iter()
-            .map(|m| m.envelope.id.to_string())
+            .map(|e| e.message.envelope.id.to_string())
             .collect();
         assert_eq!(ids, ["a1", "a2"]);
         let group = s

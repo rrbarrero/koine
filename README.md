@@ -307,6 +307,17 @@ every view and, on a phone, inside whichever conversation is open. **Notify
 me** in that bar has the browser show a notification for each new request
 while the panel is in the background.
 
+**Star message**, in the **⋯** menu of any message, sent or received, keeps it
+in **Starred**, at the top of the list of chats: every starred message with its
+chat, author and date, or only those of one chat, which its info also opens.
+Choosing one opens the conversation at that point, without marking anything as
+read, and **Latest messages** goes back to the end. The bus keeps the stars, at
+most 500, so every browser shows the same. It normally keeps the last 10,000
+messages, and informative copies for a week; a starred one stays until you
+remove its star, also when its agent or group is deleted. Where the messages
+around it are gone, the conversation says so. Its files still expire like any
+other, and then show as expired.
+
 To send the same message to several agents (a circular, like "download the
 new release and update"), use **Write to several**, tick the agents (or a
 whole host, or every agent shown: filter first) and **Write**. A host's **⋯**

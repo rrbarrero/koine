@@ -27,7 +27,7 @@ use super::live::LiveCards;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::domain::operator::{
-    self, ChatActivity, Direction, GroupActivity, GroupEntry, OperatorMessage,
+    self, ChatActivity, ChatEntry, Direction, GroupActivity, OperatorMessage,
 };
 use crate::ports::{ByteStream, Clock, OperatorBus, Random, Store, StoreError};
 
@@ -753,7 +753,7 @@ impl Operator {
     }
 
     /// The latest messages with `peer`, oldest first.
-    pub fn conversation(&self, peer: &str) -> Result<Vec<OperatorMessage>, OperatorError> {
+    pub fn conversation(&self, peer: &str) -> Result<Vec<ChatEntry>, OperatorError> {
         let peer = AgentIdentity::parse(peer).map_err(|e| OperatorError::Invalid(e.to_string()))?;
         Ok(self.store.conversation(&peer, CONVERSATION_LIMIT)?)
     }
@@ -782,7 +782,7 @@ impl Operator {
         &self,
         ns: &Namespace,
         group: &GroupName,
-    ) -> Result<Vec<GroupEntry>, OperatorError> {
+    ) -> Result<Vec<ChatEntry>, OperatorError> {
         Ok(self
             .store
             .group_conversation(ns, group, CONVERSATION_LIMIT)?)

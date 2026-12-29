@@ -30,6 +30,7 @@ use koined::app::passwords::{PasswordPool, PoolConfig};
 use koined::app::push::{PushFeed, deliver};
 use koined::app::reserves::{Reserves, wake_at_resets};
 use koined::app::roster::{CardReads, Rosters};
+use koined::app::starred::Starred;
 use koined::app::tasks::{Tasks, keep_reconciled, notify};
 use koined::app::telemetry::{BROKER_QUEUE, BrokerEvents, Retention, Telemetry, run_retention};
 use koined::config::{Config, read_secret_file};
@@ -285,6 +286,7 @@ async fn main() -> anyhow::Result<()> {
         groups: groups.clone(),
         rosters: rosters.clone(),
         favorites: Arc::new(Favorites::new(store.clone(), clock.clone())),
+        starred: Arc::new(Starred::new(store.clone(), clock.clone())),
         host_labels: Arc::new(HostLabels::new(store.clone(), clock.clone(), live.clone())),
         push: push.is_some(),
         public_host: public_host(&cfg.public_api_url),

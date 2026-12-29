@@ -14,6 +14,7 @@ use serde_json::json;
 use super::PublicState;
 use super::api_admin::{admin_error, session};
 use super::api_operator::{message_json, operator_error, read_form};
+use super::api_starred::entries_json;
 use crate::app::admin::AdminSession;
 use crate::app::groups::GroupError;
 use crate::app::operator::GroupChange;
@@ -300,11 +301,7 @@ pub async fn conversation(
     match state.operator.group_conversation(&ns, &group.name) {
         Ok(list) => Json(json!({
             "attachments": state.operator.attachments_enabled(),
-            "messages": list.iter().map(|e| {
-                let mut m = message_json(&e.message);
-                m["peers"] = json!(e.peers);
-                m
-            }).collect::<Vec<_>>(),
+            "messages": entries_json(&state, &list, true),
         }))
         .into_response(),
         Err(e) => operator_error(&e),

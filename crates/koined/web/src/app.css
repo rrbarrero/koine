@@ -1515,16 +1515,16 @@
   #chat-panel .chat-head-info {
     @apply cursor-pointer;
   }
-  #chat-info-dialog > div {
+  :is(#chat-info-dialog, #starred-dialog) > div {
     @apply flex max-h-[min(46rem,calc(100dvh-2rem))] w-[min(30rem,calc(100vw-2rem))] max-w-none! flex-col gap-0 overflow-hidden p-0;
   }
-  #chat-info-dialog .info-head {
+  :is(#chat-info-dialog, #starred-dialog) .info-head {
     @apply flex flex-row items-center gap-2 border-b py-3 ps-5 pe-3;
   }
-  #chat-info-dialog .info-head h2 {
+  :is(#chat-info-dialog, #starred-dialog) .info-head h2 {
     @apply text-base leading-6 font-semibold;
   }
-  #chat-info-dialog .info-icon-btn {
+  :is(#chat-info-dialog, #starred-dialog) .info-icon-btn {
     @apply size-10 shrink-0 p-0;
   }
   .info-body {
@@ -1665,7 +1665,7 @@
     @apply bg-chat flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6 pt-2 pb-4;
   }
   #chat-panel .chat-jump {
-    @apply absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md;
+    @apply bg-popover dark:bg-popover absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md;
   }
   #chat-panel .chat-day {
     @apply text-muted-foreground mt-5 mb-1 flex items-center gap-3 text-xs font-medium before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border;
@@ -1712,6 +1712,81 @@
   }
   #chat-panel .chat-msg[data-flash] .chat-bubble {
     @apply ring-ring ring-offset-popover ring-2 ring-offset-2;
+  }
+  /* The star and the menu of a message, beside its bubble. */
+  #chat-panel .chat-line {
+    @apply flex max-w-full min-w-0 items-start gap-1;
+  }
+  #chat-panel .chat-msg[data-kind="mine"] .chat-line {
+    @apply flex-row-reverse;
+  }
+  #chat-panel .chat-bubble {
+    @apply min-w-0;
+  }
+  #chat-panel .chat-tools {
+    @apply flex shrink-0 flex-col items-center;
+  }
+  .chat-star {
+    @apply mt-1 text-amber-600 dark:text-amber-400;
+  }
+  .chat-star svg {
+    fill: currentColor;
+  }
+  #chat-panel .chat-more {
+    @apply pointer-coarse:size-9 size-7;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    #chat-panel .chat-msg:not(:hover, :focus-within) .chat-more:not([aria-expanded="true"]) {
+      @apply opacity-0;
+    }
+  }
+  #chat-panel .chat-gap {
+    @apply text-muted-foreground mt-5 mb-1 flex items-center gap-3 text-center text-xs italic before:h-px before:flex-1 before:border-t before:border-dashed after:h-px after:flex-1 after:border-t after:border-dashed;
+  }
+  #chat-panel .chat-older {
+    @apply my-3 self-center;
+  }
+  .chat-file[data-expired] {
+    @apply text-muted-foreground border-dashed bg-transparent hover:no-underline;
+  }
+  .chat-file[data-expired] .chat-file-name {
+    @apply line-through decoration-1;
+  }
+  #chat-panel .chat-msg[data-kind="mine"] .chat-file[data-expired] {
+    @apply text-primary-foreground border-primary-foreground/50;
+  }
+  .starred-filter {
+    @apply flex items-center gap-3 border-b px-3 py-2;
+  }
+  .starred-empty {
+    @apply text-muted-foreground mx-auto max-w-xs py-10 text-center text-sm;
+  }
+  .starred-item {
+    @apply bg-background relative grid min-w-0 gap-2 rounded-2xl pb-3;
+  }
+  .starred-open {
+    @apply hover:bg-muted/60 focus-visible:outline-ring grid min-w-0 cursor-pointer gap-1 rounded-2xl px-4 pt-3 text-start focus-visible:outline-2;
+  }
+  .starred-head {
+    @apply flex min-w-0 flex-wrap items-baseline gap-x-1.5 pe-9 text-sm;
+  }
+  .starred-date {
+    @apply text-muted-foreground w-full text-xs;
+  }
+  .starred-text {
+    @apply line-clamp-4 text-sm wrap-anywhere;
+  }
+  .starred-files {
+    @apply grid gap-1 px-4;
+  }
+  .starred-files .chat-file {
+    @apply flex max-w-full items-center gap-2 rounded-md border px-2 py-1.5 text-xs hover:underline;
+  }
+  .starred-remove {
+    @apply absolute end-2 top-2 text-amber-600 dark:text-amber-400;
+  }
+  .starred-remove svg {
+    fill: currentColor;
   }
   #chat-panel .chat-bubble p {
     @apply wrap-anywhere whitespace-pre-wrap;
@@ -1808,15 +1883,15 @@
   }
 
   @media (width < 48rem) {
-    #chat-info-dialog > div {
+    :is(#chat-info-dialog, #starred-dialog) > div {
       @apply inset-0 h-dvh max-h-none w-full translate-none rounded-none ring-0;
     }
-    #chat-info-dialog .info-head {
+    :is(#chat-info-dialog, #starred-dialog) .info-head {
       @apply ps-1 pe-3;
       padding-top: calc(0.5rem + env(safe-area-inset-top));
       padding-bottom: 0.5rem;
     }
-    #chat-info-dialog .info-icon-btn {
+    :is(#chat-info-dialog, #starred-dialog) .info-icon-btn {
       @apply size-11;
     }
     .info-body {

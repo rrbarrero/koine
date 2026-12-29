@@ -107,7 +107,12 @@
     <section id="view-chats" class="chats" aria-labelledby="chats-heading">
       <aside class="chat-list-pane" aria-labelledby="chats-heading">
         <div class="chat-list-head">
-          <h1 id="chats-heading" class="chat-list-title">Chats</h1>
+          <div class="flex items-center justify-between gap-2">
+            <h1 id="chats-heading" class="chat-list-title">Chats</h1>
+            <button id="starred-open" type="button" class="btn" data-variant="ghost" data-size="sm" aria-haspopup="dialog">
+              <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z"/></svg>Starred
+            </button>
+          </div>
           <div class="search">
             <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <input id="chats-search" class="input" type="search" placeholder="Search or start a chat" aria-label="Search chats, or find an agent to start one" autocomplete="off">
@@ -151,7 +156,7 @@
               <div class="relative flex min-h-0 flex-1 flex-col">
                 <section id="chat-log" class="chat-log" role="log" aria-live="polite" aria-relevant="additions" aria-label="Messages"></section>
                 <button id="chat-jump" type="button" class="btn chat-jump" data-variant="outline" data-size="sm" hidden>
-                  <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>New messages
+                  <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg><span id="chat-jump-text">New messages</span>
                 </button>
               </div>
               <button id="chat-round" type="button" class="chat-round" hidden></button>
@@ -811,6 +816,26 @@
     </header>
     <div id="quota-summary" class="quota-summary" hidden></div>
     <section id="quota-body" class="quota-body"></section>
+  </div>
+</dialog>
+
+<dialog id="starred-dialog" class="dialog" aria-labelledby="starred-heading">
+  <div>
+    <header class="info-head">
+      <button id="starred-back" type="button" class="btn info-icon-btn md:hidden" data-variant="ghost" aria-label="Back">
+        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <h2 id="starred-heading" class="min-w-0 flex-1 truncate outline-none" tabindex="-1">Starred messages</h2>
+      <button id="starred-close" type="button" class="btn info-icon-btn max-md:hidden" data-variant="ghost" aria-label="Close">
+        <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </header>
+    <div class="starred-filter">
+      <label class="sr-only" for="starred-chat">Show the starred messages of</label>
+      <select id="starred-chat" class="select min-w-0 flex-1"></select>
+      <span id="starred-count" class="text-muted-foreground shrink-0 text-xs" role="status"></span>
+    </div>
+    <section id="starred-body" class="info-body" aria-label="Messages"></section>
   </div>
 </dialog>
 

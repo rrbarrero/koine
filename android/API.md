@@ -58,10 +58,11 @@ No reintentes solo un envío de mensaje que haya fallado por red: no hay clave d
 | `approvals` | Lista **completa** de aprobaciones pendientes. Sustituye la tuya |
 | `host_labels` | `[{host, label, updated_at}]`: nombres visibles de las máquinas |
 | `favorites` | `[{kind: "agent"|"group", id: "<namespace>:<nombre>"}]`: lista completa de favoritos compartidos |
+| `starred` | Un mensaje destacado o que deja de estarlo (formato en 5.1) |
 | `tasks` | Ignóralo en esta versión |
 
 - Ignora eventos y campos JSON que no conozcas.
-- Al conectar recibes `snapshot`, `approvals` y `host_labels`. Los mensajes perdidos **no** se reenvían: en cada reconexión recarga `GET /conversations` y el chat abierto.
+- Al conectar recibes `snapshot`, `approvals` y `host_labels`. Los mensajes perdidos **no** se reenvían: en cada reconexión recarga `GET /conversations`, el chat abierto y, si se ve, la lista de destacados.
 - Reconecta con espera creciente. Si el servidor cierra el flujo, comprueba `GET /auth/session`: puede haber caducado la sesión.
 - El cliente HTTP del SSE no puede tener timeout de lectura corto: hay keep-alive periódico.
 
@@ -111,6 +112,36 @@ Mensaje: `{id, peer, direction:"sent"|"received", from, to, text, attachments:[{
 - Si `attachments` es falso, oculta el botón de adjuntar.
 - No hay evento SSE de grupos: recarga `GET /api/v1/admin/groups` tras cada alta, cambio de miembros o borrado, y al volver a primer plano. A los miembros conectados les llega un aviso de los cambios.
 - El texto es Markdown. Trátalo como contenido no fiable: sin HTML, sin cargar imágenes remotas y abriendo solo enlaces http/https.
+- Los mensajes que vienen de `GET` (conversación, destacados y contexto) añaden `starred_at` (fecha o `null`), `gap_before` (bool) y, en cada adjunto, `available` (bool). El evento `message` y las respuestas a un envío no los traen: sin destacar, sin hueco y con los adjuntos disponibles. Un koined anterior a esta función no los manda.
+  - `gap_before`: justo antes de ese mensaje había otros del mismo chat que ya no se guardan. No des a entender que es continuación del anterior.
+  - `available: false`: el fichero ha caducado. Muéstralo como caducado, sin descarga.
+
+### 5.1 Mensajes destacados
+
+Los comparten el panel y la app. koined no borra un mensaje destacado mientras tenga la estrella.
+
+**Identidad.** Un mensaje se nombra con tres campos suyos que no cambian nunca: `peer` (`<namespace>:<agent_id>`), `direction` (`sent` o `received`) e `id`. Un mensaje enviado a un grupo tiene una copia por miembro, pero es un solo mensaje y una sola estrella: vale el `peer` de cualquiera de ellos. Para comparar en local:
+
+- enviado a un grupo: `group` + namespace de `peer` + `id`;
+- los demás: `peer` + `direction` + `id`. El mismo `id` puede existir en las dos direcciones o en varios agentes.
+
+| Método y ruta | Uso |
+|---|---|
+| `PUT /api/v1/admin/messages/{peer}/{direction}/{id}/star` | Destaca (CSRF) → 204, también si ya lo estaba; 400 si algo está mal formado; 404 si el mensaje ya no se guarda; 409 si ya hay 500, con el motivo en `error` |
+| `DELETE /api/v1/admin/messages/{peer}/{direction}/{id}/star` | Quita la estrella (CSRF) → 204, también si no la tenía o el mensaje ya no se guarda; 400 si algo está mal formado |
+| `GET /api/v1/admin/starred` | `{limit, messages:[…]}`: todos, del mensaje más nuevo al más antiguo. Con `?kind=agent\|group&id=<namespace>:<nombre>`, solo los de ese chat; 400 si falta uno de los dos |
+| `GET /api/v1/admin/messages/{peer}/{direction}/{id}/context` | `{attachments, messages:[…], more_before, more_after}`: el mensaje con hasta 50 anteriores y 50 posteriores de su chat, del más antiguo al más nuevo. 404 si ya no se guarda. No marca nada como leído |
+
+- Codifica cada parte de la ruta como un segmento.
+- En `/starred`, `text` trae como mucho 500 caracteres y `truncated` dice si se ha cortado. El texto entero está en `/context`.
+- Los mensajes de un grupo añaden `peers[]`, igual que en su conversación. El chat de un destacado es el grupo `<namespace de peer>:<group>` si trae `group`, y el agente `peer` si no.
+- Para abrir un destacado usa `/context`, no la conversación normal, que solo trae los últimos 200. Para cargar más, pide el `/context` del primer mensaje (si `more_before`) o del último (si `more_after`) y descarta los repetidos.
+- Con `more_after`, lo que se ve no es el final del chat: no añadas ahí los mensajes que lleguen ni marques el chat como leído.
+- Si se borran el agente o el grupo, sus mensajes destacados siguen en la lista y se abren con `/context`. La conversación de un grupo borrado da 404.
+- Al quitar la estrella, el mensaje puede desaparecer del servidor con el siguiente que llegue. No lo quites del chat abierto.
+- Destacar no cambia los no leídos ni el orden de los chats.
+
+Evento SSE `starred`: `{peer, direction, id, group, starred_at}`, con `group` a `null` en un chat con un agente y `starred_at` a `null` cuando se quita la estrella. Si se perdieron cambios llega `{"reload": true}`: vuelve a pedir `/starred`. No trae el texto ni se envía nada al conectar.
 
 ## 6. Aprobaciones
 

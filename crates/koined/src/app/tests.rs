@@ -146,8 +146,34 @@ impl Store for CountingStore {
         &self,
         peer: &AgentIdentity,
         limit: u32,
-    ) -> Result<Vec<crate::domain::operator::OperatorMessage>, StoreError> {
+    ) -> Result<Vec<crate::domain::operator::ChatEntry>, StoreError> {
         self.inner.conversation(peer, limit)
+    }
+    fn star_message(
+        &self,
+        message: &crate::domain::starred::MessageRef,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<crate::domain::starred::StarChange>, StoreError> {
+        self.inner.star_message(message, now)
+    }
+    fn unstar_message(
+        &self,
+        message: &crate::domain::starred::MessageRef,
+    ) -> Result<Option<crate::domain::starred::StarChange>, StoreError> {
+        self.inner.unstar_message(message)
+    }
+    fn starred_messages(
+        &self,
+        chat: Option<&crate::domain::favorite::Favorite>,
+    ) -> Result<Vec<crate::domain::operator::ChatEntry>, StoreError> {
+        self.inner.starred_messages(chat)
+    }
+    fn message_context(
+        &self,
+        message: &crate::domain::starred::MessageRef,
+        each: u32,
+    ) -> Result<crate::domain::starred::MessageContext, StoreError> {
+        self.inner.message_context(message, each)
     }
     fn activity(
         &self,
@@ -178,7 +204,7 @@ impl Store for CountingStore {
         ns: &Namespace,
         group: &koine_protocol::GroupName,
         limit: u32,
-    ) -> Result<Vec<crate::domain::operator::GroupEntry>, StoreError> {
+    ) -> Result<Vec<crate::domain::operator::ChatEntry>, StoreError> {
         self.inner.group_conversation(ns, group, limit)
     }
     fn create_invite(&self, i: &Invite) -> Result<(), StoreError> {

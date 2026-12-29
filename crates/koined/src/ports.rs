@@ -21,8 +21,9 @@ use crate::domain::host_label::HostLabel;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
-use crate::domain::operator::{ChatActivity, GroupActivity, GroupEntry, OperatorMessage};
+use crate::domain::operator::{ChatActivity, ChatEntry, GroupActivity, OperatorMessage};
 use crate::domain::push::PushNotice;
+use crate::domain::starred::{MessageContext, MessageRef, StarChange};
 use crate::domain::telemetry::{EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
 
@@ -389,16 +390,12 @@ pub trait Store: Send + Sync {
     ) -> Result<bool, StoreError>;
     /// The operator's signing key, storing `fresh` if there is none yet.
     fn operator_key(&self, fresh: &[u8; 32]) -> Result<[u8; 32], StoreError>;
-    /// Keeps a message of the operator (old ones may be pruned). `false` if
+    /// Keeps a message of the operator (old ones may be pruned, but not starred ones). `false` if
     /// it was already kept (a redelivery).
     fn record_message(&self, message: &OperatorMessage) -> Result<bool, StoreError>;
     /// The latest `limit` direct messages between the operator and `peer`,
     /// oldest first: what belongs to a group is in the group's conversation.
-    fn conversation(
-        &self,
-        peer: &AgentIdentity,
-        limit: u32,
-    ) -> Result<Vec<OperatorMessage>, StoreError>;
+    fn conversation(&self, peer: &AgentIdentity, limit: u32) -> Result<Vec<ChatEntry>, StoreError>;
     /// Each agent and working group the operator has messages with: when
     /// the latest was and how many are unread. A message of a group counts
     /// for the group, not for its agent.
@@ -421,7 +418,26 @@ pub trait Store: Send + Sync {
         namespace: &Namespace,
         group: &GroupName,
         limit: u32,
-    ) -> Result<Vec<GroupEntry>, StoreError>;
+    ) -> Result<Vec<ChatEntry>, StoreError>;
+    /// Stars a kept message, which then is not pruned. `None` if it already
+    /// was, `NotFound` if it is not kept, `Conflict` past the most allowed.
+    fn star_message(
+        &self,
+        message: &MessageRef,
+        now: DateTime<Utc>,
+    ) -> Result<Option<StarChange>, StoreError>;
+    /// Removes a star; `None` if there was none. The message can be pruned
+    /// again when the next one arrives.
+    fn unstar_message(&self, message: &MessageRef) -> Result<Option<StarChange>, StoreError>;
+    /// Every starred message, or those of `chat`; the latest message first.
+    fn starred_messages(&self, chat: Option<&Favorite>) -> Result<Vec<ChatEntry>, StoreError>;
+    /// A kept message with at most `each` entries of its conversation at
+    /// either side. `NotFound` if it is not kept.
+    fn message_context(
+        &self,
+        message: &MessageRef,
+        each: u32,
+    ) -> Result<MessageContext, StoreError>;
 }
 
 /// Storage of operational events, with retention.

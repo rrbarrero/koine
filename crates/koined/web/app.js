@@ -328,6 +328,7 @@ function startFeed() {
     updateGroupPresence();
     // What arrived while the feed was down.
     loadChatActivity();
+    syncStars();
   });
   feed.addEventListener("card", (ev) => {
     const card = JSON.parse(ev.data);
@@ -350,6 +351,7 @@ function startFeed() {
     favoritesRead++;
     setFavorites(JSON.parse(ev.data));
   });
+  feed.addEventListener("starred", (ev) => onStarred(JSON.parse(ev.data)));
   feed.addEventListener("tasks", () => loadTasks());
   feed.addEventListener("approvals", (ev) => {
     // Newer than any read still in flight.
@@ -2425,9 +2427,7 @@ function messageNode(m, g = null, quote = true) {
   el("span", { "aria-hidden": "true", text: "↩" }),
   el("span", { class: "sr-only", text: "In reply to " }),
   el("span", { class: "truncate", text: parent ? `${writerName(parent)}: ${excerpt(parent)}` : "an earlier message" })) : null;
-  const files = m.attachments.map((a) => el("li", {},
-    el("a", { href: fileUrl(a.key), download: a.name, class: "chat-file" },
-      clipIcon(), el("span", { class: "truncate", text: a.name }), el("span", { class: "text-muted-foreground shrink-0", text: fmtSize(a.size) }))));
+  const files = m.attachments.map((a) => el("li", {}, fileNode(a)));
   const bubble = el("div", { class: "chat-bubble" },
     m.text ? el("p", { text: m.text }) : null,
     files.length ? el("ul", { class: "grid gap-1" }, files) : null);
@@ -2436,7 +2436,20 @@ function messageNode(m, g = null, quote = true) {
     "data-from": sent ? `you:${m.by || ""}` : `${m.peer}:${authorId(m)}:${kind}`, "data-reply": m.in_reply_to || "",
   },
   sent ? null : avatar(name, m.peer),
-  el("div", { class: "chat-col" }, meta, ref, bubble, sent && g ? el("p", { class: "chat-status", "data-status": "" }) : null));
+  el("div", { class: "chat-col" }, meta, ref,
+    el("div", { class: "chat-line" }, bubble, el("div", { class: "chat-tools" }, starMark(m), messageMenuButton(m, name))),
+    sent && g ? el("p", { class: "chat-status", "data-status": "" }) : null));
+}
+
+// A file of a message, or what is left of it once the bus let it go.
+function fileNode(a) {
+  const inside = [clipIcon(), el("span", { class: "chat-file-name truncate", text: a.name })];
+  if (a.available === false) {
+    return el("span", { class: "chat-file", "data-expired": "", title: "The bus no longer keeps this file" },
+      ...inside, el("span", { class: "shrink-0", text: "expired" }));
+  }
+  return el("a", { href: fileUrl(a.key), download: a.name, class: "chat-file" },
+    ...inside, el("span", { class: "text-muted-foreground shrink-0", text: fmtSize(a.size) }));
 }
 
 // Whether `node` reads as more of what `prev` said: same writer, same
@@ -2456,7 +2469,7 @@ function appendMessage(m) {
   const log = $("chat-log");
   const bottom = atBottom(log);
   log.querySelector("[data-empty]")?.remove();
-  const key = `${m.direction}:${m.id}:${m.direction === "sent" ? "" : m.peer}`;
+  const key = messageKey(m);
   if (m.direction === "sent" || !chat.byId.has(m.id)) chat.byId.set(m.id, m);
   chat.entries.set(key, m);
   const node = messageNode(m, chat.group, m.in_reply_to !== chat.lastSent);
@@ -2468,18 +2481,28 @@ function appendMessage(m) {
     old.replaceWith(node);
   } else {
     const prev = [...log.querySelectorAll(".chat-msg")].at(-1);
+    // Said where the reader may take one for the next: around a kept star.
+    const gap = m.gap_before && (chat.history || m.starred_at || chat.entries.get(prev?.dataset.key)?.starred_at);
+    if (gap) {
+      log.append(el("p", { class: "chat-gap", role: "note",
+        text: prev || chat.history?.more_before ? "Some messages here are no longer kept" : "Earlier messages are no longer kept" }));
+    }
     if (prev?.dataset.day !== node.dataset.day) {
       log.append(el("div", { class: "chat-day", role: "separator", "aria-label": fmtDay(m.at) }, el("span", { text: fmtDay(m.at) })));
-    } else if (continues(prev, node)) node.dataset.cont = "";
+    } else if (!gap && continues(prev, node)) node.dataset.cont = "";
     log.append(node);
   }
   refreshRounds();
+  if (chat.history) return;
   if (bottom || m.direction === "sent") log.scrollTop = log.scrollHeight;
   else $("chat-jump").hidden = false;
 }
 
 function jumpTo(id) {
-  const node = $("chat-log").querySelector(`.chat-msg[data-id="${CSS.escape(id)}"]`);
+  jumpToNode($("chat-log").querySelector(`.chat-msg[data-id="${CSS.escape(id)}"]`));
+}
+
+function jumpToNode(node) {
   if (!node) return;
   node.scrollIntoView({ block: "center", behavior: reducedMotion.matches ? "auto" : "smooth" });
   node.focus({ preventScroll: true });
@@ -2772,6 +2795,9 @@ let chatOpenerFallback = null;
 
 // The conversation shows beside the list of chats; on a phone it covers it.
 const chatIsOpen = () => !$("chat-panel").hidden;
+// The open chat, unless it shows older messages: what arrives does not
+// show there, so it is not read.
+const liveChat = () => (chatIsOpen() && !state.chat.history ? state.chat : null);
 
 function closeChat() {
   if (!chatIsOpen()) return;
@@ -2790,7 +2816,7 @@ function closeChat() {
 }
 
 function showChat(chat, placeholder) {
-  state.chat = { ...chat, attachments: false, files: [], entries: new Map(), byId: new Map(), round: null, lastSent: null };
+  state.chat = { ...chat, attachments: false, files: [], entries: new Map(), byId: new Map(), round: null, lastSent: null, history: null };
   chatOpener = document.activeElement;
   // The list may be drawn again while the chat is open.
   chatOpenerFallback = `#chats-list [data-key="${CSS.escape(chat.group ? `group:${chat.group.id}` : `agent:${chat.id}`)}"]`;
@@ -2803,7 +2829,7 @@ function showChat(chat, placeholder) {
   $("chat-members-toggle").hidden = !group;
   $("chat-mention").hidden = true;
   $("chat-round").hidden = true;
-  $("chat-jump").hidden = true;
+  setJump(false);
   $("chat-dot").hidden = group;
   $("chat-text").placeholder = placeholder;
   $("chat-text").value = "";
@@ -2867,8 +2893,9 @@ async function loadChatActivity() {
     const r = await api("GET", "/api/v1/admin/conversations");
     if (read === favoritesRead) setFavorites(r.favorites);
     moveLocalFavorites();
-    const open = chatIsOpen() && !state.chat.group ? state.chat.id : null;
-    const openGroup = chatIsOpen() ? state.chat.group : null;
+    const live = liveChat();
+    const open = live && !live.group ? live.id : null;
+    const openGroup = live?.group;
     state.lastAt = new Map();
     state.lastMessage = new Map();
     const latest = (key, c) => {
@@ -2917,7 +2944,7 @@ function noteActivity(m) {
 
 function onMessage(m) {
   noteActivity(m);
-  const open = chatIsOpen() ? state.chat : null;
+  const open = liveChat();
   const g = open?.group;
   // A reply shown as it arrives is read; marking it on the bus would also
   // mark the agent's other unread messages, so only when there are none.
@@ -2969,6 +2996,265 @@ $("chat-file-input").addEventListener("change", (ev) => {
   renderChatFiles();
 });
 
+// ----- starred messages -----
+
+// What names a message in its chat. One sent to a group is the same
+// whichever member's copy shows it.
+const messageKey = (m) => `${m.direction}:${m.id}:${m.direction === "sent" ? "" : m.peer}`;
+// The chat it belongs to, like chatKey.
+const messageChat = (m) => (m.group ? `group:${m.peer.split(":")[0]}:${m.group}` : `agent:${m.peer}`);
+const messageUrl = (m) => `/api/v1/admin/messages/${encodeURIComponent(m.peer)}/${m.direction}/${encodeURIComponent(m.id)}`;
+const starPath = "M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z";
+
+const starMark = (m) => (m.starred_at
+  ? el("span", { class: "chat-star", title: "Starred" }, chatIcon([starPath], "size-3.5"), el("span", { class: "sr-only", text: "Starred" }))
+  : null);
+
+function messageMenuButton(m, name) {
+  const btn = moreButton(`Actions for the message from ${name === "You" ? "you" : name}`, (anchor) => {
+    // As it is now: the star may have changed since it was drawn.
+    const now = state.chat?.entries.get(messageKey(m)) || m;
+    openMenu(anchor, "Message actions", [
+      { label: now.starred_at ? "Remove star" : "Star message", run: () => setStar(now, !now.starred_at) },
+    ]);
+  });
+  btn.classList.add("chat-more");
+  return btn;
+}
+
+async function setStar(m, on) {
+  try {
+    await api(on ? "PUT" : "DELETE", `${messageUrl(m)}/star`);
+    showStar(m, on ? m.starred_at || new Date().toISOString() : null);
+    flash(on ? "Message starred: it is kept until you remove its star." : "Star removed.");
+  } catch (e) {
+    if (e.status === 404) flash("That message is no longer kept.", true);
+    else if (e.status !== 401) flash(`Could not change the star: ${e.message}`, true);
+  }
+}
+
+// Shows the star of a message, or that it has none, if its chat is open.
+function showStar(m, starredAt) {
+  const chat = state.chat;
+  const key = messageKey(m);
+  const known = chat && messageChat(m) === chatKey(chat) && chat.entries.get(key);
+  if (!known || Boolean(known.starred_at) === Boolean(starredAt)) return;
+  known.starred_at = starredAt;
+  const tools = $("chat-log").querySelector(`[data-key="${CSS.escape(key)}"] .chat-tools`);
+  tools?.querySelector(".chat-star")?.remove();
+  if (starredAt) tools?.prepend(starMark(known));
+}
+
+// A star put or taken here or elsewhere.
+function onStarred(change) {
+  if (change.reload) { syncStars(); return; }
+  showStar(change, change.starred_at);
+  if ($("starred-dialog").open) loadStarred();
+}
+
+// Reads the stars of the open chat again: some changes were missed.
+async function syncStars() {
+  if ($("starred-dialog").open) loadStarred();
+  const chat = state.chat;
+  if (!chat) return;
+  const [kind, id] = splitKey(chatKey(chat));
+  try {
+    const r = await api("GET", `/api/v1/admin/starred?kind=${kind}&id=${encodeURIComponent(id)}`);
+    if (state.chat !== chat) return;
+    const stars = new Map(r.messages.map((m) => [messageKey(m), m.starred_at]));
+    for (const [key, m] of chat.entries) showStar(m, stars.get(key) || null);
+  } catch { /* the next change or opening the chat shows them */ }
+}
+
+const splitKey = (key) => [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+
+function chatName(key) {
+  const [kind, id] = splitKey(key);
+  const [namespace, name] = id.split(":");
+  if (kind === "agent") return agentName(namespace, name);
+  const g = state.groups.find((x) => x.id === id);
+  return g ? groupLabel(g) : name;
+}
+
+const starred = { list: null, limit: 0, chat: "", reads: 0 };
+
+// The starred messages of every chat, or of the chat `key`.
+function openStarred(key = "") {
+  Object.assign(starred, { list: null, chat: key });
+  renderStarred();
+  if (!$("starred-dialog").open) $("starred-dialog").showModal();
+  $("starred-heading").focus();
+  loadStarred();
+}
+
+async function loadStarred() {
+  const read = ++starred.reads;
+  try {
+    const r = await api("GET", "/api/v1/admin/starred");
+    if (read !== starred.reads) return;
+    starred.list = r.messages;
+    starred.limit = r.limit;
+    renderStarred();
+  } catch (e) {
+    if (e.status === 401 || read !== starred.reads) return;
+    if (starred.list === null) starred.list = [];
+    flash(`Could not load the starred messages: ${e.message}`, true);
+  }
+}
+
+function renderStarred() {
+  const { list, chat } = starred;
+  const body = $("starred-body");
+  const chats = new Set((list || []).map(messageChat));
+  if (chat) chats.add(chat);
+  const filter = $("starred-chat");
+  filter.replaceChildren(el("option", { value: "", text: "All chats" }),
+    ...[...chats].map((key) => [key, chatName(key)]).sort((a, b) => a[1].localeCompare(b[1]))
+      .map(([key, name]) => el("option", { value: key, text: name })));
+  filter.value = chat;
+  const shown = (list || []).filter((m) => !chat || messageChat(m) === chat);
+  $("starred-count").textContent = list ? `${plural(shown.length, "message")}${list.length >= starred.limit * 0.9 ? ` · ${list.length} of ${starred.limit} stars used` : ""}` : "";
+  // Drawing the list again keeps the reader's place and focus.
+  const scroll = body.scrollTop;
+  const focused = body.contains(document.activeElement) ? document.activeElement : null;
+  const [at, tool] = focused ? [focused.closest(".starred-item")?.dataset.key, focused.matches(".starred-remove")] : [];
+  const was = [...body.querySelectorAll(".starred-item")].findIndex((n) => n.dataset.key === at);
+  if (!list) body.replaceChildren(el("p", { class: "starred-empty", text: "Loading…" }));
+  else if (!shown.length) {
+    body.replaceChildren(el("p", { class: "starred-empty",
+      text: chat ? "No starred messages in this chat. Star one from its ⋯ menu." : "No starred messages. Star one from its ⋯ menu to find it here; it is kept until you remove its star." }));
+  } else body.replaceChildren(el("ul", { class: "grid gap-2" }, shown.map((m) => starredNode(m, !chat))));
+  body.scrollTop = scroll;
+  if (!focused) return;
+  const items = [...body.querySelectorAll(".starred-item")];
+  const next = items.find((n) => n.dataset.key === at) || items[Math.min(was, items.length - 1)];
+  (next?.querySelector(tool ? ".starred-remove" : ".starred-open") || $("starred-heading")).focus({ preventScroll: true });
+}
+
+function starredNode(m, withChat) {
+  const name = writerName(m);
+  const text = m.text.replace(/\s+/g, " ").trim();
+  return el("li", { class: "starred-item", "data-key": `${messageChat(m)} ${messageKey(m)}` },
+    el("button", { type: "button", class: "starred-open", onclick: () => openMessage(m) },
+      el("span", { class: "starred-head" },
+        el("strong", { class: "truncate", text: name }),
+        // What an agent wrote in its own chat needs no second name.
+        withChat && (m.group || m.direction === "sent") ? el("span", { class: "text-muted-foreground min-w-0 truncate" }, el("span", { "aria-hidden": "true", text: "› " }), el("span", { class: "sr-only", text: "in " }), chatName(messageChat(m))) : null,
+        el("time", { class: "starred-date", datetime: m.at, title: fmtTime(m.at), text: `${fmtDay(m.at)}, ${new Date(m.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` })),
+      text ? el("span", { class: "starred-text", dir: "auto", text: m.truncated ? `${text}…` : text }) : null),
+    m.attachments.length ? el("ul", { class: "starred-files" }, m.attachments.map((a) => el("li", {}, fileNode(a)))) : null,
+    el("button", { type: "button", class: "icon-btn starred-remove", title: "Remove star", "aria-label": `Remove the star of the message from ${name}, ${fmtTime(m.at)}`,
+      onclick: async () => {
+        await setStar(m, false);
+        loadStarred();
+      } }, chatIcon([starPath], "size-4")));
+}
+
+$("starred-open").addEventListener("click", () => openStarred());
+$("starred-chat").addEventListener("change", (ev) => { starred.chat = ev.target.value; renderStarred(); });
+for (const id of ["starred-back", "starred-close"]) $(id).addEventListener("click", () => $("starred-dialog").close());
+
+// ----- a message in its place -----
+
+// Opens the chat of `m` at `m`, with the messages around it. Unless they
+// are the latest, that reads nothing and leaves what arrives out.
+async function openMessage(m) {
+  let r;
+  try {
+    r = await api("GET", `${messageUrl(m)}/context`);
+  } catch (e) {
+    if (e.status === 404) { flash("That message is no longer kept.", true); loadStarred(); }
+    else if (e.status !== 401) flash(`Could not open the message: ${e.message}`, true);
+    return;
+  }
+  $("starred-dialog").close();
+  const key = messageKey(m);
+  const [kind, id] = splitKey(messageChat(m));
+  const [namespace, name] = id.split(":");
+  const known = kind === "group" ? state.groups.find((g) => g.id === id) : null;
+  if (!r.more_after && (kind === "agent" || known)) {
+    await (known ? openGroupChat(known) : openChat(id));
+    jumpToNode(nodeOf(key));
+    return;
+  }
+  // A group that was deleted still has its messages.
+  const group = kind === "group" ? known || { id, namespace, name, description: "", members: [] } : null;
+  showChat({ id, group }, group ? "Write to the group…" : "Write to the agent…");
+  state.chat.attachments = r.attachments;
+  renderChatHeader();
+  drawHistory(r.messages, r);
+  jumpToNode(nodeOf(key));
+}
+
+const nodeOf = (key) => $("chat-log").querySelector(`[data-key="${CSS.escape(key)}"]`);
+
+// The button over the messages: to those that arrived, or, in an older
+// view, to the latest.
+function setJump(history) {
+  $("chat-jump").hidden = !history;
+  $("chat-jump-text").textContent = history ? "Latest messages" : "New messages";
+}
+
+// Draws `messages` as an older part of the open chat, with buttons for the
+// ones before and after.
+function drawHistory(messages, { more_before, more_after }) {
+  const chat = state.chat;
+  const log = $("chat-log");
+  Object.assign(chat, { history: { messages, more_before, more_after }, entries: new Map(), byId: new Map(), lastSent: null });
+  log.setAttribute("aria-live", "off");
+  log.replaceChildren();
+  if (more_before) log.append(moreMessages("Show older messages", "before"));
+  for (const m of messages) appendMessage(m);
+  if (more_after) log.append(moreMessages("Show newer messages", "after"));
+  // A deleted group has no live chat to go to.
+  setJump(!chat.group || state.groups.some((g) => g.id === chat.id));
+}
+
+const moreMessages = (text, side) => {
+  const btn = button(text, () => loadAround(side, btn), "ghost");
+  btn.classList.add("chat-older");
+  return btn;
+};
+
+// Adds the messages at one side of the older view, keeping the reader's
+// place.
+async function loadAround(side, btn) {
+  const chat = state.chat;
+  const { messages, more_before, more_after } = chat.history;
+  const edge = side === "before" ? messages[0] : messages.at(-1);
+  btn.disabled = true;
+  let r;
+  try {
+    r = await api("GET", `${messageUrl(edge)}/context`);
+  } catch (e) {
+    btn.disabled = false;
+    if (e.status !== 401) flash(e.status === 404 ? "These messages are no longer kept." : `Could not load more messages: ${e.message}`, true);
+    return;
+  }
+  if (state.chat !== chat || !chat.history) return;
+  const have = new Set(messages.map(messageKey));
+  const more = r.messages.filter((m) => !have.has(messageKey(m)));
+  const at = r.messages.findIndex((m) => messageKey(m) === messageKey(edge));
+  const older = r.messages.slice(0, at).filter((m) => more.includes(m));
+  const newer = r.messages.slice(at + 1).filter((m) => more.includes(m));
+  const log = $("chat-log");
+  const anchor = messageKey(edge);
+  const top = nodeOf(anchor).getBoundingClientRect().top;
+  if (side === "before") drawHistory([...older, ...messages], { more_before: r.more_before, more_after });
+  else drawHistory([...messages, ...newer], { more_before, more_after: r.more_after });
+  const node = nodeOf(anchor);
+  log.scrollTop += node.getBoundingClientRect().top - top;
+  node.focus({ preventScroll: true });
+}
+
+// The open chat at its latest messages.
+function reopenChat() {
+  const { id, group } = state.chat;
+  const known = group && state.groups.find((g) => g.id === id);
+  if (group && !known) { flash("This group was deleted: only its messages are left.", true); return; }
+  if (known) openGroupChat(known); else openChat(id);
+}
+
 // ----- the members panel (a sheet on phones) -----
 
 function closeAside(focusToggle = true) {
@@ -2993,11 +3279,12 @@ $("chat-back").addEventListener("click", () => {
 $("chat-close").addEventListener("click", () => closeChat());
 $("chat-round").addEventListener("click", () => { if (state.chat?.round) jumpTo(state.chat.round.m.id); });
 $("chat-jump").addEventListener("click", () => {
+  if (state.chat?.history) { reopenChat(); return; }
   const log = $("chat-log");
   log.scrollTo({ top: log.scrollHeight, behavior: reducedMotion.matches ? "auto" : "smooth" });
   $("chat-jump").hidden = true;
 });
-$("chat-log").addEventListener("scroll", () => { if (atBottom($("chat-log"))) $("chat-jump").hidden = true; }, { passive: true });
+$("chat-log").addEventListener("scroll", () => { if (!state.chat?.history && atBottom($("chat-log"))) $("chat-jump").hidden = true; }, { passive: true });
 
 // ----- @mentions in a group chat -----
 
@@ -3137,7 +3424,9 @@ $("chat-form").addEventListener("submit", async (ev) => {
     } else {
       m = await api("POST", `/api/v1/admin/conversations/${encodeURIComponent(chat.id)}`, form);
     }
-    if (state.chat === chat) {
+    if (state.chat === chat && chat.history) {
+      reopenChat();
+    } else if (state.chat === chat) {
       if (chat.group || !$("chat-log").querySelector(`[data-id="${CSS.escape(m.id)}"]`)) appendMessage(m);
       $("chat-text").value = "";
       chat.files = [];
@@ -3219,6 +3508,7 @@ function renderAgentInfo(id) {
         : el("p", { class: "info-empty", text: "In no group." })),
     el("div", { class: "info-actions" },
       favoriteAction(),
+      infoAction("Starred messages", () => openStarred(chatKey(state.chat))),
       infoAction("Activity", () => openActivity(id)),
       quotaState(card) ? infoAction("Quota details", () => openQuota(id)) : null,
       canManageApprovals ? infoAction("Tool approvals", () => openApprovals(id)) : null),
@@ -3261,6 +3551,7 @@ function renderGroupInfo(g) {
         : el("p", { class: "info-empty", text: "No members yet." })),
     el("div", { class: "info-actions" },
       favoriteAction(),
+      infoAction("Starred messages", () => openStarred(chatKey(state.chat))),
       infoAction("Rename group", () => openGroupRename(g)),
       infoAction("Manage in Groups", () => { showView("groups"); renderGroups(g.id); })),
   );

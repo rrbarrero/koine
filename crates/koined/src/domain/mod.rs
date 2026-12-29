@@ -17,6 +17,7 @@ pub mod operator;
 pub mod push;
 pub mod rate;
 pub mod sessions;
+pub mod starred;
 pub mod task;
 pub mod telemetry;
 pub mod totp;

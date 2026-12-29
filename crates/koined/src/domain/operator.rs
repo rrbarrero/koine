@@ -176,14 +176,18 @@ pub struct GroupActivity {
     pub unread: u32,
 }
 
-/// A message of a group's conversation. A message sent to the group is
-/// one entry with every member it went to; a reply is one entry.
+/// A message of a conversation. A message sent to a group is one entry
+/// with every member it went to; a reply is one entry.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GroupEntry {
-    /// The message (for one sent to the group, the first member's copy).
+pub struct ChatEntry {
+    /// The message (for one sent to a group, the first member's copy).
     pub message: OperatorMessage,
-    /// Sent: the members it went to. Received: the member who wrote it.
+    /// Sent: the agents it went to. Received: the one who wrote it.
     pub peers: Vec<AgentId>,
+    /// When the operator starred it.
+    pub starred_at: Option<DateTime<Utc>>,
+    /// Messages of the conversation right before it are no longer kept.
+    pub gap_before: bool,
 }
 
 impl OperatorMessage {

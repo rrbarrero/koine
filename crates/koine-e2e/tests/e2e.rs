@@ -2893,6 +2893,127 @@ async fn antigravity_quota_flows_from_statusline_to_card_and_panel_sse() {
 
 #[tokio::test]
 #[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn a_starred_message_is_listed_announced_and_outlives_its_agent() {
+    use reqwest::Method;
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let bob = agent(&admin, &ns, "bob").await;
+    let id = bob.identity.to_string();
+    wait_for_card(&bob.bus, bob.identity.agent_id()).await;
+    let request = |method: Method, path: String| {
+        admin
+            .http
+            .request(method, format!("{API}{path}"))
+            .header("cookie", &admin.cookie)
+            .header("x-koine-csrf", &admin.csrf)
+    };
+
+    let mut sent = Vec::new();
+    for text in ["first", "keep this one", "last"] {
+        let message: Value = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let r = request(Method::POST, format!("/api/v1/admin/conversations/{id}"))
+                    .header("content-type", "multipart/form-data; boundary=koine-test")
+                    .body(format!(
+                        "--koine-test\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n{text}\r\n--koine-test--\r\n"
+                    ))
+                    .send()
+                    .await
+                    .unwrap();
+                // Until koined has the agent's card.
+                if r.status().as_u16() != 409 {
+                    return r.error_for_status().unwrap().json().await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("koined received the agent's card");
+        sent.push(message["id"].as_str().unwrap().to_owned());
+    }
+    let message = format!("/api/v1/admin/messages/{id}/sent/{}", sent[1]);
+    let star = format!("{message}/star");
+
+    // Another panel hears of the star.
+    let mut sse = request(Method::GET, "/api/v1/admin/events".into())
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status(), 200);
+    let unsigned = admin
+        .http
+        .put(format!("{API}{star}"))
+        .header("cookie", &admin.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unsigned.status(), 403, "CSRF is required");
+    for _ in 0..2 {
+        let r = request(Method::PUT, star.clone()).send().await.unwrap();
+        assert_eq!(r.status(), 204);
+    }
+    let missing = format!("/api/v1/admin/messages/{id}/sent/nope/star");
+    let r = request(Method::PUT, missing).send().await.unwrap();
+    assert_eq!(r.status(), 404);
+    let data = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut buf = String::new();
+        loop {
+            while let Some(end) = buf.find("\n\n") {
+                let event: String = buf.drain(..end + 2).collect();
+                if event.lines().any(|l| l == "event: starred") && event.contains(sent[1].as_str())
+                {
+                    return event;
+                }
+            }
+            let chunk = sse.chunk().await.unwrap().expect("SSE feed stays open");
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    })
+    .await
+    .expect("the star was announced");
+    assert!(!data.contains("keep this one"), "without the text: {data}");
+    drop(sse);
+
+    let of_bob = format!("/api/v1/admin/starred?kind=agent&id={id}");
+    let texts = |body: &Value| -> Vec<String> {
+        let messages = body["messages"].as_array().unwrap();
+        messages
+            .iter()
+            .map(|m| m["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(texts(&admin.get(&of_bob).await), ["keep this one"]);
+    let around = admin.get(&format!("{message}/context")).await;
+    assert_eq!(texts(&around), ["first", "keep this one", "last"]);
+
+    // The agent goes; its starred message stays and still opens.
+    bob.bus.shutdown().await;
+    let r = request(Method::POST, format!("/api/v1/admin/agents/{id}/disable"))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    let r = request(Method::DELETE, format!("/api/v1/admin/agents/{id}"))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    assert_eq!(texts(&admin.get(&of_bob).await), ["keep this one"]);
+    assert_eq!(
+        texts(&admin.get(&format!("{message}/context")).await).len(),
+        3
+    );
+
+    // The stack is shared: leave no star behind.
+    let r = request(Method::DELETE, star).send().await.unwrap();
+    assert_eq!(r.status(), 204);
+    assert!(texts(&admin.get(&of_bob).await).is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
 async fn the_panel_renames_hosts_without_two_showing_the_same_name() {
     let admin = Admin::login().await;
     let (a, b) = (unique("e2e-host"), unique("e2e-host"));

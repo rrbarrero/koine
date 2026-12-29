@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::PublicState;
 use super::api_admin::{admin_error, session};
+use super::api_starred::entries_json;
 use crate::app::attachments::{DownloadError, UploadError};
 use crate::app::operator::{MAX_FILES, MAX_RECIPIENTS, OperatorError, OutgoingFile};
 use crate::domain::operator::OperatorMessage;
@@ -69,7 +70,7 @@ pub async fn conversation(
     match state.operator.conversation(&id) {
         Ok(list) => Json(json!({
             "attachments": state.operator.attachments_enabled(),
-            "messages": list.iter().map(message_json).collect::<Vec<_>>(),
+            "messages": entries_json(&state, &list, false),
         }))
         .into_response(),
         Err(e) => operator_error(&e),

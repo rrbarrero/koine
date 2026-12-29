@@ -707,6 +707,7 @@ struct Feed {
     favorites: Arc<Favorites>,
     /// Last favorites sent, so an unchanged list is not sent again.
     sent_favorites: Option<String>,
+    star_changes: tokio::sync::broadcast::Receiver<crate::domain::starred::StarChange>,
     task_changes: tokio::sync::broadcast::Receiver<()>,
     /// Last pending list sent, so an unchanged list is not sent again.
     sent_approvals: Option<String>,
@@ -836,6 +837,11 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
                     Ok(()) | Err(RecvError::Lagged(_)) => feed.queue_favorites(),
                     Err(RecvError::Closed) => return None,
                 },
+                change = feed.star_changes.recv() => match change {
+                    Ok(change) => feed.pending.push_back(super::api_starred::event(Some(&change))),
+                    Err(RecvError::Lagged(_)) => feed.pending.push_back(super::api_starred::event(None)),
+                    Err(RecvError::Closed) => return None,
+                },
                 // The panel reads the tasks again.
                 tick = feed.task_changes.recv() => match tick {
                     Ok(()) | Err(RecvError::Lagged(_)) => feed.pending.push_back(
@@ -859,7 +865,8 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
 /// operator sends or receives (`message`), and the pending tool approvals
 /// (`approvals`), the host labels (`host_labels`) and the favorite chats
 /// (`favorites`, the whole list) at the start and
-/// whenever they change, and `tasks` whenever the group tasks change.
+/// whenever they change, `starred` for each star put on a message or taken
+/// from it, and `tasks` whenever the group tasks change.
 pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return error(&e);
@@ -879,6 +886,7 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
         favorite_changes: state.favorites.follow(),
         favorites: state.favorites.clone(),
         sent_favorites: None,
+        star_changes: state.starred.follow(),
         task_changes: state.tasks.follow(),
         host_labels: state.host_labels.clone(),
         sent_approvals: None,

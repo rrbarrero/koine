@@ -6,6 +6,23 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Starred messages. **Star message**, in the **⋯** menu of any message of a
+  chat, keeps it in **Starred**, in **Chats**, and it is not deleted with the
+  old messages until its star is removed. Opening one goes to its place in the
+  conversation, which says where messages are missing. Up to 500, shared by
+  every open panel. The API: `GET /api/v1/admin/starred`, `PUT` and `DELETE
+  /api/v1/admin/messages/{peer}/{direction}/{id}/star`, `GET …/context` for a
+  message with those around it, and `starred` in the live feed. The messages
+  of a conversation also carry `starred_at`, `gap_before` and, in each
+  attachment, `available`.
+
+### Changed
+
+- The panel shows a file the bus no longer keeps as expired, not as a link
+  that fails.
+
 ## [0.29.0] - 2026-12-29
 
 ### Changed

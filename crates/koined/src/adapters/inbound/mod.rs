@@ -11,6 +11,7 @@ pub mod api_host_labels;
 pub mod api_launch;
 pub mod api_operator;
 pub mod api_reserves;
+pub mod api_starred;
 pub mod api_tasks;
 pub mod api_telemetry;
 pub mod card_watch;
@@ -37,6 +38,7 @@ use crate::app::mqtt_access::AccessControl;
 use crate::app::operator::Operator;
 use crate::app::reserves::Reserves;
 use crate::app::roster::Rosters;
+use crate::app::starred::Starred;
 use crate::app::tasks::Tasks;
 use crate::app::telemetry::Telemetry;
 use rate_limit::HttpLimits;
@@ -67,6 +69,8 @@ pub struct PublicState {
     pub host_labels: Arc<HostLabels>,
     /// Favorite chats.
     pub favorites: Arc<Favorites>,
+    /// Starred messages.
+    pub starred: Arc<Starred>,
     /// Whether koined can send notifications to devices.
     pub push: bool,
     /// Public host name, shown in authenticator apps.
@@ -152,6 +156,15 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route(
             "/api/v1/admin/favorites/{kind}/{id}",
             put(api_favorites::add).delete(api_favorites::remove),
+        )
+        .route("/api/v1/admin/starred", get(api_starred::list))
+        .route(
+            "/api/v1/admin/messages/{peer}/{direction}/{id}/star",
+            put(api_starred::add).delete(api_starred::remove),
+        )
+        .route(
+            "/api/v1/admin/messages/{peer}/{direction}/{id}/context",
+            get(api_starred::context),
         )
         .route("/api/v1/admin/host-labels", get(api_host_labels::list))
         .route(
