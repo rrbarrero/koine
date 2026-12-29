@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-29
+
 ### Fixed
 
 - A machine without the `hostname` command, such as a Steam Deck, showed as
