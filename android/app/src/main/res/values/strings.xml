@@ -337,4 +337,14 @@
     <string name="sessions_rate_limited">Too many sessions opened. Try again in %1$d s.</string>
     <string name="action_close">Close</string>
     <string name="action_back">Back</string>
+
+    <!-- Notification inline reply -->
+    <string name="notif_reply_action">Reply</string>
+    <string name="notif_reply_hint">Write a reply…</string>
+    <string name="notif_reply_me">You</string>
+    <string name="notif_reply_session_expired">Session expired. Tap to sign in and send your reply.</string>
+    <string name="notif_reply_agent_offline">Agent is offline. Tap to open chat with your reply.</string>
+    <string name="notif_reply_uncertain">Could not confirm delivery. Open chat before resending to avoid duplicates.</string>
+    <string name="notif_reply_failed">Could not send reply. Tap to open chat with your draft.</string>
+    <string name="notif_reply_failed_detail">Could not send reply (%1$s). Tap to open chat.</string>
 </resources>

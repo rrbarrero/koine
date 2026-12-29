@@ -1170,8 +1170,18 @@ class AppViewModel internal constructor(
         }
     }
 
-    fun queueOpenChat(target: ChatTarget) {
+    fun queueOpenChat(target: ChatTarget, initialDraft: String? = null) {
         pendingDeepLinkTab = null
+        if (!initialDraft.isNullOrBlank()) {
+            _uiState.update { state ->
+                val existing = state.drafts[target.key]
+                if (existing.isNullOrBlank()) {
+                    state.copy(drafts = state.drafts + (target.key to initialDraft))
+                } else {
+                    state
+                }
+            }
+        }
         if (_uiState.value.screen == AppScreen.Main) {
             openChat(target)
         } else {

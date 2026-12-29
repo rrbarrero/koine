@@ -25,6 +25,7 @@ object KoineNotificationHelper {
     const val EXTRA_CHAT_ID = "koine_chat_id"
     const val EXTRA_CHAT_NS = "koine_chat_ns"
     const val EXTRA_CHAT_NAME = "koine_chat_name"
+    const val EXTRA_DRAFT_TEXT = "koine_draft_text"
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

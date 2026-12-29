@@ -4,6 +4,8 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import dev.koine.android.KoineApplication
 import dev.koine.android.data.model.ApiResult
+import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.model.ConversationsActivityResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -47,7 +49,10 @@ class KoineFirebaseMessagingService : FirebaseMessagingService() {
             onShowApproval = { approval ->
                 KoineNotificationHelper.showApprovalNotification(this, approval)
             },
-            onConversations = { app.messageNotifications.reconcile(request, it, push = true) },
+            onConversations = { activity ->
+                val previews = fetchUnreadPreviews(app, activity)
+                app.messageNotifications.reconcile(request, activity, push = true, previews = previews)
+            },
             onShowGeneric = { channelId, tag, notifId ->
                 if (channelId == KoineNotificationHelper.CHANNEL_MESSAGES) {
                     app.messageNotifications.showGeneric(request)
@@ -60,5 +65,49 @@ class KoineFirebaseMessagingService : FirebaseMessagingService() {
         runBlocking(Dispatchers.IO) {
             processor.handleEvent(event)
         }
+    }
+
+    /**
+     * Fetches the latest unread messages via read-only GET endpoints (which never mark
+     * conversations as read) so the notification can render MessagingStyle previews.
+     */
+    private fun fetchUnreadPreviews(
+        app: KoineApplication,
+        activity: ConversationsActivityResponse,
+    ): Map<String, List<NotificationMessageLine>> = runBlocking(Dispatchers.IO) {
+        val result = mutableMapOf<String, List<NotificationMessageLine>>()
+        withTimeoutOrNull(3_000L) {
+            val unreadAgents = activity.agents.filter { it.unread > 0 }.take(3)
+            for (agent in unreadAgents) {
+                val target = ChatTarget.Agent(agent.peer)
+                val res = app.httpClient.fetchAgentConversation(agent.peer)
+                if (res is ApiResult.Success) {
+                    val lines = MessageNotificationContent.buildPreviewLines(
+                        messages = res.value.messages,
+                        unreadCount = agent.unread,
+                        fallbackSender = agent.peer.substringAfter(':'),
+                        fallbackText = agent.lastText,
+                        fallbackAtIso = agent.lastAt,
+                    )
+                    if (lines.isNotEmpty()) result[target.key] = lines
+                }
+            }
+            val unreadGroups = activity.groups.filter { it.unread > 0 }.take(3)
+            for (group in unreadGroups) {
+                val target = ChatTarget.Group(group.groupId, group.namespace, group.name)
+                val res = app.httpClient.fetchGroupConversation(group.groupId)
+                if (res is ApiResult.Success) {
+                    val lines = MessageNotificationContent.buildPreviewLines(
+                        messages = res.value.messages,
+                        unreadCount = group.unread,
+                        fallbackSender = group.lastFrom?.substringAfter(':') ?: group.name,
+                        fallbackText = group.lastText,
+                        fallbackAtIso = group.lastAt,
+                    )
+                    if (lines.isNotEmpty()) result[target.key] = lines
+                }
+            }
+        }
+        result
     }
 }

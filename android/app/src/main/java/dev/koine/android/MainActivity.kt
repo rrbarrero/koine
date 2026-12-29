@@ -483,15 +483,16 @@ class MainActivity : FragmentActivity() {
         val tab = intent.getStringExtra(KoineNotificationHelper.EXTRA_OPEN_TAB)
         val chatType = intent.getStringExtra(KoineNotificationHelper.EXTRA_CHAT_TYPE)
         val chatId = intent.getStringExtra(KoineNotificationHelper.EXTRA_CHAT_ID)
+        val draftText = intent.getStringExtra(KoineNotificationHelper.EXTRA_DRAFT_TEXT)
         when {
             chatType == "agent" && !chatId.isNullOrBlank() -> {
-                viewModel.queueOpenChat(ChatTarget.Agent(chatId))
+                viewModel.queueOpenChat(ChatTarget.Agent(chatId), initialDraft = draftText)
             }
             chatType == "group" && !chatId.isNullOrBlank() -> {
                 val ns = intent.getStringExtra(KoineNotificationHelper.EXTRA_CHAT_NS) ?: "default"
                 val name = intent.getStringExtra(KoineNotificationHelper.EXTRA_CHAT_NAME)
                     ?: chatId.substringAfter(':', chatId)
-                viewModel.queueOpenChat(ChatTarget.Group(chatId, ns, name))
+                viewModel.queueOpenChat(ChatTarget.Group(chatId, ns, name), initialDraft = draftText)
             }
             tab == "approvals" -> viewModel.queueSelectTabFromNotification(dev.koine.android.ui.MainTab.Approvals)
             tab == "chats" -> viewModel.queueSelectTabFromNotification(dev.koine.android.ui.MainTab.Chats)

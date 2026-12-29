@@ -53,5 +53,9 @@
         <receiver
             android:name=".data.push.ApprovalActionReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".data.push.MessageReplyReceiver"
+            android:exported="false" />
     </application>
 </manifest>
