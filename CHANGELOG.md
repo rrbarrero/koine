@@ -16,6 +16,13 @@ uses [semantic versioning](https://semver.org/).
   changes them: with the star of an open chat, or by holding one in the list.
   It needs koined 0.27.0; with an earlier one the star does not appear.
 - Messages in the Android app render Markdown tables and numbered lists.
+- Agents are told that the user does not see their session, so an answer to a
+  message written in the panel or the app goes with `reply`: in the
+  instructions, with each such message and in the result of `inbox`, in a text
+  block apart from the messages.
+- The results of `inbox` and `reply` remind an agent that used `koine wait` to
+  run it again when none is running. Both the bridge and `koine wait` have to
+  be of this version.
 
 ### Changed
 
@@ -26,9 +33,13 @@ uses [semantic versioning](https://semver.org/).
   you, is a favorite or is searched for.
 - Larger text in the Android app's chats: messages, previews, code, sender
   names, timestamps and tags.
+- The instructions of `koine wait` ask to run it again before acting on the
+  messages, together with `inbox`, and not after.
 
 ### Fixed
 
+- `koine wait` with a `--timeout` under ten seconds and no running bridge ended
+  with exit code 4, as if the agent had nothing unread. It now ends with 3.
 - Android groups unread message notifications by chat. Opening a chat clears
   its notification. Reading it in the panel clears the notification on the
   next push or when the app refreshes the conversation list.

@@ -11,13 +11,15 @@ use chrono::Utc;
 use koine_protocol::AgentIdentity;
 
 use crate::adapters::profiles::{ProfileDir, project_root};
+use crate::adapters::wait_presence::WaitPresence;
 use crate::adapters::{quota::default_state_dir, unread_file};
 use crate::config::{Target, WaitArgs};
 use crate::ports::Unread;
 
 /// Exit code: the agent has unread messages.
 pub const UNREAD: i32 = 0;
-/// Exit code: no bridge of the agent announces its messages.
+/// Exit code: no bridge of the agent announces its messages, after the grace
+/// or when `--timeout` passed.
 pub const NO_BRIDGE: i32 = 3;
 /// Exit code: `--timeout` passed with nothing unread.
 pub const TIMED_OUT: i32 = 4;
@@ -141,7 +143,8 @@ fn project_agent(
 
 /// Waits until `agent` has unread messages, its bridge is gone for longer
 /// than `pace.grace` or `timeout` passes. It looks at what is unread, not at
-/// what arrives: a message that came before the call ends it at once.
+/// what arrives: a message that came before the call ends it at once. With no
+/// bridge at the end of `timeout`, that is the outcome.
 pub fn wait(
     state_dir: &Path,
     agent: &AgentIdentity,
@@ -150,8 +153,15 @@ pub fn wait(
 ) -> anyhow::Result<Outcome> {
     let started = Instant::now();
     let mut gone: Option<Instant> = None;
+    let mut presence = None;
     loop {
-        match unread_file::read(state_dir, agent).context("reading the unread messages")? {
+        let announced =
+            unread_file::read(state_dir, agent).context("reading the unread messages")?;
+        if announced.is_some() && presence.is_none() {
+            // Only for the bridge's reminders: the wait works without it.
+            presence = Some(WaitPresence::announce(state_dir, agent).ok());
+        }
+        match announced {
             Some(unread) if unread.ready(Utc::now()) => return Ok(Outcome::Unread(unread)),
             Some(_) => gone = None,
             None if gone.get_or_insert_with(Instant::now).elapsed() >= pace.grace => {
@@ -161,7 +171,10 @@ pub fn wait(
         }
         let left = timeout.map(|t| t.saturating_sub(started.elapsed()));
         if left.is_some_and(|l| l.is_zero()) {
-            return Ok(Outcome::TimedOut);
+            return Ok(match gone {
+                Some(_) => Outcome::NoBridge,
+                None => Outcome::TimedOut,
+            });
         }
         std::thread::sleep(left.map_or(pace.every, |l| l.min(pace.every)));
     }
@@ -281,6 +294,33 @@ mod tests {
         assert!(!waiting.is_finished(), "it follows the new bridge");
         drop(second);
         assert_eq!(waiting.await.unwrap(), Outcome::NoBridge);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_shorter_than_the_grace_still_says_there_is_no_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = Pace {
+            grace: Duration::from_secs(60),
+            ..PACE
+        };
+        let short = || wait(dir.path(), &me(), SHORT, slow).unwrap();
+        assert_eq!(short(), Outcome::NoBridge);
+        assert!(!dir.path().join("unread").exists(), "it leaves nothing");
+        let _bridge = bridge(dir.path());
+        assert_eq!(short(), Outcome::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn the_bridge_knows_of_a_wait_that_ends_at_once() {
+        use crate::adapters::wait_presence::WaitPresenceWatch;
+        use crate::ports::WaitWatch as _;
+        let dir = tempfile::tempdir().unwrap();
+        let watch = WaitPresenceWatch::open(dir.path(), &me());
+        let inbox = bridge(dir.path());
+        inbox.receive(inbound("m1", "bob", None)).await;
+        assert!(!watch.stopped());
+        assert_eq!(count(waited(dir.path(), None).await), 1);
+        eventually(|| watch.stopped().then_some(())).await;
     }
 
     #[test]

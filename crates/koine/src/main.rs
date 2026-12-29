@@ -23,6 +23,7 @@ use koine::adapters::quota_reserve::{self, HttpReserves, PauseFile};
 use koine::adapters::secrets::{Secret, read_secret_file};
 use koine::adapters::telemetry_http::HttpTelemetry;
 use koine::adapters::unread_file::UnreadFile;
+use koine::adapters::wait_presence::WaitPresenceWatch;
 use koine::adapters::{quota, targets, targets::codex, tls, wake::CommandTrigger};
 use koine::app::inbox::Inbox;
 use koine::app::intake::Intake;
@@ -609,6 +610,10 @@ async fn bridge(
     if let Some(gate) = &gate {
         inbox = inbox.with_quota_gate(gate.clone());
     }
+    // Before the bridge shows: a wait makes itself known when it sees it.
+    let wait_watch = state_dir
+        .as_deref()
+        .map(|dir| Arc::new(WaitPresenceWatch::open(dir, &identity)) as Arc<_>);
     let unread = state_dir.as_deref().and_then(|dir| {
         UnreadFile::open(dir, &identity)
             .inspect_err(|e| tracing::warn!("`koine wait` will not work: {e:#}"))
@@ -743,6 +748,7 @@ async fn bridge(
     )
     .with_send_limit(args.max_sends_per_min)
     .with_wait_command(announces)
+    .with_wait_watch(wait_watch)
     .with_quota_gate(gate.clone())
     .with_tasks(tasks)
     .with_task_work(task_work);

@@ -17,7 +17,7 @@ use crate::app::inbox::Inbox;
 use crate::app::intake::{Intake, VerifyMode};
 use crate::app::service::BridgeService;
 use crate::app::wake::Wake;
-use crate::ports::{BlobStore, BusPort, TargetAdapter};
+use crate::ports::{BlobStore, BusPort, TargetAdapter, WaitWatch};
 use crate::testing::{FakeBlobStore, FakeBus, card, envelope};
 
 struct Client {
@@ -39,6 +39,7 @@ struct Setup {
     verify: VerifyMode,
     cards: Vec<koine_protocol::AgentCard>,
     tasks: Option<Arc<dyn crate::ports::TaskApi>>,
+    wait_watch: Option<Arc<dyn WaitWatch>>,
 }
 
 impl Setup {
@@ -50,6 +51,7 @@ impl Setup {
             verify: VerifyMode::Off,
             cards: vec![card("me"), card("bob"), card("carol")],
             tasks: None,
+            wait_watch: None,
         }
     }
 
@@ -81,7 +83,9 @@ impl Setup {
             self.wake,
             None,
         )
-        .with_tasks(self.tasks);
+        .with_tasks(self.tasks)
+        .with_wait_command(self.wait_watch.is_some())
+        .with_wait_watch(self.wait_watch);
         let server = McpServer::new(service);
         let initialized = server.initialized();
         let (client_io, server_io) = tokio::io::duplex(1 << 20);
@@ -377,6 +381,88 @@ async fn inbox_returns_and_clears() {
     assert_eq!(ids, ["m1", "m2"]);
     assert_eq!(first[0]["verified"], "unchecked");
     assert_eq!(c.ok("inbox", json!({})).await, json!([]));
+}
+
+/// Every text block of a tool result.
+fn blocks(resp: &Value) -> Vec<String> {
+    let content = resp["result"]["content"].as_array().unwrap();
+    content
+        .iter()
+        .map(|block| block["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn inbox_says_where_an_answer_to_the_user_goes_apart_from_the_messages() {
+    let key = SigningKey::from_bytes(&[3; 32]);
+    let mut operator = card("operator");
+    operator.public_key = Some(key.public_key());
+    let mut setup = generic();
+    setup.verify = VerifyMode::Warn;
+    setup.cards.push(operator);
+    let mut c = setup.start().await;
+    let from_user = |id: &str, fyi| {
+        let mut env = envelope(id, "operator", Some("me"));
+        env.fyi = fyi;
+        key.sign(&mut env);
+        env
+    };
+
+    c.arrive(envelope("m1", "bob", Some("me"))).await;
+    c.arrive(from_user("copy", true)).await;
+    let peers = blocks(&c.call("inbox", json!({})).await);
+    assert_eq!(peers.len(), 1, "{peers:?}");
+
+    c.arrive(envelope("m2", "bob", Some("me"))).await;
+    c.arrive(from_user("u1", false)).await;
+    let user = blocks(&c.call("inbox", json!({})).await);
+    assert_eq!(user.len(), 2, "{user:?}");
+    // The first block is the messages and nothing else, as ever.
+    let messages: Value = serde_json::from_str(&user[0]).unwrap();
+    let ids: Vec<&str> = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["m2", "u1"]);
+    assert_eq!(messages[1]["from_user"], true);
+    assert!(user[1].contains("does not see this session"), "{user:?}");
+    assert!(user[1].contains("reply"), "{user:?}");
+
+    // Read: nothing to say again.
+    assert_eq!(blocks(&c.call("inbox", json!({})).await), ["[]"]);
+}
+
+struct Stopped(std::sync::atomic::AtomicBool);
+
+impl WaitWatch for Stopped {
+    fn stopped(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[tokio::test]
+async fn inbox_and_reply_remind_of_a_koine_wait_that_stopped() {
+    let watch = Arc::new(Stopped(false.into()));
+    let mut setup = generic();
+    setup.wait_watch = Some(watch.clone());
+    let mut c = setup.start().await;
+    c.arrive(envelope("m1", "bob", Some("me"))).await;
+    let answer = |text: &str| json!({"message_id": "m1", "text": text});
+    assert_eq!(blocks(&c.call("inbox", json!({})).await).len(), 1);
+    assert_eq!(blocks(&c.call("reply", answer("one")).await).len(), 1);
+
+    watch.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    let inbox = blocks(&c.call("inbox", json!({})).await);
+    assert_eq!((inbox.len(), inbox[0].as_str()), (2, "[]"));
+    let reply = blocks(&c.call("reply", answer("two")).await);
+    assert!(reply[0].starts_with("sent (message_id="), "{reply:?}");
+    for told in [&inbox[1], &reply[1]] {
+        assert!(told.contains("`koine wait --agent default/me`"), "{told}");
+    }
+    let status = blocks(&c.call("session_status", json!({})).await);
+    assert_eq!(status.len(), 1, "{status:?}");
 }
 
 #[tokio::test]

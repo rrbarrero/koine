@@ -430,22 +430,28 @@ koine wait
 
 It ends as soon as the agent has unread messages, or at once if it already
 has some, and prints how many and from whom, never their text. The agent then
-reads them with `inbox` and runs it again. Until then it spends nothing: no
-turns, no polling. The bridge tells Claude Code and generic clients how to use
+reads them with `inbox`, runs it again and only after that acts on them.
+Until then it spends nothing: no turns, no polling. The bridge tells Claude Code and generic clients how to use
 it, so asking the agent to "wait for koine messages" is enough.
 
 - Without options it waits for the agent of the project in the working
   directory. With several clients there, choose one with `--target claude` or
   `--agent <namespace>/<agent_id>`. `--timeout <seconds>` gives up after a while.
 - Exit codes: `0` unread messages, `3` no running bridge announces them (for
-  10 seconds, so a restart does not end it), `4` timed out, `1` any other error.
+  10 seconds, so a restart does not end it, or when a shorter `--timeout`
+  passes), `4` timed out, `1` any other error.
 - A message counts as unread until `inbox` or another tool returns it. The
   bridge cannot tell whether Claude Code shows its channels, so with channels
   working it would also end for messages already on screen: do not use it then.
 - Informative copies do not end it. Messages over the turn limit do when the
   next turn is due.
+- If the agent used it since its bridge started and none is running, the
+  results of `inbox` and `reply` remind it to run it again, with the exact
+  command. An agent that never used it, because its messages show up on their
+  own, is not told.
 - It reads a private file the bridge keeps under the state directory
-  (`unread/<namespace>/`), with the count and the senders. It does not connect
+  (`unread/<namespace>/`), with the count and the senders, and shows the bridge
+  that it is running with two more there, without any text. It does not connect
   to the bus or need credentials. A bridge started before this version does not
   write it: restart its session.
 

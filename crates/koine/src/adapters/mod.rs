@@ -24,4 +24,5 @@ pub mod telemetry_http;
 pub mod tls;
 pub mod tmux;
 pub mod unread_file;
+pub mod wait_presence;
 pub mod wake;

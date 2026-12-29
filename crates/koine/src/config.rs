@@ -279,7 +279,8 @@ pub struct WaitArgs {
     /// The project's agent for this client, when it has several.
     #[arg(long, value_enum, conflicts_with = "agent")]
     pub target: Option<Target>,
-    /// Give up after this many seconds. Default: never.
+    /// Give up after this many seconds: exit code 4, or 3 if no bridge of the
+    /// agent is running by then. Default: never.
     #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..))]
     pub timeout: Option<u64>,
 }

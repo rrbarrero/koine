@@ -227,3 +227,48 @@ fn it_wakes_for_a_message_and_notices_a_killed_bridge() {
         "{why}"
     );
 }
+
+/// The reminder to run `koine wait` again, told apart from the instructions.
+const STOPPED: &str = "`koine wait` is not running";
+
+/// Until `inbox` reminds of `koine wait`, or no longer does.
+fn until_reminded(bridge: &mut Bridge, reminded: bool) {
+    let started = Instant::now();
+    while bridge.inbox().contains(STOPPED) != reminded {
+        assert!(started.elapsed() < Duration::from_secs(10), "{reminded}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn the_bridge_reminds_of_a_wait_that_ended_or_was_killed() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    // With no bridge, a short timeout does not pass for an agent in silence.
+    let nobody = waiting(home, &["--timeout", "1"])
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(code(&nobody), 3, "{nobody:?}");
+
+    let mut bridge = Bridge::start(home, broker());
+    assert!(!bridge.inbox().contains(STOPPED), "never used");
+    // Over before the bridge looks.
+    let brief = waiting(home, &["--timeout", "1"])
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(code(&brief), 4, "{brief:?}");
+    until_reminded(&mut bridge, true);
+
+    let kill = |mut wait: Child| {
+        wait.kill().unwrap();
+        wait.wait().unwrap();
+    };
+    let (one, two) = (waiting(home, &[]), waiting(home, &[]));
+    until_reminded(&mut bridge, false);
+    // Both had time to start.
+    std::thread::sleep(Duration::from_millis(500));
+    kill(one);
+    assert!(!bridge.inbox().contains(STOPPED), "the other one runs");
+    kill(two);
+    until_reminded(&mut bridge, true);
+}

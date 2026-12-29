@@ -59,6 +59,11 @@ pub fn channel_params(msg: &Inbound) -> serde_json::Value {
         content.push_str(
             "\n\n(Informative copy for you to read, not a message to you: do not reply to it.)",
         );
+    } else if msg.from_user {
+        content.push_str(
+            "\n\n(Written in the koine panel or app, from where the user does not see this session: if \
+             it needs an answer, send it with reply.)",
+        );
     }
     json!({ "content": content, "meta": meta })
 }
@@ -130,6 +135,16 @@ mod tests {
         let params = channel_params(&msg);
         assert_eq!(params["meta"]["fyi"], "true");
         assert!(params["content"].as_str().unwrap().contains("do not reply"));
+    }
+
+    #[test]
+    fn a_message_from_the_user_says_where_the_answer_goes() {
+        let mut msg = inbound("m1", "operator", None);
+        msg.from_user = true;
+        let content = |msg: &Inbound| channel_params(msg)["content"].as_str().unwrap().to_owned();
+        assert!(content(&msg).starts_with("hi\n\n(Written in the koine panel or app"));
+        msg.envelope.fyi = true;
+        assert!(!content(&msg).contains("send it with reply"));
     }
 
     #[tokio::test]

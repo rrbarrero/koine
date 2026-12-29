@@ -84,6 +84,13 @@ pub trait UnreadSignal: Send + Sync {
     fn announce(&self, unread: Unread);
 }
 
+/// What the bridge knows about the `koine wait` of its agent, on the same
+/// host.
+pub trait WaitWatch: Send + Sync {
+    /// Whether one was used while this bridge runs and none runs now.
+    fn stopped(&self) -> bool;
+}
+
 /// Store for message attachments.
 #[async_trait]
 pub trait BlobStore: Send + Sync {

@@ -16,7 +16,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::app::inbox::WaitMessageOutcome;
-use crate::app::service::{BridgeService, FetchRequest, Sent, ServiceError, WaitReplyOutcome};
+use crate::app::service::{
+    BridgeService, FetchRequest, Sent, ServiceError, WaitReplyOutcome, answer_reminder,
+};
 use crate::ports::ToolSet;
 
 /// Session hint injected into tool arguments by the OpenCode v1 binding
@@ -367,6 +369,20 @@ fn sent(s: &Sent) -> Result<CallToolResult, McpError> {
     ok(text)
 }
 
+/// Adds `notes` to `result`, each in a text block of its own: what clients
+/// read from the first one stays as it is.
+fn with_notes(
+    result: Result<CallToolResult, McpError>,
+    notes: impl IntoIterator<Item = String>,
+) -> Result<CallToolResult, McpError> {
+    result.map(|mut result| {
+        result
+            .content
+            .extend(notes.into_iter().map(ContentBlock::text));
+        result
+    })
+}
+
 /// Removes routes and arguments the target does not support.
 /// Tools of group tasks, offered only with koined.
 pub const TASK_TOOLS: [&str; 12] = [
@@ -522,7 +538,7 @@ impl McpServer {
             .reply(&args.message_id, args.text, paths(args.files))
             .await
             .map_err(mcp_error)?;
-        sent(&s)
+        with_notes(sent(&s), self.service.wait_reminder())
     }
 
     #[tool(
@@ -639,7 +655,12 @@ impl McpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let caller = self.caller_session(&ctx, args.session.as_deref());
-        json_ok(&self.service.take_inbox(caller.as_deref()).await)
+        let messages = self.service.take_inbox(caller.as_deref()).await;
+        let notes = answer_reminder(&messages)
+            .map(str::to_owned)
+            .into_iter()
+            .chain(self.service.wait_reminder());
+        with_notes(json_ok(&messages), notes)
     }
 
     #[tool(

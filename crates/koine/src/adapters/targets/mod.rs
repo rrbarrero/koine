@@ -20,7 +20,7 @@ pub fn render(msg: &Inbound) -> String {
     let env = &msg.envelope;
     let mut head = if msg.from_user {
         format!(
-            "[koine] Message from the user, written in the koine admin panel (from={}, message_id={}",
+            "[koine] Message from the user, written in the koine admin panel or app (from={}, message_id={}",
             env.from, env.id
         )
     } else {
@@ -50,8 +50,13 @@ pub fn render(msg: &Inbound) -> String {
     let group_hint = env.group.as_ref().map_or(String::new(), |g| {
         format!(" To answer the whole group instead, use `broadcast` with group={g}.")
     });
+    let unseen = if msg.from_user {
+        " From there the user does not see this session."
+    } else {
+        ""
+    };
     format!(
-        "{head}):\n\n{}{}\n\nIf a response is needed, use the koine `reply` tool with this message_id.{group_hint}",
+        "{head}):\n\n{}{}\n\nIf a response is needed, use the koine `reply` tool with this message_id.{unseen}{group_hint}",
         env.text,
         attachment_note(env)
     )
