@@ -43,6 +43,12 @@ fun waitingReasonText(
     nowMs: Long = System.currentTimeMillis(),
 ): String {
     val since = WaitingLogic.formatSince(alert.since, nowMs = nowMs)
+    if (alert.quiet) {
+        return stringResource(R.string.waiting_reason_quiet, since)
+    }
+    if (alert.approved) {
+        return stringResource(R.string.waiting_reason_approved, since)
+    }
     return when (alert.kind) {
         "unread" -> {
             val count = alert.count.coerceAtLeast(1)
@@ -67,6 +73,13 @@ fun WaitingAlertCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
+    val isQuiet = alert.quiet
+    val cardBg = if (isQuiet) colors.cardSubtle else colors.amberSoft
+    val cardBorder = if (isQuiet) colors.border else colors.amberBorder
+    val cardInk = if (isQuiet) colors.mutedForeground else colors.amberInk
+    val badgeLabel = stringResource(
+        if (isQuiet) R.string.waiting_quiet_badge_label else R.string.waiting_badge_label,
+    )
     val reason = waitingReasonText(alert, nowMs)
     val machineHint = if (!machineLabel.isNullOrBlank()) {
         stringResource(R.string.waiting_check_machine, machineLabel)
@@ -87,8 +100,8 @@ fun WaitingAlertCard(
             .then(if (onOpenChat != null) Modifier.clickable(onClick = onOpenChat) else Modifier)
             .then(if (cdText != null) Modifier.semantics { contentDescription = cdText } else Modifier),
         shape = RoundedCornerShape(14.dp),
-        color = colors.amberSoft,
-        border = BorderStroke(1.dp, colors.amberBorder),
+        color = cardBg,
+        border = BorderStroke(1.dp, cardBorder),
     ) {
         Column(
             modifier = Modifier
@@ -109,38 +122,38 @@ fun WaitingAlertCard(
                     Icon(
                         imageVector = Icons.Outlined.HourglassTop,
                         contentDescription = null,
-                        tint = colors.amberInk,
+                        tint = cardInk,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = if (!agentDisplayName.isNullOrBlank()) {
-                            "$agentDisplayName · ${stringResource(R.string.waiting_badge_label)}"
+                            "$agentDisplayName · $badgeLabel"
                         } else {
-                            stringResource(R.string.waiting_badge_label)
+                            badgeLabel
                         },
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.amberInk,
+                        color = cardInk,
                     )
                 }
                 if (onOpenChat != null) {
                     OutlinedButton(
                         onClick = onOpenChat,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, colors.amberBorder),
+                        border = BorderStroke(1.dp, cardBorder),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.testTag("waiting_open_chat_${alert.id}"),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.ChatBubbleOutline,
                             contentDescription = null,
-                            tint = colors.amberInk,
+                            tint = cardInk,
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = stringResource(R.string.waiting_open_chat),
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.amberInk,
+                            color = cardInk,
                         )
                     }
                 }
@@ -149,7 +162,7 @@ fun WaitingAlertCard(
             Text(
                 text = reason,
                 style = MaterialTheme.typography.bodySmall,
-                color = colors.amberInk,
+                color = cardInk,
             )
 
             val detail = alert.command?.takeIf { it.isNotBlank() } ?: alert.tool?.takeIf { it.isNotBlank() }
@@ -163,7 +176,7 @@ fun WaitingAlertCard(
             Text(
                 text = machineHint,
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.amberInk.copy(alpha = 0.85f),
+                color = cardInk.copy(alpha = 0.85f),
             )
         }
     }

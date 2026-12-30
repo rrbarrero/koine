@@ -173,10 +173,10 @@ internal class PushNotificationProcessor(
         when (val res = fetchWaiting()) {
             is ApiResult.Success -> {
                 val match = res.value.waiting.firstOrNull { it.id == waitingId }
-                if (match != null) {
+                if (match != null && !match.quiet) {
                     onShowWaiting(match)
                 }
-                // Already resolved -> stay silent.
+                // Already resolved or quiet -> stay silent.
             }
             is ApiResult.Failure -> {
                 showGenericWaiting(waitingId)

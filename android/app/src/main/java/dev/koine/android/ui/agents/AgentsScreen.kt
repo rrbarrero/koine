@@ -132,8 +132,9 @@ fun AgentsScreen(
     var selectedRoleAgentId by remember { mutableStateOf<String?>(null) }
     val unassignedLabel = stringResource(R.string.agents_unassigned_machine)
 
-    val entries = remember(cards, adminAgents, hostLabels, approvals, waitingAlerts, unassignedLabel, nowMs) {
-        buildAgentEntries(cards, adminAgents, hostLabels, approvals, unassignedLabel, nowMs, waitingAlerts)
+    val activeWaiting = remember(waitingAlerts) { WaitingLogic.activeWaitingAlerts(waitingAlerts) }
+    val entries = remember(cards, adminAgents, hostLabels, approvals, activeWaiting, unassignedLabel, nowMs) {
+        buildAgentEntries(cards, adminAgents, hostLabels, approvals, unassignedLabel, nowMs, activeWaiting)
     }
 
     val filtered = remember(entries, query, showOfflineAgents) {

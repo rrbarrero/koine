@@ -10,6 +10,7 @@ import java.time.format.DateTimeFormatter
 enum class WatchCapability {
     Unread,
     Undelivered,
+    Terminal,
     OlderBridge,
 }
 
@@ -24,11 +25,15 @@ object WaitingLogic {
     fun waitsForAgent(waiting: List<WaitingAlert>, agentIdentity: String): List<WaitingAlert> =
         waiting.filter { it.agent == agentIdentity }
 
+    fun activeWaitingAlerts(waiting: List<WaitingAlert>): List<WaitingAlert> =
+        waiting.filterNot { it.quiet }
+
     fun watchCapability(card: AgentCard?): WatchCapability {
         val watches = card?.watches.orEmpty()
         return when {
             "unread" in watches -> WatchCapability.Unread
             "undelivered" in watches -> WatchCapability.Undelivered
+            "terminal" in watches -> WatchCapability.Terminal
             else -> WatchCapability.OlderBridge
         }
     }

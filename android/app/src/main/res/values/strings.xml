@@ -507,6 +507,9 @@
     <string name="waiting_reason_unread_many">%1$d unread messages since %2$s. It may be waiting for you in its terminal.</string>
     <string name="waiting_reason_terminal">May be waiting for you in its terminal since %1$s.</string>
     <string name="waiting_reason_generic">May be waiting for you since %1$s.</string>
+    <string name="waiting_quiet_badge_label">Busy</string>
+    <string name="waiting_reason_quiet">Busy since %1$s; it may take a while or be waiting for you.</string>
+    <string name="waiting_reason_approved">You approved it, but it is asking again in its terminal (since %1$s).</string>
     <string name="waiting_check_machine">No terminal in the mobile app — check it on %1$s.</string>
     <string name="waiting_check_machine_unknown">No terminal in the mobile app — check it on its machine.</string>
     <string name="waiting_open_chat">Open chat</string>

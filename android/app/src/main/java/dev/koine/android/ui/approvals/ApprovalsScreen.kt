@@ -164,12 +164,12 @@ fun ApprovalsScreen(
 
     LaunchedEffect(focusUnansweredSection, unansweredConfirmations.size) {
         if (focusUnansweredSection && unansweredConfirmations.isNotEmpty()) {
-            // Compute index of unanswered_section_header in LazyColumn:
-            // header_summary (1) + error_banner (0..1) + displayItems (size) + waitingAlerts (0 or 1+size)
+            val activeWaitingCount = waitingAlerts.count { !it.quiet }
+            val waitingHeaderSlots = if (activeWaitingCount > 0) 1 else 0
             val idx = 1 +
                 (if (errorMessage != null) 1 else 0) +
                 displayItems.size +
-                (if (waitingAlerts.isNotEmpty()) 1 + waitingAlerts.size else 0)
+                waitingHeaderSlots + waitingAlerts.size
             listState.animateScrollToItem(idx)
             onConsumedFocusUnanswered()
         }
@@ -939,18 +939,22 @@ private fun LazyListScope.waitingAlertsSection(
     nowMs: Long,
     onOpenChat: (ChatTarget.Agent) -> Unit,
 ) {
-    item(key = "waiting_section_header") {
-        val colors = KoineTheme.colors
-        Text(
-            text = stringResource(R.string.waiting_section_title, waitingAlerts.size),
-            style = MaterialTheme.typography.labelLarge,
-            color = colors.amberInk,
-            modifier = Modifier
-                .padding(start = 4.dp)
-                .testTag("approvals_waiting_header"),
-        )
+    val activeCount = waitingAlerts.count { !it.quiet }
+    if (activeCount > 0) {
+        item(key = "waiting_section_header") {
+            val colors = KoineTheme.colors
+            Text(
+                text = stringResource(R.string.waiting_section_title, activeCount),
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.amberInk,
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .testTag("approvals_waiting_header"),
+            )
+        }
     }
-    items(waitingAlerts, key = { "waiting_${it.id}" }) { alert ->
+    val ordered = waitingAlerts.filterNot { it.quiet } + waitingAlerts.filter { it.quiet }
+    items(ordered, key = { "waiting_${it.id}" }) { alert ->
         val card = cards[alert.agent]
         val agentName = card?.displayName ?: alert.agent.substringAfter(':', alert.agent)
         val machineLabel = WaitingLogic.resolveMachineLabel(alert.agent, cards, hostLabels)

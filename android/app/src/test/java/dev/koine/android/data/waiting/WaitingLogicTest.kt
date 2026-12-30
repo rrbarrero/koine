@@ -25,7 +25,7 @@ class WaitingLogicTest {
     }
 
     @Test
-    fun watchCapabilityDetectsUnreadUndeliveredAndOlderBridge() {
+    fun watchCapabilityDetectsUnreadUndeliveredTerminalAndOlderBridge() {
         assertEquals(
             WatchCapability.Unread,
             WaitingLogic.watchCapability(AgentCard(id = "m-ann", watches = listOf("unread"))),
@@ -35,6 +35,10 @@ class WaitingLogicTest {
             WaitingLogic.watchCapability(AgentCard(id = "m-bob", watches = listOf("undelivered"))),
         )
         assertEquals(
+            WatchCapability.Terminal,
+            WaitingLogic.watchCapability(AgentCard(id = "m-ter", watches = listOf("terminal"))),
+        )
+        assertEquals(
             WatchCapability.OlderBridge,
             WaitingLogic.watchCapability(AgentCard(id = "m-cid", watches = emptyList())),
         )
@@ -42,6 +46,15 @@ class WaitingLogicTest {
             WatchCapability.OlderBridge,
             WaitingLogic.watchCapability(null),
         )
+    }
+
+    @Test
+    fun activeWaitingAlertsExcludesQuietEntries() {
+        val alerts = listOf(
+            WaitingAlert(agent = "team:m-ann", id = "w1", kind = "unread", quiet = false),
+            WaitingAlert(agent = "team:m-bob", id = "w2", kind = "terminal", quiet = true),
+        )
+        assertEquals(listOf("w1"), WaitingLogic.activeWaitingAlerts(alerts).map { it.id })
     }
 
     @Test

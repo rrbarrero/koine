@@ -281,6 +281,89 @@ class Android090WaitingTest {
     }
 
     @Test
+    fun quietAlertHiddenInAgentsNotCountedInApprovalsHeaderAndApprovedShowsReaskText() {
+        val quietAlert = WaitingAlert(
+            agent = "team:m-ann",
+            id = "w-quiet-1",
+            kind = "terminal",
+            since = "2026-12-30T09:10:00Z",
+            command = "cargo build --release",
+            quiet = true,
+        )
+        val approvedAlert = WaitingAlert(
+            agent = "team:m-bob",
+            id = "w-approved-1",
+            kind = "terminal",
+            since = "2026-12-30T09:20:00Z",
+            approved = true,
+        )
+
+        // 1. AgentsScreen: quiet alert MUST NOT appear on Ann's row; approved alert DOES appear on Bob's row
+        composeRule.setContent {
+            KoineTheme {
+                AgentsScreen(
+                    cards = sampleCards,
+                    adminAgents = listOf(
+                        AdminAgentRecord(id = "team:m-ann", namespace = "team", agentId = "m-ann", machine = "box-1"),
+                        AdminAgentRecord(id = "team:m-bob", namespace = "team", agentId = "m-bob", machine = "box-1"),
+                    ),
+                    hostLabels = sampleHostLabels,
+                    approvals = emptyList(),
+                    waitingAlerts = listOf(quietAlert, approvedAlert),
+                    waitingSupported = true,
+                    showOfflineAgents = false,
+                    onRefresh = {},
+                    onOpenChat = {},
+                    onOpenApprovals = {},
+                    modifier = Modifier.statusBarsPadding(),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("waiting_alert_w-quiet-1").assertDoesNotExist()
+        composeRule.onNodeWithTag("waiting_alert_w-approved-1").assertIsDisplayed()
+        composeRule.onNodeWithText("approved", substring = true, ignoreCase = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun quietAlertShowsInApprovalsWithoutCountingInMayBeWaitingHeader() {
+        val quietAlert = WaitingAlert(
+            agent = "team:m-ann",
+            id = "w-quiet-only",
+            kind = "terminal",
+            since = "2026-12-30T09:10:00Z",
+            command = "cargo build --release",
+            quiet = true,
+        )
+
+        composeRule.setContent {
+            KoineTheme {
+                ApprovalsScreen(
+                    approvals = emptyList(),
+                    cards = sampleCards,
+                    hostLabels = sampleHostLabels,
+                    isLoading = false,
+                    decidingIds = emptySet(),
+                    errorMessage = null,
+                    onRefresh = {},
+                    onApprove = {},
+                    onDeny = { _, _ -> },
+                    onDismissError = {},
+                    waitingAlerts = listOf(quietAlert),
+                    onOpenChat = {},
+                    modifier = Modifier.statusBarsPadding(),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        // No "May be waiting (N)" header when only quiet entries exist
+        composeRule.onNodeWithTag("approvals_waiting_header").assertDoesNotExist()
+        // Quiet card IS shown in Approvals with softer wording
+        composeRule.onNodeWithTag("waiting_alert_w-quiet-only").assertIsDisplayed()
+        composeRule.onNodeWithText("Busy since", substring = true).assertIsDisplayed()
+    }
+
+    @Test
     fun olderKoined404HidesWaitingSilentlyAndSseReconnectActivatesAfterUpgrade() = runBlocking {
         val calls = AtomicInteger(0)
         val app = context.applicationContext as KoineApplication

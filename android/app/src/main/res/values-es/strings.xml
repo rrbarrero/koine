@@ -507,6 +507,9 @@
     <string name="waiting_reason_unread_many">%1$d mensajes sin leer desde %2$s. Puede estar esperándote en su terminal.</string>
     <string name="waiting_reason_terminal">Puede estar esperándote en su terminal desde %1$s.</string>
     <string name="waiting_reason_generic">Puede estar esperándote desde %1$s.</string>
+    <string name="waiting_quiet_badge_label">Ocupado</string>
+    <string name="waiting_reason_quiet">Ocupado desde las %1$s; puede tardar o estar esperándote.</string>
+    <string name="waiting_reason_approved">Lo aprobaste, pero vuelve a preguntar en su terminal (desde las %1$s).</string>
     <string name="waiting_check_machine">La app no tiene terminal: míralo en %1$s.</string>
     <string name="waiting_check_machine_unknown">La app no tiene terminal: míralo en su máquina.</string>
     <string name="waiting_open_chat">Abrir chat</string>

@@ -512,6 +512,8 @@ data class WaitingAlert(
     val tool: String? = null,
     val command: String? = null,
     val count: Int = 0,
+    val quiet: Boolean = false,
+    val approved: Boolean = false,
 )
 
 @Serializable

@@ -277,6 +277,35 @@ class PushNotificationProcessorTest {
     }
 
     @Test
+    fun waitingFetchStaysSilentWhenEntryIsQuiet() = runBlocking {
+        val quietAlert = WaitingAlert(
+            agent = "team:m-ann",
+            id = "w-quiet-1",
+            kind = "terminal",
+            since = "2026-12-30T08:00:00Z",
+            quiet = true,
+        )
+        val shown = mutableListOf<WaitingAlert>()
+        val generics = mutableListOf<String>()
+        val processor = PushNotificationProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchApprovals = { ApiResult.Success(emptyList()) },
+            fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
+            fetchWaiting = { ApiResult.Success(WaitingListResponse(listOf(quietAlert))) },
+            onCancelApproval = {},
+            onShowApproval = {},
+            onConversations = {},
+            onShowWaiting = { shown += it },
+            onShowGeneric = { ch, _, _ -> generics += ch },
+        )
+
+        processor.handleEvent(KoinePushEvent.Waiting("w-quiet-1"))
+        assertTrue(shown.isEmpty())
+        assertTrue(generics.isEmpty())
+    }
+
+    @Test
     fun waitingFetchFailureShowsGenericHighPriorityNotification() = runBlocking {
         val generics = mutableListOf<Triple<String, String?, Int>>()
         val processor = PushNotificationProcessor(

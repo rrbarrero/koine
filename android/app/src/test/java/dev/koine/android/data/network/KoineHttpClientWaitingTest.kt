@@ -117,4 +117,35 @@ class KoineHttpClientWaitingTest {
     fun parsesWaitingSseEventAsReloadSignal() {
         assertTrue(SseEventParser.parse("waiting", "changed") is SseEvent.WaitingChanged)
     }
+
+    @Test
+    fun fetchWaitingDefaultsQuietAndApprovedToFalseAndParsesTrueWhenPresent() = runTest {
+        authenticate()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "waiting": [
+                        {"agent":"team:m-ann","id":"w-old","kind":"unread","since":"2026-12-30T08:00:00Z","count":1},
+                        {"agent":"team:m-bob","id":"w-quiet","kind":"terminal","since":"2026-12-30T08:10:00Z","quiet":true,"approved":false},
+                        {"agent":"team:m-cid","id":"w-approved","kind":"terminal","since":"2026-12-30T08:20:00Z","quiet":false,"approved":true}
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+        )
+
+        val res = client.fetchWaiting()
+        assertTrue(res is ApiResult.Success)
+        val list = (res as ApiResult.Success).value.waiting
+        assertEquals(3, list.size)
+        assertEquals(false, list[0].quiet)
+        assertEquals(false, list[0].approved)
+        assertEquals(true, list[1].quiet)
+        assertEquals(false, list[1].approved)
+        assertEquals(false, list[2].quiet)
+        assertEquals(true, list[2].approved)
+    }
 }
