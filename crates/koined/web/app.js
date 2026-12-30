@@ -6740,9 +6740,12 @@ function rowsOf(list) {
 }
 
 // Newest first, or the most repeated first (then the newest).
+// What still waits for an answer goes first, whatever the order.
 function sortRows(rows, order) {
   const newest = (a, b) => Date.parse(b.first.at) - Date.parse(a.first.at);
-  return [...rows].sort(order === "repeated" ? (a, b) => b.times.length - a.times.length || newest(a, b) : newest);
+  const waiting = (r) => (r.first.outcome === "waiting" ? 0 : 1);
+  const by = order === "repeated" ? (a, b) => b.times.length - a.times.length || newest(a, b) : newest;
+  return [...rows].sort((a, b) => waiting(a) - waiting(b) || by(a, b));
 }
 
 const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
@@ -6855,7 +6858,13 @@ function renderConfirmations() {
   confirmRows = rows;
   const shown = new Set(rows.map((r) => r.first.id));
   for (const id of [...confirmMarked]) if (!shown.has(id)) confirmMarked.delete(id);
-  $("confirm-list").replaceChildren(...rows.map(confirmRow));
+  const items = rows.map(confirmRow);
+  // On a phone the notice waits under the first row, so that row shows whole.
+  const notices = [...state.unseen.keys()].map((a) => unseenNotice(a, true)).filter(Boolean);
+  const below = phoneWidth.matches && items.length > 0;
+  $("confirm-unseen").replaceChildren(...(below ? [] : notices));
+  if (below && notices.length) items.splice(1, 0, el("li", { class: "grid gap-2" }, ...notices));
+  $("confirm-list").replaceChildren(...items);
   const searching = $("confirm-search").value.trim();
   $("confirm-none").hidden = rows.length > 0 || all.keep === "off";
   $("confirm-none").textContent = searching ? "No request in this time has that in its command." : "Nobody asked you to confirm anything in this time.";
@@ -6883,10 +6892,18 @@ async function copyCommand(c) {
   flash(marks.length ? `Copied. ${marks.join(" ")}` : "Copied.");
 }
 
-const COPY_ICON = '<svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+// Two sheets, one over the other: built node by node (no HTML strings).
+function copyIcon() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  for (const [k, v] of Object.entries({ class: "size-4", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2",
+    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false" })) svg.setAttribute(k, v);
+  svgNode(svg, "rect", { x: 9, y: 9, width: 13, height: 13, rx: 2 });
+  svgNode(svg, "path", { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" });
+  return svg;
+}
 function copyButton(c) {
   const b = el("button", { type: "button", class: "btn confirm-copy", "data-variant": "outline", "data-size": "sm", title: "Copy the command", "aria-label": "Copy the command", onclick: () => copyCommand(c) });
-  b.innerHTML = COPY_ICON;
+  b.append(copyIcon());
   return b;
 }
 
@@ -6964,7 +6981,8 @@ function confirmRow(row) {
         ...(c.outcome === "waiting" ? decideButtons(c) : []),
         ...(unanswered ? unansweredButtons(unanswered) : []),
         copyButton(c),
-        button(asked ? "Ask again" : "Ask an agent to fix it", () => openFix([row])),
+        // Next to Approve and Deny it would be one choice too many.
+        c.outcome === "waiting" ? null : button(asked ? "Ask again" : "Ask an agent to fix it", () => openFix([row])),
         repeat || null),
       timesList || null));
 }
@@ -6995,6 +7013,14 @@ $("confirm-unanswered-filter").addEventListener("click", () => {
   confirmOnlyUnanswered = !confirmOnlyUnanswered;
   renderConfirmations();
 });
+
+$("confirm-search-open").addEventListener("click", () => {
+  const open = $("confirm-search").dataset.open !== "true";
+  $("confirm-search").dataset.open = String(open);
+  $("confirm-search-open").setAttribute("aria-expanded", String(open));
+  if (open) $("confirm-search").focus();
+});
+phoneWidth.addEventListener("change", renderConfirmations);
 
 let searchTimer = null;
 $("confirm-agent").addEventListener("change", loadConfirmations);
@@ -7070,7 +7096,7 @@ async function loadUnseen() {
     state.unseen = new Map((await api("GET", "/api/v1/admin/confirmations/unseen")).unseen.map((u) => [u.agent, u]));
   } catch { return; }
   renderAgents();
-  $("confirm-unseen").replaceChildren(...[...state.unseen.keys()].map((a) => unseenNotice(a, true)));
+  renderConfirmations();
 }
 
 // Says that an agent's confirmations stay in its terminal; null when they

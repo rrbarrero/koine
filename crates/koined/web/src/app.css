@@ -310,6 +310,38 @@
   .confirm-filters {
     @apply flex flex-wrap items-center gap-2;
   }
+  .confirm-filter-row {
+    @apply flex min-w-0 flex-1 flex-wrap items-center gap-2;
+  }
+  .confirm-search {
+    @apply min-w-0 flex-1 basis-48;
+  }
+  .confirm-search-open {
+    @apply hidden px-2.5;
+  }
+  /* Requests already shows what waits, with its buttons. */
+  body[data-view="confirmations"] #approval-banner {
+    @apply hidden;
+  }
+  @media (width < 48rem) {
+    /* Two lines of filters: the order, then period, agent and a search
+       that opens from its icon. */
+    .confirm-filter-row {
+      @apply basis-full flex-nowrap;
+    }
+    .confirm-search-open {
+      @apply inline-flex shrink-0;
+    }
+    .confirm-search:not([data-open="true"]) {
+      @apply hidden;
+    }
+    .confirm-search[data-open="true"] {
+      @apply basis-full;
+    }
+    .confirm-filter-row:has(.confirm-search[data-open="true"]) {
+      @apply flex-wrap;
+    }
+  }
   .confirm-row {
     @apply bg-background flex items-start gap-3 rounded-xl border p-3;
   }
