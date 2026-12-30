@@ -32,6 +32,10 @@ class FcmPayloadParserTest {
             KoinePushEvent.WaitingResolved("w-1"),
             FcmPayloadParser.parse(mapOf("v" to "1", "type" to "waiting_resolved", "id" to "w-1")),
         )
+        assertEquals(
+            KoinePushEvent.Unanswered("un-1"),
+            FcmPayloadParser.parse(mapOf("v" to "1", "type" to "unanswered", "id" to "un-1")),
+        )
     }
 
     @Test

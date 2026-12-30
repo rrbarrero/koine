@@ -7,6 +7,8 @@ import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ConversationsActivityResponse
 import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.ProposalsOverview
+import dev.koine.android.data.model.UnansweredConfirmation
+import dev.koine.android.data.model.UnansweredListResponse
 import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.data.model.WaitingListResponse
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,12 +35,16 @@ internal class PushNotificationProcessor(
     private val fetchWaiting: suspend () -> ApiResult<WaitingListResponse> = {
         ApiResult.Failure(ApiError.NotFound("unused"))
     },
+    private val fetchUnanswered: suspend () -> ApiResult<UnansweredListResponse> = {
+        ApiResult.Failure(ApiError.NotFound("unused"))
+    },
     private val onCancelApproval: (String) -> Unit,
     private val onShowApproval: (ApprovalItem) -> Unit,
     private val onConversations: (ConversationsActivityResponse) -> Unit,
     private val onShowProposal: (Proposal) -> Unit = {},
     private val onShowWaiting: (WaitingAlert) -> Unit = {},
     private val onCancelWaiting: (String) -> Unit = {},
+    private val onShowUnanswered: (UnansweredConfirmation) -> Unit = {},
     private val onShowGeneric: (channelId: String, tag: String?, notifId: Int) -> Unit,
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
 ) {
@@ -89,6 +95,16 @@ internal class PushNotificationProcessor(
                 }
                 if (completed == null) {
                     showGenericWaiting(event.id)
+                }
+            }
+
+            is KoinePushEvent.Unanswered -> {
+                val completed = withTimeoutOrNull(timeoutMs) {
+                    handleUnanswered(event.id)
+                    true
+                }
+                if (completed == null) {
+                    showGenericUnanswered(event.id)
                 }
             }
         }
@@ -168,6 +184,26 @@ internal class PushNotificationProcessor(
         }
     }
 
+    private suspend fun handleUnanswered(unansweredId: String) {
+        val session = resolveSession()
+        if (session == null) {
+            showGenericUnanswered(unansweredId)
+            return
+        }
+        when (val res = fetchUnanswered()) {
+            is ApiResult.Success -> {
+                val match = res.value.unanswered.firstOrNull { it.id == unansweredId }
+                if (match != null) {
+                    onShowUnanswered(match)
+                }
+                // Already resolved or dismissed -> stay silent.
+            }
+            is ApiResult.Failure -> {
+                showGenericUnanswered(unansweredId)
+            }
+        }
+    }
+
     private suspend fun resolveSession(): ActiveSession? {
         return getCurrentSession() ?: (restoreSession() as? ApiResult.Success)?.value
     }
@@ -201,6 +237,14 @@ internal class PushNotificationProcessor(
             KoineNotificationHelper.CHANNEL_WAITING,
             KoineNotificationHelper.waitingTag(waitingId),
             waitingId.hashCode(),
+        )
+    }
+
+    private fun showGenericUnanswered(unansweredId: String) {
+        onShowGeneric(
+            KoineNotificationHelper.CHANNEL_UNANSWERED,
+            KoineNotificationHelper.unansweredTag(unansweredId),
+            unansweredId.hashCode(),
         )
     }
 

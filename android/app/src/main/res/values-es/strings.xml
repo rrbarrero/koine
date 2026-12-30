@@ -511,4 +511,25 @@
     <string name="waiting_check_machine_unknown">La app no tiene terminal: míralo en su máquina.</string>
     <string name="waiting_open_chat">Abrir chat</string>
     <string name="waiting_watch_older_bridge">Bridge anterior: no avisa si se queda atascado.</string>
+
+    <!-- Confirmaciones sin contestar -->
+    <string name="notif_channel_unanswered">Aprobaciones sin contestar</string>
+    <string name="notif_channel_unanswered_desc">Avisos cuando una petición caduca sin que nadie la conteste.</string>
+    <string name="notif_unanswered_title">Petición sin contestar de %1$s</string>
+    <string name="notif_unanswered_body_not_run">No se ejecutó. Abre Koine para pedir que lo reintente.</string>
+    <string name="notif_unanswered_body_unknown">No se sabe si se ejecutó. Abre Koine para revisarla.</string>
+    <string name="notif_public_unanswered_title">Aprobación sin contestar en Koine</string>
+    <string name="notif_public_unanswered_body">Desbloquea para revisarla en Koine.</string>
+    <string name="unanswered_section_title">Sin contestar (%1$d)</string>
+    <string name="unanswered_not_run_true">No se ejecutó</string>
+    <string name="unanswered_not_run_false">No se sabe si se ejecutó</string>
+    <string name="unanswered_retry_button">Pedir que lo reintente</string>
+    <string name="unanswered_retry_note">No aprueba nada: si el agente aún lo necesita, llegará una petición nueva.</string>
+    <string name="unanswered_retried_at">Pedido a las %1$s</string>
+    <string name="unanswered_see_new_request">Ver la petición nueva</string>
+    <string name="unanswered_dismiss_button">Descartar</string>
+    <string name="unanswered_dismiss_confirm_title">¿Descartar petición sin contestar?</string>
+    <string name="unanswered_dismiss_confirm_body">La quita de tu lista «Sin contestar». No cambia nada de lo que haya hecho el agente.</string>
+    <string name="unanswered_toast_retried">Pedido a %1$s que lo reintente.</string>
+    <string name="unanswered_error_network_uncertain">Falló la conexión antes de confirmar si se pidió el reintento. Se ha recargado el estado actual.</string>
 </resources>

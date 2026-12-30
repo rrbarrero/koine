@@ -9,6 +9,8 @@ import dev.koine.android.data.model.ConversationsActivityResponse
 import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.ProposalItem
 import dev.koine.android.data.model.ProposalsOverview
+import dev.koine.android.data.model.UnansweredConfirmation
+import dev.koine.android.data.model.UnansweredListResponse
 import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.data.model.WaitingListResponse
 import kotlinx.coroutines.delay
@@ -293,5 +295,59 @@ class PushNotificationProcessorTest {
         assertEquals(1, generics.size)
         assertEquals(KoineNotificationHelper.CHANNEL_WAITING, generics[0].first)
         assertEquals("waiting:w-99", generics[0].second)
+    }
+
+    @Test
+    fun unansweredFetchSuccessShowsWhenPresentAndStaysSilentWhenAbsent() = runBlocking {
+        val item = UnansweredConfirmation(
+            id = "un-10",
+            agent = "team:m-ann",
+            tool = "run_command",
+            command = "cargo test",
+            notRun = true,
+        )
+        val shown = mutableListOf<UnansweredConfirmation>()
+        val generics = mutableListOf<Triple<String, String?, Int>>()
+        val processor = PushNotificationProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchApprovals = { ApiResult.Success(emptyList()) },
+            fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
+            fetchUnanswered = { ApiResult.Success(UnansweredListResponse(total = 1, unanswered = listOf(item))) },
+            onCancelApproval = {},
+            onShowApproval = {},
+            onConversations = {},
+            onShowUnanswered = { shown += it },
+            onShowGeneric = { ch, tag, id -> generics += Triple(ch, tag, id) },
+        )
+
+        processor.handleEvent(KoinePushEvent.Unanswered("un-10"))
+        assertEquals(listOf("un-10"), shown.map { it.id })
+        assertTrue(generics.isEmpty())
+
+        processor.handleEvent(KoinePushEvent.Unanswered("un-already-dismissed"))
+        assertEquals(1, shown.size)
+        assertTrue(generics.isEmpty())
+    }
+
+    @Test
+    fun unansweredFetchFailureShowsGenericNotification() = runBlocking {
+        val generics = mutableListOf<Triple<String, String?, Int>>()
+        val processor = PushNotificationProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchApprovals = { ApiResult.Success(emptyList()) },
+            fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
+            fetchUnanswered = { ApiResult.Failure(ApiError.Network("offline")) },
+            onCancelApproval = {},
+            onShowApproval = {},
+            onConversations = {},
+            onShowGeneric = { ch, tag, id -> generics += Triple(ch, tag, id) },
+        )
+
+        processor.handleEvent(KoinePushEvent.Unanswered("un-77"))
+        assertEquals(1, generics.size)
+        assertEquals(KoineNotificationHelper.CHANNEL_UNANSWERED, generics[0].first)
+        assertEquals("unanswered:un-77", generics[0].second)
     }
 }

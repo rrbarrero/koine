@@ -519,6 +519,32 @@ data class WaitingListResponse(
     val waiting: List<WaitingAlert> = emptyList(),
 )
 
+@Serializable
+data class UnansweredConfirmation(
+    val id: String,
+    val agent: String,
+    val at: String = "",
+    @SerialName("expired_at")
+    val expiredAt: String = "",
+    val client: String = "",
+    val host: String = "",
+    val cwd: String = "",
+    val tool: String = "",
+    val command: String = "",
+    val group: String = "",
+    @SerialName("not_run")
+    val notRun: Boolean = false,
+    @SerialName("retried_at")
+    val retriedAt: String? = null,
+    val again: String? = null,
+)
+
+@Serializable
+data class UnansweredListResponse(
+    val total: Int = 0,
+    val unanswered: List<UnansweredConfirmation> = emptyList(),
+)
+
 sealed interface ChatTarget {
     val key: String
     val favoriteKind: String

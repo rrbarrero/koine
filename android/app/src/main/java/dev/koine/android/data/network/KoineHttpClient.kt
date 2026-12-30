@@ -37,6 +37,7 @@ import dev.koine.android.data.model.SetRoleRequest
 import dev.koine.android.data.model.StarredListResponse
 import dev.koine.android.data.model.StartSessionRequest
 import dev.koine.android.data.model.TotpRequest
+import dev.koine.android.data.model.UnansweredListResponse
 import dev.koine.android.data.model.WaitingListResponse
 import dev.koine.android.data.storage.SessionStorage
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +109,9 @@ interface KoineApi {
     suspend fun rejectProposal(id: String, reason: String = ""): ApiResult<Unit>
     suspend fun setAgentRole(agentId: String, role: String, notify: Boolean): ApiResult<Unit>
     suspend fun fetchWaiting(): ApiResult<WaitingListResponse>
+    suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse>
+    suspend fun retryUnanswered(id: String): ApiResult<Unit>
+    suspend fun dismissUnanswered(id: String): ApiResult<Unit>
     suspend fun downloadAttachment(key: String, destFile: File): ApiResult<File>
     suspend fun fetchAdminAgents(): ApiResult<List<AdminAgentRecord>>
     suspend fun createDevice(name: String): ApiResult<CreateDeviceResponse>
@@ -659,6 +663,42 @@ class KoineHttpClient(
             .build()
         return execute(request) { _, rawBody ->
             KoineJson.decodeFromString<WaitingListResponse>(rawBody)
+        }
+    }
+
+    override suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/confirmations/unanswered")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<UnansweredListResponse>(rawBody)
+        }
+    }
+
+    override suspend fun retryUnanswered(id: String): ApiResult<Unit> {
+        val encodedId = encodePathSegment(id)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/confirmations/unanswered/$encodedId/retry")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .post(EMPTY_JSON_BODY)
+                .build()
+        }
+    }
+
+    override suspend fun dismissUnanswered(id: String): ApiResult<Unit> {
+        val encodedId = encodePathSegment(id)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/confirmations/unanswered/$encodedId/dismiss")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .post(EMPTY_JSON_BODY)
+                .build()
         }
     }
 

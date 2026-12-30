@@ -511,4 +511,25 @@
     <string name="waiting_check_machine_unknown">No terminal in the mobile app — check it on its machine.</string>
     <string name="waiting_open_chat">Open chat</string>
     <string name="waiting_watch_older_bridge">Older bridge: does not alert if it gets stuck.</string>
+
+    <!-- Unanswered confirmations -->
+    <string name="notif_channel_unanswered">Unanswered approvals</string>
+    <string name="notif_channel_unanswered_desc">Alerts when an approval request expired before anyone answered.</string>
+    <string name="notif_unanswered_title">Unanswered request from %1$s</string>
+    <string name="notif_unanswered_body_not_run">Not run. Open Koine to ask it to try again.</string>
+    <string name="notif_unanswered_body_unknown">Not known if it ran. Open Koine to review.</string>
+    <string name="notif_public_unanswered_title">Unanswered approval in Koine</string>
+    <string name="notif_public_unanswered_body">Unlock to review in Koine.</string>
+    <string name="unanswered_section_title">Unanswered (%1$d)</string>
+    <string name="unanswered_not_run_true">Not run</string>
+    <string name="unanswered_not_run_false">Not known if it ran</string>
+    <string name="unanswered_retry_button">Ask it to try again</string>
+    <string name="unanswered_retry_note">Does not approve anything: if the agent still needs it, a new request will arrive.</string>
+    <string name="unanswered_retried_at">Asked at %1$s</string>
+    <string name="unanswered_see_new_request">See the new request</string>
+    <string name="unanswered_dismiss_button">Dismiss</string>
+    <string name="unanswered_dismiss_confirm_title">Dismiss unanswered request?</string>
+    <string name="unanswered_dismiss_confirm_body">This removes it from your Unanswered list. It does not change what the agent did.</string>
+    <string name="unanswered_toast_retried">Asked %1$s to try again.</string>
+    <string name="unanswered_error_network_uncertain">Connection failed before confirming whether retry was sent. Reloaded current state.</string>
 </resources>

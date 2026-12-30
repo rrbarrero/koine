@@ -16,6 +16,7 @@ import dev.koine.android.MainActivity
 import dev.koine.android.R
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.Proposal
+import dev.koine.android.data.model.UnansweredConfirmation
 import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.data.waiting.WaitingLogic
 
@@ -25,7 +26,9 @@ object KoineNotificationHelper {
     const val CHANNEL_MESSAGES = "koine_messages"
     const val CHANNEL_PROPOSALS = "koine_proposals"
     const val CHANNEL_WAITING = "koine_waiting"
+    const val CHANNEL_UNANSWERED = "koine_unanswered"
     const val EXTRA_OPEN_TAB = "koine_open_tab"
+    const val EXTRA_FOCUS_SECTION = "koine_focus_section"
     const val EXTRA_CHAT_TYPE = "koine_chat_type"
     const val EXTRA_CHAT_ID = "koine_chat_id"
     const val EXTRA_CHAT_NS = "koine_chat_ns"
@@ -71,10 +74,20 @@ object KoineNotificationHelper {
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
+        val unanswered = NotificationChannel(
+            CHANNEL_UNANSWERED,
+            context.getString(R.string.notif_channel_unanswered),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = context.getString(R.string.notif_channel_unanswered_desc)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+
         manager.createNotificationChannel(approvals)
         manager.createNotificationChannel(messages)
         manager.createNotificationChannel(proposals)
         manager.createNotificationChannel(waiting)
+        manager.createNotificationChannel(unanswered)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -297,6 +310,82 @@ object KoineNotificationHelper {
             .cancel(waitingTag(waitingId), waitingId.hashCode())
     }
 
+    fun unansweredTag(unansweredId: String): String = "unanswered:$unansweredId"
+
+    /**
+     * Shows one notification per unanswered approval request.
+     * Contract 6.3:
+     * - NEVER includes `command` in the notification (neither private nor public).
+     * - Lockscreen publicVersion NEVER includes agent name or tool.
+     * - Tapping opens Approvals scrolled to the Unanswered section.
+     */
+    fun showUnansweredNotification(context: Context, item: UnansweredConfirmation) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val openIntent = PendingIntent.getActivity(
+            context,
+            unansweredTag(item.id).hashCode(),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_OPEN_TAB, "approvals")
+                putExtra(EXTRA_FOCUS_SECTION, "unanswered")
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val publicNotification = NotificationCompat.Builder(context, CHANNEL_UNANSWERED)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.notif_public_unanswered_title))
+            .setContentText(context.getString(R.string.notif_public_unanswered_body))
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val agentName = item.agent.substringAfter(':', item.agent)
+        val body = if (item.notRun) {
+            context.getString(R.string.notif_unanswered_body_not_run)
+        } else {
+            context.getString(R.string.notif_unanswered_body_unknown)
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_UNANSWERED)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.notif_unanswered_title, agentName))
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .build()
+
+        NotificationManagerCompat.from(context)
+            .notify(unansweredTag(item.id), item.id.hashCode(), notification)
+    }
+
+    fun cancelUnansweredNotification(context: Context, unansweredId: String) {
+        NotificationManagerCompat.from(context)
+            .cancel(unansweredTag(unansweredId), unansweredId.hashCode())
+    }
+
+    /**
+     * Cancels any posted unanswered notifications whose request ID is no longer
+     * present in [activeIds] (resolved or dismissed).
+     */
+    fun reconcileUnansweredNotifications(context: Context, activeIds: Set<String>) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val prefix = "unanswered:"
+        for (sbn in manager.activeNotifications) {
+            val tag = sbn.tag ?: continue
+            if (tag.startsWith(prefix)) {
+                val id = tag.removePrefix(prefix)
+                if (id !in activeIds) {
+                    manager.cancel(tag, sbn.id)
+                }
+            }
+        }
+    }
+
     /**
      * Shows one notification per proposal. Lockscreen publicVersion NEVER includes
      * proposal text, reason, or agent name; tapping opens the Proposals list.
@@ -357,6 +446,10 @@ object KoineNotificationHelper {
                 when (channelId) {
                     CHANNEL_PROPOSALS -> putExtra(EXTRA_OPEN_TAB, "proposals")
                     CHANNEL_WAITING -> putExtra(EXTRA_OPEN_TAB, "approvals")
+                    CHANNEL_UNANSWERED -> {
+                        putExtra(EXTRA_OPEN_TAB, "approvals")
+                        putExtra(EXTRA_FOCUS_SECTION, "unanswered")
+                    }
                 }
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -365,11 +458,13 @@ object KoineNotificationHelper {
         val genericTitle = when (channelId) {
             CHANNEL_PROPOSALS -> context.getString(R.string.notif_public_proposal_title)
             CHANNEL_WAITING -> context.getString(R.string.notif_public_waiting_title)
+            CHANNEL_UNANSWERED -> context.getString(R.string.notif_public_unanswered_title)
             else -> context.getString(R.string.app_name)
         }
         val genericBody = when (channelId) {
             CHANNEL_PROPOSALS -> context.getString(R.string.notif_public_proposal_body)
             CHANNEL_WAITING -> context.getString(R.string.notif_public_waiting_body)
+            CHANNEL_UNANSWERED -> context.getString(R.string.notif_public_unanswered_body)
             else -> context.getString(R.string.notif_generic_body)
         }
 

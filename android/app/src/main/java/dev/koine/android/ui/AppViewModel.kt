@@ -40,11 +40,13 @@ import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.ProposalChange
 import dev.koine.android.data.model.ProposalsOverview
+import dev.koine.android.data.model.UnansweredConfirmation
 import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.data.proposals.ProposalLogic
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.SseEvent
 import dev.koine.android.data.push.FcmTokenHelper
+import dev.koine.android.data.push.KoineNotificationHelper
 import dev.koine.android.data.starred.StarredLogic
 import dev.koine.android.data.storage.DecryptedDeviceCredential
 import javax.crypto.Cipher
@@ -134,6 +136,14 @@ data class AppUiState(
     // Waiting-agent alerts (in-memory only, never persisted)
     val waitingAlerts: List<WaitingAlert> = emptyList(),
     val waitingSupported: Boolean = false,
+    // Unanswered confirmations (in-memory only, never persisted)
+    val unansweredConfirmations: List<UnansweredConfirmation> = emptyList(),
+    val unansweredTotal: Int = 0,
+    val unansweredSupported: Boolean = false,
+    val retryingUnansweredIds: Set<String> = emptySet(),
+    val dismissingUnansweredIds: Set<String> = emptySet(),
+    val unansweredActionErrorMessage: String? = null,
+    val focusUnansweredSection: Boolean = false,
     val drafts: Map<String, String> = emptyMap(),
     val pendingAttachments: Map<String, List<PendingAttachment>> = emptyMap(),
     val failedMessages: Map<String, List<FailedOutgoingMessage>> = emptyMap(),
@@ -222,6 +232,7 @@ class AppViewModel internal constructor(
     private val favoriteMutex = kotlinx.coroutines.sync.Mutex()
     private val proposalsLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val waitingLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val unansweredLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     init {
         if (autoRestoreSession) {
@@ -274,6 +285,7 @@ class AppViewModel internal constructor(
     fun signInWithAnotherAccount() {
         proposalsLoadSeq.incrementAndGet()
         waitingLoadSeq.incrementAndGet()
+        unansweredLoadSeq.incrementAndGet()
         ReadAloud.stop()
         notifications?.clear()
         httpClient.clearLocalSession()
@@ -450,6 +462,7 @@ class AppViewModel internal constructor(
         viewModelScope.launch {
             fetchApprovalsInternal(showLoadingIfEmpty = true)
             loadWaitingInternal()
+            loadUnansweredInternal()
         }
     }
 
@@ -1268,14 +1281,21 @@ class AppViewModel internal constructor(
         }
     }
 
-    fun queueSelectTabFromNotification(tab: MainTab) {
+    fun queueSelectTabFromNotification(tab: MainTab, focusUnanswered: Boolean = false) {
         pendingDeepLinkChat = null
         pendingDeepLinkProposals = false
+        if (focusUnanswered) {
+            _uiState.update { it.copy(focusUnansweredSection = true) }
+        }
         if (_uiState.value.screen == AppScreen.Main) {
             openTabFromNotification(tab)
         } else {
             pendingDeepLinkTab = tab
         }
+    }
+
+    fun consumeFocusUnansweredSection() {
+        _uiState.update { it.copy(focusUnansweredSection = false) }
     }
 
     fun queueOpenProposalsFromNotification() {
@@ -1420,6 +1440,144 @@ class AppViewModel internal constructor(
                             it.copy(
                                 waitingAlerts = emptyList(),
                                 waitingSupported = false,
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun dismissUnansweredError() {
+        _uiState.update { it.copy(unansweredActionErrorMessage = null) }
+    }
+
+    fun retryUnansweredConfirmation(item: UnansweredConfirmation) {
+        if (item.id in _uiState.value.retryingUnansweredIds) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    retryingUnansweredIds = it.retryingUnansweredIds + item.id,
+                    unansweredActionErrorMessage = null,
+                )
+            }
+            when (val res = httpClient.retryUnanswered(item.id)) {
+                is ApiResult.Success -> {
+                    val agentName = _uiState.value.cards[item.agent]?.displayName
+                        ?: item.agent.substringAfter(':', item.agent)
+                    _uiState.update {
+                        it.copy(
+                            retryingUnansweredIds = it.retryingUnansweredIds - item.id,
+                            unansweredActionErrorMessage = null,
+                            toastMessage = app.getString(R.string.unanswered_toast_retried, agentName),
+                        )
+                    }
+                    loadUnansweredInternal()
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update { it.copy(retryingUnansweredIds = it.retryingUnansweredIds - item.id) }
+                    when (val err = res.error) {
+                        is ApiError.Unauthorized -> handleSessionExpired()
+                        is ApiError.Conflict -> {
+                            _uiState.update { it.copy(unansweredActionErrorMessage = err.message) }
+                            loadUnansweredInternal()
+                        }
+                        is ApiError.NotFound -> {
+                            runCatching { KoineNotificationHelper.cancelUnansweredNotification(app, item.id) }
+                            loadUnansweredInternal()
+                        }
+                        is ApiError.Network -> {
+                            // Never claim retry wasn't requested; reload current state.
+                            _uiState.update {
+                                it.copy(
+                                    unansweredActionErrorMessage = app.getString(
+                                        R.string.unanswered_error_network_uncertain,
+                                    ),
+                                )
+                            }
+                            loadUnansweredInternal()
+                        }
+                        else -> {
+                            _uiState.update {
+                                it.copy(unansweredActionErrorMessage = formatGeneralError(err))
+                            }
+                            loadUnansweredInternal()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissUnansweredConfirmation(item: UnansweredConfirmation) {
+        if (item.id in _uiState.value.dismissingUnansweredIds) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    dismissingUnansweredIds = it.dismissingUnansweredIds + item.id,
+                    unansweredActionErrorMessage = null,
+                )
+            }
+            when (val res = httpClient.dismissUnanswered(item.id)) {
+                is ApiResult.Success -> {
+                    runCatching { KoineNotificationHelper.cancelUnansweredNotification(app, item.id) }
+                    _uiState.update {
+                        it.copy(
+                            dismissingUnansweredIds = it.dismissingUnansweredIds - item.id,
+                            unansweredActionErrorMessage = null,
+                        )
+                    }
+                    loadUnansweredInternal()
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update { it.copy(dismissingUnansweredIds = it.dismissingUnansweredIds - item.id) }
+                    when (val err = res.error) {
+                        is ApiError.Unauthorized -> handleSessionExpired()
+                        is ApiError.NotFound -> {
+                            runCatching { KoineNotificationHelper.cancelUnansweredNotification(app, item.id) }
+                            loadUnansweredInternal()
+                        }
+                        else -> {
+                            _uiState.update {
+                                it.copy(unansweredActionErrorMessage = formatGeneralError(err))
+                            }
+                            loadUnansweredInternal()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun loadUnansweredInternal() {
+        val seq = unansweredLoadSeq.incrementAndGet()
+        when (val res = httpClient.fetchUnanswered()) {
+            is ApiResult.Success -> {
+                if (unansweredLoadSeq.get() != seq) return
+                val list = res.value.unanswered
+                runCatching {
+                    KoineNotificationHelper.reconcileUnansweredNotifications(app, list.map { it.id }.toSet())
+                }
+                _uiState.update {
+                    it.copy(
+                        unansweredConfirmations = list,
+                        unansweredTotal = res.value.total,
+                        unansweredSupported = true,
+                    )
+                }
+            }
+            is ApiResult.Failure -> {
+                if (unansweredLoadSeq.get() != seq) return
+                when (res.error) {
+                    is ApiError.Unauthorized -> handleSessionExpired()
+                    // Older koined: hide silently, no error and no empty section.
+                    is ApiError.NotFound -> {
+                        _uiState.update {
+                            it.copy(
+                                unansweredConfirmations = emptyList(),
+                                unansweredTotal = 0,
+                                unansweredSupported = false,
                             )
                         }
                     }
@@ -2320,6 +2478,7 @@ class AppViewModel internal constructor(
             refreshAdminAgents()
             loadProposalsInternal(showLoading = false)
             loadWaitingInternal()
+            loadUnansweredInternal()
             pendingDeepLinkChat?.let { target ->
                 pendingDeepLinkChat = null
                 openChat(target)
@@ -2390,6 +2549,7 @@ class AppViewModel internal constructor(
                     fetchConversationsAndGroups(showLoadingIfEmpty = false)
                     loadProposalsInternal(showLoading = false)
                     loadWaitingInternal()
+                    loadUnansweredInternal()
                     val cur = _uiState.value
                     val open = cur.openChat
                     if (open != null) {
@@ -2461,6 +2621,9 @@ class AppViewModel internal constructor(
             }
             SseEvent.WaitingChanged -> {
                 viewModelScope.launch { loadWaitingInternal() }
+            }
+            SseEvent.ConfirmationsChanged -> {
+                viewModelScope.launch { loadUnansweredInternal() }
             }
             is SseEvent.Message -> {
                 val pending = pendingSessionOpen
@@ -2755,6 +2918,7 @@ class AppViewModel internal constructor(
     private fun handleSessionExpired() {
         proposalsLoadSeq.incrementAndGet()
         waitingLoadSeq.incrementAndGet()
+        unansweredLoadSeq.incrementAndGet()
         stopLiveLoops()
         val inFlightDrafts = cancelAndResetChatSync(preserveInFlightDrafts = true)
         httpClient.clearLocalSession()
