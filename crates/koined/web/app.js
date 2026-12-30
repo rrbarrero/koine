@@ -6741,28 +6741,40 @@ function rowsOf(list) {
 
 // Newest first, or the most repeated first (then the newest).
 // What still waits for an answer goes first, whatever the order.
-function sortRows(rows, order) {
+function sortRows(rows, order, waitingFirst = true) {
   const newest = (a, b) => Date.parse(b.first.at) - Date.parse(a.first.at);
-  const waiting = (r) => (r.first.outcome === "waiting" ? 0 : 1);
+  const waiting = (r) => (waitingFirst && r.first.outcome === "waiting" ? 0 : 1);
   const by = order === "repeated" ? (a, b) => b.times.length - a.times.length || newest(a, b) : newest;
   return [...rows].sort((a, b) => waiting(a) - waiting(b) || by(a, b));
 }
 
 const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-const whenShort = (iso, now = Date.now()) => (sameDay(iso, now) ? clock(iso) : fmtTime(iso));
+const whenShort = (iso, now = Date.now()) => dayAndTime(iso, now);
 
-// "6 times today, last at 23:20", "6 times since Mon 09:12, last at …".
-function timesText(times, now = Date.now()) {
-  const oldest = times.at(-1).at;
-  return `${times.length} times ${sameDay(oldest, now) ? "today" : `since ${fmtTime(oldest)}`}, last at ${whenShort(times[0].at, now)}`;
+// When, said short: "23:20", "yesterday 19:00", "28 Dec 19:00".
+function dayAndTime(iso, now = Date.now()) {
+  if (sameDay(iso, now)) return clock(iso);
+  if (sameDay(iso, now - 86400000)) return `yesterday ${clock(iso)}`;
+  return `${new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" })} ${clock(iso)}`;
 }
 
-// What a copy of the command leaves out, said plainly.
-function commandMarks(command) {
+// "6 times today, last at 23:20", "6 times since yesterday 19:00, last at …".
+function timesText(times, now = Date.now()) {
+  const oldest = times.at(-1).at;
+  return `${times.length} times ${sameDay(oldest, now) ? "today" : `since ${dayAndTime(oldest, now)}`}, last at ${dayAndTime(times[0].at, now)}`;
+}
+
+// What a copy of the command leaves out, said plainly. Records from before
+// whole commands were kept say it by their length or their count of lines.
+function commandMarks(c) {
+  const command = c.command || "";
+  const counted = / \[\+\d+ lines? of text\]/.test(command);
+  const cut = c.cut || counted || (c.cut === undefined && [...command].length >= MAX_COMMAND);
   return [
     command.includes(HIDDEN_MARK) && `Parts shown as ${HIDDEN_MARK} looked like secrets and were not kept.`,
-    [...command].length >= MAX_COMMAND && `Cut at ${MAX_COMMAND} characters: the rest was not kept.`,
+    cut && (counted ? "The text given inside it (<<) was not kept: it came from a bridge that keeps only the first line."
+      : "Not whole: only its beginning was kept."),
   ].filter(Boolean);
 }
 
@@ -6776,7 +6788,7 @@ function fixMessage(rows, now = Date.now()) {
   rows.forEach(({ first: c, times }, i) => {
     if (!one) parts.push(`${i + 1}.`);
     parts.push("```", c.command || c.tool, "```");
-    for (const mark of commandMarks(c.command || "")) parts.push(mark);
+    for (const mark of commandMarks(c)) parts.push(mark);
     parts.push(
       `Asked by ${agentLabel(c.agent)} (${clientNames.get(c.client) || c.client || "client not known"})${c.host ? ` on ${hostName(c.host)}` : ""}${c.cwd ? `, in ${c.cwd}` : ""}.`,
       times.length === 1 ? `Once, at ${whenShort(c.at, now)}.` : `${timesText(times, now)}.`,
@@ -6869,16 +6881,28 @@ function renderConfirmations() {
   $("confirm-none").hidden = rows.length > 0 || all.keep === "off";
   $("confirm-none").textContent = searching ? "No request in this time has that in its command." : "Nobody asked you to confirm anything in this time.";
   $("confirm-off").hidden = all.keep !== "off";
+  $("confirm-gaps").textContent = `Not in this list: ${notInRecord()}`;
+  $("confirm-send-list").disabled = rows.length === 0;
+  $("confirm-copy-list").disabled = rows.length === 0;
   $("confirm-more").textContent = all.total > list.length ? `The newest ${list.length} of ${all.total}. Choose an agent or search to see the others.` : "";
   renderMarked();
 }
 
 // The whole command, wrapped, its line breaks kept, and what it leaves out.
+// A long one is folded after a few lines; Copy always takes it whole.
+const FOLD_LINES = 8;
 function commandBlock(c) {
   const text = c.command || "";
-  return el("div", { class: "grid gap-1" },
-    el("pre", { class: "confirm-command" }, text ? shownText(text) : c.tool),
-    ...commandMarks(text).map((m) => el("p", { class: "confirm-mark", text: m })));
+  const long = text.split("\n").length > FOLD_LINES || text.length > 700;
+  const pre = el("pre", { class: "confirm-command", "data-folded": String(long) }, text ? shownText(text) : c.tool);
+  const more = long ? el("button", { type: "button", class: "confirm-link justify-self-start text-sm", text: `Show the whole command (${text.split("\n").length} lines)` }) : null;
+  more?.addEventListener("click", () => {
+    const folded = pre.dataset.folded === "true";
+    pre.dataset.folded = String(!folded);
+    more.textContent = folded ? "Fold it" : `Show the whole command (${text.split("\n").length} lines)`;
+  });
+  return el("div", { class: "grid gap-1" }, pre, more,
+    ...commandMarks(c).map((m) => el("p", { class: "confirm-mark", text: m })));
 }
 
 async function copyCommand(c) {
@@ -6888,7 +6912,7 @@ async function copyCommand(c) {
     flash("Could not copy: select the text instead.", true);
     return;
   }
-  const marks = commandMarks(c.command || "");
+  const marks = commandMarks(c);
   flash(marks.length ? `Copied. ${marks.join(" ")}` : "Copied.");
 }
 
@@ -7030,6 +7054,178 @@ $("confirm-search").addEventListener("input", () => {
   searchTimer = setTimeout(loadConfirmations, 300);
 });
 
+// ----- the log an agent gets -----
+
+// A fence no line of `text` can close.
+function fenceFor(text) {
+  const longest = Math.max(0, ...(text.match(/`+/g) || []).map((r) => r.length));
+  return "`".repeat(Math.max(3, longest + 1));
+}
+
+const isoMinute = (iso) => new Date(iso).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+const localMinute = (iso) => `${new Date(iso).toLocaleDateString([], { year: "numeric", month: "2-digit", day: "2-digit" })} ${clock(iso)}`;
+
+function outcomeCount(times) {
+  const counts = {};
+  for (const t of times) {
+    const key = { approved: "approved by the operator", denied: "denied by the operator", expired: "nobody answered", waiting: "waiting", in_client: "decided by its client" }[t.outcome] || "not known";
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ");
+}
+
+function commandFence(c) {
+  const text = c.command || c.tool;
+  const fence = fenceFor(text);
+  return [`${fence}text`, text, fence];
+}
+
+// How it ended, for an agent reading the log: who did what, without "you".
+function outcomeForAgent(c) {
+  const client = clientNames.get(c.client) || c.client || "its client";
+  const took = c.ended_at ? ` after ${fmtWait(secondsBetween(c.at, c.ended_at))}` : "";
+  return {
+    approved: `approved by the operator${took}`,
+    denied: `denied by the operator${took}`,
+    expired: c.not_run ? "nobody answered in time, so it did not run" : "nobody answered in time",
+    waiting: "still waiting for the operator",
+    in_client: c.left === "by_choice" ? `${client} decided, as the operator chose` : `${client} decided it without the operator`,
+  }[c.outcome] || "not known";
+}
+
+// Where a rule for this client goes, and how it matches: what an agent
+// needs to write one exactly. Checked against each client's documentation.
+function ruleHint(c) {
+  const where = c.host ? ` on ${hostName(c.host)}` : "";
+  return {
+    codex: `Codex: a line \`prefix_rule(pattern = ["word", "word"], decision = "allow")\` in ~/.codex/rules/default.rules${where}; it matches those first words exactly, and a line joined with &&, ; or | is checked part by part.`,
+    antigravity: `Antigravity: an entry \`"command(word word)"\` in permissions.allow of ~/.gemini/antigravity-cli/settings.json${where}; it matches those first words.`,
+    opencode: `OpenCode: an entry \`"word word *": "allow"\` under permission.bash in opencode.json (the project's, or ~/.config/opencode/opencode.json${where}); * matches anything, and the last matching entry wins.`,
+  }[c.client] || "Its client's rules are not known to koine.";
+}
+
+// What is said of a request in the log, line by line.
+function logFacts(c) {
+  return [
+    `- Agent: ${agentLabel(c.agent)} (${c.agent})`,
+    `- Machine: ${c.host ? hostName(c.host) : "not known"}`,
+    `- Folder: ${c.cwd || "not known"}`,
+    `- Client: ${clientNames.get(c.client) || c.client || "not known"}`,
+    `- Tool: ${c.tool}`,
+    `- Why it asked: ${whyItAsked(c)}`,
+  ];
+}
+
+// The whole record the filters show: the distinct commands with their
+// counts, the most repeated first, then every request one by one. Markdown,
+// commands in fences: what any agent reads.
+function requestsLog(rows, scope, now = Date.now()) {
+  const all = rows.flatMap((r) => r.times).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const distinct = sortRows(rows, "repeated", false);
+  const out = [
+    `# Requests to confirm: ${scope}`,
+    "",
+    `Exported ${isoMinute(new Date(now).toISOString())} from the koine panel. ${all.length} ${all.length === 1 ? "request" : "requests"}, ${distinct.length} distinct ${distinct.length === 1 ? "command" : "commands"}. Times are UTC.`,
+    "",
+    `Not in this log: ${notInRecord()}`,
+    "",
+    "Each command is exactly as koine kept it, between the fences. [hidden] marks a part that looked like a secret; a note says when a command was cut.",
+    "",
+    "## Distinct commands, most repeated first",
+    "",
+  ];
+  distinct.forEach((row, i) => {
+    const c = row.first;
+    const asked = askedOf(row);
+    out.push(`### ${i + 1}. ${row.times.length} ${row.times.length === 1 ? "time" : "times"}: ${agentLabel(c.agent)} on ${c.host ? hostName(c.host) : "an unknown machine"}`, "");
+    out.push(...commandFence(c));
+    for (const mark of commandMarks(c)) out.push(`Note: ${mark}`);
+    out.push(...logFacts(c),
+      `- Outcomes: ${outcomeCount(row.times)}`,
+      `- Where a rule would go: ${ruleHint(c)} The operator adds rules; never add one yourself.`,
+      `- Times (UTC): ${row.times.map((t) => isoMinute(t.at).slice(11, 16)).join(", ")}${sameDay(row.times.at(-1).at, row.times[0].at) ? ` on ${isoMinute(c.at).slice(0, 10)}` : ""}`,
+      ...(asked ? [`- Already asked to fix: ${agentLabel(asked.to)} at ${isoMinute(asked.at)}`] : []), "");
+  });
+  out.push("## Every request, newest first", "");
+  all.forEach((c, i) => {
+    out.push(`### ${i + 1}. ${isoMinute(c.at)}: ${agentLabel(c.agent)}`, "");
+    out.push(...commandFence(c));
+    for (const mark of commandMarks(c)) out.push(`Note: ${mark}`);
+    out.push(...logFacts(c), `- Outcome: ${outcomeForAgent(c)}`, `- Request id: ${c.id}`, "");
+  });
+  return out.join("\n");
+}
+
+// What the record does not have, named: said on the screen and in the log.
+function notInRecord() {
+  const cards = [...state.cards.entries()].filter(([, c]) => !["operator", "launcher"].includes(c.kind));
+  const old = cards.filter(([, c]) => c.version && !isAtLeast(c.version, "0.33.0")).map(([id]) => agentLabel(id));
+  const claude = cards.filter(([, c]) => c.kind === "claude").map(([id]) => agentLabel(id));
+  const parts = [];
+  if (old.length) parts.push(`what never reached you from agents on koine older than 0.33.0 (${old.join(", ")})`);
+  if (claude.length) parts.push(`anything Claude Code asks in its own terminal, since it does not tell koine (${claude.join(", ")})`);
+  parts.push("Antigravity calls that its own rules seemed to allow, even if it then asked");
+  return `${parts.join("; ")}.`;
+}
+
+function isAtLeast(version, wanted) {
+  const v = (version.match(/\d+\.\d+\.\d+/) || ["0.0.0"])[0].split(".").map(Number);
+  const w = wanted.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (v[i] !== w[i]) return v[i] > w[i];
+  return true;
+}
+
+function logScope() {
+  const period = $("confirm-window").selectedOptions[0].textContent.toLowerCase();
+  const agent = $("confirm-agent").value ? ` from ${agentLabel($("confirm-agent").value)}` : "";
+  const search = $("confirm-search").value.trim() ? ` holding "${$("confirm-search").value.trim()}"` : "";
+  return `${period}${agent}${search}`;
+}
+
+const logName = () => `requests-${new Date().toISOString().slice(0, 10)}.md`;
+
+// Sends a message with the log attached (or in parts, said by koined).
+async function sendWithLog(to, text, rows, ids, scope) {
+  return api("POST", "/api/v1/admin/confirmations/fix", {
+    to, text, ids, file: { name: logName(), text: requestsLog(rows, scope) },
+  });
+}
+
+// "Send this list to an agent": one tap opens it, one tap on an agent sends.
+function openSendList() {
+  const rows = confirmRows;
+  if (!rows.length) return;
+  const n = rows.reduce((s, r) => s + r.times.length, 0);
+  $("confirm-send-summary").textContent = `${n} ${n === 1 ? "request" : "requests"}, ${rows.length} distinct ${rows.length === 1 ? "command" : "commands"} (${logScope()}). The agent gets them as a file, the most repeated first, and is asked to propose a fix for each.`;
+  const agents = fixAgents(rows);
+  $("confirm-send-agents").replaceChildren(...agents.map((id) => el("button", { type: "button", class: "btn", "data-variant": "outline",
+    text: `${agentLabel(id)}${state.cards.get(id)?.online === false ? " (offline)" : ""}`, onclick: (ev) => sendList(id, ev.currentTarget) })));
+  $("confirm-send-error").textContent = "";
+  $("confirm-send-dialog").showModal();
+}
+
+async function sendList(to, btn) {
+  const rows = confirmRows;
+  const n = rows.reduce((s, r) => s + r.times.length, 0);
+  const text = `The attached file is the log of the requests to confirm I got (${logScope()}): ${n} ${n === 1 ? "request" : "requests"}, ${rows.length} distinct ${rows.length === 1 ? "command" : "commands"}, the most repeated first, then each request one by one. Read it with fetch_attachment.\n\nFor each distinct command, propose a way of doing it that does not ask each time: another way of writing it, a fixed script, or a rule. If it takes a rule, give me the exact line and what it allows; do not add it yourself. Start with the most repeated.`;
+  for (const b of $("confirm-send-agents").querySelectorAll("button")) b.disabled = true;
+  try {
+    await sendWithLog(to, text, rows, [], logScope());
+  } catch (e) {
+    if (e.status !== 401) $("confirm-send-error").textContent = `Not sent: ${e.message}`;
+    for (const b of $("confirm-send-agents").querySelectorAll("button")) b.disabled = false;
+    return;
+  }
+  $("confirm-send-dialog").close();
+  showView("chats");
+  openChat(to);
+  flash(`Sent the list to ${agentLabel(to)}.`);
+}
+
+$("confirm-send-list").addEventListener("click", openSendList);
+$("confirm-copy-list").addEventListener("click", () => copyMessage(requestsLog(confirmRows, logScope())));
+$("confirm-send-copy").addEventListener("click", () => copyMessage(requestsLog(confirmRows, logScope())));
+
 // ----- asking an agent to fix them -----
 
 let fixRows = [];
@@ -7073,7 +7269,8 @@ $("confirm-fix-form").addEventListener("submit", async (ev) => {
   $("confirm-fix-send").disabled = true;
   $("confirm-fix-error").textContent = "";
   try {
-    await api("POST", "/api/v1/admin/confirmations/fix", { to, text, ids: fixRows.flatMap((r) => r.times.map((t) => t.id)) });
+    await sendWithLog(to, `${text}\n\nEvery time it was asked is in the attached file, read it with fetch_attachment.`, fixRows,
+      fixRows.flatMap((r) => r.times.map((t) => t.id)), fixRows.length === 1 ? "one command and every time it was asked" : `${fixRows.length} commands and every time they were asked`);
   } catch (e) {
     if (e.status !== 401) $("confirm-fix-error").textContent = `Not sent: ${e.message}`;
     return;

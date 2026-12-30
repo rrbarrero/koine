@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
-use koine_protocol::approval::{ApprovalRequest, MAX_IDENTIFIER, PUSH_TOOL};
+use koine_protocol::approval::{ApprovalRequest, MAX_IDENTIFIER, MAX_SUMMARY, PUSH_TOOL};
 use koine_protocol::confirmation::{
     ConfirmationReport, Form, Left, MAX_COMMAND, MAX_GROUP, Shape, Unanswered, Why, cover,
-    cover_path, shape,
+    cover_path, cover_whole, shape,
 };
 use koine_protocol::{AgentIdentity, MessageId};
 use serde_json::{Value, json};
@@ -160,6 +160,14 @@ impl Confirmations {
         }
         let (client, host) = self.where_is(&request.agent);
         let (command, why) = read_summary(&request.tool, &request.summary);
+        // Whole, up to what a request may carry: the long ones and the text
+        // given inside them are the ones worth fixing.
+        let (kept, was_cut) = match command {
+            Some(command) => cover_whole(command, MAX_SUMMARY),
+            // A push says a task's title and a remote: enough with its tool.
+            None if request.tool == PUSH_TOOL => (String::new(), false),
+            None => cover_whole(&request.summary, MAX_SUMMARY),
+        };
         let entry = Confirmation {
             id: request.id.to_string(),
             agent: request.agent.to_string(),
@@ -169,13 +177,7 @@ impl Confirmations {
             host,
             cwd: cover_path(&request.cwd),
             shape: shape(&request.tool, command),
-            command: match command {
-                Some(command) => cover(command),
-                // A push says a task's title and a remote: enough with its
-                // tool.
-                None if request.tool == PUSH_TOOL => String::new(),
-                None => cover(&request.summary),
-            },
+            command: kept,
             tool: request.tool.clone(),
             why,
             left: None,
@@ -186,6 +188,7 @@ impl Confirmations {
             retried_at: None,
             again: None,
             asked: None,
+            cut: was_cut || request.truncated,
         };
         // A request sent twice is one, however it stands by now.
         if matches!(self.store.confirmation(&entry.id), Ok(Some(_))) {
@@ -294,6 +297,10 @@ impl Confirmations {
             // Covered again: what a bridge sends is not taken on trust.
             cwd: cover_path(&report.cwd),
             command: cover(&report.command),
+            // Bridges keep at most MAX_COMMAND characters, and count the
+            // text given inside a command instead of keeping it.
+            cut: report.command.chars().count() >= MAX_COMMAND
+                || report.command.contains(" lines of text]"),
             tool: report.tool.clone(),
             shape: report.shape.clone(),
             why: report.why,
@@ -347,6 +354,7 @@ impl Confirmations {
             retried_at: None,
             again: None,
             asked: None,
+            cut: false,
         };
         match self.save(entry) {
             Ok(()) => self.changed(),
@@ -642,7 +650,9 @@ mod tests {
                 "TOKEN=hunter2 make check",
                 "curl -H 'Authorization: Bearer hunter2' https://u:hunter2@example.com",
                 "tool --password hunter2 --api-key=hunter2",
-                "cat > a <<EOF\nhunter2\nEOF",
+                // Text given inside the command is kept now, with the same
+                // shapes covered as in a command line.
+                "cat > a <<EOF\npassword: hunter2\nAPI_TOKEN=hunter2\nAuthorization: Bearer hunter2\nEOF",
             ];
             for (i, command) in commands.iter().enumerate() {
                 record.requested(&request(&format!("r{i}"), command));

@@ -1165,6 +1165,19 @@ repeated** order them; the second says what to fix first.
   to fix this at 23:31", with a link to the chat.
 - Mark several to send them in one message, or **Copy as message** to paste
   it elsewhere. Filters: period, agent and a search over the commands.
+- **Send this list to an agent** (two taps: the button, then the agent)
+  sends everything the filters show as a Markdown file attached to one
+  message: the distinct commands with their counts, outcomes, hours and
+  where that client's rule would go, the most repeated first, then every
+  request one by one. The agent reads it with `fetch_attachment`. **Ask an
+  agent to fix it** attaches the same file for the commands it is about,
+  with every time they were asked. A bus without a file store gets the log
+  in the message text, in parts, and the message says so. **Copy the list**
+  copies the same text.
+
+The screen says in one line what is not in the record: what never reached
+you from agents on koine older than 0.33.0 (named), what Claude Code asks in
+its own terminal, and Antigravity calls its own rules seemed to allow.
 
 koine never changes a client's permissions. When an agent's confirmations do
 not reach you because nobody manages its conversations, one line says so:
@@ -1180,8 +1193,16 @@ if Antigravity then asks. Bridges from before 0.33.0 send no reasons.
 Commands can hold secrets. What is recorded has known shapes covered:
 variables set before a command, values of options such as `--token` or
 `--password`, headers, credentials in addresses, keys and long opaque
-strings; text inside a command (`<<`) is counted, not kept, and a command is
-cut at 500 characters. This can miss a secret with an unusual shape.
+strings, and in text given inside a command (`<<`) also lines such as
+`password: x` or `TOKEN=x`. A request that reaches the panel is kept whole,
+its lines and that text included, up to 4,096 characters; one a bridge
+reports because it never reached you is cut at 500 characters, with its
+inside text counted, and the list says when a command is not whole. This
+can miss a secret with an unusual shape: a bare password on a line of its
+own is kept. Long commands are folded on the screen after a few lines and
+copied whole. At a few hundred requests a day, 30 days take about 10 MB of
+the database; the 20,000-record cap bounds it at about 90 MB even if every
+command were 4,096 characters long.
 `KOINED_CONFIRMATIONS=groups` keeps only what similar commands have in
 common, and `off` nothing. They are kept 30 days
 (`KOINED_CONFIRMATIONS_DAYS`), at most 20,000, only administrators read them,

@@ -443,7 +443,11 @@
             <input id="confirm-search" class="input confirm-search" type="search" placeholder="Search the commands" aria-label="Search the commands" autocomplete="off" spellcheck="false">
           </div>
         </div>
-        <button id="confirm-unanswered-filter" type="button" class="confirm-filter-line" aria-pressed="false" hidden></button>
+        <div class="confirm-list-actions">
+          <button id="confirm-unanswered-filter" type="button" class="confirm-filter-line" aria-pressed="false" hidden></button>
+          <button id="confirm-send-list" type="button" class="btn" data-variant="outline" data-size="sm">Send this list to an agent</button>
+          <button id="confirm-copy-list" type="button" class="btn" data-variant="ghost" data-size="sm">Copy the list</button>
+        </div>
         <ul id="confirm-list" class="grid gap-2" aria-label="Requests to confirm"></ul>
         <div id="confirm-marked" class="confirm-marked" role="group" aria-label="Marked requests" hidden>
           <span id="confirm-marked-count" class="font-medium" role="status"></span>
@@ -453,6 +457,7 @@
         </div>
         <p id="confirm-more" class="text-muted-foreground text-xs empty:hidden"></p>
         <p id="confirm-none" class="text-muted-foreground text-sm" hidden>Nobody asked you to confirm anything in this time.</p>
+        <p id="confirm-gaps" class="text-muted-foreground text-xs empty:hidden"></p>
         <p id="confirm-off" class="text-muted-foreground text-sm" hidden>koined does not keep them: recording is off (KOINED_CONFIRMATIONS).</p>
     </section>
 
@@ -654,6 +659,23 @@
         <button id="task-note-ok" class="btn" type="submit" value="ok">Save</button>
       </footer>
     </form>
+  </div>
+</dialog>
+
+<dialog id="confirm-send-dialog" class="dialog" aria-labelledby="confirm-send-heading">
+  <div class="w-[min(32rem,calc(100vw-2rem))] max-w-none!">
+    <div class="grid gap-4">
+      <header>
+        <h2 id="confirm-send-heading">Send this list to…</h2>
+        <p id="confirm-send-summary"></p>
+      </header>
+      <div id="confirm-send-agents" class="grid gap-2" role="group" aria-label="Agents"></div>
+      <p id="confirm-send-error" class="text-destructive text-sm empty:hidden" role="alert"></p>
+      <footer class="flex flex-wrap justify-end gap-2">
+        <button type="button" class="btn" data-variant="ghost" data-close-dialog>Cancel</button>
+        <button id="confirm-send-copy" type="button" class="btn" data-variant="outline">Copy the list</button>
+      </footer>
+    </div>
   </div>
 </dialog>
 

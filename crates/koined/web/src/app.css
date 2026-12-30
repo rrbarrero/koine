@@ -377,6 +377,13 @@
   .confirm-link {
     @apply text-primary font-medium underline underline-offset-2;
   }
+  .confirm-list-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+  .confirm-command[data-folded="true"] {
+    @apply max-h-44 overflow-hidden;
+    mask-image: linear-gradient(to bottom, black 75%, transparent);
+  }
   .confirm-filter-line {
     @apply justify-self-start rounded-lg bg-amber-100 px-3 py-1.5 text-sm font-medium text-amber-950 dark:bg-amber-950 dark:text-amber-100;
   }

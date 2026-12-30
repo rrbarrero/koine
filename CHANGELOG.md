@@ -19,10 +19,20 @@ uses [semantic versioning](https://semver.org/).
   (also for several marked at once, or copied as a message), after which
   the row says who was asked and when. Filters: period, agent, search.
   Groups, totals and suggested rules are gone.
+- Requests that reach the panel are recorded whole: up to 4,096 characters,
+  their lines and the text given inside them (`<<`) kept, with the same
+  shapes of secrets covered there too; a `cut` flag says when one is still
+  not whole. The retry message keeps a command's line breaks inside its
+  fence and says when it is not whole.
+- **Send this list to an agent** and **Ask an agent to fix it** attach the
+  log as a Markdown file (distinct commands with counts and where a rule
+  would go, then every request), or send it in parts when the bus keeps no
+  files; **Copy the list**. The screen names what the record does not
+  have.
 - koined: `GET /api/v1/admin/confirmations` without a group lists every
   request, newest first, and takes `q`; `POST
-  /api/v1/admin/confirmations/fix` sends the operator's message and records
-  who was asked to fix those requests (an optional field of the record, so
+  /api/v1/admin/confirmations/fix` sends the operator's message, with an
+  optional log file, and records who was asked to fix those requests (an optional field of the record, so
   0.33.1 still reads it).
 
 ## [0.33.1] - 2026-12-30

@@ -875,6 +875,123 @@ pub fn cover(command: &str) -> String {
         ),
         None => (command, None),
     };
+    let mut out = cover_words(line, false);
+    if let Some(n) = lines_inside {
+        out = format!("{} [+{n} lines of text]", cut(&out, MAX_COMMAND - 30));
+    }
+    cut(&out, MAX_COMMAND)
+}
+
+/// The whole command, as koined keeps what reaches the panel: its lines
+/// and the text given inside it (`<<`) kept, secrets of known shapes
+/// covered in both, at most `max` characters. Whether it had to be cut.
+pub fn cover_whole(command: &str, max: usize) -> (String, bool) {
+    let mut out = String::with_capacity(command.len());
+    // The word that ends text given inside the command, while inside it.
+    let mut until: Option<String> = None;
+    for (i, line) in command.trim().split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if let Some(end) = &until {
+            if line.trim() == end {
+                out.push_str(line);
+                until = None;
+            } else {
+                out.push_str(&cover_text(line));
+            }
+            continue;
+        }
+        let (words, inside) = match embedded(line) {
+            Some(at) => (&line[..at], Some(&line[at..])),
+            None => (line, None),
+        };
+        out.push_str(&cover_words(words, true));
+        // What separated the words from `<<` stays.
+        out.push_str(&words[words.trim_end().len()..]);
+        if let Some(rest) = inside {
+            // `<<'EOF'`, `<<-EOF`, `<< "EOF"`: the word after it ends it.
+            let word: String = rest[2..]
+                .trim_start_matches('-')
+                .trim_start()
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !";&|)".contains(*c))
+                .filter(|c| *c != '\'' && *c != '"')
+                .collect();
+            let after = rest[2..].trim_start_matches('-').trim_start();
+            let tail = &after[after
+                .find(|c: char| c.is_whitespace() || ";&|)".contains(c))
+                .unwrap_or(after.len())..];
+            out.push_str(&rest[..rest.len() - after.len()]);
+            out.push_str(&after[..after.len() - tail.len()]);
+            out.push_str(&cover_words(tail, true));
+            if !word.is_empty() {
+                until = Some(word);
+            }
+        }
+    }
+    let out = out.trim_end().to_owned();
+    if out.chars().count() > max {
+        (cut(&out, max), true)
+    } else {
+        (out, false)
+    }
+}
+
+/// A line of text given to a command: words that look like keys, values of
+/// `name: value` or `name=value` whose name says a secret, and what follows
+/// `Bearer` or `Basic`, covered.
+fn cover_text(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut hide_next = false;
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String, hide_next: &mut bool| {
+        if word.is_empty() {
+            return;
+        }
+        let bare = word.trim_matches(|c: char| "\"',;{}[]()".contains(c));
+        let lower = bare.to_ascii_lowercase();
+        // `Authorization: Bearer x`: the scheme stays, the value goes.
+        if *hide_next && (lower == "bearer" || lower == "basic") {
+            out.push_str(word);
+            word.clear();
+            return;
+        }
+        if std::mem::take(hide_next) && !bare.is_empty() {
+            out.push_str(HIDDEN);
+        } else if let Some(at) = bare.find([':', '='])
+            && names_a_secret(bare[..at].trim_matches(['"', '\'']).trim_start_matches('-'))
+        {
+            let (name, value) = bare.split_at(at + 1);
+            out.push_str(name);
+            if value.trim_matches(['"', '\'']).is_empty() {
+                *hide_next = true;
+            } else {
+                out.push_str(HIDDEN);
+            }
+        } else {
+            out.push_str(&cover_word(word));
+        }
+        if lower == "bearer" || lower == "basic" {
+            *hide_next = true;
+        }
+        word.clear();
+    };
+    for c in line.chars() {
+        if c.is_whitespace() {
+            flush(&mut word, &mut out, &mut hide_next);
+            out.push(c);
+        } else {
+            word.push(c);
+        }
+    }
+    flush(&mut word, &mut out, &mut hide_next);
+    out
+}
+
+/// One line of a command with secrets of known shapes covered. With
+/// `whole`, long quoted text is covered word by word instead of counted.
+fn cover_words(line: &str, whole: bool) -> String {
     let mut out = String::with_capacity(line.len());
     let mut hide = false;
     for (piece, is_word) in written(line) {
@@ -905,8 +1022,12 @@ pub fn cover(command: &str) -> String {
         } else if says_a_secret(bare) || bare.contains("-----BEGIN") {
             out.push_str(HIDDEN);
         } else if bare != piece && (bare.chars().count() > 80 || bare.contains('\n')) {
-            // Long quoted text is often what goes in a file.
-            out.push_str(&format!("\"[{} characters]\"", bare.chars().count()));
+            if whole {
+                out.push_str(&cover_text(piece));
+            } else {
+                // Long quoted text is often what goes in a file.
+                out.push_str(&format!("\"[{} characters]\"", bare.chars().count()));
+            }
         } else {
             let covered = cover_word(piece);
             out.extend(
@@ -916,11 +1037,7 @@ pub fn cover(command: &str) -> String {
             );
         }
     }
-    let mut out = out.trim_end().to_owned();
-    if let Some(n) = lines_inside {
-        out = format!("{} [+{n} lines of text]", cut(&out, MAX_COMMAND - 30));
-    }
-    cut(&out, MAX_COMMAND)
+    out.trim_end().to_owned()
 }
 
 /// `Authorization: Bearer x`, `password: x`, `{"token": "x"}` in a quoted
@@ -954,6 +1071,47 @@ mod tests {
 
     fn of(command: &str) -> Shape {
         shape("run_command", Some(command))
+    }
+
+    #[test]
+    fn the_whole_command_keeps_its_lines_and_text_and_covers_secrets() {
+        let heredoc = "cd /srv/app && cat > deploy.env <<'EOF'\nMODE=production\npassword: hunter2\nAPI_TOKEN=hunter2\nAuthorization: Bearer abc.def.ghi\nplain line\nEOF\nmake deploy";
+        let (kept, cut) = cover_whole(heredoc, 4096);
+        assert!(!cut);
+        assert!(
+            !kept.contains("hunter2") && !kept.contains("abc.def.ghi"),
+            "{kept}"
+        );
+        assert_eq!(
+            kept.lines().collect::<Vec<_>>(),
+            [
+                "cd /srv/app && cat > deploy.env <<'EOF'",
+                "MODE=production",
+                "password: [hidden]",
+                "API_TOKEN=[hidden]",
+                "Authorization: Bearer [hidden]",
+                "plain line",
+                "EOF",
+                "make deploy",
+            ]
+        );
+        let (line, _) = cover_whole(
+            "TOKEN=hunter2 curl -H 'Authorization: Bearer x' --password hunter2 https://u:hunter2@example.com",
+            4096,
+        );
+        assert!(!line.contains("hunter2"), "{line}");
+        let long = "echo '".to_owned() + &"word ".repeat(40) + "'";
+        assert!(
+            cover_whole(&long, 4096).0.contains("word word"),
+            "quoted text kept, not counted"
+        );
+        let (cut_off, was_cut) = cover_whole(&"ab ".repeat(2000), 4096);
+        assert!(was_cut && cut_off.chars().count() == 4096);
+        assert_eq!(
+            cover("cat > a <<EOF\nx\ny\nEOF"),
+            "cat > a [+3 lines of text]",
+            "bridges keep their own form"
+        );
     }
 
     #[test]

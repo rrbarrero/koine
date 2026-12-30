@@ -227,9 +227,44 @@ pub struct FixRequest {
     to: AgentIdentity,
     /// The message, as the operator left it.
     text: String,
-    /// The confirmations it is about.
+    /// The confirmations it is about; none for a list sent to read.
     #[serde(default)]
     ids: Vec<String>,
+    /// The log that goes with it, as a file.
+    #[serde(default)]
+    file: Option<LogFile>,
+}
+
+/// A text file the panel built from the record.
+#[derive(Debug, Deserialize)]
+pub struct LogFile {
+    name: String,
+    text: String,
+}
+
+/// Characters of a log per message when there is no file store.
+const LOG_PART: usize = 200_000;
+
+/// `text` in pieces of at most `max` characters, cut at line ends when it can.
+fn parts(text: &str, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut part = String::new();
+    for line in text.split_inclusive('\n') {
+        if part.chars().count() + line.chars().count() > max && !part.is_empty() {
+            out.push(std::mem::take(&mut part));
+        }
+        let mut line = line;
+        while line.chars().count() > max {
+            let at = line.char_indices().nth(max).map_or(line.len(), |(i, _)| i);
+            out.push(line[..at].to_owned());
+            line = &line[at..];
+        }
+        part.push_str(line);
+    }
+    if !part.is_empty() {
+        out.push(part);
+    }
+    out
 }
 
 /// Sends `text` to `to` as the operator's message and records on each of
@@ -247,23 +282,61 @@ async fn fix(
         Ok(i) => i,
         Err(e) => return error(e.status(), e.body_text()),
     };
-    if input.text.trim().is_empty() || input.ids.len() > 200 {
+    if input.text.trim().is_empty() || input.ids.len() > 2000 {
         return error(
             StatusCode::BAD_REQUEST,
-            "a message and at most 200 requests",
+            "a message and at most 2000 requests",
         );
     }
-    let sent = state
-        .operator
-        .send(
-            &admin.username,
-            &input.to.to_string(),
-            input.text,
-            Vec::new(),
-        )
-        .await;
-    if let Err(e) = sent {
+    let to = input.to.to_string();
+    let fits = |f: &LogFile| {
+        state
+            .operator
+            .max_file_bytes()
+            .is_some_and(|max| f.text.len() as u64 <= max)
+    };
+    // A file when the bus has a file store; else the log in the text, in
+    // parts, saying so.
+    let (text, files, rest) = match input.file {
+        Some(f) if fits(&f) => {
+            let file = crate::app::operator::OutgoingFile {
+                name: f.name,
+                data: f.text.into_bytes().into(),
+            };
+            (input.text, vec![file], Vec::new())
+        }
+        Some(f) => {
+            let pieces = parts(&f.text, LOG_PART);
+            let n = pieces.len();
+            let text = format!(
+                "{}\n\n(This bus keeps no files, so the log, {}, follows in {n} {}.)",
+                input.text,
+                f.name,
+                if n == 1 { "message" } else { "messages" }
+            );
+            let rest = pieces
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| format!("{} {} of {n}:\n\n{p}", f.name, i + 1))
+                .collect();
+            (text, Vec::new(), rest)
+        }
+        None => (input.text, Vec::new(), Vec::new()),
+    };
+    if let Err(e) = state.operator.send(&admin.username, &to, text, files).await {
         return operator_error(&e);
+    }
+    for part in rest {
+        if let Err(e) = state
+            .operator
+            .send(&admin.username, &to, part, Vec::new())
+            .await
+        {
+            return operator_error(&e);
+        }
+    }
+    if input.ids.is_empty() {
+        return no_store(StatusCode::NO_CONTENT);
     }
     match state
         .confirmations
@@ -286,5 +359,23 @@ async fn dismiss(
         Ok(true) => no_store(StatusCode::NO_CONTENT),
         Ok(false) => error(StatusCode::NOT_FOUND, "nothing unanswered has that id"),
         Err(e) => failed(&e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parts;
+
+    #[test]
+    fn a_log_without_a_file_store_goes_in_parts_cut_at_line_ends() {
+        let log = "line one\nline two\nline three\n";
+        assert_eq!(parts(log, 1000), [log]);
+        assert_eq!(parts(log, 20), ["line one\nline two\n", "line three\n"]);
+        let long = "x".repeat(25);
+        assert_eq!(
+            parts(&long, 10).iter().map(String::len).collect::<Vec<_>>(),
+            [10, 10, 5]
+        );
+        assert_eq!(parts(log, 20).concat(), log, "nothing lost");
     }
 }
