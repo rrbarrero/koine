@@ -134,7 +134,22 @@ class ProposalLogicTest {
         assertFalse(ProposalLogic.isKnownKind("promote_agent"))
         assertNull(ProposalLogic.changeOf(proposal.items[0]))
         assertFalse(ProposalLogic.canApproveAsIs(proposal))
-        assertTrue(ProposalLogic.changesOf(proposal.items).isEmpty())
+        assertNull(ProposalLogic.changesOf(proposal.items))
+        assertFalse(ProposalLogic.canApproveEdited(ProposalLogic.changesOf(proposal.items)))
+    }
+
+    @Test
+    fun changesOfRefusesMixedKnownAndUnknownUntilUnknownIsRemoved() {
+        val known = ProposalItem(kind = "set_role", agent = "team:m-bob", role = "Deploys")
+        val unknown = ProposalItem(kind = "promote_agent", agent = "team:m-bob")
+
+        val mixedChanges = ProposalLogic.changesOf(listOf(known, unknown))
+        assertNull(mixedChanges)
+        assertFalse(ProposalLogic.canApproveEdited(mixedChanges))
+
+        val afterManualRemoval = ProposalLogic.changesOf(listOf(known))
+        assertEquals(listOf(ProposalChange(kind = "set_role", agent = "team:m-bob", role = "Deploys")), afterManualRemoval)
+        assertTrue(ProposalLogic.canApproveEdited(afterManualRemoval))
     }
 
     @Test
@@ -196,7 +211,7 @@ class ProposalLogicTest {
 
         assertTrue(ProposalLogic.fitsChangeText("describe_group", "a".repeat(4096)))
         assertFalse(ProposalLogic.fitsChangeText("describe_group", "a".repeat(4097)))
-        assertTrue(ProposalLogic.fitsChangeText("create_group", "á".repeat(4096)))
+        assertTrue(ProposalLogic.fitsChangeText("create_group", "a".repeat(4096)))
         assertFalse(ProposalLogic.fitsChangeText("create_group", "😀".repeat(2049)))
 
         assertTrue(ProposalLogic.fitsChangeText("rename_group", "x".repeat(48)))
@@ -211,6 +226,29 @@ class ProposalLogicTest {
         assertTrue(ProposalLogic.fitsRejectReason("😀".repeat(500)))
         assertFalse(ProposalLogic.fitsRejectReason("😀".repeat(501)))
         assertTrue(ProposalLogic.fitsRejectReason("  " + "a".repeat(1000) + "  "))
+    }
+
+    @Test
+    fun descriptionLimitsEnforceBothUtf16AndUtf8Bytes() {
+        // 2-byte UTF-8 characters: 2048 chars = 4096 UTF-8 bytes (fits), 2049 = 4098 bytes (too large)
+        assertEquals(4096, ProposalLogic.utf8ByteLength("á".repeat(2048)))
+        assertTrue(ProposalLogic.fitsChangeText("describe_group", "á".repeat(2048)))
+        assertFalse(ProposalLogic.fitsChangeText("describe_group", "á".repeat(2049)))
+        assertTrue(ProposalLogic.fitsChangeText("create_group", "  " + "á".repeat(2048) + "  "))
+        assertFalse(ProposalLogic.fitsChangeText("create_group", "á".repeat(4096)))
+
+        // 3-byte UTF-8 characters: 1365 * 3 = 4095 bytes (fits), 1366 * 3 = 4098 bytes (too large)
+        assertTrue(ProposalLogic.fitsChangeText("describe_group", "中".repeat(1365)))
+        assertFalse(ProposalLogic.fitsChangeText("describe_group", "中".repeat(1366)))
+
+        // 4-byte UTF-8 characters (2 UTF-16 code units each): 1024 * 4 = 4096 bytes (fits), 1025 = 4100 (too large)
+        assertTrue(ProposalLogic.fitsChangeText("create_group", "😀".repeat(1024)))
+        assertFalse(ProposalLogic.fitsChangeText("create_group", "😀".repeat(1025)))
+
+        assertEquals(4096, ProposalLogic.maxTextUtf8Bytes("describe_group"))
+        assertEquals(4096, ProposalLogic.maxTextUtf8Bytes("create_group"))
+        assertNull(ProposalLogic.maxTextUtf8Bytes("set_role"))
+        assertNull(ProposalLogic.maxTextUtf8Bytes("rename_group"))
     }
 
     @Test

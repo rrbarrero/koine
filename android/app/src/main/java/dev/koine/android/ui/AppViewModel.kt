@@ -201,6 +201,7 @@ class AppViewModel internal constructor(
     private val favoriteJobs = mutableListOf<Job>()
     private val inFlightSends = mutableListOf<InFlightSend>()
     private val favoriteMutex = kotlinx.coroutines.sync.Mutex()
+    private val proposalsLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     init {
         if (autoRestoreSession) {
@@ -251,6 +252,7 @@ class AppViewModel internal constructor(
     }
 
     fun signInWithAnotherAccount() {
+        proposalsLoadSeq.incrementAndGet()
         ReadAloud.stop()
         notifications?.clear()
         httpClient.clearLocalSession()
@@ -1318,11 +1320,13 @@ class AppViewModel internal constructor(
     }
 
     private suspend fun loadProposalsInternal(showLoading: Boolean) {
+        val seq = proposalsLoadSeq.incrementAndGet()
         if (showLoading) {
             _uiState.update { it.copy(isLoadingProposals = true, proposalsErrorMessage = null) }
         }
         when (val res = httpClient.fetchProposals()) {
             is ApiResult.Success -> {
+                if (proposalsLoadSeq.get() != seq) return
                 _uiState.update {
                     it.copy(
                         proposalsOverview = res.value,
@@ -1333,6 +1337,7 @@ class AppViewModel internal constructor(
                 }
             }
             is ApiResult.Failure -> {
+                if (proposalsLoadSeq.get() != seq) return
                 when (res.error) {
                     is ApiError.Unauthorized -> {
                         _uiState.update { it.copy(isLoadingProposals = false) }
@@ -2022,6 +2027,7 @@ class AppViewModel internal constructor(
             fetchApprovalsInternal(showLoadingIfEmpty = true)
             fetchConversationsAndGroups(showLoadingIfEmpty = true)
             refreshAdminAgents()
+            loadProposalsInternal(showLoading = false)
             pendingDeepLinkChat?.let { target ->
                 pendingDeepLinkChat = null
                 openChat(target)
@@ -2085,6 +2091,7 @@ class AppViewModel internal constructor(
                 // In history view, keep the historical window intact and only resync stars.
                 viewModelScope.launch {
                     fetchConversationsAndGroups(showLoadingIfEmpty = false)
+                    loadProposalsInternal(showLoading = false)
                     val cur = _uiState.value
                     val open = cur.openChat
                     if (open != null) {
@@ -2152,9 +2159,7 @@ class AppViewModel internal constructor(
                 }
             }
             SseEvent.ProposalsChanged -> {
-                if (_uiState.value.proposalsSupported) {
-                    viewModelScope.launch { loadProposalsInternal(showLoading = false) }
-                }
+                viewModelScope.launch { loadProposalsInternal(showLoading = false) }
             }
             is SseEvent.Message -> {
                 val pending = pendingSessionOpen
@@ -2447,6 +2452,7 @@ class AppViewModel internal constructor(
     }
 
     private fun handleSessionExpired() {
+        proposalsLoadSeq.incrementAndGet()
         stopLiveLoops()
         val inFlightDrafts = cancelAndResetChatSync(preserveInFlightDrafts = true)
         httpClient.clearLocalSession()

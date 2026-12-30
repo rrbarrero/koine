@@ -728,6 +728,7 @@ private fun ChatThreadScrollEffect(
     var prevMessages by remember(targetKey) { mutableStateOf(messages) }
     var prevHadMoreBefore by remember(targetKey) { mutableStateOf(isHistoryView && moreBefore) }
     var prevTotalItems by remember(targetKey) { mutableStateOf(0) }
+    var prevIsHistoryView by remember(targetKey) { mutableStateOf(isHistoryView) }
 
     LaunchedEffect(messages, totalItems, highlightedMessageKey, isHistoryView, moreBefore) {
         val curHasMoreBefore = isHistoryView && moreBefore
@@ -741,6 +742,7 @@ private fun ChatThreadScrollEffect(
                 prevMessages = messages
                 prevHadMoreBefore = curHasMoreBefore
                 prevTotalItems = totalItems
+                prevIsHistoryView = isHistoryView
                 return@LaunchedEffect
             }
         }
@@ -754,15 +756,18 @@ private fun ChatThreadScrollEffect(
                 prevMessages = messages
                 prevHadMoreBefore = curHasMoreBefore
                 prevTotalItems = totalItems
+                prevIsHistoryView = isHistoryView
                 return@LaunchedEffect
             }
         }
+        val exitedHistoryView = prevIsHistoryView && !isHistoryView
         val previousTotal = prevTotalItems
         prevMessages = messages
         prevHadMoreBefore = curHasMoreBefore
         prevTotalItems = totalItems
+        prevIsHistoryView = isHistoryView
         if (totalItems > 0 && !isHistoryView) {
-            if (!hasScrolledInitially) {
+            if (!hasScrolledInitially || exitedHistoryView) {
                 listState.scrollToItem(totalItems - 1, scrollOffset = 10_000)
                 hasScrolledInitially = true
             } else if (totalItems > previousTotal) {

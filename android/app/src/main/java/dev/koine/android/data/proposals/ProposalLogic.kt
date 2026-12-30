@@ -12,6 +12,7 @@ object ProposalLogic {
 
     const val MAX_ROLE_UTF16 = 1000
     const val MAX_DESCRIPTION_UTF16 = 4096
+    const val MAX_DESCRIPTION_UTF8_BYTES = 4096
     const val MAX_SHOWN_NAME_UTF16 = 48
     const val MAX_REJECT_REASON_UTF16 = 1000
 
@@ -82,21 +83,39 @@ object ProposalLogic {
         else -> null
     }
 
-    fun changesOf(items: List<ProposalItem>): List<ProposalChange> =
-        items.mapNotNull(::changeOf)
+    /**
+     * Converts every item to a [ProposalChange]. Returns `null` if any item has
+     * an unknown kind, so unknown kinds are never silently dropped when
+     * approving an edited proposal; the operator must remove them explicitly.
+     */
+    fun changesOf(items: List<ProposalItem>): List<ProposalChange>? {
+        val out = ArrayList<ProposalChange>(items.size)
+        for (item in items) {
+            val change = changeOf(item) ?: return null
+            out.add(change)
+        }
+        return out
+    }
 
-    fun canApproveEdited(changes: List<ProposalChange>): Boolean =
-        changes.isNotEmpty() && changes.all { isKnownKind(it.kind) }
+    fun canApproveEdited(changes: List<ProposalChange>?): Boolean =
+        !changes.isNullOrEmpty() && changes.all { isKnownKind(it.kind) }
 
-    // ----- texts and limits (UTF-16 units, like String.length) -----
+    // ----- texts and limits (UTF-16 units + UTF-8 bytes for descriptions) -----
 
     fun utf16Length(text: String): Int = text.length
 
     fun trimmedUtf16Length(text: String): Int = text.trim().length
 
+    fun utf8ByteLength(text: String): Int = text.toByteArray(Charsets.UTF_8).size
+
+    fun trimmedUtf8ByteLength(text: String): Int = text.trim().toByteArray(Charsets.UTF_8).size
+
     fun fitsUtf16(text: String, max: Int): Boolean = text.length <= max
 
     fun fitsTrimmedUtf16(text: String, max: Int): Boolean = text.trim().length <= max
+
+    fun fitsTrimmedUtf8Bytes(text: String, maxBytes: Int): Boolean =
+        trimmedUtf8ByteLength(text) <= maxBytes
 
     fun maxTextLength(kind: String): Int? = when (kind) {
         "set_role" -> MAX_ROLE_UTF16
@@ -105,9 +124,17 @@ object ProposalLogic {
         else -> null
     }
 
+    fun maxTextUtf8Bytes(kind: String): Int? = when (kind) {
+        "describe_group", "create_group" -> MAX_DESCRIPTION_UTF8_BYTES
+        else -> null
+    }
+
     fun fitsChangeText(kind: String, text: String): Boolean {
-        val max = maxTextLength(kind) ?: return true
-        return fitsTrimmedUtf16(text, max)
+        val maxUtf16 = maxTextLength(kind) ?: return true
+        if (!fitsTrimmedUtf16(text, maxUtf16)) return false
+        val maxUtf8 = maxTextUtf8Bytes(kind)
+        if (maxUtf8 != null && !fitsTrimmedUtf8Bytes(text, maxUtf8)) return false
+        return true
     }
 
     fun fitsRejectReason(reason: String): Boolean =
