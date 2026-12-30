@@ -23,7 +23,7 @@ test:
 	cargo test --locked
 
 # The launcher's tmux adapter against a real tmux, each test on its own
-# server (tmux -L), never the user's. Needs tmux and script (util-linux).
+# server (tmux -L), never the user's. Needs tmux.
 test-tmux:
 	cargo test --locked -p koine --lib adapters::tmux::tests::real -- --ignored --test-threads=1
 

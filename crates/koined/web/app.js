@@ -5885,6 +5885,9 @@ function checkTerminal() {
   describeTerminal();
   const { at } = findSession(state.launchers, t.id, t.name, t.startedAt);
   if (at !== "open") connectTerminal(t, false);
+  // The launcher started, or stopped, fitting sessions (an update, a
+  // restart with another --terminal): ask for a size, or stop asking.
+  else if (asksFit(t) !== Boolean(t.asked)) connectTerminal(t, false);
   else if (t.access !== access) setLink("live");
 }
 

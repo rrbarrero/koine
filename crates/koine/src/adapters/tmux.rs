@@ -486,7 +486,7 @@ mod tests {
     }
 
     /// Against a real tmux, each test on its own server (`tmux -L`), never
-    /// the user's. `make test-tmux` runs them; attaching needs `script`.
+    /// the user's. `make test-tmux` runs them.
     mod real {
         use std::process::{Child, Stdio};
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -550,22 +550,51 @@ mod tests {
                     .unwrap_or_default()
             }
 
-            /// A client attached in a `cols`×`rows` terminal, until killed.
+            /// A client attached at `cols`×`rows`, until detached. A
+            /// control-mode client (`tmux -C`) needs no terminal, so the
+            /// test does not depend on `script` or `stty`; tmux runs the
+            /// same `client-attached` hook for it.
             fn attach(&self, name: &str, cols: u16, rows: u16) -> Child {
-                let command = format!(
-                    "stty cols {cols} rows {rows}; exec tmux -L {} attach -t ={name}",
-                    self.socket
-                );
-                let mut child = Command::new("script")
-                    .args(["-qfc", &command, "/dev/null"])
-                    .env("TERM", "xterm-256color")
+                let mut child = Command::new("tmux")
+                    .args([
+                        "-L",
+                        &self.socket,
+                        "-C",
+                        "attach",
+                        "-t",
+                        &format!("={name}"),
+                    ])
+                    // Not a client nested in a tmux running the tests.
+                    .env_remove("TMUX")
+                    .env_remove("TMUX_PANE")
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()
-                    .expect("script attaches");
+                    .expect("tmux -C attaches");
                 for _ in 0..50 {
                     if self.tmux.fit_state(name).unwrap().0 > 0 {
+                        let client = self
+                            .tmux
+                            .ok(&[
+                                "list-clients",
+                                "-t",
+                                &format!("={name}"),
+                                "-F",
+                                "#{client_name}",
+                            ])
+                            .unwrap();
+                        let client = client.lines().next().expect("a client").to_owned();
+                        self.tmux
+                            .ok(&[
+                                "refresh-client",
+                                "-t",
+                                &client,
+                                "-C",
+                                &format!("{cols}x{rows}"),
+                            ])
+                            .unwrap();
+                        std::thread::sleep(Duration::from_millis(200));
                         return child;
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -631,23 +660,23 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "needs tmux and script (make test-tmux)"]
+        #[ignore = "needs tmux (make test-tmux)"]
         fn someone_attaching_gets_their_size_and_blocks_new_fits() {
             let server = Server::new();
             server.session(S, 10);
             assert_eq!(server.tmux.fit(S, 46, 30).unwrap(), Fitting::Fitted);
             let client = server.attach(S, 120, 40);
             // tmux's own hook, with no launcher involved.
-            assert_eq!(server.size(S), "120x39");
+            assert_eq!(server.size(S), "120x40");
             let screen = server.tmux.capture(S).unwrap();
             assert!(screen.attached && !screen.fitted, "{screen:?}");
             assert!(server.tmux.fitted().unwrap().is_empty());
             assert_eq!(server.tmux.fit(S, 46, 30).unwrap(), Fitting::Attached);
-            assert_eq!(server.size(S), "120x39", "never while attached");
+            assert_eq!(server.size(S), "120x40", "never while attached");
             server.tmux.unfit(S).unwrap();
             assert_eq!(
                 server.size(S),
-                "120x39",
+                "120x40",
                 "restoring leaves the attached size"
             );
             assert!(!server.hooks(S).contains("client-attached[86]"));

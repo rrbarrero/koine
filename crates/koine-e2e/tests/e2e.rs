@@ -2734,7 +2734,7 @@ impl koine::app::launcher::Terminals for FittingTerminals {
 #[ignore = "needs the docker compose dev stack (make test-e2e)"]
 async fn the_panel_fits_a_session_reads_its_history_and_types_each_request_once() {
     use koine::app::launcher::{Client, Launcher};
-    use koine_protocol::launch::{Input, LAUNCHER_KIND, LauncherInfo, NamedKey, TerminalAccess};
+    use koine_protocol::launch::{Input, LAUNCHER_KIND, NamedKey, TerminalAccess};
 
     let admin = Admin::login().await;
     let ns = admin.namespace().await;
@@ -2771,12 +2771,9 @@ async fn the_panel_fits_a_session_reads_its_history_and_types_each_request_once(
         wake: false,
         group_modes: false,
         approvals: Vec::new(),
-        launcher: Some(LauncherInfo {
-            clients: vec!["codex".into()],
-            projects: vec![project_path.display().to_string()],
-            terminal: TerminalAccess::Control,
-            ..Default::default()
-        }),
+        // As `koine launcher` does: the first card already says what it
+        // offers (serve only republishes it when that changes).
+        launcher: Some(launcher.info()),
         quota: None,
         os: None,
         arch: None,
