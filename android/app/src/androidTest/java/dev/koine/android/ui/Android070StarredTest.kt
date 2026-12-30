@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.Density
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.koine.android.R
@@ -25,6 +26,7 @@ import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.MessageAttachment
+import dev.koine.android.data.model.StarChangeEvent
 import dev.koine.android.data.starred.StarredLogic
 import dev.koine.android.ui.chats.ChatThreadScreen
 import dev.koine.android.ui.chats.StarredMessagesScreen
@@ -393,6 +395,88 @@ class Android070StarredTest {
         messagesState = older + messagesState
         composeRule.waitForIdle()
         composeRule.onNodeWithText("History item 20", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun starringMessageOrStarEventDoesNotScrollChatToBottom() {
+        val target = ChatTarget.Agent("default:mac-claude")
+        val initial = (0 until 30).map { i ->
+            ChatMessage(
+                id = "s$i",
+                peer = target.identity,
+                direction = "received",
+                from = target.identity,
+                text = "Scroll check message $i with enough text to fill the viewport",
+                at = now.minusSeconds((60 - i) * 60L).toString(),
+            )
+        }
+        var messagesState by mutableStateOf(initial)
+        val starLabel = instrumentation.targetContext.getString(R.string.starred_star_action)
+        val key2 = StarredLogic.messageKey(initial[2])
+
+        composeRule.setContent {
+            KoineTheme(darkTheme = false) {
+                ChatThreadScreen(
+                    target = target,
+                    title = "reef",
+                    subtitle = "Online",
+                    isOnline = true,
+                    group = null,
+                    cards = sampleCards,
+                    messages = messagesState,
+                    failedMessages = emptyList(),
+                    attachmentsEnabled = false,
+                    draftText = "",
+                    pendingAttachments = emptyList(),
+                    isLoading = false,
+                    isSending = false,
+                    errorMessage = null,
+                    onBack = {},
+                    onRefresh = {},
+                    onDraftChange = {},
+                    onPickAttachment = {},
+                    onRemoveAttachment = {},
+                    onSend = {},
+                    onRetryFailed = {},
+                    onDiscardFailed = {},
+                    onDownloadAttachment = {},
+                    onToggleStarMessage = { msg ->
+                        messagesState = messagesState.map {
+                            if (it.id == msg.id) it.copy(starredAt = now.toString()) else it
+                        }
+                    },
+                )
+            }
+        }
+
+        // Initially at bottom (s29), scroll up to s2
+        composeRule.onNodeWithTag("chat_thread_list").performScrollToIndex(2)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Scroll check message 2 with", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Scroll check message 29 with", substring = true).assertDoesNotExist()
+
+        // Star s2 from its menu: must stay at s2, NOT jump to s29
+        composeRule.onNodeWithTag("msg_menu_$key2").performClick()
+        composeRule.onNodeWithText(starLabel).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("msg_star_$key2").assertIsDisplayed()
+        composeRule.onNodeWithText("Scroll check message 2 with", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Scroll check message 29 with", substring = true).assertDoesNotExist()
+
+        // Incoming SSE star change on s3: must also stay at s2, NOT jump to s29
+        messagesState = StarredLogic.applyStarChange(
+            messages = messagesState,
+            openTarget = target,
+            change = StarChangeEvent(
+                peer = target.identity,
+                direction = "received",
+                id = "s3",
+                starredAt = now.toString(),
+            ),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Scroll check message 2 with", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Scroll check message 29 with", substring = true).assertDoesNotExist()
     }
 
     @Test

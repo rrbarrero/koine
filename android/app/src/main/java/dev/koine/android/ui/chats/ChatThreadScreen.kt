@@ -146,11 +146,6 @@ fun ChatThreadScreen(
         initialFirstVisibleItemIndex = (totalItems - 1).coerceAtLeast(0),
     )
     val coroutineScope = rememberCoroutineScope()
-    var hasScrolledInitially by remember(target.key) { mutableStateOf(false) }
-    var jumpedToHighlightKey by remember(target.key, highlightedMessageKey) { mutableStateOf<String?>(null) }
-    var prevMessages by remember(target.key) { mutableStateOf(messages) }
-    var prevHadMoreBefore by remember(target.key) { mutableStateOf(isHistoryView && moreBefore) }
-
     val showScrollToBottom by remember {
         derivedStateOf {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -158,50 +153,16 @@ fun ChatThreadScreen(
         }
     }
 
-    LaunchedEffect(messages, failedMessages.size, highlightedMessageKey, isHistoryView, moreBefore) {
-        val curHasMoreBefore = isHistoryView && moreBefore
-        if (highlightedMessageKey != null && jumpedToHighlightKey != highlightedMessageKey) {
-            val matchIdx = messages.indexOfFirst { StarredLogic.messageKey(it) == highlightedMessageKey }
-            if (matchIdx >= 0) {
-                val offset = if (curHasMoreBefore) 1 else 0
-                listState.scrollToItem(matchIdx + offset)
-                jumpedToHighlightKey = highlightedMessageKey
-                hasScrolledInitially = true
-                prevMessages = messages
-                prevHadMoreBefore = curHasMoreBefore
-                return@LaunchedEffect
-            }
-        }
-        if (isHistoryView && prevMessages.isNotEmpty() && messages.size > prevMessages.size) {
-            val oldFirstKey = StarredLogic.messageKey(prevMessages.first())
-            val newIdxOfOldFirst = messages.indexOfFirst { StarredLogic.messageKey(it) == oldFirstKey }
-            if (newIdxOfOldFirst > 0) {
-                val headerDelta = (if (curHasMoreBefore) 1 else 0) - (if (prevHadMoreBefore) 1 else 0)
-                val shifted = (listState.firstVisibleItemIndex + newIdxOfOldFirst + headerDelta).coerceAtLeast(0)
-                listState.scrollToItem(shifted, listState.firstVisibleItemScrollOffset)
-                prevMessages = messages
-                prevHadMoreBefore = curHasMoreBefore
-                return@LaunchedEffect
-            }
-        }
-        prevMessages = messages
-        prevHadMoreBefore = curHasMoreBefore
-        if (totalItems > 0 && !isHistoryView) {
-            if (!hasScrolledInitially) {
-                listState.scrollToItem(totalItems - 1, scrollOffset = 10_000)
-                hasScrolledInitially = true
-            } else {
-                listState.animateScrollToItem(totalItems - 1, scrollOffset = 10_000)
-            }
-        }
-    }
-
-    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(imeBottom > 0) {
-        if (imeBottom > 0 && totalItems > 0 && !showScrollToBottom) {
-            listState.scrollToItem(totalItems - 1, scrollOffset = 10_000)
-        }
-    }
+    ChatThreadScrollEffect(
+        targetKey = target.key,
+        listState = listState,
+        messages = messages,
+        totalItems = totalItems,
+        highlightedMessageKey = highlightedMessageKey,
+        isHistoryView = isHistoryView,
+        moreBefore = moreBefore,
+        showScrollToBottom = showScrollToBottom,
+    )
 
     val mentionedIds = remember(group, cards, draftText) {
         if (group != null) ChatLogic.mentionedMembers(group, cards, draftText) else emptyList()
@@ -474,7 +435,9 @@ fun ChatThreadScreen(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("chat_thread_list"),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -745,6 +708,73 @@ fun ChatThreadScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ChatThreadScrollEffect(
+    targetKey: String,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    messages: List<ChatMessage>,
+    totalItems: Int,
+    highlightedMessageKey: String?,
+    isHistoryView: Boolean,
+    moreBefore: Boolean,
+    showScrollToBottom: Boolean,
+) {
+    var hasScrolledInitially by remember(targetKey) { mutableStateOf(false) }
+    var jumpedToHighlightKey by remember(targetKey, highlightedMessageKey) { mutableStateOf<String?>(null) }
+    var prevMessages by remember(targetKey) { mutableStateOf(messages) }
+    var prevHadMoreBefore by remember(targetKey) { mutableStateOf(isHistoryView && moreBefore) }
+    var prevTotalItems by remember(targetKey) { mutableStateOf(0) }
+
+    LaunchedEffect(messages, totalItems, highlightedMessageKey, isHistoryView, moreBefore) {
+        val curHasMoreBefore = isHistoryView && moreBefore
+        if (highlightedMessageKey != null && jumpedToHighlightKey != highlightedMessageKey) {
+            val matchIdx = messages.indexOfFirst { StarredLogic.messageKey(it) == highlightedMessageKey }
+            if (matchIdx >= 0) {
+                val offset = if (curHasMoreBefore) 1 else 0
+                listState.scrollToItem(matchIdx + offset)
+                jumpedToHighlightKey = highlightedMessageKey
+                hasScrolledInitially = true
+                prevMessages = messages
+                prevHadMoreBefore = curHasMoreBefore
+                prevTotalItems = totalItems
+                return@LaunchedEffect
+            }
+        }
+        if (isHistoryView && prevMessages.isNotEmpty() && messages.size > prevMessages.size) {
+            val oldFirstKey = StarredLogic.messageKey(prevMessages.first())
+            val newIdxOfOldFirst = messages.indexOfFirst { StarredLogic.messageKey(it) == oldFirstKey }
+            if (newIdxOfOldFirst > 0) {
+                val headerDelta = (if (curHasMoreBefore) 1 else 0) - (if (prevHadMoreBefore) 1 else 0)
+                val shifted = (listState.firstVisibleItemIndex + newIdxOfOldFirst + headerDelta).coerceAtLeast(0)
+                listState.scrollToItem(shifted, listState.firstVisibleItemScrollOffset)
+                prevMessages = messages
+                prevHadMoreBefore = curHasMoreBefore
+                prevTotalItems = totalItems
+                return@LaunchedEffect
+            }
+        }
+        val previousTotal = prevTotalItems
+        prevMessages = messages
+        prevHadMoreBefore = curHasMoreBefore
+        prevTotalItems = totalItems
+        if (totalItems > 0 && !isHistoryView) {
+            if (!hasScrolledInitially) {
+                listState.scrollToItem(totalItems - 1, scrollOffset = 10_000)
+                hasScrolledInitially = true
+            } else if (totalItems > previousTotal) {
+                listState.animateScrollToItem(totalItems - 1, scrollOffset = 10_000)
+            }
+        }
+    }
+
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(imeBottom > 0) {
+        if (imeBottom > 0 && totalItems > 0 && !isHistoryView && !showScrollToBottom) {
+            listState.scrollToItem(totalItems - 1, scrollOffset = 10_000)
         }
     }
 }
