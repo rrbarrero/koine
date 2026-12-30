@@ -167,6 +167,18 @@ impl Prompt {
     }
 }
 
+/// Whether `screen` shows a menu to choose from, known or not: a marked
+/// option with a number next to others, or the help line below one.
+pub fn has_menu(screen: &str) -> bool {
+    let lines: Vec<String> = screen.lines().map(plain).collect();
+    let options: Vec<_> = lines.iter().filter_map(|l| option(l)).collect();
+    let numbered = options.iter().any(|o| o.0) && options.iter().any(|o| !o.0);
+    let help = |l: &String| {
+        l.contains("\u{2191}/\u{2193}") && (l.contains("Navigate") || l.contains("Confirm"))
+    };
+    numbered || lines.iter().any(help)
+}
+
 /// Answers the prompt for `command` in `pane`, moving the mark and pressing
 /// Enter only once it is seen on the right option.
 ///
@@ -286,6 +298,22 @@ mod tests {
         ] {
             let p = Prompt::read(&screen(COMMAND, options, 0)).unwrap();
             assert!(!p.can_answer(), "{options:?}");
+        }
+    }
+
+    #[test]
+    fn a_menu_it_does_not_know_is_still_a_menu() {
+        assert!(has_menu(&screen(COMMAND, TWO, 1)));
+        assert!(has_menu("Allow this server?\n> 1. Once\n  2. Never\n"));
+        assert!(has_menu(
+            "Do you trust it?\n> Yes, I trust\n  No\n\n\u{2191}/\u{2193} Navigate · enter Confirm"
+        ));
+        for work in [
+            "Steps:\n1. build\n2. test\n\n> ",
+            "> fix 1. and 2.\n",
+            "Running\n",
+        ] {
+            assert!(!has_menu(work), "{work}");
         }
     }
 

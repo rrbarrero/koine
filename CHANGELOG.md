@@ -20,7 +20,14 @@ uses [semantic versioning](https://semver.org/).
   sessions again.
 - Antigravity: a command it asks about in its terminal comes to the panel as
   one more request, and your answer is typed for you. Only in sessions of a
-  launcher with `--terminal control`.
+  launcher with `--terminal control`. One you had approved already is not
+  asked twice.
+- Antigravity: in such a session, with nobody attached, an agent that wants to
+  ask a question sends it to you as a message.
+- koine tells you when it stopped in a session that is still open, and when
+  Codex asks something in its terminal. **Codex needs its hooks again**: run
+  `koine configure codex --approvals-hook`, trust the new ones in `/hooks` and
+  start its sessions again.
 - API: `GET /api/v1/admin/waiting`, the `waiting` event and the `waiting`
   and `waiting_resolved` notifications.
 

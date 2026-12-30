@@ -465,7 +465,10 @@ async fn bridge(
         || (approvals.iter().any(|a| a == "antigravity")
             && std::env::var_os("HOME").is_some_and(|home| {
                 koine::cli::clients::antigravity_tells_calls(Path::new(&home))
-            }));
+            }))
+        || (approvals.iter().any(|a| a == "codex")
+            && koine::adapters::targets::codex::codex_home()
+                .is_some_and(|home| koine::cli::clients::codex_tells_calls(&home)));
     if !watches.is_empty() && hears_calls {
         watches.push(koine_protocol::waiting::WATCH_TERMINAL.to_owned());
     }

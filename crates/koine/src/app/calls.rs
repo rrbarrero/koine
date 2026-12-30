@@ -22,6 +22,8 @@ use super::waiting::{SLEPT, Waits};
 const SOON: Duration = Duration::from_secs(20);
 /// One that may be running, after this.
 const LONG: Duration = Duration::from_secs(10 * 60);
+/// Any other tool is mentioned, in the panel only, after this.
+const A_WHILE: Duration = Duration::from_secs(60);
 /// How often the open calls are looked at.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// Looks in a row without a process before a command counts as not
@@ -42,6 +44,8 @@ pub enum Nature {
     Short,
     /// A command: it may run for long.
     Command,
+    /// Any other tool: it may take long too, and leaves no process to see.
+    Other,
 }
 
 /// One call, as the client's hooks tell it.
@@ -198,6 +202,17 @@ impl Calls {
         });
     }
 
+    /// There is a menu on the client's screen: the last call begun is
+    /// asking, whatever it is.
+    pub fn menu_on_screen(&self) {
+        self.change(|s| {
+            let last = s.open.iter_mut().filter(|o| !o.asked).max_by_key(|o| o.at);
+            if let Some(open) = last {
+                open.call.nature = Nature::Asks;
+            }
+        });
+    }
+
     /// Whether the call `id` is open.
     pub fn is_open(&self, id: &str) -> bool {
         let state = self.state.lock().expect("open calls");
@@ -254,8 +269,10 @@ fn level(open: &mut Open, age: Duration, processes: &dyn Processes) -> Level {
         return Level::Nothing;
     }
     let after = |limit: Duration, level| if age >= limit { level } else { Level::Nothing };
-    if open.call.nature != Nature::Command {
-        return after(SOON, Level::Told);
+    match open.call.nature {
+        Nature::Asks | Nature::Short => return after(SOON, Level::Told),
+        Nature::Other => return after(A_WHILE, Level::Quiet),
+        Nature::Command => {}
     }
     if age < SOON {
         return Level::Nothing;
@@ -380,6 +397,23 @@ mod tests {
             b.calls.close("a");
             assert!(b.told().is_empty());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn any_other_tool_is_told_only_with_a_menu_on_screen() {
+        let mut b = Bench::new(2);
+        b.calls.open(call("a", Nature::Command));
+        b.calls.open(call("b", Nature::Other));
+        b.calls.asked("a", true);
+        b.run(55).await;
+        assert!(b.told().is_empty());
+        b.run(5).await;
+        assert!(b.told()[0].1, "only the panel");
+        b.run(3600).await;
+        assert!(b.told()[0].1, "however long it takes");
+        b.calls.menu_on_screen();
+        b.run(5).await;
+        assert!(!b.told()[0].1);
     }
 
     #[tokio::test(start_paused = true)]

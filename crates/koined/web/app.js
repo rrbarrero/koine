@@ -7535,7 +7535,8 @@ function watchText(card) {
   const messages = watches.includes("unread") ? "messages that stay unread" : "messages it could not deliver (this client does not say what it read)";
   if (watches.includes("terminal")) return `Tells you of questions in its terminal, and of ${messages}`;
   const missing = card.kind === "antigravity" ? ". For the questions in its terminal, run on its machine: koine configure antigravity --approvals-hook, and start its session again"
-    : ", not of questions in its terminal";
+    : card.kind === "codex" ? ". For what it asks in its terminal, run on its machine: koine configure codex --approvals-hook, trust the new hooks in /hooks, and start its session again"
+      : ", not of questions in its terminal";
   return `Tells you only of ${messages}${missing}`;
 }
 

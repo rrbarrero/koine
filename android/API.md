@@ -203,10 +203,12 @@ Propuesta abierta: `{id, agent, reason, items:[…], created_at, expires_at, out
 
 - `kind: "unread"`: `count` mensajes sin leer desde `since`. `tool` y `command` son `null`.
 - `kind: "terminal"`: una llamada a `tool` ni termina ni pide permiso al panel. `command` lleva tapadas las claves de formas conocidas; puede ser `null`.
+- `kind: "stopped"`: koine se paró en una sesión que sigue abierta (`tool` y `command` son `null`; el agente sale desconectado). Dilo así: "koine se paró en su sesión de <máquina>; hasta que se cierre y se abra otra vez no puede preguntarte nada ni leer mensajes". Se avisa a los dos minutos.
 - `quiet: true`: seguramente es un comando largo. Muéstralo solo en su chat y en Aprobaciones, sin aviso ni marca en la fila: "ocupado desde…, puede que tarde o que te esté esperando". koined no manda notificación de estos; si deja de serlo, la manda entonces con el mismo `id`.
 - `approved: true`: lo aprobaste en el panel y su cliente vuelve a preguntar en su terminal. Dilo.
 - Otro `kind`: "puede estar esperándote", sin más detalle.
 - Es una sospecha: di siempre "puede". Una tarea larga se ve igual.
+- Al tocar la notificación, abre la terminal del agente en el panel web si su lanzador la enseña: la app no puede escribir en ella.
 - Muéstralo en la fila del agente, en su chat y en Aprobaciones, con un botón para abrir su terminal si su lanzador la enseña.
 - No se responde desde aquí: no hay nada que aprobar.
 - La lista se vacía sola cuando el agente lee, termina o se desconecta. No la guardes en el dispositivo ni pongas `command` en la notificación.

@@ -472,10 +472,26 @@ pub fn install_antigravity_approvals_hook(home: &Path) -> anyhow::Result<Option<
     Ok(Some(file))
 }
 
+/// Prompts of Codex that never go to the panel: koine only tells of them.
+const CODEX_OTHER_PROMPTS: &str = "apply_patch|Edit|Write|mcp__.*";
+
+/// Whether the hooks that say when a prompt ends are in `codex_home`. They
+/// work once trusted, which this cannot see.
+pub fn codex_tells_calls(codex_home: &Path) -> bool {
+    read_json(&codex_home.join("hooks.json")).is_ok_and(|root| {
+        ["PostToolUse", "Stop"].iter().all(|event| {
+            root["hooks"][*event]
+                .to_string()
+                .contains("koine hook codex")
+        })
+    })
+}
+
 /// Appends the Codex hooks without reordering other entries or marking
 /// them trusted: `PermissionRequest` for Bash approvals and `PreToolUse` on
-/// every tool, which refuses tools while the agent is paused for quota.
-/// Each is added once. Returns `Ok(None)` if both were installed.
+/// every tool, which refuses tools while the agent is paused for quota. The others say
+/// when Codex asks in its terminal and when that ends. Each is added once.
+/// Returns `Ok(None)` if all were installed.
 pub fn install_codex_approvals_hook(codex_home: &Path) -> anyhow::Result<Option<PathBuf>> {
     const COMMAND: &str = "koine hook codex";
     let file = codex_home.join("hooks.json");
@@ -489,32 +505,46 @@ pub fn install_codex_approvals_hook(codex_home: &Path) -> anyhow::Result<Option<
         .context("Codex hooks.json `hooks` must be an object")?;
     let mut added = false;
     // The quota check reads one local file: it answers at once.
+    // Codex skips a hook that changed until it is trusted again, so what
+    // earlier versions installed stays as it was and the rest is apart.
     for (event, matcher, timeout) in [
         ("PermissionRequest", "^Bash$", APPROVALS_HOOK_TIMEOUT),
         ("PreToolUse", ".*", 10),
+        (
+            "PermissionRequest",
+            CODEX_OTHER_PROMPTS,
+            APPROVALS_HOOK_TIMEOUT,
+        ),
+        ("PostToolUse", ".*", TELL_HOOK_TIMEOUT),
+        ("Stop", "", TELL_HOOK_TIMEOUT),
     ] {
         let handlers = hooks.entry(event).or_insert_with(|| json!([]));
         if !handlers.is_array() {
             bail!("Codex hooks.json `{event}` must be an array");
         }
-        if raise_timeout(handlers, COMMAND, timeout) {
+        let apart = matcher == CODEX_OTHER_PROMPTS;
+        if !apart && raise_timeout(handlers, COMMAND, timeout) {
             added = true;
             continue;
         }
         let handlers = handlers.as_array_mut().expect("checked above");
         if handlers.iter().any(|group| {
-            group["hooks"].as_array().is_some_and(|hooks| {
-                hooks
-                    .iter()
-                    .any(|hook| hook["type"] == "command" && hook["command"] == COMMAND)
-            })
+            (!apart || group["matcher"] == matcher)
+                && group["hooks"].as_array().is_some_and(|hooks| {
+                    hooks
+                        .iter()
+                        .any(|hook| hook["type"] == "command" && hook["command"] == COMMAND)
+                })
         }) {
             continue;
         }
-        handlers.push(json!({
-            "matcher": matcher,
+        let mut group = json!({
             "hooks": [{ "type": "command", "command": COMMAND, "timeout": timeout }],
-        }));
+        });
+        if !matcher.is_empty() {
+            group["matcher"] = json!(matcher);
+        }
+        handlers.push(group);
         added = true;
     }
     if !added {
@@ -737,8 +767,28 @@ mod tests {
         let quota = &actual["hooks"]["PreToolUse"][0];
         assert_eq!(quota["matcher"], ".*");
         assert_eq!(quota["hooks"][0]["command"], "koine hook codex");
+        let other = &actual["hooks"]["PermissionRequest"][2];
+        assert_eq!(other["matcher"], CODEX_OTHER_PROMPTS);
+        assert_eq!(actual["hooks"]["PostToolUse"][0]["matcher"], ".*");
+        let stop = &actual["hooks"]["Stop"][0];
+        assert!(stop.get("matcher").is_none(), "{stop}");
+        assert!(codex_tells_calls(home.path()));
         assert_eq!(install_codex_approvals_hook(home.path()).unwrap(), None);
         assert_eq!(std::fs::read(file).unwrap(), bytes);
+
+        // What an earlier version installed, and Codex trusted, stays as it
+        // was: a changed hook is skipped until trusted again.
+        let mut earlier = actual.clone();
+        let hooks = earlier["hooks"].as_object_mut().unwrap();
+        hooks.remove("PostToolUse");
+        hooks.remove("Stop");
+        hooks["PermissionRequest"].as_array_mut().unwrap().pop();
+        let file = home.path().join("hooks.json");
+        std::fs::write(&file, earlier.to_string()).unwrap();
+        assert!(!codex_tells_calls(home.path()));
+        install_codex_approvals_hook(home.path()).unwrap().unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(after, actual, "only the new ones are added");
     }
 
     #[test]
@@ -870,7 +920,7 @@ mod codex_upgrade_tests {
     use super::*;
 
     #[test]
-    fn an_earlier_install_gets_only_the_missing_quota_hook() {
+    fn an_earlier_install_gets_only_the_missing_hooks() {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join("hooks.json");
         let earlier = json!({"hooks": {"PermissionRequest": [{
@@ -888,9 +938,12 @@ mod codex_upgrade_tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            1
+            2,
+            "one for the other tools' prompts, apart"
         );
-        assert_eq!(actual["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+        for event in ["PreToolUse", "PostToolUse", "Stop"] {
+            assert_eq!(actual["hooks"][event].as_array().unwrap().len(), 1);
+        }
         assert_eq!(
             actual["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], APPROVALS_HOOK_TIMEOUT,
             "the old timeout is raised"

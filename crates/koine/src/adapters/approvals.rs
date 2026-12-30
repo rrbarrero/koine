@@ -131,14 +131,14 @@ fn call_event(input: &HookInput) -> Option<CallEvent> {
         return None;
     }
     let conversation = input.conversation_id.clone();
-    let followed = tool == QUESTION_TOOL || DEFAULT_TOOLS.contains(&tool.as_str());
-    if !followed || input.tool_call.id.is_empty() {
+    if input.tool_call.id.is_empty() {
         return Some(CallEvent::Turn { conversation });
     }
     let nature = match tool.as_str() {
         QUESTION_TOOL => Nature::Asks,
         "run_command" | "send_command_input" | "notebook_execution" => Nature::Command,
-        _ => Nature::Short,
+        _ if DEFAULT_TOOLS.contains(&tool.as_str()) => Nature::Short,
+        _ => Nature::Other,
     };
     let args = &input.tool_call.args;
     let text = |name: &str| args.get(name).and_then(|v| v.as_str());
@@ -1096,15 +1096,23 @@ impl ApprovalBridge {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            let open = calls.unasked(PROMPT_AFTER);
-            if open.is_empty() {
+            if !calls.any_open() {
                 continue;
             }
-            let Some(prompt) = look(&panes).await else {
+            let Some(text) = screen(&panes).await else {
                 continue;
             };
-            let asks = |c: &&Call| c.exact.as_deref().is_some_and(|e| prompt.asks_for(e));
-            let Some(call) = open.iter().find(asks).filter(|_| prompt.can_answer()) else {
+            let open = calls.unasked(PROMPT_AFTER);
+            let prompt = Prompt::read(&text).filter(Prompt::can_answer);
+            let asks = |c: &&Call| {
+                let exact = c.exact.as_deref();
+                exact.is_some_and(|e| prompt.as_ref().is_some_and(|p| p.asks_for(e)))
+            };
+            let Some(call) = open.iter().find(asks) else {
+                // One it cannot answer: at least it is told, as it is sure.
+                if prompt::has_menu(&text) {
+                    calls.menu_on_screen();
+                }
                 continue;
             };
             calls.asked(&call.id, true);
@@ -1231,9 +1239,14 @@ async fn type_answer(panes: &Arc<dyn FindPane>, call: &Call, approve: bool) -> a
     prompt::answer(&*pane, command, approve).await
 }
 
-/// The prompt on the client's pane, if the panel may type there.
+/// The text of the client's pane, if the panel may type there.
+async fn screen(panes: &Arc<dyn FindPane>) -> Option<String> {
+    find(panes).await?.screen().ok()
+}
+
+/// The prompt on it.
 async fn look(panes: &Arc<dyn FindPane>) -> Option<Prompt> {
-    Prompt::read(&find(panes).await?.screen().ok()?)
+    Prompt::read(&screen(panes).await?)
 }
 
 async fn write_answer(stream: &mut UnixStream, answer: &HookDecision) {

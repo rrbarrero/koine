@@ -1475,7 +1475,7 @@ async fn the_bridge_hears_when_calls_begin_and_end() {
     let end = async |event: &str| {
         // The rest of what Antigravity 1.6.6 sends does not matter.
         let payload = json!({
-            "hookEventName": event, "conversationId": "c", "cwd": "/w", "stepIdx": 3,
+            "hookEventName": event, "conversationId": "conv-1", "cwd": "/w", "stepIdx": 3,
             "toolCall": {"id": "t1", "name": "run_command", "args": {}}, "result": "secret",
         });
         assert!(told_event(payload.to_string().as_bytes(), Some(dir.path())).await);
@@ -1486,9 +1486,12 @@ async fn the_bridge_hears_when_calls_begin_and_end() {
     until(false).await;
 
     begin("mcp_koine_wait_message", "t2").await;
-    begin("view_file", "t3").await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(!calls.any_open(), "neither waits for somebody");
+    assert!(!calls.any_open(), "koine's own waits on purpose");
+    begin("mcp_other_search", "t3").await;
+    until(true).await;
+    end("Stop").await;
+    until(false).await;
     server.abort();
 }
 

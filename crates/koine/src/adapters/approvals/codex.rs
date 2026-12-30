@@ -278,9 +278,81 @@ fn quota_refusal(
     }}))
 }
 
+/// A `PostToolUse` or `Stop` payload, as far as it matters here.
+#[derive(Deserialize)]
+struct EndEvent {
+    hook_event_name: String,
+    session_id: String,
+    #[serde(default)]
+    tool_name: String,
+    #[serde(default)]
+    tool_input: Value,
+}
+
+/// An id for a call, the same in every hook of it: a `PermissionRequest`
+/// has none, and adds a description to the input.
+fn call_id(session: &str, tool: &str, input: &Value) -> String {
+    let mut input = input.clone();
+    if let Some(fields) = input.as_object_mut() {
+        fields.remove("description");
+    }
+    let text = format!("{session}\n{tool}\n{input}");
+    hex::encode(&sha2::Sha256::digest(text)[..16])
+}
+
+/// The prompt that Codex shows after `input`, for the bridge.
+fn prompt_event(input: &HookInput) -> CallEvent {
+    CallEvent::Opened {
+        call: Call {
+            id: call_id(&input.session_id, &input.tool_name, &input.tool_input),
+            conversation: input.session_id.clone(),
+            tool: input.tool_name.clone(),
+            command: input.tool_input["command"]
+                .as_str()
+                .map(confirmation::cover),
+            nature: Nature::Asks,
+            approved: false,
+            exact: None,
+            cwd: String::new(),
+        },
+    }
+}
+
+/// Tells the bridge that a call or a turn ended. `false` for any other
+/// payload.
+async fn told_end(bytes: &[u8], dir: impl Fn() -> Option<PathBuf>) -> bool {
+    let Ok(input) = serde_json::from_slice::<EndEvent>(bytes) else {
+        return false;
+    };
+    let event = match input.hook_event_name.as_str() {
+        "PostToolUse" => CallEvent::Closed {
+            id: call_id(&input.session_id, &input.tool_name, &input.tool_input),
+        },
+        "Stop" => CallEvent::Stopped {
+            conversation: input.session_id,
+        },
+        _ => return false,
+    };
+    if let Some(dir) = dir() {
+        tell_calls(&dir, &event).await;
+    }
+    if input.hook_event_name == "Stop" {
+        // Codex wants JSON from this one.
+        let _ = io::stdout().lock().write_all(b"{}\n");
+    }
+    true
+}
+
+/// The socket's directory for the session this hook runs in.
+fn session_dir(state: &Path) -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?.canonicalize().ok()?;
+    let scope = Scope::new(codex_home()?, project_root(&cwd).ok()?).ok()?;
+    Some(scope.socket_dir(state))
+}
+
 /// Handles one Codex hook: `PermissionRequest` asks the operator about a
 /// Bash command, `PreToolUse` refuses tools while the agent is paused for
-/// quota. Empty stdout delegates to Codex. Each call leaves one line in
+/// quota, and `PostToolUse` and `Stop` say that a prompt is over. Empty stdout delegates to Codex. Each call leaves one line in
 /// `<state>/logs/hooks/codex.log`.
 pub async fn hook(wait_seconds: u64) {
     let mut bytes = Vec::new();
@@ -289,6 +361,9 @@ pub async fn hook(wait_seconds: u64) {
         .take(MAX_HOOK_BYTES)
         .read_to_end(&mut bytes);
     let state = crate::adapters::quota::default_state_dir();
+    if told_end(&bytes, || session_dir(state.as_deref()?)).await {
+        return;
+    }
     let log = |line: &str| client_hook_log(state.as_deref(), "codex", line);
     let input = match serde_json::from_slice::<HookInput>(&bytes) {
         Ok(input) => input,
@@ -301,7 +376,21 @@ pub async fn hook(wait_seconds: u64) {
         }
     };
     let head = input.head();
+    let asks = input.hook_event_name == "PermissionRequest";
+    let event = if asks {
+        prompt_event(&input)
+    } else {
+        CallEvent::Turn {
+            conversation: input.session_id.clone(),
+        }
+    };
     let (answer, why) = traced_hook(input, state.as_deref(), wait_seconds).await;
+    // With no answer Codex asks in its terminal.
+    if (!asks || answer.is_none())
+        && let Some(dir) = state.as_deref().and_then(session_dir)
+    {
+        tell_calls(&dir, &event).await;
+    }
     log(&format!("{head}: {why}"));
     if let Some(answer) = answer {
         let _ = serde_json::to_writer(io::stdout().lock(), &answer);
@@ -376,6 +465,29 @@ async fn traced_hook(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_and_its_end_are_the_same_call() {
+        let id = |input: Value| call_id("s1", "Bash", &input);
+        let asked = id(json!({"command": "git push", "description": "to publish"}));
+        assert_eq!(asked, id(json!({"command": "git push"})));
+        assert_ne!(asked, id(json!({"command": "git pull"})));
+        assert_ne!(
+            asked,
+            call_id("s2", "Bash", &json!({"command": "git push"}))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_call_is_not_taken_for_another_hook() {
+        let none = || None;
+        for event in ["PostToolUse", "Stop"] {
+            let payload = json!({"hook_event_name": event, "session_id": "s1", "turn_id": "t"});
+            assert!(told_end(payload.to_string().as_bytes(), none).await);
+        }
+        let asks = json!({"hook_event_name": "PermissionRequest", "session_id": "s1"});
+        assert!(!told_end(asks.to_string().as_bytes(), none).await);
+    }
 
     #[test]
     fn pre_tool_use_refuses_tools_but_koines_own_while_paused() {
