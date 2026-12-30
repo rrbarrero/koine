@@ -17,15 +17,15 @@ class LaunchLogicTest {
         host = "cachyos",
         clients = listOf("claude", "codex", "opencode"),
         projects = listOf(
-            "/home/dev/rust/koine",
-            "/home/dev/python/analytics",
-            "/home/dev/web/portal",
+            "/workspace/rust/koine",
+            "/workspace/python/analytics",
+            "/workspace/web/portal",
         ),
         sessions = listOf(
             LauncherSession(
                 name = "koine-claude-existing",
                 client = "claude",
-                project = "/home/dev/rust/koine",
+                project = "/workspace/rust/koine",
                 startedAt = "2026-12-29T10:00:00Z",
             ),
         ),
@@ -69,7 +69,7 @@ class LaunchLogicTest {
             launcherId = sampleLauncher.id,
             host = "cachyos",
             client = "codex",
-            project = "/home/dev/rust/koine",
+            project = "/workspace/rust/koine",
             startedAtMs = 1_000L,
             baselineSessionNames = setOf("koine-claude-existing"),
             baselineOnlineAgentIds = setOf("default:cachyos-claude-koine"),
@@ -92,7 +92,7 @@ class LaunchLogicTest {
             sessions = sampleLauncher.sessions + LauncherSession(
                 name = "koine-codex-koine",
                 client = "codex",
-                project = "/home/dev/rust/koine",
+                project = "/workspace/rust/koine",
                 startedAt = "2026-12-29T10:05:00Z",
             ),
         )
@@ -118,7 +118,7 @@ class LaunchLogicTest {
             namespace = "default",
             kind = "codex",
             host = "cachyos",
-            cwd = "/home/dev/rust/koine/",
+            cwd = "/workspace/rust/koine/",
             alias = "prism",
             online = true,
         )
@@ -146,7 +146,7 @@ class LaunchLogicTest {
             launcherId = sampleLauncher.id,
             host = "cachyos",
             client = "codex",
-            project = "/home/dev/rust/koine",
+            project = "/workspace/rust/koine",
             startedAtMs = 1_000L,
             baselineSessionNames = emptySet(),
             baselineOnlineAgentIds = emptySet(),
@@ -171,7 +171,7 @@ class LaunchLogicTest {
         )
 
         // Success reply from launcher is NOT treated as an error
-        assertFalse(LaunchLogic.isLauncherErrorReply("Opened codex in /home/dev/rust/koine"))
+        assertFalse(LaunchLogic.isLauncherErrorReply("Opened codex in /workspace/rust/koine"))
 
         // Launcher disconnects mid-way
         assertEquals(

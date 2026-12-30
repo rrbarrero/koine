@@ -59,8 +59,8 @@ class KoineHttpClientLaunchTest {
                         "host": "cachyos",
                         "os": "linux",
                         "clients": ["claude", "codex"],
-                        "projects": ["/home/dev/koine"],
-                        "sessions": [{"name":"koine-claude-koine","client":"claude","project":"/home/dev/koine","started_at":"2026-12-29T10:00:00Z"}],
+                        "projects": ["/workspace/koine"],
+                        "sessions": [{"name":"koine-claude-koine","client":"claude","project":"/workspace/koine","started_at":"2026-12-29T10:00:00Z"}],
                         "terminal": "view"
                       }
                     ]""",
@@ -86,13 +86,13 @@ class KoineHttpClientLaunchTest {
         server.enqueue(
             MockResponse()
                 .setResponseCode(201)
-                .setBody("""{"id":"msg-42","peer":"default:cachyos-launcher","direction":"sent","text":"Open codex in /home/dev/koine","at":"2026-12-29T10:01:00Z"}"""),
+                .setBody("""{"id":"msg-42","peer":"default:cachyos-launcher","direction":"sent","text":"Open codex in /workspace/koine","at":"2026-12-29T10:01:00Z"}"""),
         )
 
         val ok = client.startLauncherSession(
             launcherId = "default:cachyos-launcher",
             client = "codex",
-            project = "/home/dev/koine",
+            project = "/workspace/koine",
             firstMessage = "  check status  ",
         )
         assertTrue(ok is ApiResult.Success)
@@ -104,7 +104,7 @@ class KoineHttpClientLaunchTest {
         assertEquals("csrf-1", req.getHeader("x-koine-csrf"))
         val body = req.body.readUtf8()
         assertTrue(body.contains("\"client\":\"codex\""))
-        assertTrue(body.contains("\"project\":\"/home/dev/koine\""))
+        assertTrue(body.contains("\"project\":\"/workspace/koine\""))
         assertTrue(body.contains("\"first_message\":\"check status\""))
 
         // 429 with Retry-After must NOT retry automatically
@@ -114,7 +114,7 @@ class KoineHttpClientLaunchTest {
                 .addHeader("Retry-After", "12")
                 .setBody("""{"error":"too many sessions opened; wait a moment"}"""),
         )
-        val limited = client.startLauncherSession("default:cachyos-launcher", "codex", "/home/dev/koine")
+        val limited = client.startLauncherSession("default:cachyos-launcher", "codex", "/workspace/koine")
         assertTrue(limited is ApiResult.Failure)
         val err = (limited as ApiResult.Failure).error
         assertTrue(err is ApiError.RateLimited)
