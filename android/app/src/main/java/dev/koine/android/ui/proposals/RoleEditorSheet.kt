@@ -47,10 +47,14 @@ fun RoleEditorDialog(
     onSave: (role: String, notify: Boolean) -> Unit,
 ) {
     val colors = KoineTheme.colors
-    var roleText by rememberSaveable(agentIdentity, currentRole?.role) {
+    val openedRole by rememberSaveable(agentIdentity) {
+        mutableStateOf(currentRole?.role.orEmpty())
+    }
+    var roleText by rememberSaveable(agentIdentity) {
         mutableStateOf(currentRole?.role.orEmpty())
     }
     var notifyAgent by rememberSaveable(agentIdentity) { mutableStateOf(true) }
+    val serverRoleChanged = currentRole?.role.orEmpty() != openedRole
 
     val trimmedLength = ProposalLogic.trimmedUtf16Length(roleText)
     val overLimit = !ProposalLogic.fitsChangeText("set_role", roleText)
@@ -90,6 +94,13 @@ fun RoleEditorDialog(
                     ProposalWarningBanner(
                         text = errorMessage,
                         isDanger = true,
+                    )
+                }
+
+                if (serverRoleChanged) {
+                    ProposalWarningBanner(
+                        text = stringResource(R.string.roles_warn_changed_on_server),
+                        modifier = Modifier.testTag("role_editor_server_changed_warn"),
                     )
                 }
 

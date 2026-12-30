@@ -1,5 +1,6 @@
 package dev.koine.android.ui.proposals
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -33,7 +35,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -59,6 +66,7 @@ fun ProposalEditScreen(
     isSubmitting: Boolean,
     errorMessage: String?,
     onDraftChange: (ProposalEditDraft) -> Unit,
+    onRebaseToLatest: (Proposal) -> Unit = {},
     onCancel: () -> Unit,
     onApproveEdited: () -> Unit,
     modifier: Modifier = Modifier,
@@ -68,7 +76,22 @@ fun ProposalEditScreen(
     val proposer = displayAgentName(namespace, proposal.agent, cards)
     val serverGone = latestServerProposal == null
     val serverVersionChanged = latestServerProposal != null && latestServerProposal.version != draft.baseVersion
-    val canSubmit = !isSubmitting && draft.canApprove && !serverGone
+    val canSubmit = !isSubmitting && draft.canApprove && !serverGone && !serverVersionChanged
+    var showDiscardConfirm by rememberSaveable(proposal.id) { mutableStateOf(false) }
+
+    val requestExit: () -> Unit = {
+        if (!isSubmitting) {
+            if (ProposalEditLogic.hasUnsavedChanges(proposal, draft)) {
+                showDiscardConfirm = true
+            } else {
+                onCancel()
+            }
+        }
+    }
+
+    BackHandler(enabled = !isSubmitting) {
+        requestExit()
+    }
 
     Column(
         modifier = modifier
@@ -90,7 +113,11 @@ fun ProposalEditScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                IconButton(onClick = onCancel, enabled = !isSubmitting) {
+                IconButton(
+                    onClick = requestExit,
+                    enabled = !isSubmitting,
+                    modifier = Modifier.testTag("proposal_edit_back_btn"),
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                         contentDescription = stringResource(R.string.action_back),
@@ -136,6 +163,9 @@ fun ProposalEditScreen(
                 item(key = "edit_version_changed") {
                     ProposalWarningBanner(
                         text = stringResource(R.string.proposals_edit_version_changed),
+                        actionLabel = stringResource(R.string.proposals_edit_review_current),
+                        onAction = { onRebaseToLatest(latestServerProposal) },
+                        modifier = Modifier.testTag("proposal_edit_version_banner"),
                     )
                 }
             }
@@ -200,9 +230,11 @@ fun ProposalEditScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OutlinedButton(
-                    onClick = onCancel,
+                    onClick = requestExit,
                     enabled = !isSubmitting,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("proposal_edit_cancel_btn"),
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     Text(stringResource(R.string.action_cancel))
@@ -228,6 +260,44 @@ fun ProposalEditScreen(
                 }
             }
         }
+    }
+
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = {
+                Text(
+                    text = stringResource(R.string.proposals_edit_discard_title),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.proposals_edit_discard_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardConfirm = false
+                        onCancel()
+                    },
+                    modifier = Modifier.testTag("proposal_edit_discard_confirm"),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger),
+                ) {
+                    Text(stringResource(R.string.proposals_edit_discard_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDiscardConfirm = false },
+                    modifier = Modifier.testTag("proposal_edit_keep_editing"),
+                ) {
+                    Text(stringResource(R.string.proposals_edit_keep_editing))
+                }
+            },
+        )
     }
 }
 

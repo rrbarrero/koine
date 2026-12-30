@@ -1382,7 +1382,7 @@ class AppViewModel internal constructor(
     fun approveProposal(
         proposal: Proposal,
         editedChanges: List<ProposalChange>?,
-        onSuccess: () -> Unit = {},
+        onDone: (shouldCloseDialog: Boolean) -> Unit = {},
     ) {
         if (proposal.id in _uiState.value.decidingProposalIds) return
         if (editedChanges != null) {
@@ -1407,13 +1407,14 @@ class AppViewModel internal constructor(
                             toastMessage = app.getString(R.string.proposals_toast_approved),
                         )
                     }
-                    onSuccess()
+                    onDone(true)
                     loadProposalsInternal(showLoading = false)
                     refreshGroupsOnly()
                 }
                 is ApiResult.Failure -> {
                     _uiState.update { it.copy(decidingProposalIds = it.decidingProposalIds - proposal.id) }
-                    handleProposalMutationError(res.error)
+                    val shouldClose = handleProposalMutationError(res.error)
+                    onDone(shouldClose)
                 }
             }
         }
@@ -1422,7 +1423,7 @@ class AppViewModel internal constructor(
     fun rejectProposal(
         proposal: Proposal,
         reason: String,
-        onSuccess: () -> Unit = {},
+        onDone: (shouldCloseDialog: Boolean) -> Unit = {},
     ) {
         if (proposal.id in _uiState.value.decidingProposalIds) return
         if (!ProposalLogic.fitsRejectReason(reason)) return
@@ -1443,38 +1444,51 @@ class AppViewModel internal constructor(
                             toastMessage = app.getString(R.string.proposals_toast_rejected),
                         )
                     }
-                    onSuccess()
+                    onDone(true)
                     loadProposalsInternal(showLoading = false)
                 }
                 is ApiResult.Failure -> {
                     _uiState.update { it.copy(decidingProposalIds = it.decidingProposalIds - proposal.id) }
-                    handleProposalMutationError(res.error)
+                    val shouldClose = handleProposalMutationError(res.error)
+                    onDone(shouldClose)
                 }
             }
         }
     }
 
-    private suspend fun handleProposalMutationError(error: ApiError) {
-        when (error) {
-            is ApiError.Unauthorized -> handleSessionExpired()
+    /**
+     * Handles a proposal mutation error and returns `true` if any open dialog
+     * (reject / delete_group / edit) should be closed so the error is shown on
+     * the list (409/404), or `false` if the dialog should stay open showing the
+     * error inline (network / 400 / other).
+     */
+    private suspend fun handleProposalMutationError(error: ApiError): Boolean {
+        return when (error) {
+            is ApiError.Unauthorized -> {
+                handleSessionExpired()
+                true
+            }
             is ApiError.Conflict -> {
                 _uiState.update {
                     it.copy(proposalActionErrorMessage = app.getString(R.string.proposals_error_conflict))
                 }
                 loadProposalsInternal(showLoading = false)
+                true
             }
             is ApiError.NotFound -> {
                 _uiState.update {
                     it.copy(proposalActionErrorMessage = app.getString(R.string.proposals_error_not_found))
                 }
                 loadProposalsInternal(showLoading = false)
+                true
             }
             is ApiError.Network -> {
-                // Never claim the action wasn't applied; reload and show current state.
+                // Never claim the action wasn't applied; reload and keep dialog open with error.
                 _uiState.update {
                     it.copy(proposalActionErrorMessage = app.getString(R.string.proposals_error_network_uncertain))
                 }
                 loadProposalsInternal(showLoading = false)
+                false
             }
             is ApiError.BadRequest -> {
                 _uiState.update {
@@ -1485,11 +1499,13 @@ class AppViewModel internal constructor(
                         ),
                     )
                 }
+                false
             }
             else -> {
                 _uiState.update {
                     it.copy(proposalActionErrorMessage = formatGeneralError(error))
                 }
+                false
             }
         }
     }

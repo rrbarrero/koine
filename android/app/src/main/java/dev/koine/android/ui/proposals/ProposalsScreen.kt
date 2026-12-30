@@ -40,7 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import dev.koine.android.R
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.GroupInfo
+import dev.koine.android.data.model.KoineJson
 import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.ProposalChange
 import dev.koine.android.data.model.ProposalItem
@@ -62,6 +63,26 @@ import dev.koine.android.data.proposals.ProposalEditDraft
 import dev.koine.android.data.proposals.ProposalEditLogic
 import dev.koine.android.data.proposals.ProposalLogic
 import dev.koine.android.ui.theme.KoineTheme
+
+private val NullableProposalSaver: Saver<Proposal?, String> = Saver(
+    save = { value ->
+        if (value == null) "" else KoineJson.encodeToString(Proposal.serializer(), value)
+    },
+    restore = { raw ->
+        if (raw.isEmpty()) null else runCatching { KoineJson.decodeFromString(Proposal.serializer(), raw) }.getOrNull()
+    },
+)
+
+private val NullableDraftSaver: Saver<ProposalEditDraft?, String> = Saver(
+    save = { value ->
+        if (value == null) "" else KoineJson.encodeToString(ProposalEditDraft.serializer(), value)
+    },
+    restore = { raw ->
+        if (raw.isEmpty()) null else runCatching {
+            KoineJson.decodeFromString(ProposalEditDraft.serializer(), raw)
+        }.getOrNull()
+    },
+)
 
 @Composable
 fun ProposalsScreen(
@@ -74,18 +95,18 @@ fun ProposalsScreen(
     decidingIds: Set<String>,
     onRefresh: () -> Unit,
     onDismissActionError: () -> Unit,
-    onApprove: (proposal: Proposal, changes: List<ProposalChange>?, onSuccess: () -> Unit) -> Unit,
-    onReject: (proposal: Proposal, reason: String, onSuccess: () -> Unit) -> Unit,
+    onApprove: (proposal: Proposal, changes: List<ProposalChange>?, onDone: (shouldCloseDialog: Boolean) -> Unit) -> Unit,
+    onReject: (proposal: Proposal, reason: String, onDone: (shouldCloseDialog: Boolean) -> Unit) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val openProposals = overview?.open.orEmpty()
     val decidedProposals = overview?.decided.orEmpty()
 
-    var editingProposal by remember { mutableStateOf<Proposal?>(null) }
-    var editingDraft by remember { mutableStateOf<ProposalEditDraft?>(null) }
-    var rejectingProposal by remember { mutableStateOf<Proposal?>(null) }
-    var deletingProposal by remember { mutableStateOf<Proposal?>(null) }
+    var editingProposal by rememberSaveable(stateSaver = NullableProposalSaver) { mutableStateOf<Proposal?>(null) }
+    var editingDraft by rememberSaveable(stateSaver = NullableDraftSaver) { mutableStateOf<ProposalEditDraft?>(null) }
+    var rejectingProposal by rememberSaveable(stateSaver = NullableProposalSaver) { mutableStateOf<Proposal?>(null) }
+    var deletingProposal by rememberSaveable(stateSaver = NullableProposalSaver) { mutableStateOf<Proposal?>(null) }
 
     val activeEditProposal = editingProposal
     val activeDraft = editingDraft
@@ -100,6 +121,10 @@ fun ProposalsScreen(
             isSubmitting = activeEditProposal.id in decidingIds,
             errorMessage = actionErrorMessage,
             onDraftChange = { editingDraft = it },
+            onRebaseToLatest = { latest ->
+                editingProposal = latest
+                editingDraft = ProposalEditLogic.rebaseDraft(activeDraft, latest)
+            },
             onCancel = {
                 editingProposal = null
                 editingDraft = null
@@ -108,9 +133,11 @@ fun ProposalsScreen(
             onApproveEdited = {
                 val changes = activeDraft.toApprovedChanges() ?: return@ProposalEditScreen
                 val baseProposal = activeEditProposal.copy(version = activeDraft.baseVersion)
-                onApprove(baseProposal, changes) {
-                    editingProposal = null
-                    editingDraft = null
+                onApprove(baseProposal, changes) { shouldClose ->
+                    if (shouldClose) {
+                        editingProposal = null
+                        editingDraft = null
+                    }
                 }
             },
             modifier = modifier,
@@ -237,6 +264,7 @@ fun ProposalsScreen(
                             isSubmitting = proposal.id in decidingIds,
                             onApprove = {
                                 if (proposal.items.any { it.kind == "delete_group" }) {
+                                    onDismissActionError()
                                     deletingProposal = proposal
                                 } else {
                                     onApprove(proposal, null) {}
@@ -248,6 +276,7 @@ fun ProposalsScreen(
                                 editingDraft = ProposalEditLogic.startDraft(proposal)
                             },
                             onReject = {
+                                onDismissActionError()
                                 rejectingProposal = proposal
                             },
                         )
@@ -286,10 +315,16 @@ fun ProposalsScreen(
             cards = cards,
             groups = groups,
             isSubmitting = toDelete.id in decidingIds,
-            onDismiss = { deletingProposal = null },
+            errorMessage = actionErrorMessage,
+            onDismiss = {
+                deletingProposal = null
+                onDismissActionError()
+            },
             onConfirm = {
-                onApprove(toDelete, null) {
-                    deletingProposal = null
+                onApprove(toDelete, null) { shouldClose ->
+                    if (shouldClose) {
+                        deletingProposal = null
+                    }
                 }
             },
         )
@@ -299,10 +334,16 @@ fun ProposalsScreen(
     if (toReject != null) {
         RejectProposalDialog(
             isSubmitting = toReject.id in decidingIds,
-            onDismiss = { rejectingProposal = null },
+            errorMessage = actionErrorMessage,
+            onDismiss = {
+                rejectingProposal = null
+                onDismissActionError()
+            },
             onConfirm = { reason ->
-                onReject(toReject, reason) {
-                    rejectingProposal = null
+                onReject(toReject, reason) { shouldClose ->
+                    if (shouldClose) {
+                        rejectingProposal = null
+                    }
                 }
             },
         )
@@ -836,6 +877,7 @@ private fun DeleteGroupConfirmDialog(
     cards: Map<String, AgentCard>,
     groups: List<GroupInfo>,
     isSubmitting: Boolean,
+    errorMessage: String?,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -856,6 +898,13 @@ private fun DeleteGroupConfirmDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!errorMessage.isNullOrBlank()) {
+                    ProposalWarningBanner(
+                        text = errorMessage,
+                        isDanger = true,
+                        modifier = Modifier.testTag("delete_group_dialog_error"),
+                    )
+                }
                 Text(
                     text = stringResource(R.string.proposals_delete_confirm_body),
                     style = MaterialTheme.typography.bodyMedium,
@@ -896,6 +945,7 @@ private fun DeleteGroupConfirmDialog(
 @Composable
 private fun RejectProposalDialog(
     isSubmitting: Boolean,
+    errorMessage: String?,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -914,6 +964,13 @@ private fun RejectProposalDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!errorMessage.isNullOrBlank()) {
+                    ProposalWarningBanner(
+                        text = errorMessage,
+                        isDanger = true,
+                        modifier = Modifier.testTag("reject_dialog_error"),
+                    )
+                }
                 Text(
                     text = stringResource(R.string.proposals_reject_body),
                     style = MaterialTheme.typography.bodyMedium,

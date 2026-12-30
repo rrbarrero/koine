@@ -449,7 +449,12 @@
     <string name="proposals_edit_what_will_be">Cómo quedará</string>
     <string name="proposals_edit_nothing_kept">Deja al menos un cambio para aprobar o rechaza la propuesta.</string>
     <string name="proposals_edit_unknown_kept">Quita los cambios no soportados antes de aprobar.</string>
-    <string name="proposals_edit_version_changed">Esta propuesta cambió en el servidor mientras editabas. Tus cambios siguen aquí; revisa bien o cancela y vuelve a abrirla.</string>
+    <string name="proposals_edit_version_changed">Esta propuesta cambió en el servidor mientras editabas. Tus cambios siguen aquí; revísala frente a cómo está ahora antes de aprobar.</string>
+    <string name="proposals_edit_review_current">Revisar frente a lo actual</string>
+    <string name="proposals_edit_discard_title">¿Descartar los cambios?</string>
+    <string name="proposals_edit_discard_body">Tienes cambios sin enviar en esta propuesta. Si vuelves atrás se perderán.</string>
+    <string name="proposals_edit_discard_confirm">Descartar</string>
+    <string name="proposals_edit_keep_editing">Seguir editando</string>
     <string name="proposals_edit_gone">Esta propuesta ya no está abierta en el servidor. Tus cambios se conservan como referencia.</string>
     <string name="proposals_length_chars">%1$d / %2$d caracteres</string>
     <string name="proposals_length_chars_bytes">%1$d / %2$d caracteres · %3$d / %4$d bytes UTF-8</string>
@@ -477,6 +482,7 @@
     <string name="roles_notify_hint">Si está conectado, recibe un mensaje y empieza un turno.</string>
     <string name="roles_action_save">Guardar rol</string>
     <string name="roles_toast_saved">Rol guardado.</string>
+    <string name="roles_warn_changed_on_server">Este rol cambió en el servidor mientras editabas. Se conserva lo que escribiste; revisa el valor actual arriba antes de guardar.</string>
     <string name="roles_error_network_uncertain">Falló la conexión antes de confirmar el cambio de rol. Se ha recargado el estado actual.</string>
 
     <!-- Avisos de propuestas -->

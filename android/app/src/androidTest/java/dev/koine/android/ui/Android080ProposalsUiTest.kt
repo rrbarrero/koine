@@ -8,9 +8,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.koine.android.KoineApplication
@@ -231,7 +234,7 @@ class Android080ProposalsUiTest {
         // Proposal 1 is healthy -> Approve enabled
         composeRule.onNodeWithTag("proposal_approve_pr-001").assertIsEnabled()
         // Invisible char U+200B is flagged
-        composeRule.onNodeWithText("U+200B", substring = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("U+200B", substring = true).onFirst().assertIsDisplayed()
         saveScreenshot("080_proposals_list.png")
 
         // Open Edit on pr-001
@@ -257,15 +260,17 @@ class Android080ProposalsUiTest {
         ).assertIsDisplayed()
         saveScreenshot("080_proposals_edit.png")
 
-        // Cancel back to list
-        composeRule.onNodeWithText(targetContext.getString(R.string.action_cancel)).performClick()
+        // Cancel back to list (confirms discard because text was edited)
+        composeRule.onNodeWithTag("proposal_edit_cancel_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("proposal_edit_discard_confirm").performClick()
         composeRule.waitForIdle()
 
         // Delete group proposal has NO Edit button and opens explicit confirmation with members & open tasks
         composeRule.onNodeWithTag("proposal_edit_pr-002").assertDoesNotExist()
-        composeRule.onNodeWithTag("proposal_approve_pr-002").performClick()
+        composeRule.onNodeWithTag("proposal_approve_pr-002").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Rotate staging keys", substring = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("Rotate staging keys", substring = true).onFirst().assertIsDisplayed()
         composeRule.onNodeWithTag("delete_group_confirm_btn").assertIsDisplayed()
         saveScreenshot("080_proposals_delete_confirm.png")
     }

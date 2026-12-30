@@ -3,6 +3,8 @@ package dev.koine.android.data
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.os.SystemClock
+import android.service.notification.StatusBarNotification
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.ProposalItem
@@ -60,10 +62,7 @@ class Android080ProposalsNotificationTest {
         KoineNotificationHelper.showProposalNotification(context, p1)
         KoineNotificationHelper.showProposalNotification(context, p2)
 
-        val active = manager.activeNotifications.filter {
-            it.tag == KoineNotificationHelper.proposalTag("pr-notif-1") ||
-                it.tag == KoineNotificationHelper.proposalTag("pr-notif-2")
-        }
+        val active = awaitProposalNotifications(expectedCount = 2)
         assertEquals(2, active.size)
 
         val n1 = active.first { it.tag == KoineNotificationHelper.proposalTag("pr-notif-1") }.notification
@@ -82,5 +81,19 @@ class Android080ProposalsNotificationTest {
         val privateText = n1.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         assertFalse(privateText.contains(secretReason))
         assertFalse(privateText.contains(secretRole))
+    }
+
+    private fun awaitProposalNotifications(expectedCount: Int): List<StatusBarNotification> {
+        val tags = setOf(
+            KoineNotificationHelper.proposalTag("pr-notif-1"),
+            KoineNotificationHelper.proposalTag("pr-notif-2"),
+        )
+        val deadline = SystemClock.elapsedRealtime() + 5_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val found = manager.activeNotifications.filter { it.tag in tags }
+            if (found.size == expectedCount) return found
+            SystemClock.sleep(50)
+        }
+        return manager.activeNotifications.filter { it.tag in tags }
     }
 }

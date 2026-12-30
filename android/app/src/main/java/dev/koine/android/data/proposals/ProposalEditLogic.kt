@@ -3,12 +3,14 @@ package dev.koine.android.data.proposals
 import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.ProposalChange
 import dev.koine.android.data.model.ProposalItem
+import kotlinx.serialization.Serializable
 
 /**
  * Editable copy of one item in a proposal. Members may only be unchecked
  * (removed from [original.members]), never added, and unknown kinds stay
  * marked [keep] = true initially so they are never silently dropped.
  */
+@Serializable
 data class EditableProposalItem(
     val index: Int,
     val original: ProposalItem,
@@ -40,6 +42,7 @@ data class EditableProposalItem(
     }
 }
 
+@Serializable
 data class ProposalEditDraft(
     val proposalId: String,
     val baseVersion: String,
@@ -81,6 +84,60 @@ object ProposalEditLogic {
             )
         },
     )
+
+    fun hasUnsavedChanges(proposal: Proposal, draft: ProposalEditDraft): Boolean {
+        val baseline = startDraft(proposal)
+        if (draft.items.size != baseline.items.size) return true
+        return draft.items.zip(baseline.items).any { (cur, base) ->
+            cur.keep != base.keep ||
+                cur.role != base.role ||
+                cur.description != base.description ||
+                cur.shownName != base.shownName ||
+                cur.members != base.members
+        }
+    }
+
+    /**
+     * Rebases an in-progress [draft] onto a newer server [latest] proposal:
+     * updates [ProposalEditDraft.baseVersion] and each item's `original` (so
+     * "How it is now" reflects the latest server state) while preserving the
+     * operator's edited texts, `keep` selections, and member removals.
+     */
+    fun rebaseDraft(draft: ProposalEditDraft, latest: Proposal): ProposalEditDraft {
+        val remainingOld = draft.items.toMutableList()
+        val rebasedItems = latest.items.mapIndexed { idx, latestItem ->
+            val matchIdx = remainingOld.indexOfFirst { old ->
+                old.original.kind == latestItem.kind &&
+                    old.original.agent == latestItem.agent &&
+                    old.original.group == latestItem.group
+            }
+            if (matchIdx >= 0) {
+                val old = remainingOld.removeAt(matchIdx)
+                // Preserve operator removals while never adding members absent from latestItem.
+                val preservedMembers = latestItem.members.filter { it in old.members }
+                EditableProposalItem(
+                    index = idx,
+                    original = latestItem,
+                    keep = old.keep,
+                    role = old.role,
+                    description = old.description,
+                    shownName = old.shownName,
+                    members = preservedMembers,
+                )
+            } else {
+                EditableProposalItem(
+                    index = idx,
+                    original = latestItem,
+                    keep = !ProposalLogic.isKnownKind(latestItem.kind) || ProposalLogic.itemProblem(latestItem) == null,
+                )
+            }
+        }
+        return ProposalEditDraft(
+            proposalId = latest.id,
+            baseVersion = latest.version,
+            items = rebasedItems,
+        )
+    }
 
     fun toggleKeep(draft: ProposalEditDraft, index: Int, keep: Boolean): ProposalEditDraft =
         draft.copy(

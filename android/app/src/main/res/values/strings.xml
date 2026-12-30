@@ -449,7 +449,12 @@
     <string name="proposals_edit_what_will_be">What will be set</string>
     <string name="proposals_edit_nothing_kept">Select at least one change to approve, or reject the proposal.</string>
     <string name="proposals_edit_unknown_kept">Remove unsupported change types before approving.</string>
-    <string name="proposals_edit_version_changed">This proposal changed on the server while you were editing. Your edits were kept; review carefully or cancel and reopen.</string>
+    <string name="proposals_edit_version_changed">This proposal changed on the server while you were editing. Your edits were kept; review against the current state before approving.</string>
+    <string name="proposals_edit_review_current">Review against current</string>
+    <string name="proposals_edit_discard_title">Discard changes?</string>
+    <string name="proposals_edit_discard_body">You have unsent edits to this proposal. Going back will discard them.</string>
+    <string name="proposals_edit_discard_confirm">Discard</string>
+    <string name="proposals_edit_keep_editing">Keep editing</string>
     <string name="proposals_edit_gone">This proposal is no longer open on the server. Your edits were kept for reference.</string>
     <string name="proposals_length_chars">%1$d / %2$d characters</string>
     <string name="proposals_length_chars_bytes">%1$d / %2$d characters · %3$d / %4$d UTF-8 bytes</string>
@@ -477,6 +482,7 @@
     <string name="roles_notify_hint">If connected, the agent receives a message and starts a turn.</string>
     <string name="roles_action_save">Save role</string>
     <string name="roles_toast_saved">Role saved.</string>
+    <string name="roles_warn_changed_on_server">This role changed on the server while you were editing. Your text was kept; check the current value above before saving.</string>
     <string name="roles_error_network_uncertain">Connection failed before confirming the role change. Reloaded current state.</string>
 
     <!-- Proposal push notifications -->

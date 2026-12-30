@@ -10,6 +10,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.koine.android.KoineApplication
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.starred.StarredLogic
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.KoineSseClient
 import dev.koine.android.data.network.SseEvent
@@ -206,7 +207,7 @@ class Android080ProposalsFixesTest {
 
         var currentMessages by mutableStateOf(historyMessages)
         var isHistoryView by mutableStateOf(true)
-        var highlightedKey by mutableStateOf<String?>("default:m-ann|received|h-1")
+        var highlightedKey by mutableStateOf<String?>(StarredLogic.messageKey(historyMessages.first()))
 
         composeRule.setContent {
             KoineTheme {

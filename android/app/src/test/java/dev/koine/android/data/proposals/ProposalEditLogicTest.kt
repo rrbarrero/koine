@@ -120,4 +120,59 @@ class ProposalEditLogicTest {
         assertTrue(empty.keptItems.isEmpty())
         assertFalse(empty.canApprove)
     }
+
+    @Test
+    fun rebaseDraftUpdatesVersionAndNowWhilePreservingOperatorEdits() {
+        val initial = Proposal(
+            id = "pr-rebase",
+            agent = "team:m-ann",
+            items = listOf(
+                ProposalItem(
+                    kind = "set_role",
+                    agent = "m-bob",
+                    role = "Original proposal",
+                    now = ProposalSnapshot(role = "Old current role"),
+                ),
+                ProposalItem(
+                    kind = "add_members",
+                    group = "ops",
+                    members = listOf("m-ann", "m-bob", "m-cid"),
+                ),
+            ),
+            version = "v1",
+        )
+        var draft = ProposalEditLogic.startDraft(initial)
+        assertFalse(ProposalEditLogic.hasUnsavedChanges(initial, draft))
+
+        draft = ProposalEditLogic.updateText(draft, 0, "Operator custom text")
+        draft = ProposalEditLogic.toggleMember(draft, 1, "m-cid", included = false)
+        assertTrue(ProposalEditLogic.hasUnsavedChanges(initial, draft))
+
+        val latestFromServer = initial.copy(
+            version = "v2",
+            items = listOf(
+                ProposalItem(
+                    kind = "set_role",
+                    agent = "m-bob",
+                    role = "Original proposal",
+                    now = ProposalSnapshot(role = "Updated current role on server"),
+                    outOfDate = true,
+                ),
+                ProposalItem(
+                    kind = "add_members",
+                    group = "ops",
+                    members = listOf("m-ann", "m-cid"),
+                ),
+            ),
+        )
+
+        val rebased = ProposalEditLogic.rebaseDraft(draft, latestFromServer)
+        assertEquals("v2", rebased.baseVersion)
+        assertEquals("Updated current role on server", rebased.items[0].original.now.role)
+        // Operator's edited text is preserved
+        assertEquals("Operator custom text", rebased.items[0].role)
+        // Operator's member removal of m-cid is preserved and m-bob (gone from latest) is not re-added
+        assertEquals(listOf("m-ann"), rebased.items[1].members)
+        assertTrue(rebased.canApprove)
+    }
 }
