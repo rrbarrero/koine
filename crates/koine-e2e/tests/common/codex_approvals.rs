@@ -246,8 +246,8 @@ async fn dashboard_decides_one_action_or_returns_to_the_native_codex_prompt() {
     let _request = pending(&admin, &identity, "timeout").await;
     assert_eq!(
         timeout.await.unwrap(),
-        None,
-        "Codex retains its native prompt"
+        Some(false),
+        "nobody answered in time: denied, not run"
     );
     assert_eq!(
         std::fs::read_to_string(work.join("count.txt")).unwrap(),
