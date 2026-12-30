@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GroupAdd
@@ -101,6 +102,7 @@ fun ChatsListScreen(
     onOpenApprovals: () -> Unit = {},
     onToggleFavorite: (ChatTarget) -> Unit = {},
     onCreateGroup: () -> Unit = {},
+    onOpenStarred: () -> Unit = {},
     showOfflineAgents: Boolean = true,
     onOpenSettings: () -> Unit = {},
     nowMsOverride: Long? = null,
@@ -309,6 +311,16 @@ fun ChatsListScreen(
                         Text(
                             text = stringResource(R.string.groups_new_button),
                             style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenStarred,
+                        modifier = Modifier.testTag("chats_starred_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Bookmarks,
+                            contentDescription = stringResource(R.string.starred_open_cd),
+                            tint = colors.mutedForeground,
                         )
                     }
                     IconButton(onClick = onRefresh) {

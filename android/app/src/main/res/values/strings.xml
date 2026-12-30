@@ -360,4 +360,32 @@
     <string name="offline_hidden_empty_chats_body">All your agents are offline and hidden by Settings. Search still finds them.</string>
     <string name="offline_hidden_empty_quotas_body">All agents with quotas are offline and hidden by Settings. Search still finds them.</string>
     <string name="offline_hidden_open_settings">Open Settings</string>
+
+    <!-- Starred messages -->
+    <string name="starred_title">Starred messages</string>
+    <string name="starred_open_cd">Open starred messages</string>
+    <string name="starred_chat_open_cd">Starred messages in this chat</string>
+    <string name="starred_all_chats">All chats</string>
+    <string name="starred_empty_all">No starred messages. Star one from its menu to find it here; it is kept until you remove its star.</string>
+    <string name="starred_empty_chat">No starred messages in this chat. Star one from its menu.</string>
+    <string name="starred_load_failed">The starred messages could not be loaded. Pull or tap refresh to try again.</string>
+    <string name="starred_count_one">1 message</string>
+    <string name="starred_count_many">%1$d messages</string>
+    <string name="starred_limit_usage">%1$d of %2$d stars used</string>
+    <string name="starred_star_action">Star message</string>
+    <string name="starred_unstar_action">Remove star</string>
+    <string name="starred_message_actions_cd">Message actions</string>
+    <string name="starred_badge_cd">Starred</string>
+    <string name="starred_toast_added">Message starred: kept until you remove its star.</string>
+    <string name="starred_toast_removed">Star removed.</string>
+    <string name="starred_error_offline">No connection. Check your network and try again.</string>
+    <string name="starred_error_not_found">That message is no longer kept.</string>
+    <string name="starred_error_limit">Limit of %1$d starred messages reached. Remove a star first.</string>
+    <string name="starred_error_generic">Could not update star (%1$s).</string>
+    <string name="starred_error_open">Could not open message (%1$s).</string>
+    <string name="starred_show_older">Show older messages</string>
+    <string name="starred_show_newer">Show newer messages</string>
+    <string name="starred_latest_messages">Latest messages</string>
+    <string name="starred_gap_before">Earlier messages omitted</string>
+    <string name="starred_attachment_unavailable">File no longer available</string>
 </resources>

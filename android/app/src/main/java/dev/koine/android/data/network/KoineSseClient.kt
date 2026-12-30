@@ -10,6 +10,7 @@ import dev.koine.android.data.model.FavoriteItem
 import dev.koine.android.data.model.HostLabel
 import dev.koine.android.data.model.KoineJson
 import dev.koine.android.data.model.RemovedCard
+import dev.koine.android.data.model.StarChangeEvent
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +33,7 @@ sealed interface SseEvent {
     data class Approvals(val items: List<ApprovalItem>) : SseEvent
     data class HostLabels(val labels: List<HostLabel>) : SseEvent
     data class Favorites(val items: List<FavoriteItem>) : SseEvent
+    data class StarredChanged(val change: StarChangeEvent) : SseEvent
     data class Message(val message: ChatMessage) : SseEvent
     data class Disconnected(val statusCode: Int?, val reason: String?) : SseEvent
 }
@@ -56,6 +58,9 @@ object SseEventParser {
             }.getOrNull()
             "favorites" -> runCatching {
                 SseEvent.Favorites(KoineJson.decodeFromString<List<FavoriteItem>>(data))
+            }.getOrNull()
+            "starred" -> runCatching {
+                SseEvent.StarredChanged(KoineJson.decodeFromString<StarChangeEvent>(data))
             }.getOrNull()
             "message" -> runCatching {
                 SseEvent.Message(KoineJson.decodeFromString<ChatMessage>(data))

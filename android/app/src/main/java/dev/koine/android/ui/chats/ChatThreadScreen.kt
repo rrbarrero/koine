@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
@@ -43,11 +44,14 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -85,6 +89,7 @@ import dev.koine.android.data.model.FailedOutgoingMessage
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.MessageAttachment
 import dev.koine.android.data.model.PendingAttachment
+import dev.koine.android.data.starred.StarredLogic
 import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.theme.KoineTheme
 import dev.koine.android.ui.speech.ReadAloudButton
@@ -123,6 +128,16 @@ fun ChatThreadScreen(
     favoritesSupported: Boolean = false,
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
+    isHistoryView: Boolean = false,
+    moreBefore: Boolean = false,
+    moreAfter: Boolean = false,
+    isLoadingContext: Boolean = false,
+    highlightedMessageKey: String? = null,
+    onToggleStarMessage: (ChatMessage) -> Unit = {},
+    onOpenStarredInChat: () -> Unit = {},
+    onLoadOlderContext: () -> Unit = {},
+    onLoadNewerContext: () -> Unit = {},
+    onReturnToLatest: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
@@ -140,8 +155,17 @@ fun ChatThreadScreen(
         }
     }
 
-    LaunchedEffect(totalItems) {
-        if (totalItems > 0) {
+    LaunchedEffect(totalItems, highlightedMessageKey, isHistoryView) {
+        if (highlightedMessageKey != null) {
+            val matchIdx = messages.indexOfFirst { StarredLogic.messageKey(it) == highlightedMessageKey }
+            if (matchIdx >= 0) {
+                val offset = if (isHistoryView && moreBefore) 1 else 0
+                listState.scrollToItem(matchIdx + offset)
+                hasScrolledInitially = true
+                return@LaunchedEffect
+            }
+        }
+        if (totalItems > 0 && !isHistoryView) {
             if (!hasScrolledInitially) {
                 listState.scrollToItem(totalItems - 1, scrollOffset = 10_000)
                 hasScrolledInitially = true
@@ -329,6 +353,17 @@ fun ChatThreadScreen(
                     }
                 }
 
+                IconButton(
+                    onClick = onOpenStarredInChat,
+                    modifier = Modifier.testTag("chat_starred_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Bookmarks,
+                        contentDescription = stringResource(R.string.starred_chat_open_cd),
+                        tint = colors.mutedForeground,
+                    )
+                }
+
                 IconButton(onClick = onRefresh) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
@@ -422,13 +457,35 @@ fun ChatThreadScreen(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (isHistoryView && moreBefore) {
+                        item(key = "history_more_before") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                TextButton(
+                                    onClick = onLoadOlderContext,
+                                    enabled = !isLoadingContext,
+                                    modifier = Modifier.testTag("load_older_context_btn"),
+                                ) {
+                                    Text(stringResource(R.string.starred_show_older))
+                                }
+                            }
+                        }
+                    }
+
                     itemsIndexed(
                         items = messages,
                         key = { _, msg -> "${msg.direction}:${msg.id}:${msg.peer}" },
                         contentType = { _, msg -> if (msg.isSent) "msg_sent" else "msg_received" },
                     ) { index, msg ->
+                        val prev = if (index > 0) messages[index - 1] else null
                         val currentDay = parseLocalDate(msg.at)
-                        val prevDay = if (index > 0) parseLocalDate(messages[index - 1].at) else null
+                        val prevDay = prev?.let { parseLocalDate(it.at) }
+                        if (msg.gapBefore && (isHistoryView || msg.isStarred || prev?.isStarred == true)) {
+                            GapSeparator()
+                            Spacer(Modifier.height(6.dp))
+                        }
                         if (currentDay != null && currentDay != prevDay) {
                             DaySeparator(date = currentDay)
                             Spacer(Modifier.height(6.dp))
@@ -437,8 +494,28 @@ fun ChatThreadScreen(
                             message = msg,
                             group = group,
                             cards = cards,
+                            isHighlighted = highlightedMessageKey != null &&
+                                StarredLogic.messageKey(msg) == highlightedMessageKey,
+                            onToggleStar = { onToggleStarMessage(msg) },
                             onDownloadAttachment = onDownloadAttachment,
                         )
+                    }
+
+                    if (isHistoryView && moreAfter) {
+                        item(key = "history_more_after") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                TextButton(
+                                    onClick = onLoadNewerContext,
+                                    enabled = !isLoadingContext,
+                                    modifier = Modifier.testTag("load_newer_context_btn"),
+                                ) {
+                                    Text(stringResource(R.string.starred_show_newer))
+                                }
+                            }
+                        }
                     }
 
                     itemsIndexed(
@@ -455,24 +532,41 @@ fun ChatThreadScreen(
             }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = showScrollToBottom,
+                visible = isHistoryView || showScrollToBottom,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(14.dp),
             ) {
-                SmallFloatingActionButton(
-                    onClick = {
-                        coroutineScope.launch {
-                            if (totalItems > 0) listState.animateScrollToItem(totalItems - 1)
-                        }
-                    },
-                    containerColor = colors.card,
-                    contentColor = colors.brandInk,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = stringResource(R.string.chats_scroll_bottom_cd),
-                    )
+                if (isHistoryView) {
+                    Button(
+                        onClick = onReturnToLatest,
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.brand,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.testTag("return_latest_btn"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.starred_latest_messages),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                } else {
+                    SmallFloatingActionButton(
+                        onClick = {
+                            coroutineScope.launch {
+                                if (totalItems > 0) listState.animateScrollToItem(totalItems - 1)
+                            }
+                        },
+                        containerColor = colors.card,
+                        contentColor = colors.brandInk,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = stringResource(R.string.chats_scroll_bottom_cd),
+                        )
+                    }
                 }
             }
         }
@@ -775,10 +869,13 @@ private fun MessageBubble(
     message: ChatMessage,
     group: GroupInfo?,
     cards: Map<String, AgentCard>,
+    isHighlighted: Boolean = false,
+    onToggleStar: () -> Unit = {},
     onDownloadAttachment: (MessageAttachment) -> Unit,
 ) {
     val colors = KoineTheme.colors
     val isSent = message.isSent
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -830,7 +927,11 @@ private fun MessageBubble(
                 bottomEnd = if (isSent) 6.dp else 18.dp,
             ),
             color = if (isSent) colors.brand else colors.card,
-            border = if (isSent) null else BorderStroke(1.dp, colors.border),
+            border = when {
+                isHighlighted -> BorderStroke(2.dp, colors.amber)
+                isSent -> null
+                else -> BorderStroke(1.dp, colors.border)
+            },
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -873,6 +974,16 @@ private fun MessageBubble(
                         )
                     }
                     if (!isSent) ReadAloudButton(message)
+                    if (message.isStarred) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = stringResource(R.string.starred_badge_cd),
+                            tint = if (isSent) Color(0xFFFDE68A) else colors.amber,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .testTag("msg_star_${StarredLogic.messageKey(message)}"),
+                        )
+                    }
                     val time = formatTimeOnly(message.at)
                     if (time.isNotEmpty()) {
                         Text(
@@ -882,6 +993,47 @@ private fun MessageBubble(
                             maxLines = 1,
                             softWrap = false,
                         )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier
+                                .size(24.dp)
+                                .testTag("msg_menu_${StarredLogic.messageKey(message)}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.starred_message_actions_cd),
+                                tint = if (isSent) Color.White.copy(alpha = 0.85f) else colors.mutedForeground,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (message.isStarred) R.string.starred_unstar_action else R.string.starred_star_action,
+                                        ),
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (message.isStarred) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                        contentDescription = null,
+                                        tint = if (message.isStarred) colors.amber else colors.mutedForeground,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onToggleStar()
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -1027,6 +1179,23 @@ private fun FailedMessageBubble(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GapSeparator() {
+    val colors = KoineTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "··· ${stringResource(R.string.starred_gap_before)} ···",
+            style = ChatTypography.threadMeta,
+            color = colors.mutedForeground,
+        )
     }
 }
 

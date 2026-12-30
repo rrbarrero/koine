@@ -360,4 +360,32 @@
     <string name="offline_hidden_empty_chats_body">Todos tus agentes están desconectados y ocultos en Ajustes. La búsqueda sigue encontrándolos.</string>
     <string name="offline_hidden_empty_quotas_body">Todos los agentes con cuota están desconectados y ocultos en Ajustes. La búsqueda sigue encontrándolos.</string>
     <string name="offline_hidden_open_settings">Ir a Ajustes</string>
+
+    <!-- Mensajes destacados -->
+    <string name="starred_title">Mensajes destacados</string>
+    <string name="starred_open_cd">Abrir mensajes destacados</string>
+    <string name="starred_chat_open_cd">Mensajes destacados de este chat</string>
+    <string name="starred_all_chats">Todos los chats</string>
+    <string name="starred_empty_all">No hay mensajes destacados. Destaca uno desde su menú para encontrarlo aquí; se guarda hasta que le quites la estrella.</string>
+    <string name="starred_empty_chat">No hay mensajes destacados en este chat. Destaca uno desde su menú.</string>
+    <string name="starred_load_failed">No se pudieron cargar los mensajes destacados. Toca actualizar para reintentar.</string>
+    <string name="starred_count_one">1 mensaje</string>
+    <string name="starred_count_many">%1$d mensajes</string>
+    <string name="starred_limit_usage">%1$d de %2$d estrellas usadas</string>
+    <string name="starred_star_action">Destacar mensaje</string>
+    <string name="starred_unstar_action">Quitar estrella</string>
+    <string name="starred_message_actions_cd">Acciones del mensaje</string>
+    <string name="starred_badge_cd">Destacado</string>
+    <string name="starred_toast_added">Mensaje destacado: se guarda hasta que le quites la estrella.</string>
+    <string name="starred_toast_removed">Estrella quitada.</string>
+    <string name="starred_error_offline">Sin conexión. Comprueba tu red e inténtalo de nuevo.</string>
+    <string name="starred_error_not_found">Ese mensaje ya no se guarda.</string>
+    <string name="starred_error_limit">Límite de %1$d mensajes destacados alcanzado. Quita una estrella primero.</string>
+    <string name="starred_error_generic">No se pudo cambiar la estrella (%1$s).</string>
+    <string name="starred_error_open">No se pudo abrir el mensaje (%1$s).</string>
+    <string name="starred_show_older">Mostrar mensajes anteriores</string>
+    <string name="starred_show_newer">Mostrar mensajes posteriores</string>
+    <string name="starred_latest_messages">Últimos mensajes</string>
+    <string name="starred_gap_before">Faltan mensajes anteriores</string>
+    <string name="starred_attachment_unavailable">Archivo ya no disponible</string>
 </resources>

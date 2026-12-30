@@ -24,10 +24,12 @@ import dev.koine.android.data.model.LauncherInfo
 import dev.koine.android.data.model.LoginRequest
 import dev.koine.android.data.model.LoginResponse
 import dev.koine.android.data.model.LoginStepResult
+import dev.koine.android.data.model.MessageContextResponse
 import dev.koine.android.data.model.NamespaceRecord
 import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.model.PushTokenRequest
 import dev.koine.android.data.model.SessionResponse
+import dev.koine.android.data.model.StarredListResponse
 import dev.koine.android.data.model.StartSessionRequest
 import dev.koine.android.data.model.TotpRequest
 import dev.koine.android.data.storage.SessionStorage
@@ -87,6 +89,10 @@ interface KoineApi {
     suspend fun markGroupConversationRead(groupId: String): ApiResult<Unit>
     suspend fun addFavorite(kind: String, id: String): ApiResult<Unit>
     suspend fun removeFavorite(kind: String, id: String): ApiResult<Unit>
+    suspend fun fetchStarred(kind: String? = null, id: String? = null): ApiResult<StarredListResponse>
+    suspend fun starMessage(peer: String, direction: String, id: String): ApiResult<Unit>
+    suspend fun unstarMessage(peer: String, direction: String, id: String): ApiResult<Unit>
+    suspend fun fetchMessageContext(peer: String, direction: String, id: String): ApiResult<MessageContextResponse>
     suspend fun downloadAttachment(key: String, destFile: File): ApiResult<File>
     suspend fun fetchAdminAgents(): ApiResult<List<AdminAgentRecord>>
     suspend fun createDevice(name: String): ApiResult<CreateDeviceResponse>
@@ -503,6 +509,72 @@ class KoineHttpClient(
                 .header(CSRF_HEADER, session.csrf)
                 .delete()
                 .build()
+        }
+    }
+
+    override suspend fun fetchStarred(kind: String?, id: String?): ApiResult<StarredListResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val url = if (!kind.isNullOrBlank() && !id.isNullOrBlank()) {
+            val encodedKind = encodePathSegment(kind)
+            val encodedId = encodePathSegment(id)
+            "${session.serverUrl}/api/v1/admin/starred?kind=$encodedKind&id=$encodedId"
+        } else {
+            "${session.serverUrl}/api/v1/admin/starred"
+        }
+        val request = Request.Builder()
+            .url(url)
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<StarredListResponse>(rawBody)
+        }
+    }
+
+    override suspend fun starMessage(peer: String, direction: String, id: String): ApiResult<Unit> {
+        val encodedPeer = encodePathSegment(peer)
+        val encodedDirection = encodePathSegment(direction)
+        val encodedId = encodePathSegment(id)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/messages/$encodedPeer/$encodedDirection/$encodedId/star")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .put(EMPTY_JSON_BODY)
+                .build()
+        }
+    }
+
+    override suspend fun unstarMessage(peer: String, direction: String, id: String): ApiResult<Unit> {
+        val encodedPeer = encodePathSegment(peer)
+        val encodedDirection = encodePathSegment(direction)
+        val encodedId = encodePathSegment(id)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/messages/$encodedPeer/$encodedDirection/$encodedId/star")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .delete()
+                .build()
+        }
+    }
+
+    override suspend fun fetchMessageContext(
+        peer: String,
+        direction: String,
+        id: String,
+    ): ApiResult<MessageContextResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val encodedPeer = encodePathSegment(peer)
+        val encodedDirection = encodePathSegment(direction)
+        val encodedId = encodePathSegment(id)
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/messages/$encodedPeer/$encodedDirection/$encodedId/context")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<MessageContextResponse>(rawBody)
         }
     }
 

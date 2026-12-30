@@ -192,6 +192,7 @@ data class MessageAttachment(
     val name: String,
     val size: Long = 0,
     val sha256: String = "",
+    val available: Boolean = true,
 )
 
 @Serializable
@@ -211,10 +212,45 @@ data class ChatMessage(
     val group: String? = null,
     val fyi: Boolean = false,
     val peers: List<String> = emptyList(),
+    @SerialName("starred_at")
+    val starredAt: String? = null,
+    @SerialName("gap_before")
+    val gapBefore: Boolean = false,
+    val truncated: Boolean = false,
 ) {
     val isSent: Boolean
         get() = direction == "sent"
+
+    val isStarred: Boolean
+        get() = !starredAt.isNullOrBlank()
 }
+
+@Serializable
+data class StarredListResponse(
+    val limit: Int = 500,
+    val messages: List<ChatMessage> = emptyList(),
+)
+
+@Serializable
+data class MessageContextResponse(
+    val attachments: Boolean = false,
+    val messages: List<ChatMessage> = emptyList(),
+    @SerialName("more_before")
+    val moreBefore: Boolean = false,
+    @SerialName("more_after")
+    val moreAfter: Boolean = false,
+)
+
+@Serializable
+data class StarChangeEvent(
+    val peer: String? = null,
+    val direction: String? = null,
+    val id: String? = null,
+    val group: String? = null,
+    @SerialName("starred_at")
+    val starredAt: String? = null,
+    val reload: Boolean = false,
+)
 
 @Serializable
 data class ConversationResponse(

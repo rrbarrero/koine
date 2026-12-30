@@ -99,6 +99,7 @@ fun MainShell(
     onOpenChat: (ChatTarget) -> Unit = {},
     onToggleFavorite: (ChatTarget) -> Unit = {},
     onCreateGroup: () -> Unit = {},
+    onOpenStarred: () -> Unit = {},
     onOpenQuotas: () -> Unit = {},
     onOpenSessions: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
@@ -364,6 +365,7 @@ fun MainShell(
                     onOpenApprovals = { onSelectTab(MainTab.Approvals) },
                     onToggleFavorite = onToggleFavorite,
                     onCreateGroup = onCreateGroup,
+                    onOpenStarred = onOpenStarred,
                     showOfflineAgents = showOfflineAgents,
                     onOpenSettings = onOpenSettings,
                 )

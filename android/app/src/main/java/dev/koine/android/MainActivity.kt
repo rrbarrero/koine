@@ -58,6 +58,7 @@ import dev.koine.android.ui.settings.SettingsScreen
 import dev.koine.android.ui.chats.ChatThreadScreen
 import dev.koine.android.ui.chats.CreateGroupScreen
 import dev.koine.android.ui.chats.GroupDetailSheet
+import dev.koine.android.ui.chats.StarredMessagesScreen
 import dev.koine.android.ui.components.KoineBrandMark
 import dev.koine.android.ui.devices.BiometricEnrollmentOfferDialog
 import dev.koine.android.ui.devices.DevicesScreen
@@ -269,6 +270,22 @@ class MainActivity : FragmentActivity() {
                                 onOpenChat = viewModel::openChatFromSessions,
                                 onDismissStatus = viewModel::dismissSessionOpenStatus,
                             )
+                        } else if (state.showStarredScreen) {
+                            BackHandler { viewModel.closeStarredMessages() }
+                            StarredMessagesScreen(
+                                messages = state.starredMessages,
+                                limit = state.starredLimit,
+                                filterChat = state.starredFilterChat,
+                                cards = state.cards,
+                                groups = state.groups,
+                                isLoading = state.isLoadingStarred,
+                                errorMessage = state.starredErrorMessage,
+                                onSelectFilter = viewModel::selectStarredFilter,
+                                onOpenMessage = viewModel::openStarredMessageInChat,
+                                onUnstarMessage = viewModel::toggleStarMessage,
+                                onRefresh = viewModel::refreshStarredMessages,
+                                onBack = viewModel::closeStarredMessages,
+                            )
                         } else if (state.showCreateGroupScreen) {
                             BackHandler { viewModel.closeCreateGroup() }
                             CreateGroupScreen(
@@ -352,6 +369,16 @@ class MainActivity : FragmentActivity() {
                                     favoritesSupported = state.favoritesSupported,
                                     isFavorite = openTarget.key in state.favorites,
                                     onToggleFavorite = { viewModel.toggleFavorite(openTarget) },
+                                    isHistoryView = state.threadIsHistoryView,
+                                    moreBefore = state.threadMoreBefore,
+                                    moreAfter = state.threadMoreAfter,
+                                    isLoadingContext = state.isLoadingThreadContext,
+                                    highlightedMessageKey = state.highlightedMessageKey,
+                                    onToggleStarMessage = viewModel::toggleStarMessage,
+                                    onOpenStarredInChat = { viewModel.openStarredMessages(openTarget) },
+                                    onLoadOlderContext = { viewModel.loadMoreThreadContext(before = true) },
+                                    onLoadNewerContext = { viewModel.loadMoreThreadContext(before = false) },
+                                    onReturnToLatest = viewModel::returnToLatestMessages,
                                 )
 
                                 if (state.showGroupDetailSheet && group != null) {
@@ -398,6 +425,7 @@ class MainActivity : FragmentActivity() {
                                     onOpenChat = viewModel::openChat,
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onCreateGroup = viewModel::openCreateGroup,
+                                    onOpenStarred = { viewModel.openStarredMessages(null) },
                                     onOpenQuotas = viewModel::openQuotas,
                                     onOpenSessions = viewModel::openSessions,
                                     onOpenSettings = viewModel::openSettings,

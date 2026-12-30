@@ -40,6 +40,7 @@ import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.SseEvent
 import dev.koine.android.data.push.FcmTokenHelper
+import dev.koine.android.data.starred.StarredLogic
 import dev.koine.android.data.storage.DecryptedDeviceCredential
 import javax.crypto.Cipher
 import dev.koine.android.ui.speech.ReadAloud
@@ -94,9 +95,21 @@ data class AppUiState(
     val openChat: ChatTarget? = null,
     val threadMessages: List<ChatMessage> = emptyList(),
     val threadAttachmentsEnabled: Boolean = false,
+    val threadIsHistoryView: Boolean = false,
+    val threadMoreBefore: Boolean = false,
+    val threadMoreAfter: Boolean = false,
+    val isLoadingThreadContext: Boolean = false,
+    val highlightedMessageKey: String? = null,
     val isLoadingThread: Boolean = false,
     val isSendingMessage: Boolean = false,
     val threadErrorMessage: String? = null,
+    // Starred messages
+    val showStarredScreen: Boolean = false,
+    val starredFilterChat: ChatTarget? = null,
+    val starredMessages: List<ChatMessage> = emptyList(),
+    val starredLimit: Int = 500,
+    val isLoadingStarred: Boolean = false,
+    val starredErrorMessage: String? = null,
     val drafts: Map<String, String> = emptyMap(),
     val pendingAttachments: Map<String, List<PendingAttachment>> = emptyMap(),
     val failedMessages: Map<String, List<FailedOutgoingMessage>> = emptyMap(),
@@ -1256,8 +1269,276 @@ class AppViewModel internal constructor(
             it.copy(
                 openChat = null,
                 threadMessages = emptyList(),
+                threadIsHistoryView = false,
+                threadMoreBefore = false,
+                threadMoreAfter = false,
+                isLoadingThreadContext = false,
+                highlightedMessageKey = null,
                 threadErrorMessage = null,
                 isLoadingThread = false,
+            )
+        }
+    }
+
+    fun openStarredMessages(filterChat: ChatTarget? = null) {
+        _uiState.update {
+            it.copy(
+                showStarredScreen = true,
+                starredFilterChat = filterChat,
+                starredErrorMessage = null,
+                isLoadingStarred = true,
+            )
+        }
+        refreshStarredMessages()
+    }
+
+    fun closeStarredMessages() {
+        _uiState.update {
+            it.copy(
+                showStarredScreen = false,
+                starredErrorMessage = null,
+            )
+        }
+    }
+
+    fun selectStarredFilter(filterChat: ChatTarget?) {
+        _uiState.update { it.copy(starredFilterChat = filterChat) }
+    }
+
+    fun refreshStarredMessages() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingStarred = true, starredErrorMessage = null) }
+            when (val res = httpClient.fetchStarred()) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            starredMessages = res.value.messages,
+                            starredLimit = res.value.limit,
+                            isLoadingStarred = false,
+                            starredErrorMessage = null,
+                        )
+                    }
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingStarred = false,
+                                starredErrorMessage = formatStarredError(res.error, isOpen = false),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleStarMessage(message: ChatMessage) {
+        val wantStar = !message.isStarred
+        viewModelScope.launch {
+            val res = if (wantStar) {
+                httpClient.starMessage(message.peer, message.direction, message.id)
+            } else {
+                httpClient.unstarMessage(message.peer, message.direction, message.id)
+            }
+            when (res) {
+                is ApiResult.Success -> {
+                    val newStarredAt = if (wantStar) {
+                        message.starredAt ?: Instant.now().toString()
+                    } else {
+                        null
+                    }
+                    val key = StarredLogic.messageKey(message)
+                    val target = StarredLogic.messageChatTarget(message)
+                    _uiState.update { state ->
+                        val updatedThread = if (state.openChat?.key == target.key) {
+                            state.threadMessages.map { m ->
+                                if (StarredLogic.messageKey(m) == key) m.copy(starredAt = newStarredAt) else m
+                            }
+                        } else {
+                            state.threadMessages
+                        }
+                        val updatedStarred = if (!wantStar) {
+                            state.starredMessages.filterNot {
+                                StarredLogic.messageChatTarget(it).key == target.key &&
+                                    StarredLogic.messageKey(it) == key
+                            }
+                        } else {
+                            state.starredMessages
+                        }
+                        state.copy(
+                            threadMessages = updatedThread,
+                            starredMessages = updatedStarred,
+                            threadErrorMessage = null,
+                            starredErrorMessage = null,
+                            toastMessage = app.getString(
+                                if (wantStar) R.string.starred_toast_added else R.string.starred_toast_removed,
+                            ),
+                        )
+                    }
+                    if (_uiState.value.showStarredScreen) {
+                        refreshStarredMessages()
+                    }
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                    } else {
+                        val errMsg = formatStarredError(res.error, isOpen = false)
+                        _uiState.update { state ->
+                            if (state.showStarredScreen) {
+                                state.copy(starredErrorMessage = errMsg)
+                            } else {
+                                state.copy(threadErrorMessage = errMsg)
+                            }
+                        }
+                        if (res.error is ApiError.NotFound && _uiState.value.showStarredScreen) {
+                            refreshStarredMessages()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun openStarredMessageInChat(message: ChatMessage) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(starredErrorMessage = null) }
+            when (val res = httpClient.fetchMessageContext(message.peer, message.direction, message.id)) {
+                is ApiResult.Success -> {
+                    val ctx = res.value
+                    val target = StarredLogic.messageChatTarget(message)
+                    val key = StarredLogic.messageKey(message)
+                    val groupKnown = target !is ChatTarget.Group ||
+                        _uiState.value.groups.any { it.id == target.groupId }
+                    if (!ctx.moreAfter && groupKnown) {
+                        _uiState.update {
+                            SessionStateLogic.applyOpenChatNavigation(it, target).copy(
+                                highlightedMessageKey = key,
+                            )
+                        }
+                        if (isInForeground) notifications?.showing(target)
+                        loadOpenChatThread(target, markRead = true)
+                    } else {
+                        _uiState.update {
+                            SessionStateLogic.applyOpenChatNavigation(it, target).copy(
+                                threadMessages = ctx.messages,
+                                threadAttachmentsEnabled = ctx.attachments,
+                                threadIsHistoryView = true,
+                                threadMoreBefore = ctx.moreBefore,
+                                threadMoreAfter = ctx.moreAfter,
+                                isLoadingThread = false,
+                                highlightedMessageKey = key,
+                            )
+                        }
+                    }
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                    } else {
+                        _uiState.update {
+                            it.copy(starredErrorMessage = formatStarredError(res.error, isOpen = true))
+                        }
+                        if (res.error is ApiError.NotFound) {
+                            refreshStarredMessages()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadMoreThreadContext(before: Boolean) {
+        val state = _uiState.value
+        if (!state.threadIsHistoryView || state.isLoadingThreadContext) return
+        val edge = if (before) state.threadMessages.firstOrNull() else state.threadMessages.lastOrNull()
+        if (edge == null) return
+        val anchorKey = StarredLogic.messageKey(edge)
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingThreadContext = true, threadErrorMessage = null) }
+            when (val res = httpClient.fetchMessageContext(edge.peer, edge.direction, edge.id)) {
+                is ApiResult.Success -> {
+                    val ctx = res.value
+                    _uiState.update { cur ->
+                        if (!cur.threadIsHistoryView) return@update cur
+                        val merged = StarredLogic.mergeContextWindow(
+                            current = cur.threadMessages,
+                            contextMessages = ctx.messages,
+                            anchorKey = anchorKey,
+                            before = before,
+                        )
+                        cur.copy(
+                            threadMessages = merged,
+                            threadMoreBefore = if (before) ctx.moreBefore else cur.threadMoreBefore,
+                            threadMoreAfter = if (!before) ctx.moreAfter else cur.threadMoreAfter,
+                            isLoadingThreadContext = false,
+                        )
+                    }
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingThreadContext = false,
+                                threadErrorMessage = formatStarredError(res.error, isOpen = true),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun returnToLatestMessages() {
+        val target = _uiState.value.openChat ?: return
+        _uiState.update {
+            it.copy(
+                threadIsHistoryView = false,
+                threadMoreBefore = false,
+                threadMoreAfter = false,
+                isLoadingThreadContext = false,
+                highlightedMessageKey = null,
+                threadErrorMessage = null,
+            )
+        }
+        viewModelScope.launch {
+            loadOpenChatThread(target, markRead = true)
+        }
+    }
+
+    private fun syncOpenChatStars() {
+        val target = _uiState.value.openChat ?: return
+        viewModelScope.launch {
+            when (val res = httpClient.fetchStarred(target.favoriteKind, target.favoriteId)) {
+                is ApiResult.Success -> {
+                    _uiState.update { state ->
+                        if (state.openChat?.key != target.key) return@update state
+                        state.copy(
+                            threadMessages = StarredLogic.syncStars(state.threadMessages, res.value.messages),
+                        )
+                    }
+                }
+                is ApiResult.Failure -> Unit
+            }
+        }
+    }
+
+    private fun formatStarredError(error: ApiError, isOpen: Boolean): String {
+        return when (error) {
+            is ApiError.Network,
+            is ApiError.BrokerUnavailable,
+            -> app.getString(R.string.starred_error_offline)
+            is ApiError.NotFound -> app.getString(R.string.starred_error_not_found)
+            is ApiError.Conflict -> app.getString(R.string.starred_error_limit, _uiState.value.starredLimit)
+            else -> app.getString(
+                if (isOpen) R.string.starred_error_open else R.string.starred_error_generic,
+                formatGeneralError(error),
             )
         }
     }
@@ -1756,6 +2037,25 @@ class AppViewModel internal constructor(
                 chatSync = ChatSyncLogic.applySseFavorites(chatSync, event.items)
                 publishChatSyncState()
             }
+            is SseEvent.StarredChanged -> {
+                val change = event.change
+                if (change.reload) {
+                    syncOpenChatStars()
+                    if (_uiState.value.showStarredScreen) {
+                        refreshStarredMessages()
+                    }
+                } else {
+                    _uiState.update { state ->
+                        val open = state.openChat ?: return@update state
+                        state.copy(
+                            threadMessages = StarredLogic.applyStarChange(state.threadMessages, open, change),
+                        )
+                    }
+                    if (_uiState.value.showStarredScreen) {
+                        refreshStarredMessages()
+                    }
+                }
+            }
             is SseEvent.Message -> {
                 val pending = pendingSessionOpen
                 if (pending != null &&
@@ -1784,7 +2084,7 @@ class AppViewModel internal constructor(
         if (resolvedGroup != null) {
             val (groupNs, groupName) = resolvedGroup
             val fullGroupId = "$groupNs:$groupName"
-            val isOpen = open is ChatTarget.Group && open.groupId == fullGroupId
+            val isOpen = open is ChatTarget.Group && open.groupId == fullGroupId && !state.threadIsHistoryView
             val incrementUnread = !isOpen && ChatLogic.countsAsUnread(msg)
 
             chatSync = ChatSyncLogic.recordGroupMessage(
@@ -1810,7 +2110,7 @@ class AppViewModel internal constructor(
                 viewModelScope.launch { httpClient.markGroupConversationRead((open as ChatTarget.Group).groupId) }
             }
         } else {
-            val isOpen = open is ChatTarget.Agent && ChatLogic.belongsToAgentChat(msg, open.identity)
+            val isOpen = open is ChatTarget.Agent && ChatLogic.belongsToAgentChat(msg, open.identity) && !state.threadIsHistoryView
             val incrementUnread = !isOpen && ChatLogic.countsAsUnread(msg)
 
             chatSync = ChatSyncLogic.recordAgentMessage(
