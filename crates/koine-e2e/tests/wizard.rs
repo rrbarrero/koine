@@ -337,6 +337,8 @@ fn free_port() -> u16 {
 fn koine(config: &Path) -> Command {
     let mut c = Command::new(koine_bin());
     c.env("KOINE_CONFIG_DIR", config)
+        // Not the state of whoever runs the tests.
+        .env("KOINE_STATE_DIR", config.with_extension("state"))
         .env_remove("KOINE_INVITE_TOKEN")
         .env("KOINE_LOG", "info")
         .stdin(Stdio::null())
@@ -1107,4 +1109,112 @@ async fn wizard_flow_from_invitation_to_revocation_and_recovery() {
         "a disabled agent fails its status"
     );
     let _ = alice.kill().await;
+}
+
+/// A real bridge proposes a role and a description; nothing changes until
+/// the operator approves, the agent is told, and a bridge started again
+/// gives the role in its instructions.
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn a_bridge_proposes_the_operator_approves_and_the_role_outlives_a_restart() {
+    let admin = Admin::login().await;
+    let ns = unique("roles");
+    admin
+        .post("/api/v1/admin/namespaces", json!({"name": ns}))
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    let project = tmp.path().join("app");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    let invite = admin
+        .post("/api/v1/admin/invites", json!({"namespace": ns}))
+        .await;
+    let init = koine(&config)
+        .env("KOINE_INVITE_TOKEN", invite["token"].as_str().unwrap())
+        .args(["init", "--name", "e2e", "--url", API, "--ca-cert"])
+        .arg(ca())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let start = async |log: &str| {
+        let port = free_port();
+        let child = bridge(&config, &project, port, &tmp.path().join(log)).await;
+        let mut mcp = Mcp::connect(port).await;
+        // The instructions a client gets when it starts.
+        let hello = mcp
+            .rpc(
+                "initialize",
+                json!({
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "koine-e2e", "version": "0"},
+                }),
+            )
+            .await;
+        let text = hello["instructions"].as_str().unwrap().to_owned();
+        (child, Mcp::connect(port).await, text)
+    };
+    let (mut child, mut mcp, text) = start("first.log").await;
+    assert!(!text.contains("Your role"), "{text}");
+    assert!(text.contains("propose_changes"), "{text}");
+    let status: Value = serde_json::from_str(&mcp.tool("session_status", json!({})).await).unwrap();
+    let me = status["agent_id"].as_str().unwrap().to_owned();
+    mcp.wait_for_agent(&me, None).await;
+    admin
+        .post(
+            "/api/v1/admin/groups",
+            json!({"namespace": ns, "name": "ops", "description": "Old"}),
+        )
+        .await;
+
+    let proposed = mcp
+        .tool(
+            "propose_changes",
+            json!({
+                "reason": "The user said: \"you deploy, and never code\"",
+                "changes": [
+                    {"kind": "set_role", "agent": me, "role": "Deploys.\nNever codes."},
+                    {"kind": "describe_group", "group": "ops", "description": "Production"},
+                ],
+            }),
+        )
+        .await;
+    let id = serde_json::from_str::<Value>(&proposed).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let all = admin.get("/api/v1/admin/proposals").await;
+    let mine = all["open"].as_array().unwrap().iter();
+    let mine = mine.clone().find(|p| p["id"] == id.as_str()).unwrap();
+    assert_eq!(mine["agent"], format!("{ns}:{me}"));
+    let group = format!("{ns}:ops");
+    let description = |groups: Value| {
+        let list = groups.as_array().unwrap().iter();
+        let g = list.clone().find(|g| g["id"] == group.as_str()).unwrap();
+        g["description"].clone()
+    };
+    assert_eq!(description(admin.get("/api/v1/admin/groups").await), "Old");
+
+    admin
+        .post(
+            &format!("/api/v1/admin/proposals/{id}/approve"),
+            json!({"version": mine["version"]}),
+        )
+        .await;
+    let groups = admin.get("/api/v1/admin/groups").await;
+    assert_eq!(description(groups), "Production");
+    let told = mcp.tool("wait_message", json!({"timeout_secs": 20})).await;
+    assert!(told.contains(&id) && told.contains("approved"), "{told}");
+    let status = mcp.tool("session_status", json!({})).await;
+    assert!(status.contains("Never codes."), "{status}");
+
+    child.kill().await.unwrap();
+    let (_child, mut mcp, text) = start("second.log").await;
+    assert!(text.contains("Deploys.\nNever codes."), "{text}");
+    let mine = mcp.tool("my_proposals", json!({})).await;
+    assert!(mine.contains("approved"), "{mine}");
 }

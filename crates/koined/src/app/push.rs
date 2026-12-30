@@ -3,7 +3,7 @@
 //! [`deliver`] sends them. Neither is on the path of an approval or a
 //! message: a slow or failing service only delays or loses notifications.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc;
 
 use super::operator::{Operator, OperatorError};
+use super::proposals::Proposals;
 use crate::domain::operator::{Direction, OperatorMessage};
 use crate::domain::push::PushNotice;
 use crate::ports::{Clock, DeviceStore, PushError, PushSender};
@@ -36,6 +37,9 @@ pub struct PushFeed {
     clock: Arc<dyn Clock>,
     messages: broadcast::Receiver<OperatorMessage>,
     ticks: broadcast::Receiver<()>,
+    proposals: Option<(Arc<Proposals>, broadcast::Receiver<()>)>,
+    /// Proposals open at the last read.
+    proposed: HashSet<String>,
     /// Approvals open at the last read.
     open: HashMap<MessageId, DateTime<Utc>>,
     queue: mpsc::Sender<PushNotice>,
@@ -56,11 +60,44 @@ impl PushFeed {
             clock,
             messages,
             ticks,
+            proposals: None,
+            proposed: HashSet::new(),
             open: HashMap::new(),
             queue,
         };
         feed.open = feed.pending()?;
         Ok((feed, notices))
+    }
+
+    /// Announces each new proposal too, from now on.
+    #[must_use]
+    pub fn with_proposals(mut self, proposals: Arc<Proposals>) -> Self {
+        let ticks = proposals.follow();
+        self.proposals = Some((proposals, ticks));
+        self.proposed = self.open_proposals().unwrap_or_default();
+        self
+    }
+
+    fn open_proposals(&self) -> Option<HashSet<String>> {
+        let (proposals, _) = self.proposals.as_ref()?;
+        match proposals.open() {
+            Ok(open) => Some(open.into_iter().map(|p| p.id).collect()),
+            Err(e) => {
+                tracing::warn!("could not read the proposals for notifications: {e}");
+                None
+            }
+        }
+    }
+
+    /// One notification for each proposal not seen before.
+    fn proposals(&mut self) {
+        let Some(open) = self.open_proposals() else {
+            return;
+        };
+        for id in open.difference(&self.proposed) {
+            self.push(PushNotice::proposal(id, self.clock.now()));
+        }
+        self.proposed = open;
     }
 
     /// Follows until the operator or the queue's reader is gone.
@@ -77,6 +114,10 @@ impl PushFeed {
                 },
                 tick = self.ticks.recv() => match tick {
                     Ok(()) | Err(RecvError::Lagged(_)) => self.approvals(),
+                    Err(RecvError::Closed) => return,
+                },
+                tick = next_proposal(&mut self.proposals) => match tick {
+                    Ok(()) | Err(RecvError::Lagged(_)) => self.proposals(),
                     Err(RecvError::Closed) => return,
                 },
                 () = check, if !self.open.is_empty() => {
@@ -145,6 +186,15 @@ impl PushFeed {
         if let Err(e) = self.queue.try_send(notice) {
             tracing::warn!("notification dropped: {e}");
         }
+    }
+}
+
+async fn next_proposal(
+    proposals: &mut Option<(Arc<Proposals>, broadcast::Receiver<()>)>,
+) -> Result<(), RecvError> {
+    match proposals {
+        Some((_, ticks)) => ticks.recv().await,
+        None => std::future::pending().await,
     }
 }
 

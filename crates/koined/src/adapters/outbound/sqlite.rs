@@ -28,7 +28,7 @@ use crate::domain::task::{Coordinators, Task};
 use crate::domain::telemetry::{Counters, EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
 use crate::ports::{
-    DeviceStore, EventLog, NamespaceInfo, ReserveStore, Store, StoreError, TaskStore,
+    DeviceStore, EventLog, NamespaceInfo, ProposalStore, ReserveStore, Store, StoreError, TaskStore,
 };
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
@@ -38,9 +38,11 @@ use super::sqlite_devices;
 use super::sqlite_events;
 use super::sqlite_favorites;
 use super::sqlite_host_labels;
+use super::sqlite_proposals;
 use super::sqlite_reserves;
 use super::sqlite_tasks;
 use crate::domain::approval::ApprovalStatus;
+use crate::domain::proposal::{Before, Change, Proposal, Role, State};
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 
 pub(super) const MIGRATIONS: &[&str] = &[
@@ -217,6 +219,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_devices::MIGRATION,
     sqlite_favorites::MIGRATION,
     sqlite_chats::MIGRATION,
+    sqlite_proposals::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -579,6 +582,59 @@ impl SqliteStore {
     ) -> Result<T, StoreError> {
         let mut conn = self.conn.lock().map_err(backend)?;
         f(&mut conn)
+    }
+}
+
+impl ProposalStore for SqliteStore {
+    fn befores(&self, ns: &Namespace, changes: &[Change]) -> Result<Vec<Before>, StoreError> {
+        self.with(|c| sqlite_proposals::befores(c, ns, changes))
+    }
+
+    fn proposals(&self) -> Result<Vec<Proposal>, StoreError> {
+        self.with(|c| sqlite_proposals::all(c))
+    }
+
+    fn add_proposal(
+        &self,
+        new: &Proposal,
+        replaced: &[String],
+        audit: &AuditEvent,
+    ) -> Result<(), StoreError> {
+        self.with(|c| sqlite_proposals::add(c, new, replaced, audit))
+    }
+
+    fn close_proposal(
+        &self,
+        id: &str,
+        state: State,
+        by: Option<&str>,
+        note: Option<&str>,
+        audit: &AuditEvent,
+    ) -> Result<Option<Proposal>, StoreError> {
+        self.with(|c| sqlite_proposals::finish(c, id, state, by, note, audit))
+    }
+
+    fn approve_proposal(
+        &self,
+        proposal: &Proposal,
+        changes: &[Change],
+        seen: &[Before],
+        audit: &AuditEvent,
+    ) -> Result<Result<Proposal, Vec<Before>>, StoreError> {
+        self.with(|c| sqlite_proposals::approve(c, proposal, changes, seen, audit))
+    }
+
+    fn roles(&self) -> Result<Vec<Role>, StoreError> {
+        self.with(|c| sqlite_proposals::roles(c))
+    }
+
+    fn set_role(
+        &self,
+        agent: &AgentIdentity,
+        text: &str,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_proposals::set_role(c, agent, text, audit))
     }
 }
 
@@ -1731,18 +1787,22 @@ impl Store for SqliteStore {
                 .map_err(backend)?;
             let rows = stmt
                 .query_map([limit], |r| {
-                    Ok(AuditEvent {
+                    // A newer koined, since rolled back, may have written
+                    // actions this one does not know: they are left out.
+                    let Ok(action) = r.get::<_, String>(1)?.parse::<AuditAction>() else {
+                        return Ok(None);
+                    };
+                    Ok(Some(AuditEvent {
                         at: parse_ts(&r.get::<_, String>(0)?)?,
-                        action: r
-                            .get::<_, String>(1)?
-                            .parse::<AuditAction>()
-                            .map_err(invalid)?,
+                        action,
                         subject: r.get(2)?,
                         actor: r.get(3)?,
-                    })
+                    }))
                 })
                 .map_err(backend)?;
-            rows.collect::<Result<_, _>>().map_err(backend)
+            rows.filter_map(Result::transpose)
+                .collect::<Result<_, _>>()
+                .map_err(backend)
         })
     }
 

@@ -10,7 +10,8 @@ pub mod api_groups;
 pub mod api_host_labels;
 pub mod api_launch;
 pub mod api_operator;
-pub mod api_reserves;
+pub mod api_proposals;
+mod api_reserves;
 pub mod api_starred;
 pub mod api_tasks;
 pub mod api_telemetry;
@@ -36,6 +37,7 @@ use crate::app::host_labels::HostLabels;
 use crate::app::live::LiveCards;
 use crate::app::mqtt_access::AccessControl;
 use crate::app::operator::Operator;
+use crate::app::proposals::Proposals;
 use crate::app::reserves::Reserves;
 use crate::app::roster::Rosters;
 use crate::app::starred::Starred;
@@ -81,6 +83,8 @@ pub struct PublicState {
     pub reserves: Arc<Reserves>,
     /// Group tasks.
     pub tasks: Arc<Tasks>,
+    /// Roles, and what agents propose.
+    pub proposals: Arc<Proposals>,
 }
 
 /// Router of the public listener (behind the edge proxy).
@@ -293,6 +297,7 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
                 .layer(DefaultBodyLimit::max(4096)),
         )
         .merge(api_tasks::routes())
+        .merge(api_proposals::routes())
         .route("/healthz", get(|| async { "ok" }))
         .merge(web::router())
         .with_state(state)

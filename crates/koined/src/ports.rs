@@ -22,6 +22,7 @@ use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
 use crate::domain::operator::{ChatActivity, ChatEntry, GroupActivity, OperatorMessage};
+use crate::domain::proposal::{Before, Change, Proposal, Role, State};
 use crate::domain::push::PushNotice;
 use crate::domain::starred::{MessageContext, MessageRef, StarChange};
 use crate::domain::telemetry::{EventQuery, StoredEvent};
@@ -520,6 +521,51 @@ pub trait TaskStore: Send + Sync {
     fn capabilities(&self) -> Result<Vec<(AgentIdentity, Vec<String>)>, StoreError>;
     /// Replaces `agent`'s capabilities.
     fn set_capabilities(&self, agent: &AgentIdentity, list: &[String]) -> Result<(), StoreError>;
+}
+
+/// Storage of what agents propose and of their roles.
+pub trait ProposalStore: Send + Sync {
+    /// What each of `changes` would replace now.
+    fn befores(&self, ns: &Namespace, changes: &[Change]) -> Result<Vec<Before>, StoreError>;
+    /// Every proposal kept, oldest first.
+    fn proposals(&self) -> Result<Vec<Proposal>, StoreError>;
+    /// Keeps `new` and closes the open ones it replaces.
+    fn add_proposal(
+        &self,
+        new: &Proposal,
+        replaced: &[String],
+        audit: &AuditEvent,
+    ) -> Result<(), StoreError>;
+    /// Closes an open proposal without applying it; `None` if it is not
+    /// open.
+    fn close_proposal(
+        &self,
+        id: &str,
+        state: State,
+        by: Option<&str>,
+        note: Option<&str>,
+        audit: &AuditEvent,
+    ) -> Result<Option<Proposal>, StoreError>;
+    /// Applies `changes` and closes `proposal`, all or none, in the name of
+    /// the audit event's actor. `Err` with what is there now if that is not
+    /// `seen`.
+    fn approve_proposal(
+        &self,
+        proposal: &Proposal,
+        changes: &[Change],
+        seen: &[Before],
+        audit: &AuditEvent,
+    ) -> Result<Result<Proposal, Vec<Before>>, StoreError>;
+    /// The role of every agent that has one.
+    fn roles(&self) -> Result<Vec<Role>, StoreError>;
+    /// Sets an agent's role, empty for none, in the name of the audit
+    /// event's actor. `false` if it was already so.
+    fn set_role(
+        &self,
+        agent: &AgentIdentity,
+        text: &str,
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError>;
 }
 
 /// Storage of the administrators' devices.

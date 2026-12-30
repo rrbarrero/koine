@@ -157,9 +157,21 @@ pub enum AuditAction {
     DeviceLoginFailed,
     /// An administrator revoked a device (subject: `<device> <name>`).
     DeviceRevoked,
+    /// An agent proposed changes (subject: `<proposal> <kind> <subject>, ...`).
+    ProposalCreated,
+    /// An administrator approved a proposal; ` (edited)` at the end when
+    /// not as it was. Each change has its own event too.
+    ProposalApproved,
+    /// An administrator rejected a proposal.
+    ProposalRejected,
+    /// A proposal was closed without a decision: its agent took it back or
+    /// was disabled, or nobody decided in time (then `koined` did it).
+    ProposalClosed,
+    /// An agent's role was set or removed (subject: the agent).
+    RoleChanged,
 }
 
-const ACTIONS: [(AuditAction, &str); 63] = [
+const ACTIONS: [(AuditAction, &str); 68] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -232,6 +244,11 @@ const ACTIONS: [(AuditAction, &str); 63] = [
     (AuditAction::DeviceLogin, "device_login"),
     (AuditAction::DeviceLoginFailed, "device_login_failed"),
     (AuditAction::DeviceRevoked, "device_revoked"),
+    (AuditAction::ProposalCreated, "proposal_created"),
+    (AuditAction::ProposalApproved, "proposal_approved"),
+    (AuditAction::ProposalRejected, "proposal_rejected"),
+    (AuditAction::ProposalClosed, "proposal_closed"),
+    (AuditAction::RoleChanged, "role_changed"),
 ];
 
 impl AuditAction {

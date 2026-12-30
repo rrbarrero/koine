@@ -6,6 +6,21 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Roles. **Role**, in an agent's **⋯** menu, says what it does. The agent
+  gets it as your instructions each time it starts, and the others see it in
+  `list_agents`.
+- Agents can propose changes to roles and working groups with
+  `propose_changes`. Nothing changes until you approve, edit or reject them
+  in **Groups**, and each new one can notify your devices.
+
+### Changed
+
+- Bridge: `list_agents` and `session_status` include roles.
+- The audit trail leaves out actions written by a newer koined instead of
+  failing, so a later rollback keeps it readable.
+
 ### Fixed
 
 - Bridge: an agent's instructions stay within 4000 characters. Claude Code

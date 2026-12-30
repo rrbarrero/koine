@@ -20,6 +20,8 @@ pub enum PushKind {
     ApprovalResolved,
     /// An agent wrote to the operator.
     Message,
+    /// An agent proposes a change that waits for the operator.
+    Proposal,
 }
 
 impl PushKind {
@@ -29,6 +31,7 @@ impl PushKind {
             Self::Approval => "approval",
             Self::ApprovalResolved => "approval_resolved",
             Self::Message => "message",
+            Self::Proposal => "proposal",
         }
     }
 
@@ -73,6 +76,15 @@ impl PushNotice {
     pub fn message(id: impl Into<String>, now: DateTime<Utc>) -> Self {
         Self {
             kind: PushKind::Message,
+            id: id.into(),
+            expires_at: now + MESSAGE_TTL,
+        }
+    }
+
+    /// A proposal to decide on; it waits days, its notification not so long.
+    pub fn proposal(id: impl Into<String>, now: DateTime<Utc>) -> Self {
+        Self {
+            kind: PushKind::Proposal,
             id: id.into(),
             expires_at: now + MESSAGE_TTL,
         }

@@ -43,6 +43,7 @@ const state = {
   activity: null,      // agent whose events #activity-dialog shows: { id, events, oldest, more }
   summaryWindow: "24h", // window of the Activity view: 1h, 24h, 7d or 30d
   usagePairs: false, // whether every message pair shows, not just the busiest
+  proposals: null,     // GET /api/v1/admin/proposals: { open, decided, roles }
   tasks: null,         // GET /api/v1/admin/tasks: { tasks, coordinators, capabilities, capability_names, limits }
 };
 
@@ -287,7 +288,7 @@ function showView(name) {
   if (name === "chats") renderChats();
   if (name === "activity") { loadSummary(); loadUsage(); }
   if (name === "connect") loadInvites();
-  if (name === "groups") { loadGroups(); loadTasks(); }
+  if (name === "groups") { loadGroups(); loadTasks(); loadProposals(); }
   if (name === "tasks") { loadTasks(); if (!state.groupsLoaded) loadGroups(); }
   if (name === "namespaces") { loadNamespaces(); loadDevices(); loadAudit(); }
 }
@@ -357,6 +358,7 @@ function startFeed() {
   });
   feed.addEventListener("starred", (ev) => onStarred(JSON.parse(ev.data)));
   feed.addEventListener("tasks", () => loadTasks());
+  feed.addEventListener("proposals", () => loadProposals());
   feed.addEventListener("approvals", (ev) => {
     // Newer than any read still in flight.
     state.approvalsRead++;
@@ -1188,6 +1190,7 @@ function agentMenu(anchor, row) {
   openMenu(anchor, `Actions for ${name}`, [
     card && { label: "Open conversation", run: () => openChat(id) },
     quotaState(card) && { label: "Quota details", run: () => openQuota(id) },
+    agent && { label: "Role", run: () => openRole(id) },
     { label: "Activity", run: () => openActivity(id) },
     canManageApprovals && { label: "Tool approvals", run: () => openApprovals(id) },
     agent && (quotaOverrideUntil(agent)
@@ -3516,13 +3519,17 @@ function renderAgentInfo(id) {
   $("chat-info-heading").textContent = "Agent info";
   const groups = groupsOf(namespace, agentId);
   const canManageApprovals = agent?.enabled && card?.approvals?.includes(kind);
-  $("chat-info-body").replaceChildren(
+  $("chat-info-body").replaceChildren(...[
     el("div", { class: "info-hero" },
       agentAvatar(name, id, kind),
       el("p", { class: "info-name", text: name }),
       el("p", { class: "info-sub", "data-tone": line.tone }, el("span", { class: "chat-item-dot", "aria-hidden": "true" }), el("span", { text: line.text })),
       card ? el("p", { class: "info-sub" }, clientIcon(kind, client), el("span", { text: [client, card.host && hostName(card.host)].filter(Boolean).join(" on ") })) : null),
     infoSection("Details", el("dl", { class: "info-facts" }, agentFacts(row).flatMap(([k, v, title]) => [el("dt", { text: k }), el("dd", { text: v, title })]))),
+    agent && state.proposals ? infoSection("Role",
+      el("p", { class: roleOf(id) ? "text-sm wrap-anywhere whitespace-pre-wrap" : "info-empty" }, roleOf(id) ? shownText(roleOf(id).role) : "No role: nobody has said what it does."),
+      roleOf(id) ? el("p", { class: "text-muted-foreground text-xs", text: roleChanged(roleOf(id)) }) : null,
+      el("div", { class: "flex" }, infoAction("Edit role", () => openRole(id)))) : null,
     infoSection(groups.length ? `Groups · ${groups.length}` : "Groups",
       groups.length
         ? el("ul", { class: "info-list" }, groups.map((g) => el("li", {}, el("button", {
@@ -3537,7 +3544,7 @@ function renderAgentInfo(id) {
       infoAction("Activity", () => openActivity(id)),
       quotaState(card) ? infoAction("Quota details", () => openQuota(id)) : null,
       canManageApprovals ? infoAction("Tool approvals", () => openApprovals(id)) : null),
-  );
+  ].filter(Boolean));
 }
 
 function renderGroupInfo(g) {
@@ -6092,6 +6099,363 @@ for (const b of document.querySelectorAll("#terminal-keys [data-key]")) {
 // phone's keyboard, where they were.
 $("terminal-controls").addEventListener("mousedown", (ev) => { if (ev.target.closest("button")) ev.preventDefault(); });
 
+// ---------- proposal texts ----------
+
+// Pure: how what an agent wrote is shown before it becomes the operator's
+// own words. Nothing is cut or hidden.
+
+// Characters nobody sees, or that reorder what is seen.
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}\u00a0\u115f\u1160\u1680\u2000-\u200a\u202f\u205f\u2800\u3000\u3164\uffa0\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+const isInvisible = (c) => c !== "\n" && INVISIBLE.test(c);
+const charCode = (c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+
+// `text` as pieces: plain strings, and {code} for each invisible character.
+function visiblePieces(text) {
+  const out = [];
+  for (const c of text) {
+    if (isInvisible(c)) out.push({ code: charCode(c) });
+    else if (typeof out.at(-1) === "string") out[out.length - 1] += c;
+    else out.push(c);
+  }
+  return out;
+}
+const invisibleCount = (text) => [...text].filter(isInvisible).length;
+const withoutInvisible = (text) => [...text].filter((c) => !isInvisible(c)).join("");
+
+// How to go from the pieces `x` to `y`: [{op: "=" | "-" | "+", text}].
+function diffPieces(x, y) {
+  let from = 0;
+  while (from < x.length && from < y.length && x[from] === y[from]) from++;
+  let end = 0;
+  while (end < x.length - from && end < y.length - from && x[x.length - 1 - end] === y[y.length - 1 - end]) end++;
+  const m = x.slice(from, x.length - end), n = y.slice(from, y.length - end);
+  // Longest common run of pieces, from the end.
+  const w = n.length + 1;
+  const best = new Uint32Array((m.length + 1) * w);
+  for (let i = m.length - 1; i >= 0; i--) {
+    for (let j = n.length - 1; j >= 0; j--) {
+      best[i * w + j] = m[i] === n[j] ? best[(i + 1) * w + j + 1] + 1 : Math.max(best[(i + 1) * w + j], best[i * w + j + 1]);
+    }
+  }
+  const out = [];
+  const put = (op, text) => { if (!text) return; if (out.at(-1)?.op === op) out.at(-1).text += text; else out.push({ op, text }); };
+  put("=", x.slice(0, from).join(""));
+  let i = 0, j = 0;
+  while (i < m.length || j < n.length) {
+    if (i < m.length && j < n.length && m[i] === n[j]) { put("=", m[i]); i++; j++; }
+    else if (j >= n.length || (i < m.length && best[(i + 1) * w + j] >= best[i * w + j + 1])) put("-", m[i++]);
+    else put("+", n[j++]);
+  }
+  put("=", x.slice(x.length - end).join(""));
+  return out;
+}
+
+const lines = (s) => s.match(/[^\n]*\n|[^\n]+/g) || [];
+const words = (s) => s.match(/\s+|\S+/g) || [];
+
+// From text `a` to `b`: "=" and "-" make `a`, "=" and "+" make `b`. By lines,
+// and by words in a line that keeps at least half of them; the pieces with
+// `whole` are lines replaced whole, each to be shown on its own.
+function diffText(a, b) {
+  const out = [];
+  const steps = diffPieces(lines(a), lines(b));
+  for (let k = 0; k < steps.length; k++) {
+    const [was, will] = [steps[k], steps[k + 1]];
+    if (was.op !== "-" || will?.op !== "+") { out.push(was.op === "=" ? was : { ...was, whole: true }); continue; }
+    k++;
+    const [x, y] = [lines(was.text), lines(will.text)];
+    const inside = x.length === y.length ? x.map((line, i) => diffPieces(words(line), words(y[i]))) : [];
+    const kept = (d, line) => d.filter((s) => s.op === "=").reduce((n, s) => n + s.text.trim().length, 0) * 2 >= line.trim().length;
+    if (inside.length && inside.every((d, i) => kept(d, x[i]) && kept(d, y[i]))) out.push(...inside.flat());
+    else out.push({ ...was, whole: true }, { ...will, whole: true });
+  }
+  return out;
+}
+
+const sizeChange = (a, b) => (a ? `${a.length} → ${b.length} characters` : `${b.length} characters`);
+
+// ---------- proposals and roles ----------
+
+// What agents propose about roles and groups. They only ask: nothing changes
+// until it is approved here.
+
+const MAX_ROLE = 1000;
+// What the operator is changing before approving: { id, items: [{ keep, change }] }.
+let proposalEdit = null;
+let proposalsLoad = 0;
+
+async function loadProposals() {
+  const request = ++proposalsLoad;
+  try {
+    const all = await api("GET", "/api/v1/admin/proposals");
+    if (request !== proposalsLoad) return;
+    state.proposals = all;
+  } catch (e) {
+    if (request !== proposalsLoad) return;
+    if (e.status !== 401 && e.status !== 404) flash(`Could not load the proposals: ${e.message}`, true);
+    return;
+  }
+  const waiting = state.proposals.open.length;
+  $("nav-proposals-badge").textContent = waiting;
+  $("nav-proposals-badge").hidden = waiting === 0;
+  if (proposalEdit && !state.proposals.open.some((p) => p.id === proposalEdit.id)) proposalEdit = null;
+  renderProposals();
+  if ($("chat-info-dialog").open) renderChatInfo();
+}
+
+const shownText = (text) => visiblePieces(text).map((p) => (typeof p === "string" ? p
+  : el("span", { class: "invisible-char", title: "A character that is not seen", text: p.code })));
+
+function textDiff(was, will) {
+  if (!will) return el("div", { class: "proposal-text" }, was ? el("del", {}, shownText(was)) : "(empty)");
+  if (!was) return el("div", { class: "proposal-text" }, el("ins", {}, shownText(will)));
+  return el("div", { class: "proposal-text" }, diffText(was, will).map(({ op, text, whole }) =>
+    el({ "=": "span", "-": "del", "+": "ins" }[op], { class: whole ? "block" : "" }, shownText(text))));
+}
+
+const proposalNamespace = (p) => p.agent.split(":")[0];
+const agentTag = (ns, id) => { const name = agentName(ns, id); return name === id ? id : `${name} (${id})`; };
+
+function changeTitle(ns, c) {
+  const group = c.group && groupIdShown(`${ns}:${c.group}`) !== `${ns}:${c.group}` ? groupIdShown(`${ns}:${c.group}`) : c.group;
+  return {
+    set_role: () => (c.role ? `Role of ${agentTag(ns, c.agent)}` : `Remove the role of ${agentTag(ns, c.agent)}`),
+    describe_group: () => `Description of the group ${group}`,
+    create_group: () => `New group ${c.group}`,
+    rename_group: () => `Name shown for the group ${c.group}`,
+    add_members: () => `Add to the group ${group}`,
+    remove_members: () => `Take out of the group ${group}`,
+    delete_group: () => `Delete the group ${group}`,
+  }[c.kind]();
+}
+
+// The field of a change that is a text, and the same field of what it
+// replaces.
+const changeText = { set_role: "role", describe_group: "description", create_group: "description", rename_group: "shown_name" };
+const memberList = (ns, ids) => (ids.length ? ids.map((m) => agentTag(ns, m)).join(", ") : "nobody");
+const factLine = (label, text) => el("p", { class: "text-sm wrap-anywhere" }, el("span", { class: "text-muted-foreground", text: `${label}: ` }), text);
+
+// A change as proposed, next to what is there now.
+function changeView(ns, item) {
+  const field = changeText[item.kind];
+  const now = item.now || item.before || {};
+  const parts = [];
+  if (item.now?.problem) parts.push(el("p", { class: "proposal-warn", text: `It cannot be applied: ${item.now.problem}.` }));
+  if (field) {
+    const was = now[field] || "";
+    const will = item[field] || "";
+    if (item.out_of_date && item.before?.[field] !== undefined && item.before[field] !== was) {
+      parts.push(el("p", { class: "proposal-warn", text: "It was edited after this was proposed. Below, the text there now against the proposed one." }));
+    }
+    if (will || was) parts.push(textDiff(was, will), el("p", { class: "text-muted-foreground text-xs tabular-nums", text: sizeChange(was, will) }));
+    const hidden = invisibleCount(will);
+    if (hidden) parts.push(el("p", { class: "proposal-warn", text: `${plural(hidden, "character")} that cannot be seen, marked with their code.` }));
+  }
+  if (item.kind === "create_group") parts.push(factLine("Members", memberList(ns, item.members || [])));
+  if (item.kind === "add_members" || item.kind === "remove_members") {
+    parts.push(factLine(item.kind === "add_members" ? "New members" : "Members that leave", memberList(ns, item.members)));
+  }
+  if (item.kind === "delete_group") {
+    parts.push(
+      el("p", { class: "text-destructive text-sm font-medium", text: "This cannot be undone. Its messages and tasks stay, but the tasks are left without a group." }),
+      factLine("Members", memberList(ns, now.members || [])),
+      now.coordinator ? factLine("Coordinator", agentTag(ns, now.coordinator)) : null,
+      now.substitute ? factLine("Substitute", agentTag(ns, now.substitute)) : null,
+      factLine("Open tasks", (now.open_tasks || []).map((t) => t.title).join(", ") || "none"),
+      now.description ? el("div", { class: "proposal-text" }, shownText(now.description)) : null);
+  }
+  return parts.filter(Boolean);
+}
+
+// The same change with its texts and members open to correction.
+function changeEditor(p, item, i) {
+  const ns = proposalNamespace(p);
+  const edit = proposalEdit.items[i];
+  const field = changeText[item.kind];
+  const inputs = [];
+  if (field) {
+    const id = `proposal-${p.id}-${i}`;
+    const count = el("span", { class: "tabular-nums" });
+    const warn = el("div", {});
+    const box = field === "shown_name"
+      ? el("input", { id, class: "input", maxlength: "48", value: edit.change[field] || "" })
+      : el("textarea", { id, class: "textarea min-h-32" });
+    box.value = edit.change[field] || "";
+    const update = () => {
+      edit.change[field] = box.value;
+      count.textContent = sizeChange((item.now || {})[field] || "", box.value);
+      invisibleNote(warn, box, update);
+    };
+    box.addEventListener("input", update);
+    update();
+    inputs.push(el("label", { class: "label", for: id, text: "What will be there" }), box,
+      el("p", { class: "text-muted-foreground text-xs" }, count), warn);
+  }
+  if (edit.change.members) {
+    inputs.push(el("div", { class: "flex flex-wrap gap-x-4 gap-y-2" }, item.members.map((m) => {
+      const check = el("input", { type: "checkbox", class: "input", onchange: (ev) => {
+        edit.change.members = item.members.filter((x) => (x === m ? ev.target.checked : edit.change.members.includes(x)));
+      } });
+      check.checked = edit.change.members.includes(m);
+      return el("label", { class: "flex items-center gap-2 text-sm" }, check, agentTag(ns, m));
+    })));
+  }
+  const keep = el("input", { type: "checkbox", class: "input", onchange: (ev) => { edit.keep = ev.target.checked; body.hidden = !edit.keep; } });
+  keep.checked = edit.keep;
+  const body = el("div", { class: "grid gap-2", hidden: !edit.keep }, inputs);
+  return [p.items.length > 1 ? el("label", { class: "flex items-center gap-2 text-sm font-medium" }, keep, "Include this change") : null, body];
+}
+
+// Says a box has characters nobody sees, and offers to take them out.
+function invisibleNote(place, box, after) {
+  const n = invisibleCount(box.value);
+  place.replaceChildren(...(n ? [el("p", { class: "proposal-warn flex flex-wrap items-center gap-2" },
+    `${plural(n, "character")} that cannot be seen: ${[...new Set([...box.value].filter(isInvisible).map(charCode))].join(", ")}.`,
+    button("Take out", () => { box.value = withoutInvisible(box.value); after(); box.focus(); }))] : []));
+}
+
+function proposalCard(p) {
+  const ns = proposalNamespace(p);
+  const who = agentTag(ns, p.agent.slice(ns.length + 1));
+  const editing = proposalEdit?.id === p.id;
+  const deletes = p.items[0].kind === "delete_group";
+  const blocked = p.items.some((i) => i.now?.problem);
+  const act = editing
+    ? [button("Cancel", () => { proposalEdit = null; renderProposals(p.id); }), button("Approve my version", () => approveProposal(p), "primary")]
+    : [
+      button("Reject", () => rejectProposal(p)),
+      deletes ? null : button("Edit", () => editProposal(p)),
+      p.out_of_date ? null : button(deletes ? "Delete group" : "Approve", () => approveProposal(p), deletes ? "destructive" : "primary"),
+    ];
+  return el("article", { class: "proposal", "data-proposal": p.id, "aria-label": `Proposal of ${who}` },
+    el("header", { class: "grid gap-2" },
+      el("div", { class: "flex flex-wrap items-center gap-2" },
+        el("strong", { text: who }), el("span", { class: "text-muted-foreground text-xs", text: `${fmtTime(p.created_at)} · waits until ${fmtTime(p.expires_at)}` }),
+        p.out_of_date ? el("span", { class: "flag", "data-tone": "danger", text: "Out of date" }) : null),
+      el("p", { class: "proposal-reason" }, shownText(p.reason)),
+      p.items.some((i) => i.others) ? el("p", { class: "proposal-warn", text: `It is not only about ${who}: check what concerns others.` }) : null,
+      p.out_of_date && !editing ? el("p", { class: "proposal-warn", text: deletes || blocked ? "What it changes is not there as it was. Reject it, or edit it if something is left to approve." : "Something changed since it was proposed. Edit it against what is there now, or reject it." }) : null),
+    p.items.map((item, i) => el("section", { class: "proposal-item", "data-danger": item.kind === "delete_group" ? "true" : undefined },
+      el("h3", { class: "flex flex-wrap items-center gap-2 text-sm font-semibold" }, changeTitle(ns, item),
+        item.others ? el("span", { class: "flag", text: item.kind === "set_role" ? "Another agent" : item.kind === "create_group" ? "Other agents" : "Not in this group" }) : null),
+      changeView(ns, item),
+      editing ? changeEditor(p, item, i) : null)),
+    el("footer", { class: "flex flex-wrap justify-end gap-2" }, act));
+}
+
+function decidedItem(p) {
+  const ns = proposalNamespace(p);
+  const changes = p.edited || p.items;
+  return el("li", { class: "bg-background rounded-lg border px-3 py-2 text-sm" },
+    el("div", { class: "flex flex-wrap items-center gap-2" },
+      badge(p.state === "approved" ? (p.edited ? "Approved with changes" : "Approved") : "Rejected", p.state === "approved" ? "secondary" : "outline"),
+      el("span", { text: changes.map((c) => changeTitle(ns, c)).join(" · ") })),
+    el("p", { class: "text-muted-foreground text-xs", text: `${agentTag(ns, p.agent.slice(ns.length + 1))} · ${p.decided_by}, ${fmtTime(p.decided_at)}${p.note ? ` · “${p.note}”` : ""}` }));
+}
+
+// Draws the proposals; the focus goes to `focusId`'s, or stays.
+function renderProposals(focusId) {
+  const { open, decided } = state.proposals || { open: [], decided: [] };
+  // Writing in one: drawing it again would take the box away.
+  const busy = proposalEdit && $("proposals-open").contains(document.activeElement) && document.activeElement.matches("textarea, input");
+  if (busy && !focusId) {
+    const p = open.find((x) => x.id === proposalEdit.id);
+    if (p && p.version === proposalEdit.version) return;
+  }
+  $("proposals").hidden = !open.length && !decided.length;
+  $("proposals-heading").textContent = open.length ? `Proposals · ${open.length}` : "Proposals";
+  $("proposals-open").replaceChildren(...open.map(proposalCard));
+  $("proposals-decided").hidden = !decided.length;
+  $("proposals-decided-list").replaceChildren(...decided.map(decidedItem));
+  if (proposalEdit) proposalEdit.version = open.find((x) => x.id === proposalEdit.id)?.version;
+  if (focusId) (document.querySelector(`[data-proposal="${focusId}"] :is(textarea, input, button)`) || $("proposals-heading")).focus();
+}
+
+function editProposal(p) {
+  proposalEdit = {
+    id: p.id, version: p.version,
+    items: p.items.map((i) => {
+      const { before, now, others, out_of_date, ...change } = i;
+      return { keep: !now?.problem, change: { ...change, ...(change.members ? { members: [...change.members] } : {}) } };
+    }),
+  };
+  renderProposals(p.id);
+}
+
+async function decideProposal(p, path, body, done) {
+  try {
+    await api("POST", `/api/v1/admin/proposals/${encodeURIComponent(p.id)}/${path}`, body);
+  } catch (e) {
+    if (e.status !== 401) flash(`Not done: ${e.message}`, true);
+    // Out of date or already decided: show how it stands.
+    if (e.status === 409 || e.status === 404) await loadProposals();
+    return;
+  }
+  proposalEdit = null;
+  flash(done);
+  await Promise.all([loadProposals(), loadGroups()]);
+  $("proposals-heading").focus();
+}
+
+async function approveProposal(p) {
+  const body = { version: p.version };
+  if (proposalEdit?.id === p.id) {
+    body.changes = proposalEdit.items.filter((i) => i.keep).map((i) => i.change);
+    if (!body.changes.length) { flash("Nothing is left to approve: reject it instead.", true); return; }
+  } else if (p.items[0].kind === "delete_group"
+    && !await ask(`${changeTitle(proposalNamespace(p), p.items[0])}?`, "Its members stop being a group and its tasks are left without one. This cannot be undone.", "Delete group")) return;
+  await decideProposal(p, "approve", body, "Approved: it applies now.");
+}
+
+async function rejectProposal(p) {
+  const reason = await askNote("Reject the proposal", "The agent reads your reason, and does not propose the same again. You can leave it empty.", "Reject", false);
+  if (reason === null) return;
+  await decideProposal(p, "reject", { reason }, "Rejected: nothing changed.");
+}
+
+// ----- roles -----
+
+const roleOf = (id) => state.proposals?.roles.find((r) => r.agent === id);
+const roleChanged = (r) => (r ? `Last changed ${fmtTime(r.updated_at)} by ${r.updated_by}` : "It has no role yet");
+let roleAgent = null;
+
+function countRole() {
+  const n = $("role-text").value.trim().length;
+  $("role-count").textContent = `${n} of ${MAX_ROLE} characters`;
+  $("role-count").classList.toggle("text-destructive", n > MAX_ROLE);
+  $("role-save").disabled = n > MAX_ROLE;
+  invisibleNote($("role-invisible"), $("role-text"), countRole);
+}
+
+function openRole(id) {
+  const role = roleOf(id);
+  roleAgent = id;
+  $("role-heading").textContent = `Role of ${agentName(...id.split(":"))}`;
+  $("role-text").value = role?.role || "";
+  $("role-changed").textContent = roleChanged(role);
+  $("role-error").textContent = "";
+  $("role-notify").checked = true;
+  countRole();
+  $("role-dialog").showModal();
+  $("role-text").focus();
+}
+$("role-text").addEventListener("input", countRole);
+$("role-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("role-save").disabled = true;
+  $("role-error").textContent = "";
+  try {
+    await api("PUT", `/api/v1/admin/agents/${encodeURIComponent(roleAgent)}/role`, { role: $("role-text").value, notify: $("role-notify").checked });
+    $("role-dialog").close();
+    flash("Role saved.");
+    await loadProposals();
+  } catch (e) {
+    if (e.status !== 401) $("role-error").textContent = e.message;
+  } finally {
+    $("role-save").disabled = false;
+  }
+});
+
 // ---------- group tasks ----------
 
 // The operator writes a task for a group; its coordinator (an agent) splits
@@ -6371,6 +6735,7 @@ function refreshAll() {
   loadGroups();
   loadApprovals();
   loadTasks();
+  loadProposals();
 }
 
 setInterval(() => { if (state.csrf && !$("view-agents").hidden) loadAgents(); }, 30000);

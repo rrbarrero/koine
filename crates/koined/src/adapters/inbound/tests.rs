@@ -13,6 +13,8 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+mod proposals;
+
 use super::rate_limit::{Cidr, HttpLimits};
 use super::{PublicState, mqtt_hook, public_router};
 use crate::app::admin::{Admin, DEFAULT_LOGIN_FAILURES};
@@ -177,6 +179,13 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
             world.clock.clone(),
         )),
         tasks,
+        proposals: Arc::new(crate::app::proposals::Proposals::new(
+            world.store.clone(),
+            world.store.clone(),
+            world.clock.clone(),
+            live.clone(),
+            operator.clone(),
+        )),
     });
     Api {
         public: public_router(state),

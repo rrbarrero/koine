@@ -7,6 +7,7 @@ pub mod intake;
 pub mod launcher;
 pub mod quota;
 pub mod reserve;
+pub mod role;
 pub mod service;
 pub mod task_work;
 pub mod telemetry;

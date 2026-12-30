@@ -458,6 +458,18 @@ impl Operator {
         group: &Group,
         change: GroupChange<'_>,
     ) -> Vec<OperatorMessage> {
+        self.notify_group_but(by, ns, group, change, None).await
+    }
+
+    /// The same, leaving out `but`: it learns of the change otherwise.
+    pub async fn notify_group_but(
+        &self,
+        by: &str,
+        ns: &Namespace,
+        group: &Group,
+        change: GroupChange<'_>,
+        but: Option<&AgentId>,
+    ) -> Vec<OperatorMessage> {
         let (to, text, named): (Vec<AgentId>, String, bool) = match change {
             GroupChange::Added(agent) => (
                 vec![agent.clone()],
@@ -520,7 +532,7 @@ impl Operator {
         };
         let online: Vec<AgentId> = to
             .into_iter()
-            .filter(|m| !m.is_operator())
+            .filter(|m| !m.is_operator() && Some(m) != but)
             .filter(|m| {
                 self.live
                     .get(&AgentIdentity::new(ns.clone(), m.clone()))

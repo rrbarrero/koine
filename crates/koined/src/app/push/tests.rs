@@ -285,3 +285,33 @@ async fn each_device_is_retried_forgotten_or_given_up_on_its_own() {
     assert!(sent.iter().all(|(_, _, id)| id != "old"));
     assert_eq!(s.world.store.push_tokens().unwrap(), ["ok", "busy", "down"]);
 }
+
+#[tokio::test]
+async fn each_new_proposal_is_announced_once() {
+    use crate::domain::proposal::Change;
+    let s = setup().await;
+    let proposals = Arc::new(Proposals::new(
+        s.world.store.clone(),
+        s.world.store.clone(),
+        s.world.clock.clone(),
+        Arc::new(LiveCards::default()),
+        s.operator.clone(),
+    ));
+    let propose = |role: &str| {
+        let change = Change::SetRole {
+            agent: "ann".into(),
+            role: role.into(),
+        };
+        proposals.propose(&s.agent, "why", &[change]).unwrap().0.id
+    };
+    propose("before");
+    let (feed, mut rx) = s.feed();
+    let mut feed = feed.with_proposals(proposals.clone());
+    let id = propose("after");
+    feed.proposals();
+    feed.proposals();
+    assert_eq!(drain(&mut rx), [(PushKind::Proposal, id.clone())]);
+    proposals.reject("admin", &id, "").await.unwrap();
+    feed.proposals();
+    assert!(drain(&mut rx).is_empty(), "deciding announces nothing");
+}

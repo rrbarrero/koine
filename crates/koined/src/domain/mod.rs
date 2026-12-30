@@ -14,6 +14,7 @@ pub mod invite;
 pub mod janitor;
 pub mod machine;
 pub mod operator;
+pub mod proposal;
 pub mod push;
 pub mod rate;
 pub mod sessions;

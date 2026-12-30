@@ -18,6 +18,7 @@ pub mod opencode_conversations;
 pub mod profiles;
 pub mod quota;
 pub mod quota_reserve;
+pub mod role_file;
 pub mod secrets;
 pub mod targets;
 pub mod tasks_http;

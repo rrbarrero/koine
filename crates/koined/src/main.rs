@@ -27,6 +27,7 @@ use koined::app::live::LiveCards;
 use koined::app::mqtt_access::{AccessControl, InternalAccount};
 use koined::app::operator::Operator;
 use koined::app::passwords::{PasswordPool, PoolConfig};
+use koined::app::proposals::Proposals;
 use koined::app::push::{PushFeed, deliver};
 use koined::app::reserves::{Reserves, wake_at_resets};
 use koined::app::roster::{CardReads, Rosters};
@@ -208,11 +209,18 @@ async fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION").to_owned(),
     )?);
     tokio::spawn(operator.clone().deliver_first_messages());
+    let proposals = Arc::new(Proposals::new(
+        store.clone(),
+        sqlite.clone(),
+        clock.clone(),
+        live.clone(),
+        operator.clone(),
+    ));
     let push = push_sender(&cfg)?;
     if let Some(sender) = &push {
         // Following starts here, before anything can arrive.
         let (feed, notices) = PushFeed::new(operator.clone(), clock.clone())?;
-        tokio::spawn(feed.run());
+        tokio::spawn(feed.with_proposals(proposals.clone()).run());
         tokio::spawn(deliver(
             notices,
             sqlite.clone(),
@@ -293,6 +301,7 @@ async fn main() -> anyhow::Result<()> {
         telemetry,
         reserves: Arc::new(Reserves::new(sqlite.clone(), store.clone(), clock.clone())),
         tasks: tasks.clone(),
+        proposals: proposals.clone(),
     });
     tokio::spawn(wake_at_resets(
         live.clone(),
@@ -309,6 +318,9 @@ async fn main() -> anyhow::Result<()> {
         loop {
             tick.tick().await;
             sweeper.sweep_probes().await;
+            if let Err(e) = proposals.sweep() {
+                tracing::warn!("could not close old proposals: {e}");
+            }
             // New namespaces get the operator's card; deleted ones lose it.
             if let Err(e) = operator.ensure_cards().await {
                 tracing::warn!("could not publish the operator's cards: {e:#}");

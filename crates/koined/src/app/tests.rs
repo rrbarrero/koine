@@ -33,6 +33,60 @@ pub(crate) struct CountingStore {
     pub(crate) refuse_remember: AtomicBool,
 }
 
+impl crate::ports::ProposalStore for CountingStore {
+    fn befores(
+        &self,
+        ns: &Namespace,
+        changes: &[crate::domain::proposal::Change],
+    ) -> Result<Vec<crate::domain::proposal::Before>, StoreError> {
+        self.inner.befores(ns, changes)
+    }
+    fn proposals(&self) -> Result<Vec<crate::domain::proposal::Proposal>, StoreError> {
+        self.inner.proposals()
+    }
+    fn add_proposal(
+        &self,
+        new: &crate::domain::proposal::Proposal,
+        replaced: &[String],
+        audit: &crate::domain::audit::AuditEvent,
+    ) -> Result<(), StoreError> {
+        self.inner.add_proposal(new, replaced, audit)
+    }
+    fn close_proposal(
+        &self,
+        id: &str,
+        state: crate::domain::proposal::State,
+        by: Option<&str>,
+        note: Option<&str>,
+        audit: &crate::domain::audit::AuditEvent,
+    ) -> Result<Option<crate::domain::proposal::Proposal>, StoreError> {
+        self.inner.close_proposal(id, state, by, note, audit)
+    }
+    fn approve_proposal(
+        &self,
+        proposal: &crate::domain::proposal::Proposal,
+        changes: &[crate::domain::proposal::Change],
+        seen: &[crate::domain::proposal::Before],
+        audit: &crate::domain::audit::AuditEvent,
+    ) -> Result<
+        Result<crate::domain::proposal::Proposal, Vec<crate::domain::proposal::Before>>,
+        StoreError,
+    > {
+        self.inner.approve_proposal(proposal, changes, seen, audit)
+    }
+    fn roles(&self) -> Result<Vec<crate::domain::proposal::Role>, StoreError> {
+        self.inner.roles()
+    }
+    fn set_role(
+        &self,
+        agent: &AgentIdentity,
+        text: &str,
+        audit: &crate::domain::audit::AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.inner.set_role(agent, text, audit)
+    }
+}
+
 impl Store for CountingStore {
     fn create_namespace(
         &self,

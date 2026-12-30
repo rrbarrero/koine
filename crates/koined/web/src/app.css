@@ -296,6 +296,37 @@
   .host {
     @apply bg-background overflow-hidden rounded-xl border;
   }
+  /* What agents propose. The texts always show whole. */
+  .proposal {
+    @apply bg-background grid gap-4 rounded-xl border border-amber-300 p-4 dark:border-amber-500/40;
+  }
+  .proposal-reason {
+    @apply border-s-2 ps-3 text-sm wrap-anywhere whitespace-pre-wrap;
+  }
+  .proposal-item {
+    @apply grid gap-2 border-t pt-3;
+  }
+  .proposal-item[data-danger="true"] {
+    @apply border-destructive/40 bg-destructive/5 rounded-lg border p-3;
+  }
+  .proposal-text {
+    @apply bg-muted/50 rounded-lg p-3 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap;
+  }
+  .proposal-text del {
+    @apply bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-200;
+  }
+  .proposal-text ins {
+    @apply bg-green-100 text-green-900 no-underline dark:bg-green-950 dark:text-green-200;
+  }
+  .invisible-char {
+    @apply mx-px rounded bg-amber-200 px-1 font-mono text-[0.6875rem] font-semibold text-amber-950;
+  }
+  .proposal-warn {
+    @apply rounded-lg bg-amber-100 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100;
+  }
+  .proposal-decided > summary {
+    @apply text-muted-foreground hover:text-foreground w-fit cursor-pointer text-sm;
+  }
   .host[data-dormant="true"] {
     @apply border-dashed bg-transparent;
   }

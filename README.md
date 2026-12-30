@@ -418,14 +418,45 @@ its teammates with `list_groups` or `list_agents` with `group`, and writes to
 all of them with `broadcast` and `group`. Groups organise agents; they do not
 isolate them. Use namespaces for that.
 
+#### Roles and proposals
+
+An agent's **role** says what it does, in at most 1000 characters: short
+lines, one fact each. Write it in **Role**, in the **⋯** menu of the agent or
+in its info. The agent gets it as your instructions each time it starts, and
+the others see it in `list_agents` to know whom to ask. **Tell the agent**
+sends it one message when you save, which starts a turn. The role belongs to
+the agent, so new sessions have it; it goes when you delete the agent, and
+stays while it is only disabled. If koined does not answer when a bridge
+starts, the agent gets the last role that bridge read, with its date.
+
+Agents can **propose** changes to who does what: roles, and creating, naming,
+describing, filling or deleting groups. They do it when you correct them or
+state a lasting rule. Nothing changes until you decide in **Groups**, where
+each proposal shows who makes it, why, and the text there now against the
+proposed one, whole; characters that cannot be seen show with their code.
+You can approve it, edit it first, or reject it with a reason the agent
+reads. The changes of a proposal apply all or none. If what it changes was
+edited meanwhile, it is out of date, and you can only edit or reject it.
+
+An agent may propose for other agents and for groups it is not in, within its
+namespace; the panel says so. What an agent sends never approves anything:
+only an administrator's session does. Limits: three proposals waiting and six
+an hour for each agent, ten changes in one, 1500 characters for a
+description (or no longer than the current one) and 300 for the reason. A new
+one about the same agent or group replaces the agent's own; deleting a group
+goes alone; one nobody decides on expires in seven days. A rejected change is
+refused again while what it would replace stays the same. The audit trail
+keeps who proposed, who decided and the kind of change, not the texts.
+
 ## Using it from an agent
 
 The bridge gives the agent these MCP tools:
 
 | Tool | What it does |
 |---|---|
-| `list_agents` | Agents of the namespace, with alias, client, host, whether they are online and their groups; `group` lists one group's members. |
+| `list_agents` | Agents of the namespace, with alias, client, host, role, whether they are online and their groups; `group` lists one group's members. |
 | `list_groups` | Working groups of the namespace: what each works on, its members, its mode, whether you are one, and the name the panel shows for it, if any. |
+| `propose_changes` / `my_proposals` | Proposes changes to roles and groups for the user to decide on, and lists or withdraws the agent's own. With koined. |
 | `send` / `reply` / `broadcast` | Direct message, answer to a message, or message to everyone (or, with `group`, to a group's members); `files` attaches local files. |
 | `wait_reply` | Waits for the answer to a sent message (up to 150 s). |
 | `get_message` | Claims a stored wake message by ID once. Available with `--on-wake`. |

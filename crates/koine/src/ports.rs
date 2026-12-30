@@ -52,6 +52,14 @@ pub trait BusPort: Send + Sync {
     async fn shutdown(&self);
 }
 
+/// Where the last role koined gave is kept, for a start without koined.
+pub trait RoleStore: Send + Sync {
+    /// The one kept.
+    fn load(&self) -> Option<crate::app::role::SavedRole>;
+    /// Keeps `role`, or forgets it when there is none.
+    fn save(&self, role: Option<&crate::app::role::SavedRole>) -> anyhow::Result<()>;
+}
+
 /// Where an alias changed while the agent runs is kept for its next start.
 pub trait AliasStore: Send + Sync {
     /// Keeps `alias`.
@@ -341,8 +349,8 @@ pub trait PauseMarker: Send + Sync {
 /// Why koined did not do a task request.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TaskApiError {
-    /// This koined has no tasks (older than the bridge).
-    #[error("koined does not support tasks yet: update koined")]
+    /// This koined has no such thing (older than the bridge).
+    #[error("koined does not support this yet: update koined")]
     Unsupported,
     /// koined refused it; the message says why.
     #[error("{0}")]

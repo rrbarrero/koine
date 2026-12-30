@@ -12,6 +12,7 @@ pub mod live;
 pub mod mqtt_access;
 pub mod operator;
 pub mod passwords;
+pub mod proposals;
 pub mod push;
 pub mod reserves;
 pub mod revoke;

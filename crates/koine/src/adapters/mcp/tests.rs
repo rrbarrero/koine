@@ -883,8 +883,11 @@ async fn longest(target: Arc<dyn TargetAdapter>, descriptions: &[String]) -> Str
     let inbox = Inbox::new(target.clone(), None, None);
     let svc = BridgeService::new(bus, inbox, target, None, None, None)
         .with_wait_command(true)
-        .with_tasks(Some(Arc::new(FakeTasks::default())));
+        .with_tasks(Some(Arc::new(Roles::new(Ok(
+            json!({ id.as_str(): role(&"ñ".repeat(1000)) }),
+        )))));
     svc.load_my_groups(Duration::ZERO).await;
+    svc.load_my_role(Duration::from_secs(1)).await;
     svc.instructions()
 }
 
@@ -913,6 +916,7 @@ async fn the_instructions_fit_in_every_client_and_never_cut_a_description() {
             assert!(units <= crate::app::instructions::BUDGET, "{units}: {text}");
             assert_eq!(text.contains("koine wait --agent"), wait, "{text}");
             assert!(text.contains(target.instructions()), "{text}");
+            assert!(text.contains(&"ñ".repeat(1000)), "the role goes whole");
             assert!(text.ends_with(crate::app::service::TASKS), "{text}");
             assert!(
                 !text.contains("Revisión — cada") || text.contains(long.trim_end()),
@@ -925,7 +929,7 @@ async fn the_instructions_fit_in_every_client_and_never_cut_a_description() {
             );
             // Claude Code kept only 2048 before 2.1.296: how to answer
             // and receive still arrives there.
-            let head = text.find("\n\nYou are in").unwrap_or(text.len());
+            let head = text.find("\n\nYour role").unwrap();
             if wait && descriptions.len() == 2 {
                 let head = crate::app::instructions::units(&text[..head]);
                 assert!(head <= 2048, "{head}");
@@ -950,5 +954,153 @@ async fn no_tool_description_gets_near_the_length_clients_cut() {
     for tool in tools {
         let units = crate::app::instructions::units(tool["description"].as_str().unwrap());
         assert!(units <= 1500, "{}: {units}", tool["name"]);
+    }
+}
+
+/// koined's roles: an answer, an error, or none at all.
+struct Roles {
+    answer: std::sync::Mutex<Result<Value, crate::ports::TaskApiError>>,
+    hangs: bool,
+}
+
+impl Roles {
+    fn new(answer: Result<Value, crate::ports::TaskApiError>) -> Self {
+        Self {
+            answer: std::sync::Mutex::new(answer),
+            hangs: false,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::ports::TaskApi for Roles {
+    async fn get(&self, path: &[&str]) -> Result<Value, crate::ports::TaskApiError> {
+        assert_eq!(path, ["roles"]);
+        if self.hangs {
+            std::future::pending::<()>().await;
+        }
+        self.answer
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|r| json!({ "roles": r }))
+    }
+    async fn post(&self, _: &[&str], _: Value) -> Result<Value, crate::ports::TaskApiError> {
+        unreachable!()
+    }
+}
+
+fn role(text: &str) -> Value {
+    json!({"text": text, "updated_at": "2026-12-30T10:00:00Z"})
+}
+
+/// A bridge starting with `api` and the role file of `dir`.
+async fn starting(api: Roles, dir: &std::path::Path) -> BridgeService {
+    let bus = Arc::new(FakeBus::new("me", vec![card("me"), card("bob")]));
+    let target: Arc<dyn TargetAdapter> = Arc::new(generic::GenericTarget);
+    let inbox = Inbox::new(target.clone(), None, None);
+    let me = AgentIdentity::parse("default:me").unwrap();
+    let file = crate::adapters::role_file::RoleFile::new(dir, &me);
+    let svc = BridgeService::new(bus, inbox, target, None, None, None)
+        .with_tasks(Some(Arc::new(api)))
+        .with_role_store(Some(Arc::new(file)));
+    svc.load_my_role(Duration::from_millis(200)).await;
+    svc
+}
+
+#[tokio::test]
+async fn an_agent_starts_with_its_role_even_if_koined_does_not_answer() {
+    use crate::ports::TaskApiError::{Failed, Unsupported};
+    let dir = tempfile::tempdir().unwrap();
+    let start = |answer| starting(Roles::new(answer), dir.path());
+    let down = || Err(Failed("down".into()));
+
+    let text = start(down()).await.instructions();
+    assert!(text.contains("your role could not be read"), "{text}");
+    assert!(text.contains("session_status"), "{text}");
+
+    let both = json!({"me": role("Deploys.\nNever codes."), "bob": role("Reviews")});
+    let svc = start(Ok(both)).await;
+    let text = svc.instructions();
+    assert!(
+        text.contains("Your role, set by the user in koine") && text.contains("Never codes."),
+        "{text}"
+    );
+    assert!(!text.contains("Reviews") && !text.contains("did not answer"));
+    let status = svc.session_status(None).await;
+    assert_eq!(status["role"]["text"], "Deploys.\nNever codes.");
+    assert_eq!(status["role_note"], Value::Null);
+    let agents = svc.list_agents(false, None).await.unwrap();
+    let bob = agents.iter().find(|a| a["id"] == "bob").unwrap();
+    assert_eq!(bob["role"], "Reviews");
+
+    // Down, or silent: the copy, saying how old it is.
+    let silent = Roles {
+        hangs: true,
+        ..Roles::new(down())
+    };
+    for api in [Roles::new(down()), silent] {
+        let begun = std::time::Instant::now();
+        let svc = starting(api, dir.path()).await;
+        assert!(begun.elapsed() < Duration::from_secs(2), "bounded");
+        let text = svc.instructions();
+        assert!(text.contains("Never codes."), "{text}");
+        assert!(text.contains("this is the role it gave on 20"), "{text}");
+    }
+    let status = start(down()).await.session_status(None).await;
+    assert_eq!(status["role"]["text"], "Deploys.\nNever codes.");
+    assert!(status["role_note"].as_str().unwrap().contains("not answer"));
+
+    // An older koined keeps no roles: no role, no tools, and the copy stays.
+    let svc = start(Err(Unsupported)).await;
+    assert!(!svc.has_roles());
+    let text = svc.instructions();
+    assert!(!text.contains("Your role") && !text.contains("propose_changes"));
+    assert!(start(down()).await.instructions().contains("Never codes."));
+
+    // It answers that there is none: the copy goes.
+    let text = start(Ok(json!({"bob": role("Reviews")})))
+        .await
+        .instructions();
+    assert!(!text.contains("Your role"), "{text}");
+    let text = start(down()).await.instructions();
+    assert!(text.contains("could not be read"), "{text}");
+}
+
+#[tokio::test]
+async fn proposals_go_to_koined_as_they_are() {
+    let fake = Arc::new(FakeTasks::default());
+    let mut setup = generic();
+    setup.tasks = Some(fake.clone());
+    let mut c = setup.start().await;
+    let changes = json!([
+        {"kind": "set_role", "agent": "bob", "role": "Reviews"},
+        {"kind": "add_members", "group": "ops", "members": ["bob"]},
+    ]);
+    c.ok(
+        "propose_changes",
+        json!({"reason": "\"Bob reviews\"", "changes": changes}),
+    )
+    .await;
+    c.ok("my_proposals", json!({})).await;
+    c.ok("my_proposals", json!({"withdraw": "pr-1"})).await;
+    let calls = fake.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls[0],
+        (
+            "proposals".to_owned(),
+            json!({"reason": "\"Bob reviews\"", "changes": changes})
+        )
+    );
+    assert_eq!(calls[1].0, "proposals");
+    assert_eq!(calls[2].0, "proposals/pr-1/withdraw");
+    let bad = json!({"reason": "x", "changes": [{"kind": "approve"}]});
+    c.call("propose_changes", bad).await;
+    assert_eq!(fake.calls.lock().unwrap().len(), 3, "no such change");
+
+    let mut c = generic().start().await;
+    let names: Vec<Value> = c.tools().await.iter().map(|t| t["name"].clone()).collect();
+    for tool in super::PROPOSAL_TOOLS {
+        assert!(!names.contains(&json!(tool)), "no koined, no {tool}");
     }
 }

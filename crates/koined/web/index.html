@@ -76,7 +76,7 @@
     <div id="sections" class="rail-tabs" role="tablist" aria-orientation="vertical">
       <button type="button" role="tab" data-view="chats" aria-selected="true" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="rail-label">Chats</span><span id="nav-approvals-badge" class="nav-approval-badge tabular-nums" hidden></span></button>
       <button type="button" role="tab" data-view="agents" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 5h16v11H4z"/><path d="M8 20h8"/><path d="M12 16v4"/></svg><span class="rail-label">Agents</span></button>
-      <button type="button" role="tab" data-view="groups" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span class="rail-label">Groups</span></button>
+      <button type="button" role="tab" data-view="groups" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span class="rail-label">Groups</span><span id="nav-proposals-badge" class="nav-approval-badge tabular-nums" title="Proposals to decide" hidden></span></button>
       <button type="button" role="tab" data-view="tasks" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span class="rail-label">Tasks</span><span id="nav-review-badge" class="nav-approval-badge tabular-nums" title="Tasks to review" hidden></span></button>
       <button type="button" role="tab" data-view="activity" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="rail-label">Activity</span></button>
     </div>
@@ -287,6 +287,15 @@
           <button id="group-new" type="button" class="btn" data-size="sm">New group</button>
         </div>
       </div>
+      <section id="proposals" class="grid gap-3" aria-labelledby="proposals-heading" hidden>
+        <h2 id="proposals-heading" class="text-base font-semibold outline-none" tabindex="-1">Proposals</h2>
+        <div id="proposals-open" class="grid gap-3"></div>
+        <details id="proposals-decided" class="proposal-decided" hidden>
+          <summary>Decided lately</summary>
+          <ul id="proposals-decided-list" class="grid gap-2 pt-2"></ul>
+        </details>
+      </section>
+
       <div id="groups-list" class="grid gap-2"></div>
       <div id="groups-empty" class="empty-note" hidden>
         <p>No groups yet. A group lets several agents work on one task and talk to each other.</p>
@@ -615,6 +624,36 @@
   </div>
 </dialog>
 
+<dialog id="role-dialog" class="dialog" aria-labelledby="role-heading">
+  <div class="w-[min(36rem,calc(100vw-2rem))] max-w-none!">
+    <form id="role-form" class="grid gap-4">
+      <header>
+        <h2 id="role-heading">Role</h2>
+        <p>What this agent does, for itself and for the others. It gets it as your instructions each time it starts; the others see it to know whom to ask.</p>
+      </header>
+      <section class="grid gap-1.5">
+        <label class="label" for="role-text">Role</label>
+        <textarea class="textarea min-h-40" id="role-text" aria-describedby="role-count role-changed role-error" placeholder="Short lines, one fact each."></textarea>
+        <div class="text-muted-foreground flex flex-wrap justify-between gap-x-4 text-xs">
+          <span id="role-changed"></span><span id="role-count" class="tabular-nums"></span>
+        </div>
+        <div id="role-invisible" class="empty:hidden"></div>
+        <p id="role-error" class="text-destructive text-sm empty:hidden" role="alert"></p>
+      </section>
+      <label class="flex items-start gap-2 text-sm">
+        <input id="role-notify" type="checkbox" class="input mt-0.5" checked aria-describedby="role-notify-hint">
+        <span class="grid gap-0.5">
+          <span class="font-medium">Tell the agent</span>
+          <span id="role-notify-hint" class="text-muted-foreground text-xs">If it is connected it gets one message, which starts a turn. Without it, it reads the new role when it next starts.</span>
+        </span>
+      </label>
+      <footer class="flex flex-wrap justify-end gap-2">
+        <button class="btn" data-variant="outline" type="button" data-close-dialog>Cancel</button>
+        <button id="role-save" class="btn" type="submit">Save</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
 <dialog id="group-rename-dialog" class="dialog" aria-labelledby="group-rename-heading">
   <div class="w-[min(28rem,calc(100vw-2rem))] max-w-none!">
     <form id="group-rename-form" class="grid gap-4">

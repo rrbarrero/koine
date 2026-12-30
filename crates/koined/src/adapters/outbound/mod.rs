@@ -11,6 +11,7 @@ mod sqlite_devices;
 mod sqlite_events;
 mod sqlite_favorites;
 mod sqlite_host_labels;
+mod sqlite_proposals;
 mod sqlite_reserves;
 mod sqlite_tasks;
 

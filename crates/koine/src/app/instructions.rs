@@ -117,6 +117,8 @@ pub struct Parts<'a> {
     pub identity: String,
     /// How messages arrive in this client.
     pub delivery: String,
+    /// The agent's role, with its leading blank line; empty without one.
+    pub role: String,
     /// The agent's groups.
     pub groups: &'a [MyGroup],
     /// How group tasks work; empty without them.
@@ -125,7 +127,7 @@ pub struct Parts<'a> {
 
 /// The instructions, within [`BUDGET`].
 pub fn build(parts: &Parts<'_>) -> String {
-    let mut text = format!("{}\n\n{}", parts.identity, parts.delivery);
+    let mut text = format!("{}\n\n{}{}", parts.identity, parts.delivery, parts.role);
     let tasks = match parts.tasks {
         "" => String::new(),
         t => format!("\n\n{t}"),

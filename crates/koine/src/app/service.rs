@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use koine_protocol::alias::{self, ResolveError};
@@ -17,9 +18,11 @@ use crate::app::guard::{DEFAULT_SENDS_PER_MIN, OutboundGuard, Outgoing};
 use crate::app::inbox::{Inbox, InboxStatus, TimeoutOutOfRange, WaitMessageOutcome};
 use crate::app::instructions::{self, MyGroup, Parts};
 use crate::app::reserve::QuotaGate;
+use crate::app::role::{MyRole, Role, SavedRole};
 use crate::app::wake::{Claim, Wake};
 use crate::ports::{
-    AliasStore, BlobStore, BusPort, Inbound, TargetAdapter, TaskApi, TaskApiError, WaitWatch,
+    AliasStore, BlobStore, BusPort, Inbound, RoleStore, TargetAdapter, TaskApi, TaskApiError,
+    WaitWatch,
 };
 
 /// Default and maximum `wait_reply` timeout, so it fits the MCP call timeout.
@@ -163,6 +166,11 @@ pub struct BridgeService {
     /// The agent's groups when it started or last changed its alias, for
     /// the instructions.
     my_groups: Arc<std::sync::RwLock<Vec<MyGroup>>>,
+    /// The agent's role as last read, and where a copy is kept.
+    my_role: Arc<std::sync::RwLock<MyRole>>,
+    role_store: Option<Arc<dyn RoleStore>>,
+    /// Whether koined keeps roles and proposals, as far as is known.
+    has_roles: Arc<AtomicBool>,
     /// Whether `koine wait` works with this bridge.
     wait_command: bool,
     /// Whether one ran and stopped.
@@ -198,6 +206,9 @@ impl BridgeService {
             wake,
             signer,
             my_groups: Arc::default(),
+            my_role: Arc::default(),
+            role_store: None,
+            has_roles: Arc::new(AtomicBool::new(true)),
             wait_command: false,
             wait_watch: None,
             alias: Arc::default(),
@@ -420,6 +431,69 @@ impl BridgeService {
             })
     }
 
+    /// Keeps the last role read in `store`.
+    #[must_use]
+    pub fn with_role_store(mut self, store: Option<Arc<dyn RoleStore>>) -> Self {
+        self.role_store = store;
+        self
+    }
+
+    /// Whether koined keeps roles and takes proposals. An older one does
+    /// not, which [`Self::load_my_role`] finds out.
+    pub fn has_roles(&self) -> bool {
+        self.has_tasks() && self.has_roles.load(Ordering::Relaxed)
+    }
+
+    /// The role of each agent of the namespace, waiting for koined at most
+    /// `limit`. This agent's own is remembered, and kept for its next start.
+    async fn read_roles(&self, limit: Duration) -> BTreeMap<String, Role> {
+        let Some(api) = &self.tasks else {
+            return BTreeMap::new();
+        };
+        let answer = tokio::time::timeout(limit, api.get(&["roles"]))
+            .await
+            .unwrap_or_else(|_| Err(TaskApiError::Failed("no answer in time".into())))
+            .and_then(|mut v| {
+                serde_json::from_value::<BTreeMap<String, Role>>(v["roles"].take())
+                    .map_err(|e| TaskApiError::Failed(e.to_string()))
+            });
+        let saved = || self.role_store.as_ref().and_then(|s| s.load());
+        let (mine, roles) = match answer {
+            Ok(roles) => {
+                let mine = roles.get(self.bus.identity().agent_id().as_str()).cloned();
+                let keep = mine.clone().map(|role| SavedRole {
+                    role,
+                    read_at: chrono::Utc::now(),
+                });
+                if let Some(store) = &self.role_store
+                    && let Err(e) = store.save(keep.as_ref())
+                {
+                    tracing::warn!("could not keep the role: {e:#}");
+                }
+                (mine.map_or(MyRole::None, MyRole::Set), roles)
+            }
+            Err(TaskApiError::Unsupported) => {
+                self.has_roles.store(false, Ordering::Relaxed);
+                (MyRole::None, BTreeMap::new())
+            }
+            Err(e) => {
+                tracing::warn!("could not read the roles: {e}");
+                (
+                    saved().map_or(MyRole::Unread, MyRole::Saved),
+                    BTreeMap::new(),
+                )
+            }
+        };
+        *self.my_role.write().expect("my role") = mine;
+        roles
+    }
+
+    /// Reads the agent's role for the instructions, waiting at most
+    /// `limit`. Done before the MCP handshake.
+    pub async fn load_my_role(&self, limit: Duration) {
+        self.read_roles(limit).await;
+    }
+
     /// Reads the agent's working groups (waiting up to `limit` for them to
     /// arrive) so the instructions tell the agent what each is for. Done
     /// before the MCP handshake, and again when the alias changes.
@@ -490,6 +564,7 @@ impl BridgeService {
         let groups = self.bus.groups().await;
         let only = group.map(|g| self.find_group(&groups, g)).transpose()?;
         let conflicts = alias::conflicts(&cards);
+        let roles = self.read_roles(ROLES_WAIT).await;
         Ok(cards
             .iter()
             .filter(|c| !online_only || c.online)
@@ -502,6 +577,9 @@ impl BridgeService {
                 v["alias"] = json!(c.effective_alias());
                 if let Some(others) = conflicts.get(&c.id) {
                     v["alias_conflict"] = json!(others);
+                }
+                if let Some(role) = roles.get(c.id.as_str()) {
+                    v["role"] = json!(role.text);
                 }
                 let of = groups.of(&c.id);
                 if !of.is_empty() {
@@ -1050,6 +1128,10 @@ impl BridgeService {
             last_error,
             hard_failed,
         } = self.inbox.status().await;
+        self.read_roles(ROLES_WAIT).await;
+        let role = self.my_role.read().expect("my role").clone();
+        let (role, role_note) = role.status();
+        let role = role.map(|r| json!(r));
         let me = self.bus.identity().agent_id();
         let groups: Vec<Value> = self
             .bus
@@ -1064,6 +1146,8 @@ impl BridgeService {
             "agent_id": self.bus.identity().agent_id(),
             "alias": self.bus.alias(),
             "namespace": self.bus.identity().namespace(),
+            "role": role,
+            "role_note": role_note,
             "groups": groups,
             "target": self.target.kind().as_str(),
             "session": session,
@@ -1261,11 +1345,24 @@ impl BridgeService {
         instructions::build(&Parts {
             identity,
             delivery: format!("{}{}", self.target.instructions(), self.wait_instructions()),
+            role: format!(
+                "{}{}",
+                self.my_role.read().expect("my role").instructions(),
+                if self.has_roles() { PROPOSE } else { "" }
+            ),
             groups: &self.my_groups.read().expect("my groups"),
             tasks: if self.has_tasks() { TASKS } else { "" },
         })
     }
 }
+
+/// How long a tool waits for the roles.
+const ROLES_WAIT: Duration = Duration::from_secs(3);
+
+/// Clients may hide the tools until they are searched for, so the
+/// instructions name the one that proposes.
+const PROPOSE: &str = "\n\nWhen the user says something lasting about who does what, offer to \
+                       propose it with propose_changes.";
 
 /// How group tasks work, for the instructions; the tools say the rest.
 pub(crate) const TASKS: &str = "A group may have tasks the user wrote in the panel: list_tasks shows them. Its \

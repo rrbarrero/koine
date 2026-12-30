@@ -709,6 +709,7 @@ struct Feed {
     sent_favorites: Option<String>,
     star_changes: tokio::sync::broadcast::Receiver<crate::domain::starred::StarChange>,
     task_changes: tokio::sync::broadcast::Receiver<()>,
+    proposal_changes: tokio::sync::broadcast::Receiver<()>,
     /// Last pending list sent, so an unchanged list is not sent again.
     sent_approvals: Option<String>,
     operator: Arc<Operator>,
@@ -849,6 +850,13 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
                     ),
                     Err(RecvError::Closed) => return None,
                 },
+                // And the proposals and roles.
+                tick = feed.proposal_changes.recv() => match tick {
+                    Ok(()) | Err(RecvError::Lagged(_)) => feed.pending.push_back(
+                        Event::default().event("proposals").data("changed"),
+                    ),
+                    Err(RecvError::Closed) => return None,
+                },
                 _ = feed.recheck.tick() => {
                     // Logout or expiry ends the feed.
                     if feed.admin.authorize(Some(&feed.session_id), None, false).await.is_err() {
@@ -866,7 +874,8 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
 /// (`approvals`), the host labels (`host_labels`) and the favorite chats
 /// (`favorites`, the whole list) at the start and
 /// whenever they change, `starred` for each star put on a message or taken
-/// from it, and `tasks` whenever the group tasks change.
+/// from it, `tasks` whenever the group tasks change and
+/// `proposals` whenever proposals or roles do.
 pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return error(&e);
@@ -888,6 +897,7 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
         sent_favorites: None,
         star_changes: state.starred.follow(),
         task_changes: state.tasks.follow(),
+        proposal_changes: state.proposals.follow(),
         host_labels: state.host_labels.clone(),
         sent_approvals: None,
         operator: state.operator.clone(),

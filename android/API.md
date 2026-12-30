@@ -60,6 +60,7 @@ No reintentes solo un envío de mensaje que haya fallado por red: no hay clave d
 | `favorites` | `[{kind: "agent"|"group", id: "<namespace>:<nombre>"}]`: lista completa de favoritos compartidos |
 | `starred` | Un mensaje destacado o que deja de estarlo (formato en 5.1) |
 | `tasks` | Ignóralo en esta versión |
+| `proposals` | `changed`, sin datos: recarga `GET /api/v1/admin/proposals` (formato en 5.2) |
 
 - Ignora eventos y campos JSON que no conozcas.
 - Al conectar recibes `snapshot`, `approvals` y `host_labels`. Los mensajes perdidos **no** se reenvían: en cada reconexión recarga `GET /conversations`, el chat abierto y, si se ve, la lista de destacados.
@@ -143,6 +144,35 @@ Los comparten el panel y la app. koined no borra un mensaje destacado mientras t
 
 Evento SSE `starred`: `{peer, direction, id, group, starred_at}`, con `group` a `null` en un chat con un agente y `starred_at` a `null` cuando se quita la estrella. Si se perdieron cambios llega `{"reload": true}`: vuelve a pedir `/starred`. No trae el texto ni se envía nada al conectar.
 
+### 5.2 Roles y propuestas
+
+Un agente propone cambios de roles y grupos; solo decide el operador. Un koined anterior a esta función responde 404: oculta la sección.
+
+| Método y ruta | Uso |
+|---|---|
+| `GET /api/v1/admin/proposals` | `{open:[…], decided:[…], roles:[{agent, role, updated_at, updated_by}]}`. `decided` trae las 20 últimas aprobadas o rechazadas |
+| `POST /api/v1/admin/proposals/{id}/approve` | `{version, changes?}` (CSRF) → 204. `version` es la que se mostró. `changes` es la versión del operador; sin él, se aprueba tal cual. 400 si un texto no vale; 409 si ya se decidió o lo que cambia se editó: recarga |
+| `POST /api/v1/admin/proposals/{id}/reject` | `{reason}` (CSRF), puede ir vacío, máximo 1000 caracteres → 204; 409 si ya se decidió |
+| `PUT /api/v1/admin/agents/{id}/role` | `{role, notify}` (CSRF) → 204. Vacío quita el rol; máximo 1000 caracteres. Con `notify`, el agente conectado recibe un mensaje y empieza un turno |
+
+Propuesta abierta: `{id, agent, reason, items:[…], created_at, expires_at, out_of_date, version}`. Cada elemento lleva el cambio y además `before` (lo que había al proponer), `now` (lo que hay ahora), `others` (afecta a otro agente o a un grupo en el que no está quien propone) y `out_of_date`.
+
+| `kind` | Campos | En `before` y `now` |
+|---|---|---|
+| `set_role` | `agent`, `role` (vacío: quitarlo) | `role` |
+| `describe_group` | `group`, `description` | `description` |
+| `create_group` | `group`, `description`, `members[]` | |
+| `rename_group` | `group`, `shown_name` (vacío: su propio nombre) | `shown_name` |
+| `add_members`, `remove_members` | `group`, `members[]` | `members`: los nombrados que ya están |
+| `delete_group` | `group` | `description`, `members`, `coordinator`, `substitute`, `open_tasks[{id, title}]` |
+
+- `now.problem`: motivo por el que no se puede aplicar (falta el grupo o el agente).
+- Con `out_of_date`, no ofrezcas aprobar tal cual: solo editar contra `now` o rechazar.
+- Al editar se pueden quitar cambios, textos y miembros, pero no añadir cambios ni cambiar a quién afectan. En `changes` manda solo `kind` y los campos de la tabla.
+- Lo que se aprueba pasa a ser una instrucción del operador para los agentes. Muestra el texto **entero**, como texto plano, y señala con su código los caracteres que no se ven (`isInvisible` en `app.js`).
+- `delete_group` va siempre solo. Pide confirmación y muestra miembros y tareas abiertas.
+- Las longitudes se cuentan en unidades UTF-16, como `String.length`.
+
 ## 6. Aprobaciones
 
 | Método y ruta | Uso |
@@ -206,10 +236,11 @@ El secreto se guarda cifrado con una clave de Keystore que exige huella.
 ## Avisos
 - `PUT /api/v1/admin/devices/{id}/push` `{fcm_token}` → 204. Llámalo tras el alta y cada vez que FCM cambie el token. Una sesión de dispositivo solo puede tocar el suyo (403).
 - `DELETE /api/v1/admin/devices/{id}/push` → 204.
-- Mensaje FCM, solo datos: `{"v":"1","type":"approval"|"approval_resolved"|"message","id":"…"}`.
+- Mensaje FCM, solo datos: `{"v":"1","type":"approval"|"approval_resolved"|"message"|"proposal","id":"…"}`.
   - `approval`: `id` de la aprobación. Prioridad alta; caduca con ella.
   - `approval_resolved`: decidida, cancelada o caducada. Quita la notificación de ese `id`.
   - `message`: `id` del mensaje. No hay endpoint para buscarlo por id: mira los no leídos en `GET /conversations`.
+  - `proposal`: `id` de una propuesta por decidir. Una por propuesta; no hay aviso cuando se decide. Al tocarla, abre la lista de propuestas.
 - Los avisos pueden perderse, repetirse o llegar tarde: al abrir la app, recarga siempre. Ignora tipos y versiones que no conozcas.
 - Sin sesión válida, muestra un aviso genérico. Aprobar o denegar desde el aviso exige desbloquear el móvil, y con `truncated` no se ofrece aprobar.
 - Si `push_available` es falso, explica que el bus no envía avisos.

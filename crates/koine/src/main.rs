@@ -736,14 +736,21 @@ async fn bridge(
         configured_alias,
         alias_file.map(|f| Arc::new(f) as Arc<dyn koine::ports::AliasStore>),
     )
+    .with_role_store(quota::default_state_dir().map(|dir| {
+        Arc::new(koine::adapters::role_file::RoleFile::new(&dir, &identity))
+            as Arc<dyn koine::ports::RoleStore>
+    }))
     .with_send_limit(args.max_sends_per_min)
     .with_wait_command(announces)
     .with_wait_watch(wait_watch)
     .with_quota_gate(gate.clone())
     .with_tasks(tasks)
     .with_task_work(task_work);
-    // The instructions name the agent's groups: wait briefly for them.
-    service.load_my_groups(GROUPS_WAIT).await;
+    // The instructions name the agent's groups and role: wait briefly.
+    tokio::join!(
+        service.load_my_groups(GROUPS_WAIT),
+        service.load_my_role(GROUPS_WAIT),
+    );
     let server = McpServer::new(service);
     match args.http_listen {
         Some(listen) => serve_http(server, listen, wake.as_ref()).await?,
