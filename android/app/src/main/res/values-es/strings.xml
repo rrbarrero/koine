@@ -478,4 +478,13 @@
     <string name="roles_action_save">Guardar rol</string>
     <string name="roles_toast_saved">Rol guardado.</string>
     <string name="roles_error_network_uncertain">Falló la conexión antes de confirmar el cambio de rol. Se ha recargado el estado actual.</string>
+
+    <!-- Avisos de propuestas -->
+    <string name="notif_channel_proposals">Propuestas</string>
+    <string name="notif_channel_proposals_desc">Avisos cuando un agente propone cambios de roles o grupos.</string>
+    <string name="notif_proposal_title">Propuesta de %1$s</string>
+    <string name="notif_proposal_body_one">1 cambio propuesto pendiente de decisión.</string>
+    <string name="notif_proposal_body_many">%1$d cambios propuestos pendientes de decisión.</string>
+    <string name="notif_public_proposal_title">Nueva propuesta en Koine</string>
+    <string name="notif_public_proposal_body">Desbloquea para revisarla en Koine.</string>
 </resources>

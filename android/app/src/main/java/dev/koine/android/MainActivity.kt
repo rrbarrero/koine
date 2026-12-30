@@ -564,6 +564,7 @@ class MainActivity : FragmentActivity() {
             }
             tab == "approvals" -> viewModel.queueSelectTabFromNotification(dev.koine.android.ui.MainTab.Approvals)
             tab == "chats" -> viewModel.queueSelectTabFromNotification(dev.koine.android.ui.MainTab.Chats)
+            tab == "proposals" -> viewModel.queueOpenProposalsFromNotification()
         }
     }
 }

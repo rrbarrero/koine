@@ -43,6 +43,7 @@ class KoineFirebaseMessagingService : FirebaseMessagingService() {
             restoreSession = { app.httpClient.restoreSession() },
             fetchApprovals = { app.httpClient.fetchApprovals() },
             fetchConversationsActivity = { app.httpClient.fetchConversationsActivity() },
+            fetchProposals = { app.httpClient.fetchProposals() },
             onCancelApproval = { id ->
                 KoineNotificationHelper.cancelApprovalNotification(this, id)
             },
@@ -52,6 +53,9 @@ class KoineFirebaseMessagingService : FirebaseMessagingService() {
             onConversations = { activity ->
                 val previews = fetchUnreadPreviews(app, activity)
                 app.messageNotifications.reconcile(request, activity, push = true, previews = previews)
+            },
+            onShowProposal = { proposal ->
+                KoineNotificationHelper.showProposalNotification(this, proposal)
             },
             onShowGeneric = { channelId, tag, notifId ->
                 if (channelId == KoineNotificationHelper.CHANNEL_MESSAGES) {

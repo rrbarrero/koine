@@ -20,6 +20,10 @@ class FcmPayloadParserTest {
             KoinePushEvent.Message("msg-9"),
             FcmPayloadParser.parse(mapOf("v" to "1", "type" to "message", "id" to "msg-9")),
         )
+        assertEquals(
+            KoinePushEvent.Proposal("pr-00000001"),
+            FcmPayloadParser.parse(mapOf("v" to "1", "type" to "proposal", "id" to "pr-00000001")),
+        )
     }
 
     @Test

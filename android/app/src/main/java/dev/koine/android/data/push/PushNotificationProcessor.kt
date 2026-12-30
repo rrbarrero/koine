@@ -1,9 +1,12 @@
 package dev.koine.android.data.push
 
 import dev.koine.android.data.model.ActiveSession
+import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ConversationsActivityResponse
+import dev.koine.android.data.model.Proposal
+import dev.koine.android.data.model.ProposalsOverview
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -22,9 +25,13 @@ internal class PushNotificationProcessor(
     private val restoreSession: suspend () -> ApiResult<ActiveSession?>,
     private val fetchApprovals: suspend () -> ApiResult<List<ApprovalItem>>,
     private val fetchConversationsActivity: suspend () -> ApiResult<ConversationsActivityResponse>,
+    private val fetchProposals: suspend () -> ApiResult<ProposalsOverview> = {
+        ApiResult.Failure(ApiError.NotFound("unused"))
+    },
     private val onCancelApproval: (String) -> Unit,
     private val onShowApproval: (ApprovalItem) -> Unit,
     private val onConversations: (ConversationsActivityResponse) -> Unit,
+    private val onShowProposal: (Proposal) -> Unit = {},
     private val onShowGeneric: (channelId: String, tag: String?, notifId: Int) -> Unit,
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
 ) {
@@ -51,6 +58,16 @@ internal class PushNotificationProcessor(
                 }
                 if (completed == null) {
                     showGenericMessage()
+                }
+            }
+
+            is KoinePushEvent.Proposal -> {
+                val completed = withTimeoutOrNull(timeoutMs) {
+                    handleProposal(event.id)
+                    true
+                }
+                if (completed == null) {
+                    showGenericProposal(event.id)
                 }
             }
         }
@@ -90,6 +107,26 @@ internal class PushNotificationProcessor(
         }
     }
 
+    private suspend fun handleProposal(proposalId: String) {
+        val session = resolveSession()
+        if (session == null) {
+            showGenericProposal(proposalId)
+            return
+        }
+        when (val res = fetchProposals()) {
+            is ApiResult.Success -> {
+                val match = res.value.open.firstOrNull { it.id == proposalId }
+                if (match != null) {
+                    onShowProposal(match)
+                }
+                // Already decided or expired -> stay silent.
+            }
+            is ApiResult.Failure -> {
+                showGenericProposal(proposalId)
+            }
+        }
+    }
+
     private suspend fun resolveSession(): ActiveSession? {
         return getCurrentSession() ?: (restoreSession() as? ApiResult.Success)?.value
     }
@@ -107,6 +144,14 @@ internal class PushNotificationProcessor(
             KoineNotificationHelper.CHANNEL_MESSAGES,
             null,
             MessageNotifications.GENERIC_ID,
+        )
+    }
+
+    private fun showGenericProposal(proposalId: String) {
+        onShowGeneric(
+            KoineNotificationHelper.CHANNEL_PROPOSALS,
+            KoineNotificationHelper.proposalTag(proposalId),
+            proposalId.hashCode(),
         )
     }
 

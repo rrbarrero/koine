@@ -6,6 +6,9 @@ import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ConversationsActivityResponse
+import dev.koine.android.data.model.Proposal
+import dev.koine.android.data.model.ProposalItem
+import dev.koine.android.data.model.ProposalsOverview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -169,5 +172,63 @@ class PushNotificationProcessorTest {
         assertEquals(1, shownMessages.size)
         assertEquals(2, shownMessages.single().agents.single().unread)
         assertEquals("default:alpha", shownMessages.single().agents.single().peer)
+    }
+
+    @Test
+    fun proposalFetchSuccessWhenOpenShowsNotificationAndWhenDecidedStaysSilent() = runBlocking {
+        val sampleProposal = Proposal(
+            id = "pr-100",
+            agent = "team:m-ann",
+            state = "open",
+            reason = "Update role",
+            items = listOf(ProposalItem(kind = "set_role", agent = "m-bob", role = "Ops")),
+            version = "v1",
+        )
+        val shown = mutableListOf<Proposal>()
+        val generics = mutableListOf<Triple<String, String?, Int>>()
+        val processor = PushNotificationProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchApprovals = { ApiResult.Success(emptyList()) },
+            fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
+            fetchProposals = { ApiResult.Success(ProposalsOverview(open = listOf(sampleProposal))) },
+            onCancelApproval = {},
+            onShowApproval = {},
+            onConversations = {},
+            onShowProposal = { shown += it },
+            onShowGeneric = { ch, tag, id -> generics += Triple(ch, tag, id) },
+        )
+
+        processor.handleEvent(KoinePushEvent.Proposal("pr-100"))
+        assertEquals(listOf("pr-100"), shown.map { it.id })
+        assertTrue(generics.isEmpty())
+
+        // Already decided (not in open list) -> stays silent
+        processor.handleEvent(KoinePushEvent.Proposal("pr-already-decided"))
+        assertEquals(1, shown.size)
+        assertTrue(generics.isEmpty())
+    }
+
+    @Test
+    fun proposalFetchFailureShowsGenericNotificationTaggedByProposalId() = runBlocking {
+        val generics = mutableListOf<Triple<String, String?, Int>>()
+        val processor = PushNotificationProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchApprovals = { ApiResult.Success(emptyList()) },
+            fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
+            fetchProposals = { ApiResult.Failure(ApiError.Network("offline")) },
+            onCancelApproval = {},
+            onShowApproval = {},
+            onConversations = {},
+            onShowProposal = {},
+            onShowGeneric = { ch, tag, id -> generics += Triple(ch, tag, id) },
+        )
+
+        processor.handleEvent(KoinePushEvent.Proposal("pr-200"))
+
+        assertEquals(1, generics.size)
+        assertEquals(KoineNotificationHelper.CHANNEL_PROPOSALS, generics[0].first)
+        assertEquals("proposal:pr-200", generics[0].second)
     }
 }

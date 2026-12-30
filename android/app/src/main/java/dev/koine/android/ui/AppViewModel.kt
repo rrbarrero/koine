@@ -205,6 +205,7 @@ class AppViewModel internal constructor(
 
     private var pendingDeepLinkChat: ChatTarget? = null
     private var pendingDeepLinkTab: MainTab? = null
+    private var pendingDeepLinkProposals: Boolean = false
     private var chatSync = ChatSyncState()
     private val favoriteJobs = mutableListOf<Job>()
     private val inFlightSends = mutableListOf<InFlightSend>()
@@ -1256,10 +1257,34 @@ class AppViewModel internal constructor(
 
     fun queueSelectTabFromNotification(tab: MainTab) {
         pendingDeepLinkChat = null
+        pendingDeepLinkProposals = false
         if (_uiState.value.screen == AppScreen.Main) {
             openTabFromNotification(tab)
         } else {
             pendingDeepLinkTab = tab
+        }
+    }
+
+    fun queueOpenProposalsFromNotification() {
+        pendingDeepLinkChat = null
+        pendingDeepLinkTab = null
+        if (_uiState.value.screen == AppScreen.Main) {
+            _uiState.update {
+                it.copy(
+                    selectedTab = MainTab.Agents,
+                    hasChosenInitialTab = true,
+                    openChat = null,
+                    showStarredScreen = false,
+                    showDevicesScreen = false,
+                    showSettingsScreen = false,
+                    showQuotasScreen = false,
+                    showSessionsScreen = false,
+                    showCreateGroupScreen = false,
+                )
+            }
+            openProposals()
+        } else {
+            pendingDeepLinkProposals = true
         }
     }
 
@@ -2232,9 +2257,14 @@ class AppViewModel internal constructor(
             pendingDeepLinkChat?.let { target ->
                 pendingDeepLinkChat = null
                 openChat(target)
-            } ?: pendingDeepLinkTab?.let { tab ->
-                pendingDeepLinkTab = null
-                openTabFromNotification(tab)
+            } ?: if (pendingDeepLinkProposals) {
+                pendingDeepLinkProposals = false
+                queueOpenProposalsFromNotification()
+            } else {
+                pendingDeepLinkTab?.let { tab ->
+                    pendingDeepLinkTab = null
+                    openTabFromNotification(tab)
+                }
             }
         }
         if (isInForeground) {

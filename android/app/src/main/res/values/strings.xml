@@ -478,4 +478,13 @@
     <string name="roles_action_save">Save role</string>
     <string name="roles_toast_saved">Role saved.</string>
     <string name="roles_error_network_uncertain">Connection failed before confirming the role change. Reloaded current state.</string>
+
+    <!-- Proposal push notifications -->
+    <string name="notif_channel_proposals">Proposals</string>
+    <string name="notif_channel_proposals_desc">Alerts when an agent proposes changes to roles or groups.</string>
+    <string name="notif_proposal_title">Proposal from %1$s</string>
+    <string name="notif_proposal_body_one">1 proposed change waiting for your decision.</string>
+    <string name="notif_proposal_body_many">%1$d proposed changes waiting for your decision.</string>
+    <string name="notif_public_proposal_title">New proposal in Koine</string>
+    <string name="notif_public_proposal_body">Unlock to review in Koine.</string>
 </resources>

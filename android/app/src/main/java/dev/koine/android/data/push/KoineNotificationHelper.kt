@@ -15,11 +15,13 @@ import androidx.core.content.ContextCompat
 import dev.koine.android.MainActivity
 import dev.koine.android.R
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.Proposal
 
 object KoineNotificationHelper {
 
     const val CHANNEL_APPROVALS = "koine_approvals"
     const val CHANNEL_MESSAGES = "koine_messages"
+    const val CHANNEL_PROPOSALS = "koine_proposals"
     const val EXTRA_OPEN_TAB = "koine_open_tab"
     const val EXTRA_CHAT_TYPE = "koine_chat_type"
     const val EXTRA_CHAT_ID = "koine_chat_id"
@@ -48,8 +50,18 @@ object KoineNotificationHelper {
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
+        val proposals = NotificationChannel(
+            CHANNEL_PROPOSALS,
+            context.getString(R.string.notif_channel_proposals),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = context.getString(R.string.notif_channel_proposals_desc)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+
         manager.createNotificationChannel(approvals)
         manager.createNotificationChannel(messages)
+        manager.createNotificationChannel(proposals)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -202,6 +214,56 @@ object KoineNotificationHelper {
             .notify(approvalTag(approvalId), approvalId.hashCode(), notification)
     }
 
+    fun proposalTag(proposalId: String): String = "proposal:$proposalId"
+
+    /**
+     * Shows one notification per proposal. Lockscreen publicVersion NEVER includes
+     * proposal text, reason, or agent name; tapping opens the Proposals list.
+     */
+    fun showProposalNotification(context: Context, proposal: Proposal) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val openIntent = PendingIntent.getActivity(
+            context,
+            proposalTag(proposal.id).hashCode(),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_OPEN_TAB, "proposals")
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val publicNotification = NotificationCompat.Builder(context, CHANNEL_PROPOSALS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.notif_public_proposal_title))
+            .setContentText(context.getString(R.string.notif_public_proposal_body))
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val agentName = proposal.agent.substringAfter(':', proposal.agent)
+        val count = proposal.items.size.coerceAtLeast(1)
+        val body = if (count == 1) {
+            context.getString(R.string.notif_proposal_body_one)
+        } else {
+            context.getString(R.string.notif_proposal_body_many, count)
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_PROPOSALS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.notif_proposal_title, agentName))
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .build()
+
+        NotificationManagerCompat.from(context)
+            .notify(proposalTag(proposal.id), proposal.id.hashCode(), notification)
+    }
+
     fun showGenericNotification(context: Context, channelId: String, tag: String?, notifId: Int) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -210,16 +272,51 @@ object KoineNotificationHelper {
             context,
             notifId,
             Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                if (channelId == CHANNEL_PROPOSALS) {
+                    putExtra(EXTRA_OPEN_TAB, "proposals")
+                }
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val publicNotification = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(
+                if (channelId == CHANNEL_PROPOSALS) {
+                    context.getString(R.string.notif_public_proposal_title)
+                } else {
+                    context.getString(R.string.app_name)
+                },
+            )
+            .setContentText(
+                if (channelId == CHANNEL_PROPOSALS) {
+                    context.getString(R.string.notif_public_proposal_body)
+                } else {
+                    context.getString(R.string.notif_generic_body)
+                },
+            )
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(context.getString(R.string.notif_generic_body))
+            .setContentTitle(
+                if (channelId == CHANNEL_PROPOSALS) {
+                    context.getString(R.string.notif_public_proposal_title)
+                } else {
+                    context.getString(R.string.app_name)
+                },
+            )
+            .setContentText(
+                if (channelId == CHANNEL_PROPOSALS) {
+                    context.getString(R.string.notif_public_proposal_body)
+                } else {
+                    context.getString(R.string.notif_generic_body)
+                },
+            )
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
             .setContentIntent(openIntent)
             .setAutoCancel(true)
             .build()
