@@ -11,6 +11,8 @@ mod bridge_failures;
 #[path = "common/codex_approvals.rs"]
 mod codex_approvals;
 mod common;
+#[path = "common/confirmation_log.rs"]
+mod confirmation_log;
 #[path = "common/quota_reserve.rs"]
 mod quota_reserve;
 #[path = "common/telemetry_events.rs"]

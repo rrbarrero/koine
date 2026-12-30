@@ -13,7 +13,11 @@ use super::*;
 
 // Keep CI independent of the installed Codex version and model credentials.
 // The simulator serves thread/read and applies the documented hook decisions.
-fn simulated_app_server(home: &Path, project: &Path, other: &Path) -> tokio::task::JoinHandle<()> {
+pub(super) fn simulated_app_server(
+    home: &Path,
+    project: &Path,
+    other: &Path,
+) -> tokio::task::JoinHandle<()> {
     let control = home.join("app-server-control");
     std::fs::create_dir_all(&control).unwrap();
     let listener = UnixListener::bind(control.join("app-server-control.sock")).unwrap();
@@ -55,7 +59,11 @@ fn simulated_app_server(home: &Path, project: &Path, other: &Path) -> tokio::tas
     })
 }
 
-async fn pending(admin: &Admin, identity: &AgentIdentity, session: &str) -> ApprovalRequest {
+pub(super) async fn pending(
+    admin: &Admin,
+    identity: &AgentIdentity,
+    session: &str,
+) -> ApprovalRequest {
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             let pending: Vec<ApprovalRequest> = admin
