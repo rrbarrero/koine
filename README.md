@@ -1424,6 +1424,30 @@ make test-prompts   # only the one of how an agent can be left waiting (tmux, py
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### Checking a bundle
+
+`scripts/koine-check <bundle> <sha256> <tip>` runs koine's fixed set of
+checks on a git bundle: `make check`, `check-css`, `check-public`,
+`test-tmux` (outside any tmux), the deploy tests and `make test-e2e`.
+**It runs the bundle's code**, since the Makefile and the tests come from
+the bundle: allowing it means allowing that. It first checks the bundle's
+SHA-256, that one of its heads is `<tip>` and that this repository has what
+the bundle builds on; then it checks the tip out in a worktree of its own
+with its own cargo target, runs the light steps beside the cargo ones and
+e2e alone at the end, in a compose project of its own (`koine-check-…`, a
+free port and subnet), so a dev stack or another run can be up at the same
+time. `--only check,css` picks steps from that closed list; `--compare
+X.Y.Z` also runs koined X.Y.Z and the bundle's on one database (old, new,
+old, new) and looks for the secrets it typed in the data folder. Each step
+has its own time limit. Results, one summary per step with its exit code
+and the full logs, go to `~/koine-check/<run>/`. It removes the worktree,
+its refs and its compose project (by its exact name) at the end and on
+SIGINT, SIGTERM or SIGHUP; projects left by a run killed with SIGKILL are
+listed, never deleted. It never pushes, tags or deploys. Run it from a
+clone that agents do not edit: the script runs whatever is at its path.
+`python3 -m unittest scripts/test_koine_check.py` tests it without network
+or Docker.
+
 Claude, Codex, Antigravity, OpenCode and ZeroClaw are trademarks of their
 respective owners; the panel's icons only identify each client.
 

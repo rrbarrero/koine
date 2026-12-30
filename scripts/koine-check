@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""koine-check: runs koine's fixed set of checks on a git bundle.
+
+    koine-check <bundle> <sha256> <tip> [--only STEP,...] [--compare X.Y.Z]
+
+IT RUNS THE BUNDLE'S CODE. The Makefile targets, the tests and the build
+scripts all come from the bundle: whoever allows this command allows that
+code to run as this user. Check bundles only from people you trust.
+
+What it does, in order:
+  1. Checks that <bundle> has SHA-256 <sha256> and that one of its heads is
+     the commit <tip> (40 hex digits), and that this repository has what the
+     bundle builds on (`git bundle verify`).
+  2. Imports it under refs/koine-check/<run> of the repository this script
+     lives in, and checks <tip> out in a worktree of its own, with its own
+     cargo target.
+  3. Runs the steps. `make check` and then `make test-tmux` (without TMUX or
+     TMUX_PANE) one after the other, `make check-css`, `make check-public`
+     and the deploy tests beside them; `--compare`, if asked, after those;
+     `make test-e2e` alone at the end, in a compose project of its own
+     (koine-check-<run>, its own port and subnet, never koine-dev nor
+     another run's).
+  4. Writes a summary per step (exit code, time, last lines) and the full
+     logs to ~/koine-check/<run>/, and prints that path.
+  5. Removes what it created: the worktree, its target, the refs, the
+     compose project of its run (by its exact name, with its volumes). It
+     keeps the results folder. It does the same on SIGINT, SIGTERM and
+     SIGHUP. After a SIGKILL, the next run lists the koine-check-* compose
+     projects left behind, and deletes none.
+
+It never pushes, tags, deploys, or touches other worktrees, branches or
+compose projects. Steps: check, css, public, tmux, deploy, compare (only
+with --compare), e2e.
+
+--compare X.Y.Z builds koined at the tag vX.Y.Z (already in this repository:
+it does not fetch) in a second worktree, and runs, on one database: X.Y.Z
+creates data, the bundle's koined starts on it, then X.Y.Z again, then the
+bundle's again. Each time it must start, sign in and list the audit trail
+and the agents. It also checks that no secret it typed reaches the data
+folder in clear: the admin password, the TOTP seed, the internal password,
+and the command and folder of tool approvals once answered (koine3's
+two-version check). It listens on 127.0.0.1 only and reaches no broker
+(scripts/koine_check_compare.py).
+
+Exit codes: 0 every step passed; 1 a step failed; 2 wrong usage; 3 the
+bundle was refused (digest, tip, missing base); 4 the environment cannot run
+it (no git, make, docker or cargo); 130 interrupted.
+
+Python 3.9 or later, standard library only; git, make, cargo; Docker with
+Compose for e2e.
+"""
+
+from __future__ import annotations
+
+import sys
+
+if sys.version_info < (3, 9):
+    sys.exit("koine-check needs Python 3.9 or later")
+
+import argparse
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+STEPS = ("check", "css", "public", "tmux", "deploy", "compare", "e2e")
+DEFAULT_STEPS = ("check", "css", "public", "tmux", "deploy", "e2e")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+HEX40 = re.compile(r"[0-9a-f]{40}")
+VERSION = re.compile(r"(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})")
+PROJECT_PREFIX = "koine-check-"
+# What a step sees of the environment: nothing that could point a build at
+# another place. CARGO_BUILD_JOBS and RUST_TEST_THREADS keep a small host
+# usable.
+KEEP_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "XDG_RUNTIME_DIR",
+            "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "CARGO_HOME", "RUSTUP_HOME",
+            "CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "DEV_BUILD_NETWORK")
+
+
+class Refused(Exception):
+    """The bundle or the request is not acceptable; nothing ran."""
+
+
+class Unfit(Exception):
+    """This host cannot run it."""
+
+
+class Interrupted(Exception):
+    pass
+
+
+@dataclass
+class Settings:
+    """Commands and limits. Tests replace them."""
+
+    results_root: Path = field(default_factory=lambda: Path.home() / "koine-check")
+    timeouts: dict = field(default_factory=lambda: {
+        "check": 3600, "css": 600, "public": 300, "tmux": 1200, "deploy": 600,
+        "compare": 3600, "e2e": 5400, "e2e-up": 900,
+    })
+    commands: dict = field(default_factory=lambda: {
+        "check": ["make", "check"],
+        "css": ["make", "check-css"],
+        "public": ["make", "check-public"],
+        "tmux": ["make", "test-tmux"],
+        "deploy": ["python3", "-m", "unittest", "deploy/scripts/deploy_release_test.py"],
+        "e2e-up": ["make", "dev-up"],
+        "e2e": ["make", "test-e2e"],
+    })
+    up_tries: int = 3
+    docker: str = "docker"
+
+
+@dataclass
+class Result:
+    name: str
+    code: int | None = None
+    seconds: float = 0.0
+    note: str = ""
+
+    @property
+    def passed(self) -> bool:
+        return self.code == 0
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="koine-check", description="Runs koine's checks on a git bundle (it runs the bundle's code).")
+    p.add_argument("bundle")
+    p.add_argument("sha256")
+    p.add_argument("tip")
+    p.add_argument("--only", help=f"comma-separated steps among: {', '.join(STEPS)}")
+    p.add_argument("--compare", metavar="X.Y.Z", help="also check upgrading from and back to this release")
+    a = p.parse_args(argv)
+    if not HEX64.fullmatch(a.sha256):
+        p.error("<sha256> must be 64 lowercase hex digits")
+    if not HEX40.fullmatch(a.tip):
+        p.error("<tip> must be a full commit id, 40 lowercase hex digits")
+    if a.compare is not None and not VERSION.fullmatch(a.compare):
+        p.error("--compare takes X.Y.Z")
+    if a.only is not None:
+        chosen = [s for s in a.only.split(",") if s]
+        unknown = [s for s in chosen if s not in STEPS]
+        if unknown or not chosen:
+            p.error(f"--only takes steps among: {', '.join(STEPS)}")
+        if "compare" in chosen and a.compare is None:
+            p.error("the compare step needs --compare X.Y.Z")
+        a.steps = [s for s in STEPS if s in chosen]
+    else:
+        a.steps = list(DEFAULT_STEPS) + (["compare"] if a.compare else [])
+        a.steps = [s for s in STEPS if s in a.steps]
+    return a
+
+
+def sha256_of(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def free_port(taken: set[int] | None = None) -> int:
+    """A port on 127.0.0.1 nobody listens on, away from the dev stack's."""
+    taken = taken or set()
+    for _ in range(200):
+        port = random.randint(19000, 19999)
+        if port in taken:
+            continue
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise Unfit("no free port between 19000 and 19999")
+
+
+def used_subnets(docker: str) -> set[str]:
+    """The /24 prefixes (a.b.c) Docker networks and the host's routes use."""
+    used: set[str] = set()
+    try:
+        ids = subprocess.run([docker, "network", "ls", "-q"], capture_output=True, text=True, timeout=30).stdout.split()
+        if ids:
+            out = subprocess.run([docker, "network", "inspect", *ids], capture_output=True, text=True, timeout=30).stdout
+            for net in json.loads(out or "[]"):
+                for cfg in (net.get("IPAM") or {}).get("Config") or []:
+                    used |= prefixes_in(cfg.get("Subnet", ""))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    for command in (["ip", "-4", "route"], ["netstat", "-rn"]):
+        try:
+            used |= prefixes_in(subprocess.run(command, capture_output=True, text=True, timeout=10).stdout)
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return used
+
+
+def prefixes_in(text: str) -> set[str]:
+    """Every 10.247.x prefix mentioned in `text`, routes and subnets."""
+    return {m.group(1) for m in re.finditer(r"\b(10\.247\.\d{1,3})\.\d{1,3}", text)} | {
+        m.group(1) for m in re.finditer(r"\b(10\.247\.\d{1,3})/", text)}
+
+
+def free_subnet(used: set[str], avoid: set[str] | None = None) -> str:
+    """A 10.247.x prefix nothing uses (not 10.247.30, the dev stack's)."""
+    taken = used | (avoid or set()) | {"10.247.30"}
+    free = [f"10.247.{n}" for n in range(31, 255) if f"10.247.{n}" not in taken]
+    if not free:
+        raise Unfit("no free 10.247.x.0/24 subnet")
+    return random.choice(free)
+
+
+def summary_text(results: list[Result], tip: str, run: str) -> str:
+    lines = [f"koine-check {run} on {tip}"]
+    for r in results:
+        mark = "ok  " if r.passed else ("skip" if r.code is None else "FAIL")
+        code = "-" if r.code is None else str(r.code)
+        lines.append(f"{mark} {r.name:<8} exit {code:>4}  {r.seconds:7.0f} s  {r.note}".rstrip())
+    passed = all(r.passed for r in results if r.code is not None) and any(r.code is not None for r in results)
+    lines.append("ALL PASSED" if passed else "SOME FAILED")
+    return "\n".join(lines) + "\n"
+
+
+class Check:
+    def __init__(self, args: argparse.Namespace, settings: Settings, repo: Path):
+        self.a = args
+        self.s = settings
+        self.repo = repo
+        self.run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{args.tip[:10]}-{os.getpid()}"
+        self.results_dir = settings.results_root / self.run_id
+        self.tree = self.results_dir / "tree"
+        self.old_tree = self.results_dir / "old-tree"
+        self.ref = f"refs/koine-check/{self.run_id}"
+        # Unique per run and short: compose names images and volumes after it.
+        self.project = f"{PROJECT_PREFIX}{datetime.now():%H%M%S}-{args.tip[:8]}-{os.getpid()}"
+        self.created: list[str] = []
+        self.processes: set[subprocess.Popen] = set()
+        self.lock = threading.Lock()
+        self.stopping = False
+        self.results: dict[str, Result] = {}
+        self.e2e_env: dict[str, str] = {}
+
+    # ----- talking and running -----
+
+    def say(self, text: str) -> None:
+        try:
+            print(f"[{datetime.now():%H:%M:%S}] {text}", flush=True)
+        except (OSError, ValueError):
+            sys.stdout = open(os.devnull, "w")
+
+    def env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+        env.update({"CARGO_TARGET_DIR": str(self.tree / "target"), "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+        env.update(extra or {})
+        return env
+
+    def git(self, *args: str, cwd: Path | None = None, timeout: float = 120) -> str:
+        options = ("-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false")
+        out = subprocess.run(["git", "-C", str(cwd or self.repo), *options, *args], capture_output=True, text=True,
+                             timeout=timeout, env=self.env(), stdin=subprocess.DEVNULL)
+        if out.returncode:
+            raise Refused(f"git {args[0]} failed: {(out.stderr or out.stdout).strip()[-400:]}")
+        return out.stdout
+
+    def run_step(self, name: str, command: list[str], cwd: Path, extra: dict[str, str] | None = None,
+                 timeout: float | None = None, log_name: str | None = None, cleanup: bool = False) -> int:
+        """Runs `command` in its own process group, logging to the results
+        folder. Its exit code, 124 on timeout, 130 when stopped."""
+        log = self.results_dir / f"{log_name or name}.log"
+        timeout = timeout or self.s.timeouts.get(name, 600)
+        with open(log, "ab") as out:
+            out.write(f"$ {' '.join(command)}\n".encode())
+            out.flush()
+            with self.lock:
+                if self.stopping and not cleanup:
+                    return 130
+                p = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                     env=self.env(extra), start_new_session=True)
+                self.processes.add(p)
+            try:
+                return p.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                out.write(f"\nkoine-check: stopped after {timeout:.0f} s\n".encode())
+                self.kill(p)
+                return 124
+            finally:
+                with self.lock:
+                    self.processes.discard(p)
+                if self.stopping and not cleanup and p.returncode is not None and p.returncode < 0:
+                    return 130
+
+    @staticmethod
+    def kill(p: subprocess.Popen) -> None:
+        for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+            try:
+                os.killpg(p.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                p.wait(timeout=wait)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+
+    def on_signal(self, number, _frame) -> None:
+        if self.stopping:
+            return
+        self.stopping = True
+        with self.lock:
+            running = list(self.processes)
+        for p in running:
+            threading.Thread(target=self.kill, args=(p,), daemon=True).start()
+        raise Interrupted(signal.Signals(number).name)
+
+    def record(self, name: str, code: int, began: float, note: str = "") -> None:
+        log = self.results_dir / f"{name}.log"
+        tail = ""
+        if code and log.exists():
+            lines = log.read_text(errors="replace").splitlines()
+            tail = " | ".join(line.strip() for line in lines[-3:] if line.strip())[:300]
+        self.results[name] = Result(name, code, time.monotonic() - began, note or tail)
+        self.say(f"{'ok  ' if code == 0 else 'FAIL'} {name} (exit {code})")
+
+    # ----- the bundle -----
+
+    def import_bundle(self) -> None:
+        bundle = Path(self.a.bundle).resolve()
+        if not bundle.is_file():
+            raise Refused(f"{bundle} is not a file")
+        actual = sha256_of(bundle)
+        if actual != self.a.sha256:
+            raise Refused(f"the bundle's SHA-256 is {actual}, not {self.a.sha256}")
+        self.git("bundle", "verify", "--quiet", str(bundle))
+        heads = {}
+        for line in self.git("bundle", "list-heads", str(bundle)).splitlines():
+            sha, _, ref = line.partition(" ")
+            heads[ref.strip()] = sha
+        source = next((ref for ref, sha in heads.items() if sha == self.a.tip), None)
+        if source is None:
+            raise Refused(f"no head of the bundle is {self.a.tip}")
+        self.results_dir.mkdir(parents=True, exist_ok=False)
+        self.created.append("results")
+        self.git("fetch", "--no-tags", "--no-write-fetch-head", str(bundle), f"+{source}:{self.ref}", timeout=300)
+        self.created.append("ref")
+        self.git("worktree", "add", "--detach", str(self.tree), self.ref, timeout=300)
+        self.created.append("tree")
+        if self.git("rev-parse", "HEAD", cwd=self.tree).strip() != self.a.tip:
+            raise Refused("the worktree is not at the tip")
+
+    # ----- the steps -----
+
+    def step(self, name: str, extra: dict[str, str] | None = None) -> None:
+        if name not in self.a.steps or self.stopping:
+            return
+        began = time.monotonic()
+        self.say(f"     {name} …")
+        code = self.run_step(name, self.s.commands[name], self.tree, extra)
+        self.record(name, code, began)
+
+    def first_phase(self) -> None:
+        """Cargo builds one after the other; light steps beside them."""
+        light = [threading.Thread(target=self.step, args=(n,)) for n in ("css", "public", "deploy")]
+        for t in light:
+            t.start()
+        self.step("check")
+        # Never a client nested in a tmux running this script.
+        self.step("tmux")
+        for t in light:
+            t.join()
+
+    def e2e(self) -> None:
+        if "e2e" not in self.a.steps or self.stopping:
+            return
+        began = time.monotonic()
+        leftovers = self.leftovers()
+        note = f"left by earlier runs (not deleted): {', '.join(leftovers)}" if leftovers else ""
+        avoid: set[str] = set()
+        up = None
+        for attempt in range(self.s.up_tries):
+            subnet = free_subnet(used_subnets(self.s.docker), avoid)
+            port = free_port()
+            self.e2e_env = {"KOINE_E2E_PROJECT": self.project, "KOINE_E2E_PORT": str(port), "KOINE_E2E_SUBNET": subnet}
+            if "compose" not in self.created:
+                self.created.append("compose")
+            self.say(f"     e2e: project {self.project}, port {port}, subnet {subnet}.0/24 (try {attempt + 1})")
+            up = self.run_step("e2e-up", self.s.commands["e2e-up"], self.tree, self.e2e_env, log_name="e2e")
+            if up == 0 or self.stopping:
+                break
+            # Taken meanwhile, or something else: let go of it and try others.
+            self.compose_down()
+            avoid.add(subnet)
+        if up != 0:
+            self.record("e2e", up if up is not None else 1, began, f"the stack did not start; {note}".strip("; "))
+            return
+        code = self.run_step("e2e", self.s.commands["e2e"], self.tree, self.e2e_env)
+        self.record("e2e", code, began, note)
+
+    def leftovers(self) -> list[str]:
+        try:
+            out = subprocess.run([self.s.docker, "compose", "ls", "-a", "--format", "json"], capture_output=True,
+                                 text=True, timeout=30).stdout
+            names = [p.get("Name", "") for p in json.loads(out or "[]")]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return []
+        return sorted(n for n in names if n.startswith(PROJECT_PREFIX) and n != self.project)
+
+    def compose_down(self) -> None:
+        """Only this run's project, by its exact name, with its volumes."""
+        files = ["-f", "deploy/docker-compose.yml", "-f", "deploy/docker-compose.dev.yml", "--env-file", "deploy/dev.env"]
+        self.run_step("e2e-down", [self.s.docker, "compose", *files, "-p", self.project, "down", "-v", "--rmi", "local"],
+                      self.tree, self.e2e_env, timeout=300, log_name="cleanup", cleanup=True)
+
+    def compare(self) -> None:
+        if "compare" not in self.a.steps or self.stopping:
+            return
+        began = time.monotonic()
+        version = self.a.compare
+        tag = f"v{version}"
+        try:
+            commit = self.git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}").strip()
+        except Refused:
+            self.record("compare", 1, began, f"the tag {tag} is not in this repository (it does not fetch)")
+            return
+        self.git("worktree", "add", "--detach", str(self.old_tree), commit, timeout=300)
+        self.created.append("old-tree")
+        build = ["cargo", "build", "--locked", "-p", "koined"]
+        old_target = {"CARGO_TARGET_DIR": str(self.old_tree / "target")}
+        code = self.run_step("compare", build, self.old_tree, old_target, log_name="compare")
+        if code == 0:
+            code = self.run_step("compare", build, self.tree, None, log_name="compare")
+        if code == 0:
+            script = Path(__file__).resolve().parent / "koine_check_compare.py"
+            code = self.run_step("compare", [sys.executable, str(script), str(self.old_tree / "target/debug/koined"),
+                                             str(self.tree / "target/debug/koined"), version], self.tree, None,
+                                 log_name="compare")
+        self.record("compare", code, began)
+
+    # ----- the end -----
+
+    def clean(self) -> None:
+        """Removes what this run created, newest first; keeps the results."""
+        if "compose" in self.created:
+            self.compose_down()
+        for what, path in (("old-tree", self.old_tree), ("tree", self.tree)):
+            if what in self.created:
+                try:
+                    self.git("worktree", "remove", "--force", str(path), timeout=300)
+                except (Refused, subprocess.SubprocessError, OSError):
+                    shutil.rmtree(path, ignore_errors=True)
+                    subprocess.run(["git", "-C", str(self.repo), "worktree", "prune"], capture_output=True, timeout=60)
+        if "ref" in self.created:
+            try:
+                self.git("update-ref", "-d", self.ref)
+            except (Refused, subprocess.SubprocessError, OSError):
+                pass
+
+    def write_summary(self) -> None:
+        results = [self.results.get(n, Result(n, None, 0, "not run")) for n in self.a.steps]
+        text = summary_text(results, self.a.tip, self.run_id)
+        (self.results_dir / "summary.txt").write_text(text)
+        (self.results_dir / "summary.json").write_text(json.dumps(
+            {"run": self.run_id, "tip": self.a.tip, "steps": [r.__dict__ for r in results],
+             "e2e": self.e2e_env}, indent=2) + "\n")
+        print(text, end="")
+
+    def main(self) -> int:
+        self.import_bundle()
+        self.say(f"Checking {self.a.tip} in {self.tree}; results in {self.results_dir}")
+        self.first_phase()
+        self.compare()
+        self.e2e()
+        if self.stopping:
+            raise Interrupted("a signal")
+        return 0 if all(r.passed for r in self.results.values()) else 1
+
+
+def find_repo() -> Path:
+    repo = Path(__file__).resolve().parent.parent
+    if not (repo / "Cargo.toml").is_file() or not (repo / "crates" / "koined").is_dir():
+        raise Unfit(f"{repo} is not a koine repository")
+    return repo
+
+
+def main(argv: list[str], settings: Settings | None = None, repo: Path | None = None) -> int:
+    try:
+        args = parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+    settings = settings or Settings()
+    try:
+        repo = repo or find_repo()
+        for tool in ("git", "make", "cargo") + (("docker",) if "e2e" in args.steps else ()):
+            if tool == "docker":
+                tool = settings.docker
+            if shutil.which(tool) is None:
+                raise Unfit(f"{tool} is not installed")
+    except Unfit as e:
+        print(f"koine-check: {e}", file=sys.stderr)
+        return 4
+    check = Check(args, settings, repo)
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, check.on_signal)
+    code = 1
+    try:
+        code = check.main()
+    except Refused as e:
+        check.say(f"REFUSED: {e}")
+        code = 3
+    except Unfit as e:
+        check.say(f"CANNOT RUN: {e}")
+        code = 4
+    except Interrupted as e:
+        check.say(f"Stopped by {e}.")
+        code = 130
+    finally:
+        check.stopping = True
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            check.clean()
+        finally:
+            if "results" in check.created:
+                check.write_summary()
+                check.say(f"Results: {check.results_dir}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

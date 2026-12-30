@@ -94,6 +94,13 @@ uses [semantic versioning](https://semver.org/).
   for `--rollback`; refreshes koine's own client hooks and lists the
   processes still on another version. Downloads only from this project's
   GitHub releases, so an allow rule for it allows nothing else.
+- `scripts/koine-check <bundle> <sha256> <tip> [--only …] [--compare X.Y.Z]`:
+  koine's fixed checks on a git bundle in a worktree of its own, e2e in a
+  compose project of its own; results per step in `~/koine-check/<run>/`.
+  It runs the bundle's code.
+- The e2e dev stack's project, port and subnet can move
+  (`KOINE_E2E_PROJECT`, `KOINE_E2E_PORT`, `KOINE_E2E_SUBNET`); defaults
+  unchanged.
 
 ## [0.33.0] - 2026-12-30
 
