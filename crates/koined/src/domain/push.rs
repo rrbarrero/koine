@@ -22,6 +22,8 @@ pub enum PushKind {
     Message,
     /// An agent proposes a change that waits for the operator.
     Proposal,
+    /// Nobody answered an approval in time.
+    Unanswered,
 }
 
 impl PushKind {
@@ -32,6 +34,7 @@ impl PushKind {
             Self::ApprovalResolved => "approval_resolved",
             Self::Message => "message",
             Self::Proposal => "proposal",
+            Self::Unanswered => "unanswered",
         }
     }
 
@@ -85,6 +88,16 @@ impl PushNotice {
     pub fn proposal(id: impl Into<String>, now: DateTime<Utc>) -> Self {
         Self {
             kind: PushKind::Proposal,
+            id: id.into(),
+            expires_at: now + MESSAGE_TTL,
+        }
+    }
+
+    /// A request nobody answered in time; the agent can be asked to try
+    /// again.
+    pub fn unanswered(id: impl Into<String>, now: DateTime<Utc>) -> Self {
+        Self {
+            kind: PushKind::Unanswered,
             id: id.into(),
             expires_at: now + MESSAGE_TTL,
         }

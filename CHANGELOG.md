@@ -6,6 +6,19 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Approvals nobody answered in time are not lost: **Tool approvals** and
+  **Activity** list them for as long as confirmations are kept, with **Ask it
+  to try again** and **Dismiss**. Asking again sends the agent a message and
+  approves nothing: its new request is answered as any other. Your devices
+  get one notification for each.
+
+### Fixed
+
+- A request its bridge sends twice no longer goes back to waiting in the
+  record of confirmations.
+
 ## [0.33.0] - 2026-12-30
 
 ### Added

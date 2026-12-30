@@ -13,6 +13,7 @@ use koine_protocol::MessageId;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc;
 
+use super::confirmations::Confirmations;
 use super::operator::{Operator, OperatorError};
 use super::proposals::Proposals;
 use crate::domain::operator::{Direction, OperatorMessage};
@@ -40,6 +41,7 @@ pub struct PushFeed {
     proposals: Option<(Arc<Proposals>, broadcast::Receiver<()>)>,
     /// Proposals open at the last read.
     proposed: HashSet<String>,
+    confirmations: Option<Arc<Confirmations>>,
     /// Approvals open at the last read.
     open: HashMap<MessageId, DateTime<Utc>>,
     queue: mpsc::Sender<PushNotice>,
@@ -62,6 +64,7 @@ impl PushFeed {
             ticks,
             proposals: None,
             proposed: HashSet::new(),
+            confirmations: None,
             open: HashMap::new(),
             queue,
         };
@@ -75,6 +78,13 @@ impl PushFeed {
         let ticks = proposals.follow();
         self.proposals = Some((proposals, ticks));
         self.proposed = self.open_proposals().unwrap_or_default();
+        self
+    }
+
+    /// Announces too, from now on, the approvals nobody answered.
+    #[must_use]
+    pub fn with_unanswered(mut self, confirmations: Arc<Confirmations>) -> Self {
+        self.confirmations = Some(confirmations);
         self
     }
 
@@ -167,6 +177,13 @@ impl PushFeed {
         }
         for id in self.open.keys().filter(|id| !pending.contains_key(*id)) {
             self.push(PushNotice::resolved(id.as_str(), now));
+            if self
+                .confirmations
+                .as_ref()
+                .is_some_and(|c| c.is_unanswered(id))
+            {
+                self.push(PushNotice::unanswered(id.as_str(), now));
+            }
         }
         self.open = pending;
     }

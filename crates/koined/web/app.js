@@ -43,6 +43,7 @@ const state = {
   activity: null,      // agent whose events #activity-dialog shows: { id, events, oldest, more }
   summaryWindow: "24h", // window of the Activity view: 1h, 24h, 7d or 30d
   usagePairs: false, // whether every message pair shows, not just the busiest
+  unanswered: [],      // approvals nobody answered in time, latest first
   unseen: new Map(),   // "<ns>:<id>" -> confirmations that stayed in its client: { count, first, last }
   proposals: null,     // GET /api/v1/admin/proposals: { open, decided, roles }
   tasks: null,         // GET /api/v1/admin/tasks: { tasks, coordinators, capabilities, capability_names, limits }
@@ -162,6 +163,7 @@ function showLogin() {
   clearTimeout(state.approvalExpiry);
   state.approvalExpiry = null;
   state.approvals = [];
+  state.unanswered = [];
   state.approvalsInitialized = false;
   state.seenApprovals.clear();
   for (const n of state.openNotifications.values()) { try { n.close(); } catch { /* ignore */ } }
@@ -360,7 +362,7 @@ function startFeed() {
   feed.addEventListener("starred", (ev) => onStarred(JSON.parse(ev.data)));
   feed.addEventListener("tasks", () => loadTasks());
   feed.addEventListener("proposals", () => loadProposals());
-  feed.addEventListener("confirmations", () => loadUnseen());
+  feed.addEventListener("confirmations", () => { loadUnseen(); loadUnanswered(); });
   feed.addEventListener("approvals", (ev) => {
     // Newer than any read still in flight.
     state.approvalsRead++;
@@ -1263,6 +1265,7 @@ function renderAgentRow(row, entry, showNamespace) {
     unread ? unreadIndicator(unread) : null,
     pendingItems.length ? approvalRowButton(id, pendingItems) : null,
     agent && !agent.enabled ? el("span", { class: "flag", "data-tone": "danger", text: "Disabled" }) : null,
+    unansweredOf(id).length && !selecting ? unansweredFlag(id, displayName) : null,
     state.unseen.has(id) && !selecting ? (() => {
       const b = button("Confirmations do not reach you", () => openApprovals(id));
       b.classList.add("unseen-flag");
@@ -4829,6 +4832,7 @@ function renderPendingApprovals(focusDeny = false) {
     nextBtn.hidden = true;
   }
 
+  $("approvals-unanswered").replaceChildren(...unansweredOf(state.approvalPeer).map((c) => unansweredNotice(c)));
   const drafts = new Map(Array.from(approvalsList.querySelectorAll("[data-approval-reason]"),
     (input) => [input.dataset.approvalReason, input.value]));
 
@@ -6860,6 +6864,77 @@ async function hideUnseen(id) {
   loadUnseen();
 }
 
+// ----- the ones nobody answered in time -----
+
+const unansweredOf = (id) => state.unanswered.filter((c) => c.agent === id);
+
+let unansweredLoad = 0;
+async function loadUnanswered() {
+  const request = ++unansweredLoad;
+  let list;
+  try {
+    list = (await api("GET", "/api/v1/admin/confirmations/unanswered")).unanswered;
+  } catch (e) {
+    // An older koined does not list them.
+    if (e.status !== 404) return;
+    list = [];
+  }
+  if (request !== unansweredLoad) return;
+  state.unanswered = list;
+  renderAgents();
+  $("confirm-unanswered").replaceChildren(...list.map((c) => unansweredNotice(c, true)));
+  if (approvalsDialog.open) renderPendingApprovals(false);
+}
+
+function unansweredFlag(id, displayName) {
+  const n = unansweredOf(id).length;
+  const b = button(`${n} not answered`, () => openApprovals(id));
+  b.classList.add("unseen-flag");
+  b.setAttribute("aria-label", `${plural(n, "request")} of ${displayName} nobody answered in time: open Tool approvals`);
+  return b;
+}
+
+// What happened to it, as far as its bridge says.
+function unansweredText(c) {
+  if (c.again) return "It asked again: its new request waits for you now.";
+  const what = c.not_run ? "It was not run." : "Its client may have asked in its terminal, or decided by its own rules.";
+  return c.retried_at ? `${what} Asked to try again ${fmtAge(Date.now() - Date.parse(c.retried_at))}; the same request has not come yet.` : what;
+}
+
+function unansweredNotice(c, named = false) {
+  const text = c.command || (c.group === c.tool ? "" : c.group);
+  const retry = c.again ? button("See the new request", () => openApprovals(c.agent), "primary")
+    : button("Ask it to try again", (ev) => retryUnanswered(c, ev.currentTarget), "primary");
+  return el("div", { class: "unseen", role: "status" },
+    el("div", { class: "min-w-0 grow basis-60" },
+      el("p", { text: `${named ? `${peerDisplayName(c.agent)}: nobody` : "Nobody"} answered in time (${fmtTime(c.at)}). ${unansweredText(c)}` }),
+      el("p", { class: "font-mono text-xs wrap-anywhere" }, text ? shownText(text) : c.tool),
+      c.cwd ? el("p", { class: "text-xs wrap-anywhere", text: c.cwd }) : null),
+    c.again && !named ? null : retry,
+    button("Dismiss", () => dismissUnanswered(c), "ghost"));
+}
+
+// It approves nothing: the agent asks again and that request is answered as
+// any other.
+async function retryUnanswered(c, btn) {
+  btn.disabled = true;
+  try {
+    await api("POST", `/api/v1/admin/confirmations/unanswered/${encodeURIComponent(c.id)}/retry`);
+    flash(`Asked ${peerDisplayName(c.agent)} to try again. If it still needs it, a new request will come.`);
+  } catch (e) {
+    btn.disabled = false;
+    if (e.status !== 401) flash(`Not asked: ${e.message}`, true);
+  }
+  loadUnanswered();
+}
+
+async function dismissUnanswered(c) {
+  try {
+    await api("POST", `/api/v1/admin/confirmations/unanswered/${encodeURIComponent(c.id)}/dismiss`);
+  } catch (e) { if (e.status !== 401 && e.status !== 404) flash(`Not done: ${e.message}`, true); }
+  loadUnanswered();
+}
+
 // ---------- group tasks ----------
 
 // The operator writes a task for a group; its coordinator (an agent) splits
@@ -7141,6 +7216,7 @@ function refreshAll() {
   loadTasks();
   loadProposals();
   loadUnseen();
+  loadUnanswered();
 }
 
 setInterval(() => { if (state.csrf && !$("view-agents").hidden) loadAgents(); }, 30000);

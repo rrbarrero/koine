@@ -61,15 +61,19 @@ pub(super) fn since(
     c: &Connection,
     since: DateTime<Utc>,
     agent: Option<&str>,
+    waiting: bool,
 ) -> Result<Vec<Confirmation>, StoreError> {
     let mut stmt = c
         .prepare_cached(
             "SELECT doc FROM confirmations WHERE at >= ?1 AND (?2 IS NULL OR agent = ?2)
+             AND (NOT ?3 OR json_extract(doc, '$.outcome') = 'waiting')
              ORDER BY at DESC, id",
         )
         .map_err(backend)?;
     let docs = stmt
-        .query_map(params![ts(since), agent], |r| r.get::<_, String>(0))
+        .query_map(params![ts(since), agent, waiting], |r| {
+            r.get::<_, String>(0)
+        })
         .map_err(backend)?;
     docs.map(|d| serde_json::from_str(&d.map_err(backend)?).map_err(backend))
         .collect()

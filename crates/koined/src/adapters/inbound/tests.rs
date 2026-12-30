@@ -387,6 +387,13 @@ impl crate::ports::ConfirmationStore for ConfirmationsOf {
     ) -> Result<Vec<crate::domain::confirmation::Confirmation>, crate::ports::StoreError> {
         (**self).confirmations(since, agent)
     }
+    fn waiting_confirmations(
+        &self,
+        since: chrono::DateTime<chrono::Utc>,
+        agent: Option<&str>,
+    ) -> Result<Vec<crate::domain::confirmation::Confirmation>, crate::ports::StoreError> {
+        (**self).waiting_confirmations(since, agent)
+    }
     fn prune_confirmations(
         &self,
         before: chrono::DateTime<chrono::Utc>,

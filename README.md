@@ -591,6 +591,17 @@ copies of it; if it fails, koined starts anyway, logs it and tries again on
 the next start. Outside Docker, `SQLITE_TMPDIR` chooses where one of those
 copies goes. Backups made before keep what they had.
 
+A request that nobody answers in time stays listed in **Tool approvals** and
+in **Activity** until you dismiss it or the record of confirmations forgets
+it. **Ask it to try again** sends the agent a message, signed as `operator`,
+with the covered command and when it asked. It approves nothing: if the agent
+still needs it, a new request comes and you answer it as any other, and that
+closes the first one. If the agent is offline, nothing is sent and the entry
+stays. A new request counts as the same only if its command is, or, when
+secrets are covered, if you asked for that one and no other looks like it.
+With `KOINED_CONFIRMATIONS=groups` the message says only what similar
+commands have in common, and with `off` there is no list.
+
 An unmanaged tool call, truncated arguments or directory, timeout, error,
 or unavailable bridge produces
 `{"decision":"allow"}`, which leaves the decision to Antigravity. Each

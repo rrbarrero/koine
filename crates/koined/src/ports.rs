@@ -552,6 +552,13 @@ pub trait ConfirmationStore: Send + Sync {
         since: DateTime<Utc>,
         agent: Option<&str>,
     ) -> Result<Vec<Confirmation>, StoreError>;
+    /// Those of [`Self::confirmations`] recorded as waiting, whether or not
+    /// their time is over.
+    fn waiting_confirmations(
+        &self,
+        since: DateTime<Utc>,
+        agent: Option<&str>,
+    ) -> Result<Vec<Confirmation>, StoreError>;
     /// Drops those asked before `before` and all but the latest `max`.
     fn prune_confirmations(&self, before: DateTime<Utc>, max: u32) -> Result<(), StoreError>;
     /// Counts what stays in `agent`'s client from `since` on, or, `hidden`,

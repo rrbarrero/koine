@@ -315,3 +315,55 @@ async fn each_new_proposal_is_announced_once() {
     feed.proposals();
     assert!(drain(&mut rx).is_empty(), "deciding announces nothing");
 }
+
+#[tokio::test]
+async fn an_approval_nobody_answers_is_announced_once_more() {
+    use crate::app::confirmations::Confirmations;
+    use crate::domain::confirmation::Keep;
+
+    let s = setup().await;
+    let store = Arc::new(crate::adapters::outbound::sqlite::SqliteStore::in_memory().unwrap());
+    let agent = s.world.store.agent(&s.agent).unwrap().unwrap();
+    store
+        .create_namespace(s.agent.namespace(), "", s.world.clock.now())
+        .unwrap();
+    store.insert_agent(&agent).unwrap();
+    let live = Arc::new(LiveCards::default());
+    let record = Arc::new(Confirmations::new(
+        store,
+        s.world.clock.clone(),
+        live,
+        Keep::Full,
+        30,
+    ));
+    let (feed, mut rx) = s.feed();
+    let mut feed = feed.with_unanswered(record.clone());
+    for id in ["a-expires", "b-decided"] {
+        s.ask(id, 60);
+        for request in s.operator.pending_approvals().unwrap() {
+            record.requested(&request);
+        }
+    }
+    feed.approvals();
+    drain(&mut rx);
+    let decided = MessageId::parse("b-decided").unwrap();
+    s.operator
+        .decide_approval("admin", &decided, false, None)
+        .unwrap();
+    record.decided(&decided, false, "admin");
+    feed.approvals();
+    assert_eq!(
+        drain(&mut rx),
+        [(PushKind::ApprovalResolved, "b-decided".into())]
+    );
+    s.world.clock.advance(chrono::Duration::seconds(61));
+    feed.approvals();
+    feed.approvals();
+    assert_eq!(
+        drain(&mut rx),
+        [
+            (PushKind::ApprovalResolved, "a-expires".into()),
+            (PushKind::Unanswered, "a-expires".into())
+        ]
+    );
+}

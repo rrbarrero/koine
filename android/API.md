@@ -196,6 +196,19 @@ Propuesta abierta: `{id, agent, reason, items:[…], created_at, expires_at, out
 - "Está bien así": `POST /api/v1/admin/confirmations/unseen/{agent}/hide` (CSRF) → 204.
 - El registro completo (`/api/v1/admin/confirmations` y `/summary`) es del panel. Lleva comandos: si la app lo usa algún día, no lo guardes en el dispositivo.
 
+### 6.3 Aprobaciones que nadie contestó
+
+`GET /api/v1/admin/confirmations/unanswered` → `{total, unanswered:[{id, agent, at, expired_at, client, host, cwd, tool, command, group, not_run, retried_at, again}]}`, la más reciente primero, 200 como máximo. Un koined anterior responde 404: oculta la lista.
+
+- `command` lleva tapadas las claves de formas conocidas; vacío si no se guarda: muestra `group`. No lo guardes en el dispositivo ni lo pongas en la notificación.
+- `not_run: true`: no se ejecutó. En falso no se sabe: el cliente pudo preguntar en su terminal o decidir por sus reglas. No digas "no se ejecutó" en ese caso.
+- `retried_at`: cuándo se pidió al agente que lo intente otra vez; `null` si no se ha pedido.
+- `again`: `id` de la petición nueva, que está esperando respuesta en `GET /approvals`. En ese caso lleva a ella y no ofrezcas reintentar.
+- `POST /api/v1/admin/confirmations/unanswered/{id}/retry` (CSRF) → 204: el agente recibe un mensaje. **No aprueba nada**: si aún lo necesita, llegará una petición nueva. 409: desconectado, ya pedido hace menos de un minuto o ya hay petición nueva; muestra el texto de `error`. 404: ya no está en la lista.
+- `POST /api/v1/admin/confirmations/unanswered/{id}/dismiss` (CSRF) → 204; 404 si ya no está.
+- El evento `confirmations` avisa también de los cambios de esta lista; al caducar una petición puede tardar 30 segundos.
+- Las versiones de la app anteriores a este contrato ignoran el aviso `unanswered`.
+
 ## 7. Experiencia y diseño
 
 Roberto lo ha pedido expresamente: **buena experiencia de usuario y una aplicación bonita**. Cuenta tanto como que funcione.
@@ -245,11 +258,12 @@ El secreto se guarda cifrado con una clave de Keystore que exige huella.
 ## Avisos
 - `PUT /api/v1/admin/devices/{id}/push` `{fcm_token}` → 204. Llámalo tras el alta y cada vez que FCM cambie el token. Una sesión de dispositivo solo puede tocar el suyo (403).
 - `DELETE /api/v1/admin/devices/{id}/push` → 204.
-- Mensaje FCM, solo datos: `{"v":"1","type":"approval"|"approval_resolved"|"message"|"proposal","id":"…"}`.
+- Mensaje FCM, solo datos: `{"v":"1","type":"approval"|"approval_resolved"|"message"|"proposal"|"unanswered","id":"…"}`.
   - `approval`: `id` de la aprobación. Prioridad alta; caduca con ella.
   - `approval_resolved`: decidida, cancelada o caducada. Quita la notificación de ese `id`.
   - `message`: `id` del mensaje. No hay endpoint para buscarlo por id: mira los no leídos en `GET /conversations`.
   - `proposal`: `id` de una propuesta por decidir. Una por propuesta; no hay aviso cuando se decide. Al tocarla, abre la lista de propuestas.
+  - `unanswered`: `id` de una aprobación que nadie contestó a tiempo (6.3). Una por petición, además del `approval_resolved`. Pide la lista: si el `id` no está, no muestres nada.
 - Los avisos pueden perderse, repetirse o llegar tarde: al abrir la app, recarga siempre. Ignora tipos y versiones que no conozcas.
 - Sin sesión válida, muestra un aviso genérico. Aprobar o denegar desde el aviso exige desbloquear el móvil, y con `truncated` no se ofrece aprobar.
 - Si `push_available` es falso, explica que el bus no envía avisos.

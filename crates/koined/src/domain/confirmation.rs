@@ -93,6 +93,15 @@ pub struct Confirmation {
     /// When it ended.
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,
+    /// Nobody answered it and its client did not run it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_run: bool,
+    /// When the operator last asked the agent to try again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_at: Option<DateTime<Utc>>,
+    /// The later request for the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<String>,
 }
 
 impl Confirmation {
@@ -279,6 +288,9 @@ mod tests {
             outcome,
             decided_by: None,
             ended_at: None,
+            not_run: false,
+            retried_at: None,
+            again: None,
         }
     }
 

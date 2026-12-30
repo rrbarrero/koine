@@ -114,6 +114,22 @@ pub struct ConfirmationReport {
     /// Why it stayed in the client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<Left>,
+    /// What the client did once nobody answered the request in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered: Option<Unanswered>,
+}
+
+/// What a client does when nobody answers in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unanswered {
+    /// It did not run it, and told the agent.
+    NotRun,
+    /// It asks in its terminal, or decides by its own rules.
+    LeftToClient,
+    /// From a newer bridge.
+    #[serde(other)]
+    Unknown,
 }
 
 fn unknown_why() -> Why {

@@ -239,7 +239,11 @@ async fn main() -> anyhow::Result<()> {
     if let Some(sender) = &push {
         // Following starts here, before anything can arrive.
         let (feed, notices) = PushFeed::new(operator.clone(), clock.clone())?;
-        tokio::spawn(feed.with_proposals(proposals.clone()).run());
+        tokio::spawn(
+            feed.with_proposals(proposals.clone())
+                .with_unanswered(confirmations.clone())
+                .run(),
+        );
         tokio::spawn(deliver(
             notices,
             sqlite.clone(),
@@ -340,6 +344,9 @@ async fn main() -> anyhow::Result<()> {
             sweeper.sweep_probes().await;
             if let Err(e) = operator.settle_approvals() {
                 tracing::warn!("could not clear old tool approvals: {e}");
+            }
+            if let Err(e) = confirmations.sweep_unanswered() {
+                tracing::warn!("could not read what nobody answered: {e}");
             }
             if let Err(e) = confirmations.prune() {
                 tracing::warn!("could not drop old confirmations: {e}");

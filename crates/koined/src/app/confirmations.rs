@@ -2,13 +2,16 @@
 //! for the operator. Recording never stands in the way of an approval: a
 //! failure here only loses an entry.
 
+pub mod unanswered;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use koine_protocol::approval::{ApprovalRequest, MAX_IDENTIFIER, PUSH_TOOL};
 use koine_protocol::confirmation::{
-    ConfirmationReport, Form, Left, MAX_COMMAND, MAX_GROUP, Shape, Why, cover, cover_path, shape,
+    ConfirmationReport, Form, Left, MAX_COMMAND, MAX_GROUP, Shape, Unanswered, Why, cover,
+    cover_path, shape,
 };
 use koine_protocol::{AgentIdentity, MessageId};
 use serde_json::{Value, json};
@@ -60,6 +63,8 @@ pub struct Confirmations {
     changes: broadcast::Sender<()>,
     /// When each agent's bridge last sent a request or a report.
     heard: Mutex<HashMap<AgentIdentity, DateTime<Utc>>>,
+    /// The unanswered ones last told of.
+    shown: Mutex<Vec<String>>,
 }
 
 /// The command of a request, and why it was asked as far as its text says:
@@ -100,6 +105,7 @@ impl Confirmations {
             days: days.max(1),
             changes: broadcast::channel(16).0,
             heard: Mutex::default(),
+            shown: Mutex::default(),
         }
     }
 
@@ -174,9 +180,17 @@ impl Confirmations {
             outcome: Outcome::Waiting,
             decided_by: None,
             ended_at: None,
+            not_run: false,
+            retried_at: None,
+            again: None,
         };
-        if let Err(e) = self.save(entry) {
-            tracing::warn!("could not record a confirmation: {e}");
+        // A request sent twice is one, however it stands by now.
+        if matches!(self.store.confirmation(&entry.id), Ok(Some(_))) {
+            return;
+        }
+        match self.save(entry.clone()) {
+            Ok(()) => self.link(&entry, request),
+            Err(e) => tracing::warn!("could not record a confirmation: {e}"),
         }
     }
 
@@ -188,6 +202,9 @@ impl Confirmations {
             let Some(mut c) = found.filter(|c| c.outcome == Outcome::Waiting) else {
                 return Ok(());
             };
+            if outcome == Outcome::InClient && self.gave_up(&c) {
+                return Ok(());
+            }
             c.outcome = outcome;
             c.decided_by = by.map(str::to_owned);
             c.ended_at = Some(self.clock.now());
@@ -246,7 +263,18 @@ impl Confirmations {
             if c.agent == agent.to_string() {
                 c.why = report.why;
                 c.client.clone_from(&report.client);
+                match report.unanswered {
+                    Some(Unanswered::NotRun) => c.not_run = true,
+                    Some(Unanswered::LeftToClient) if c.outcome == Outcome::Waiting => {
+                        c.outcome = Outcome::InClient;
+                        c.ended_at = Some(self.clock.now());
+                    }
+                    _ => {}
+                }
                 self.save(c)?;
+                if report.unanswered.is_some() {
+                    self.changed();
+                }
             }
             return Ok(());
         }
@@ -270,6 +298,9 @@ impl Confirmations {
             outcome: Outcome::InClient,
             decided_by: None,
             ended_at: None,
+            not_run: false,
+            retried_at: None,
+            again: None,
         })?;
         self.changed();
         Ok(())
@@ -308,6 +339,9 @@ impl Confirmations {
             outcome: Outcome::InClient,
             decided_by: None,
             ended_at: None,
+            not_run: false,
+            retried_at: None,
+            again: None,
         };
         match self.save(entry) {
             Ok(()) => self.changed(),
@@ -524,6 +558,7 @@ mod tests {
             shape: shape("run_command", Some(command)),
             why: Why::NoRule,
             left: Some(Left::NotManaged),
+            unanswered: None,
         }
     }
 
@@ -617,6 +652,13 @@ mod tests {
             _: DateTime<Utc>,
             _: bool,
         ) -> Result<(), StoreError> {
+            Err(StoreError::Backend("disk full".into()))
+        }
+        fn waiting_confirmations(
+            &self,
+            _: DateTime<Utc>,
+            _: Option<&str>,
+        ) -> Result<Vec<Confirmation>, StoreError> {
             Err(StoreError::Backend("disk full".into()))
         }
         fn unseen_confirmations(

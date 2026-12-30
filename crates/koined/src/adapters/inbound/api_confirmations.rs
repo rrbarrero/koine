@@ -16,7 +16,8 @@ use serde::Deserialize;
 use super::PublicState;
 use super::api_admin::{admin_error, session};
 use super::api_attachments::{caller, unauthorized};
-use super::api_operator::error;
+use super::api_operator::{error, operator_error};
+use crate::app::confirmations::unanswered::{RetryError, retry_text};
 use crate::app::confirmations::{ConfirmationError, Filter};
 use crate::ports::StoreError;
 
@@ -32,6 +33,15 @@ pub fn routes() -> Router<Arc<PublicState>> {
         .route(
             "/api/v1/admin/confirmations/unseen/{agent}/hide",
             post(hide),
+        )
+        .route("/api/v1/admin/confirmations/unanswered", get(unanswered))
+        .route(
+            "/api/v1/admin/confirmations/unanswered/{id}/retry",
+            post(retry),
+        )
+        .route(
+            "/api/v1/admin/confirmations/unanswered/{id}/dismiss",
+            post(dismiss),
         )
         .layer(DefaultBodyLimit::max(MAX_BODY))
 }
@@ -154,4 +164,63 @@ async fn hide(
     }
     state.confirmations.hide(&agent);
     no_store(StatusCode::NO_CONTENT)
+}
+
+async fn unanswered(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    match state.confirmations.unanswered() {
+        Ok(v) => no_store(Json(v)),
+        Err(e) => failed(&e),
+    }
+}
+
+/// Asks the agent to ask again. It approves nothing.
+async fn retry(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let admin = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    let entry = match state.confirmations.start_retry(&id) {
+        Ok(entry) => entry,
+        Err(e @ RetryError::NotFound) => return error(StatusCode::NOT_FOUND, e),
+        Err(e @ RetryError::AlreadyAsked(_)) => return error(StatusCode::CONFLICT, e),
+        Err(RetryError::Store(e)) => return failed(&e),
+    };
+    let sent = state
+        .operator
+        .send(
+            &admin.username,
+            &entry.agent,
+            retry_text(&entry),
+            Vec::new(),
+        )
+        .await;
+    match sent {
+        Ok(_) => no_store(StatusCode::NO_CONTENT),
+        Err(e) => {
+            state.confirmations.not_asked(&entry);
+            operator_error(&e)
+        }
+    }
+}
+
+async fn dismiss(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, true).await {
+        return admin_error(&e);
+    }
+    match state.confirmations.dismiss(&id) {
+        Ok(true) => no_store(StatusCode::NO_CONTENT),
+        Ok(false) => error(StatusCode::NOT_FOUND, "nothing unanswered has that id"),
+        Err(e) => failed(&e),
+    }
 }

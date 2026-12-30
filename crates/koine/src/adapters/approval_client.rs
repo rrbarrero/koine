@@ -288,6 +288,7 @@ impl ApprovalClient {
             shape: confirmation::shape(&review.tool, is_command.then_some(command)),
             why: review.why,
             left,
+            unanswered: None,
         }
     }
 

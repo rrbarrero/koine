@@ -641,7 +641,15 @@ impl ConfirmationStore for SqliteStore {
         since: DateTime<Utc>,
         agent: Option<&str>,
     ) -> Result<Vec<Confirmation>, StoreError> {
-        self.with(|c| sqlite_confirmations::since(c, since, agent))
+        self.with(|c| sqlite_confirmations::since(c, since, agent, false))
+    }
+
+    fn waiting_confirmations(
+        &self,
+        since: DateTime<Utc>,
+        agent: Option<&str>,
+    ) -> Result<Vec<Confirmation>, StoreError> {
+        self.with(|c| sqlite_confirmations::since(c, since, agent, true))
     }
 
     fn prune_confirmations(&self, before: DateTime<Utc>, max: u32) -> Result<(), StoreError> {

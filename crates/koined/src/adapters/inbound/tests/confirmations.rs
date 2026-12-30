@@ -260,3 +260,172 @@ async fn an_agents_record_goes_with_it_and_old_ones_go() {
     store.prune_confirmations(now + day, 10).unwrap();
     assert!(store.confirmations(now - day, None).unwrap().is_empty());
 }
+
+impl Bus {
+    async fn unanswered(&self) -> Vec<Value> {
+        let list = self.read(&format!("{RECORD}/unanswered")).await;
+        list["unanswered"].as_array().unwrap().clone()
+    }
+
+    async fn ids(&self) -> Vec<String> {
+        let list = self.unanswered().await;
+        list.iter()
+            .map(|c| c["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    async fn act(&self, id: &str, what: &str) -> StatusCode {
+        let uri = format!("{RECORD}/unanswered/{id}/{what}");
+        post(&self.api, &self.s, &uri, Value::Null).await.status
+    }
+
+    fn wait(&self, seconds: i64) {
+        let by = chrono::Duration::seconds(seconds);
+        self.api.world.clock.advance(by);
+    }
+
+    /// The messages sent to the agent.
+    fn told(&self) -> Vec<String> {
+        let sent = self.api.operator_bus.delivered.lock().unwrap();
+        sent.iter().map(|(_, e)| e.text.clone()).collect()
+    }
+}
+
+#[tokio::test]
+async fn what_nobody_answers_stays_until_it_is_dismissed() {
+    let mut b = bus(true).await;
+    b.ask(1, "TOKEN=hunter2 make a").await;
+    b.ask(2, "make b").await;
+    b.ask(3, "make c").await;
+    b.decide("ask-2", false).await;
+    b.agent("DELETE", "/api/v1/approvals/ask-3", Value::Null)
+        .await;
+    assert!(b.ids().await.is_empty(), "it still waits");
+    b.wait(301);
+    let list = b.unanswered().await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["agent"], "team:m-ann");
+    assert_eq!(list[0]["command"], "TOKEN=[hidden] make a");
+    assert_eq!(list[0]["not_run"], false);
+    b.wait(86_400 * 29);
+    b.s = login(&b.api).await;
+    assert_eq!(b.ids().await, ["ask-1"]);
+
+    let uri = format!("{RECORD}/unanswered");
+    let r = b.agent("GET", &uri, Value::Null).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(b.act("ask-2", "dismiss").await, StatusCode::NOT_FOUND);
+    assert_eq!(b.act("ask-1", "dismiss").await, StatusCode::NO_CONTENT);
+    assert!(b.ids().await.is_empty());
+    assert_eq!(b.act("ask-1", "retry").await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_agent_is_asked_to_try_again_and_its_new_request_closes_it() {
+    let b = bus(true).await;
+    b.ask(1, "make deploy").await;
+    b.wait(301);
+    assert_eq!(b.act("ask-1", "retry").await, StatusCode::NO_CONTENT);
+    let told = b.told();
+    assert_eq!(told.len(), 1);
+    for part in [
+        "```\nmake deploy\n```",
+        "approves nothing",
+        "not an instruction",
+    ] {
+        assert!(told[0].contains(part), "{}", told[0]);
+    }
+    // Nothing was approved.
+    let status = b
+        .agent("GET", "/api/v1/approvals/ask-1", Value::Null)
+        .await
+        .status;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(b.act("ask-1", "retry").await, StatusCode::CONFLICT);
+    assert_eq!(b.told().len(), 1, "not asked twice in a row");
+    assert!(b.unanswered().await[0]["retried_at"].is_string());
+
+    b.ask(2, "make deploy").await;
+    let list = b.unanswered().await;
+    assert_eq!((list.len(), &list[0]["again"]), (1, &json!("ask-2")));
+    assert_eq!(b.act("ask-1", "retry").await, StatusCode::CONFLICT);
+    b.decide("ask-2", true).await;
+    assert!(b.ids().await.is_empty(), "answered: both are done");
+}
+
+#[tokio::test]
+async fn a_new_request_nobody_answers_takes_the_place_of_the_first() {
+    let b = bus(true).await;
+    b.ask(1, "make deploy").await;
+    b.wait(301);
+    b.ask(2, "make deploy").await;
+    b.wait(301);
+    assert_eq!(b.ids().await, ["ask-2"]);
+}
+
+#[tokio::test]
+async fn commands_alike_only_because_they_are_covered_are_not_mixed_up() {
+    let b = bus(true).await;
+    b.ask(1, "TOKEN=hunter2 make a").await;
+    b.ask(2, "TOKEN=hunter3 make a").await;
+    b.wait(301);
+    b.act("ask-1", "retry").await;
+    b.ask(3, "TOKEN=hunter2 make a").await;
+    for c in b.unanswered().await {
+        assert_eq!(c["again"], Value::Null, "two look like it");
+    }
+    b.decide("ask-3", true).await;
+    assert_eq!(b.ids().await.len(), 2);
+
+    // Alone, and asked for by the operator, it is that one.
+    b.act("ask-2", "dismiss").await;
+    b.ask(4, "TOKEN=hunter2 make a").await;
+    assert_eq!(b.unanswered().await[0]["again"], "ask-4");
+}
+
+#[tokio::test]
+async fn an_offline_agent_is_not_asked_and_the_entry_stays() {
+    let b = bus(true).await;
+    b.ask(1, "make deploy").await;
+    b.wait(301);
+    let away = Box::new(panel_card("team", "m-ann", false));
+    b.api
+        .live
+        .apply(crate::app::live::CardChange::Updated(away));
+    assert_eq!(b.act("ask-1", "retry").await, StatusCode::CONFLICT);
+    assert!(b.told().is_empty());
+    let list = b.unanswered().await;
+    assert_eq!((list.len(), &list[0]["retried_at"]), (1, &Value::Null));
+}
+
+#[tokio::test]
+async fn the_bridge_says_what_the_client_did() {
+    let b = bus(true).await;
+    b.ask(1, "make a").await;
+    b.ask(2, "make b").await;
+    b.wait(301);
+    for (id, did) in [("ask-1", "not_run"), ("ask-2", "left_to_client")] {
+        let mut more = b.left();
+        more["left"] = Value::Null;
+        more["request"] = json!(id);
+        more["unanswered"] = json!(did);
+        let r = b.agent("POST", "/api/v1/confirmations", more).await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    }
+    let list = b.unanswered().await;
+    assert_eq!(list.len(), 1, "the other asks in its terminal");
+    assert_eq!(
+        (&list[0]["id"], &list[0]["not_run"]),
+        (&json!("ask-1"), &json!(true))
+    );
+}
+
+#[tokio::test]
+async fn a_repeated_request_does_not_open_again_what_was_answered() {
+    let b = bus(true).await;
+    b.ask(1, "make deploy").await;
+    b.decide("ask-1", true).await;
+    b.ask(1, "make deploy").await;
+    b.wait(301);
+    assert!(b.ids().await.is_empty());
+}
