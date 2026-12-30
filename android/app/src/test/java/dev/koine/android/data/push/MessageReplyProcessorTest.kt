@@ -1,6 +1,7 @@
 package dev.koine.android.data.push
 
 import dev.koine.android.data.model.ActiveSession
+import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ChatMessage
@@ -110,6 +111,174 @@ class MessageReplyProcessorTest {
         assertEquals(ReplyOutcome.Sent, processor.execute(ChatTarget.Group("default:dev", "default", "dev"), "@prism please check"))
         assertEquals(emptyList<String>(), recipients[0])
         assertEquals(listOf("prism"), recipients[1])
+    }
+
+    @Test
+    fun groupReplyFetchesCardsToResolveAliasMention() = runTest {
+        val recipients = mutableListOf<List<String>>()
+        var fetchCardsCalls = 0
+        val group = GroupInfo(
+            id = "default:dev",
+            namespace = "default",
+            name = "dev",
+            members = listOf("cachyos-antigravity-koine", "mac-claude-koine"),
+            mode = GroupMode(mentionsOnly = true),
+        )
+        val fetchedCards = mapOf(
+            "default:cachyos-antigravity-koine" to AgentCard(
+                id = "cachyos-antigravity-koine",
+                namespace = "default",
+                alias = "isle",
+                online = true,
+            ),
+            "default:mac-claude-koine" to AgentCard(
+                id = "mac-claude-koine",
+                namespace = "default",
+                alias = "reef",
+                online = true,
+            ),
+        )
+        val processor = MessageReplyProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchGroups = { ApiResult.Success(listOf(group)) },
+            getCards = { emptyMap() },
+            fetchCards = {
+                fetchCardsCalls++
+                ApiResult.Success(fetchedCards)
+            },
+            sendAgentMessage = { _, _ -> error("unexpected") },
+            sendGroupMessage = { _, _, toMembers ->
+                recipients.add(toMembers)
+                ApiResult.Success(GroupSendResponse(messageId = "g2"))
+            },
+            markAgentRead = { ApiResult.Success(Unit) },
+            markGroupRead = { ApiResult.Success(Unit) },
+            onSent = { _, _ -> },
+            onFailed = { _, _, _, _ -> error("unexpected") },
+        )
+
+        val outcome = processor.execute(
+            ChatTarget.Group("default:dev", "default", "dev"),
+            "@isle revisa esto",
+        )
+        assertEquals(ReplyOutcome.Sent, outcome)
+        assertEquals(1, fetchCardsCalls)
+        assertEquals(listOf(listOf("cachyos-antigravity-koine")), recipients)
+    }
+
+    @Test
+    fun groupReplyWithMentionDoesNotSendWhenFetchGroupsFailsAndPreservesDraft() = runTest {
+        var sendCount = 0
+        var failedKind: ReplyFailureKind? = null
+        var preservedText: String? = null
+
+        val processor = MessageReplyProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchGroups = { ApiResult.Failure(ApiError.Network("offline")) },
+            getCards = { emptyMap() },
+            fetchCards = { ApiResult.Success(emptyMap()) },
+            sendAgentMessage = { _, _ -> error("unexpected") },
+            sendGroupMessage = { _, _, _ ->
+                sendCount++
+                ApiResult.Success(GroupSendResponse(messageId = "g3"))
+            },
+            markAgentRead = { ApiResult.Success(Unit) },
+            markGroupRead = { ApiResult.Success(Unit) },
+            onSent = { _, _ -> error("must not send when fetchGroups fails") },
+            onFailed = { _, text, kind, _ ->
+                preservedText = text
+                failedKind = kind
+            },
+        )
+
+        val outcome = processor.execute(
+            ChatTarget.Group("default:dev", "default", "dev"),
+            "@isle solo para ti",
+        )
+        assertTrue(outcome is ReplyOutcome.Failed && outcome.kind == ReplyFailureKind.UnresolvedMention)
+        assertEquals(0, sendCount)
+        assertEquals(ReplyFailureKind.UnresolvedMention, failedKind)
+        assertEquals("@isle solo para ti", preservedText)
+    }
+
+    @Test
+    fun groupReplyWithUnresolvedMentionDoesNotSendAndPreservesDraft() = runTest {
+        var sendCount = 0
+        var failedKind: ReplyFailureKind? = null
+        var preservedText: String? = null
+        val group = GroupInfo(
+            id = "default:dev",
+            namespace = "default",
+            name = "dev",
+            members = listOf("mac-claude-koine"),
+            mode = GroupMode(mentionsOnly = true),
+        )
+        val fetchedCards = mapOf(
+            "default:mac-claude-koine" to AgentCard(
+                id = "mac-claude-koine",
+                namespace = "default",
+                alias = "reef",
+                online = true,
+            ),
+        )
+
+        val processor = MessageReplyProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchGroups = { ApiResult.Success(listOf(group)) },
+            getCards = { emptyMap() },
+            fetchCards = { ApiResult.Success(fetchedCards) },
+            sendAgentMessage = { _, _ -> error("unexpected") },
+            sendGroupMessage = { _, _, _ ->
+                sendCount++
+                ApiResult.Success(GroupSendResponse(messageId = "g4"))
+            },
+            markAgentRead = { ApiResult.Success(Unit) },
+            markGroupRead = { ApiResult.Success(Unit) },
+            onSent = { _, _ -> error("must not send when mention is unresolved") },
+            onFailed = { _, text, kind, _ ->
+                preservedText = text
+                failedKind = kind
+            },
+        )
+
+        val outcome = processor.execute(
+            ChatTarget.Group("default:dev", "default", "dev"),
+            "@nobody revisa esto",
+        )
+        assertTrue(outcome is ReplyOutcome.Failed && outcome.kind == ReplyFailureKind.UnresolvedMention)
+        assertEquals(0, sendCount)
+        assertEquals(ReplyFailureKind.UnresolvedMention, failedKind)
+        assertEquals("@nobody revisa esto", preservedText)
+    }
+
+    @Test
+    fun groupReplyWithEmailAddressIsNotTreatedAsUnresolvedMention() = runTest {
+        val recipients = mutableListOf<List<String>>()
+        val processor = MessageReplyProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchGroups = { ApiResult.Failure(ApiError.Network("should not be called")) },
+            getCards = { emptyMap() },
+            sendAgentMessage = { _, _ -> error("unexpected") },
+            sendGroupMessage = { _, _, toMembers ->
+                recipients.add(toMembers)
+                ApiResult.Success(GroupSendResponse(messageId = "g5"))
+            },
+            markAgentRead = { ApiResult.Success(Unit) },
+            markGroupRead = { ApiResult.Success(Unit) },
+            onSent = { _, _ -> },
+            onFailed = { _, _, _, _ -> error("unexpected") },
+        )
+
+        val outcome = processor.execute(
+            ChatTarget.Group("default:dev", "default", "dev"),
+            "Contact user@example.com for access",
+        )
+        assertEquals(ReplyOutcome.Sent, outcome)
+        assertEquals(listOf(emptyList<String>()), recipients)
     }
 
     @Test

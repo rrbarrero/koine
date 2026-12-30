@@ -276,6 +276,16 @@ object ChatLogic {
     }
 
     /**
+     * Extracts normalized (lowercase) `@mention` tokens from [text].
+     * Ignores `@` preceded by a word character (such as email addresses).
+     */
+    fun extractMentions(text: String): Set<String> {
+        return MENTION_REGEX.findAll(text)
+            .map { it.groupValues[1].lowercase() }
+            .toSet()
+    }
+
+    /**
      * Exact port of `mentionedMembers(g, text)` from crates/koined/web/app.js.
      * Matches `@alias` or `@id` (case-insensitive) against group members.
      */
@@ -285,9 +295,7 @@ object ChatLogic {
         text: String,
     ): List<String> {
         if (!group.mentionsChoose) return emptyList()
-        val named = MENTION_REGEX.findAll(text)
-            .map { it.groupValues[1].lowercase() }
-            .toSet()
+        val named = extractMentions(text)
         if (named.isEmpty()) return emptyList()
 
         return group.members.filter { memberId ->
@@ -295,6 +303,29 @@ object ChatLogic {
             val displayName = cards[identity]?.displayName ?: memberId
             memberId.lowercase() in named || displayName.lowercase() in named
         }
+    }
+
+    /**
+     * Returns any `@mention` tokens in [text] that do not match any member's `id` or
+     * resolved `displayName` in [group]. Empty when [group.mentionsChoose] is false.
+     */
+    fun unresolvedMentions(
+        group: GroupInfo,
+        cards: Map<String, AgentCard>,
+        text: String,
+    ): Set<String> {
+        if (!group.mentionsChoose) return emptySet()
+        val named = extractMentions(text)
+        if (named.isEmpty()) return emptySet()
+
+        val knownNames = buildSet {
+            for (memberId in group.members) {
+                add(memberId.lowercase())
+                val identity = "${group.namespace}:$memberId"
+                cards[identity]?.displayName?.lowercase()?.let(::add)
+            }
+        }
+        return named - knownNames
     }
 
     /**

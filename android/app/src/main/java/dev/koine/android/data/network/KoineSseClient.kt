@@ -2,6 +2,8 @@ package dev.koine.android.data.network
 
 import dev.koine.android.data.model.ActiveSession
 import dev.koine.android.data.model.AgentCard
+import dev.koine.android.data.model.ApiError
+import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.FavoriteItem
@@ -12,7 +14,9 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -107,6 +111,32 @@ class KoineSseClient(
         }
     }
 
+    /**
+     * Opens a short-lived SSE connection to read the initial `snapshot` of agent cards
+     * and closes it immediately once received (or on error/timeout).
+     */
+    suspend fun fetchCardsSnapshot(
+        session: ActiveSession,
+        timeoutMs: Long = SNAPSHOT_TIMEOUT_MS,
+    ): ApiResult<Map<String, AgentCard>> {
+        val event = withTimeoutOrNull(timeoutMs) {
+            singleConnection(session).firstOrNull {
+                it is SseEvent.Snapshot || it is SseEvent.Disconnected
+            }
+        }
+        return when (event) {
+            is SseEvent.Snapshot -> ApiResult.Success(event.cards.associateBy { it.identity })
+            is SseEvent.Disconnected -> {
+                if (event.statusCode == 401) {
+                    ApiResult.Failure(ApiError.Unauthorized(event.reason ?: "Unauthorized"))
+                } else {
+                    ApiResult.Failure(ApiError.Network(event.reason ?: "Disconnected"))
+                }
+            }
+            else -> ApiResult.Failure(ApiError.Network("Timed out loading agent cards"))
+        }
+    }
+
     private fun singleConnection(session: ActiveSession): Flow<SseEvent> = callbackFlow {
         val request = Request.Builder()
             .url("${session.serverUrl}/api/v1/admin/events")
@@ -155,5 +185,6 @@ class KoineSseClient(
     companion object {
         private const val INITIAL_BACKOFF_MS = 1_500L
         private const val MAX_BACKOFF_MS = 30_000L
+        private const val SNAPSHOT_TIMEOUT_MS = 5_000L
     }
 }

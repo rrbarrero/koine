@@ -1725,18 +1725,23 @@ class AppViewModel internal constructor(
             }
             is SseEvent.Snapshot -> {
                 val map = event.cards.associateBy { it.identity }
+                (app as? KoineApplication)?.cachedCards = map
                 _uiState.update { it.copy(cards = map) }
                 reevaluatePendingSessionOpen()
             }
             is SseEvent.CardUpdated -> {
                 _uiState.update { state ->
-                    state.copy(cards = state.cards + (event.card.identity to event.card))
+                    val updated = state.cards + (event.card.identity to event.card)
+                    (app as? KoineApplication)?.cachedCards = updated
+                    state.copy(cards = updated)
                 }
                 reevaluatePendingSessionOpen()
             }
             is SseEvent.CardRemoved -> {
                 _uiState.update { state ->
-                    state.copy(cards = state.cards - event.id)
+                    val updated = state.cards - event.id
+                    (app as? KoineApplication)?.cachedCards = updated
+                    state.copy(cards = updated)
                 }
                 reevaluatePendingSessionOpen()
             }

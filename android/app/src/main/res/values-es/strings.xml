@@ -343,6 +343,7 @@
     <string name="notif_reply_me">Tú</string>
     <string name="notif_reply_session_expired">Sesión caducada. Toca para entrar y enviar tu respuesta.</string>
     <string name="notif_reply_agent_offline">El agente está desconectado. Toca para abrir el chat con tu texto.</string>
+    <string name="notif_reply_unresolved_mention">No se pudo resolver la mención en el grupo. No se envió; toca para abrir el chat con tu texto.</string>
     <string name="notif_reply_uncertain">No se pudo confirmar si llegó. Abre el chat antes de reenviar para no duplicar.</string>
     <string name="notif_reply_failed">No se pudo enviar la respuesta. Toca para abrir el chat con tu texto.</string>
     <string name="notif_reply_failed_detail">No se pudo enviar (%1$s). Toca para abrir el chat.</string>

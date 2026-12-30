@@ -8,6 +8,8 @@ import android.net.Uri
 import androidx.core.app.RemoteInput
 import dev.koine.android.KoineApplication
 import dev.koine.android.R
+import dev.koine.android.data.model.ApiError
+import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ChatTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +47,19 @@ class MessageReplyReceiver : BroadcastReceiver() {
                     getCurrentSession = { app.httpClient.currentSession() },
                     restoreSession = { app.httpClient.restoreSession() },
                     fetchGroups = { app.httpClient.fetchGroups() },
-                    getCards = { emptyMap() },
+                    getCards = { app.cachedCards },
+                    fetchCards = {
+                        val session = app.httpClient.currentSession()
+                        if (session == null) {
+                            ApiResult.Failure(ApiError.Unauthorized("No session"))
+                        } else {
+                            app.sseClient.fetchCardsSnapshot(session).also { res ->
+                                if (res is ApiResult.Success) {
+                                    app.cachedCards = res.value
+                                }
+                            }
+                        }
+                    },
                     sendAgentMessage = { id, text ->
                         app.httpClient.sendAgentMessage(id, text, emptyList())
                     },
@@ -67,6 +81,8 @@ class MessageReplyReceiver : BroadcastReceiver() {
                                 context.getString(R.string.notif_reply_session_expired)
                             ReplyFailureKind.AgentOffline ->
                                 context.getString(R.string.notif_reply_agent_offline)
+                            ReplyFailureKind.UnresolvedMention ->
+                                context.getString(R.string.notif_reply_unresolved_mention)
                             ReplyFailureKind.UncertainDelivery ->
                                 context.getString(R.string.notif_reply_uncertain)
                             ReplyFailureKind.Rejected -> {

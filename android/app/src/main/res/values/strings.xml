@@ -343,6 +343,7 @@
     <string name="notif_reply_me">You</string>
     <string name="notif_reply_session_expired">Session expired. Tap to sign in and send your reply.</string>
     <string name="notif_reply_agent_offline">Agent is offline. Tap to open chat with your reply.</string>
+    <string name="notif_reply_unresolved_mention">Could not resolve mention in group. Not sent; tap to open chat with your draft.</string>
     <string name="notif_reply_uncertain">Could not confirm delivery. Open chat before resending to avoid duplicates.</string>
     <string name="notif_reply_failed">Could not send reply. Tap to open chat with your draft.</string>
     <string name="notif_reply_failed_detail">Could not send reply (%1$s). Tap to open chat.</string>

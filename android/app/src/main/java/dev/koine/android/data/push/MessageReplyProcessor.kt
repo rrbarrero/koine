@@ -80,6 +80,7 @@ internal object MessageNotificationContent {
 internal enum class ReplyFailureKind {
     SessionExpired,
     AgentOffline,
+    UnresolvedMention,
     UncertainDelivery,
     Rejected,
 }
@@ -103,6 +104,9 @@ internal class MessageReplyProcessor(
     private val restoreSession: suspend () -> ApiResult<ActiveSession?>,
     private val fetchGroups: suspend () -> ApiResult<List<GroupInfo>>,
     private val getCards: () -> Map<String, AgentCard>,
+    private val fetchCards: suspend () -> ApiResult<Map<String, AgentCard>> = {
+        ApiResult.Success(getCards())
+    },
     private val sendAgentMessage: suspend (agentIdentity: String, text: String) -> ApiResult<ChatMessage>,
     private val sendGroupMessage: suspend (groupId: String, text: String, toMemberIds: List<String>) -> ApiResult<GroupSendResponse>,
     private val markAgentRead: suspend (agentIdentity: String) -> ApiResult<Unit>,
@@ -135,13 +139,17 @@ internal class MessageReplyProcessor(
                     }
                 }
                 is ChatTarget.Group -> {
-                    val toMembers = resolveGroupRecipients(target, text)
-                    when (val res = sendGroupMessage(target.groupId, text, toMembers)) {
-                        is ApiResult.Success -> {
-                            markGroupRead(target.groupId)
-                            ReplyOutcome.Sent
+                    when (val resolved = resolveGroupRecipients(target, text)) {
+                        is RecipientResolution.Failure -> resolved.outcome
+                        is RecipientResolution.Ready -> {
+                            when (val res = sendGroupMessage(target.groupId, text, resolved.toMembers)) {
+                                is ApiResult.Success -> {
+                                    markGroupRead(target.groupId)
+                                    ReplyOutcome.Sent
+                                }
+                                is ApiResult.Failure -> mapFailure(res.error)
+                            }
                         }
-                        is ApiResult.Failure -> mapFailure(res.error)
                     }
                 }
             }
@@ -154,11 +162,68 @@ internal class MessageReplyProcessor(
         return outcome
     }
 
-    private suspend fun resolveGroupRecipients(target: ChatTarget.Group, text: String): List<String> {
-        if (!text.contains('@')) return emptyList()
-        val groups = (fetchGroups() as? ApiResult.Success)?.value ?: return emptyList()
-        val group = groups.firstOrNull { it.id == target.groupId } ?: return emptyList()
-        return ChatLogic.mentionedMembers(group, getCards(), text)
+    private sealed interface RecipientResolution {
+        data class Ready(val toMembers: List<String>) : RecipientResolution
+        data class Failure(val outcome: ReplyOutcome.Failed) : RecipientResolution
+    }
+
+    private suspend fun resolveGroupRecipients(
+        target: ChatTarget.Group,
+        text: String,
+    ): RecipientResolution {
+        val mentions = ChatLogic.extractMentions(text)
+        if (mentions.isEmpty()) return RecipientResolution.Ready(emptyList())
+
+        val groupsRes = fetchGroups()
+        val groups = when (groupsRes) {
+            is ApiResult.Success -> groupsRes.value
+            is ApiResult.Failure -> return RecipientResolution.Failure(
+                mapMentionLookupFailure(groupsRes.error),
+            )
+        }
+        val group = groups.firstOrNull { it.id == target.groupId }
+            ?: return RecipientResolution.Failure(
+                ReplyOutcome.Failed(ReplyFailureKind.UnresolvedMention),
+            )
+
+        if (!group.mentionsChoose) {
+            return RecipientResolution.Ready(emptyList())
+        }
+
+        var cards = getCards()
+        if (cards.isEmpty() || ChatLogic.unresolvedMentions(group, cards, text).isNotEmpty()) {
+            when (val fetched = fetchCards()) {
+                is ApiResult.Success -> cards = fetched.value
+                is ApiResult.Failure -> {
+                    if (ChatLogic.unresolvedMentions(group, cards, text).isNotEmpty()) {
+                        return RecipientResolution.Failure(
+                            mapMentionLookupFailure(fetched.error),
+                        )
+                    }
+                }
+            }
+        }
+
+        val unresolved = ChatLogic.unresolvedMentions(group, cards, text)
+        val resolved = ChatLogic.mentionedMembers(group, cards, text)
+        if (unresolved.isNotEmpty() || resolved.isEmpty()) {
+            return RecipientResolution.Failure(
+                ReplyOutcome.Failed(
+                    ReplyFailureKind.UnresolvedMention,
+                    unresolved.joinToString(", ") { "@$it" },
+                ),
+            )
+        }
+        return RecipientResolution.Ready(resolved)
+    }
+
+    private fun mapMentionLookupFailure(error: ApiError): ReplyOutcome.Failed {
+        return when (error) {
+            is ApiError.Unauthorized,
+            is ApiError.CsrfInvalid,
+            -> ReplyOutcome.Failed(ReplyFailureKind.SessionExpired)
+            else -> ReplyOutcome.Failed(ReplyFailureKind.UnresolvedMention)
+        }
     }
 
     private fun mapFailure(error: ApiError): ReplyOutcome.Failed {
