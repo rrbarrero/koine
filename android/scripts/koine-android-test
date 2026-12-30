@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+"""koine-android-test: run the Android instrumented tests of a koine worktree
+on an emulator, and nothing else.
+
+Usage:
+    koine-android-test <worktree> [--api 29|30|36] [--class TestName]
+
+What it does, in order (each step has its own time limit):
+  1. Checks that <worktree> is a koine worktree.
+  2. Builds the debug app and its androidTest APK with Gradle (no daemon).
+  3. Reuses the running emulator of the requested API level, or starts the
+     matching AVD headless on a free port (and then closes it at the end).
+  4. Installs the two debug APKs (dev.koine.android and its test package),
+     grants the notifications permission and runs the instrumented tests.
+  5. Collects screenshots, the instrumentation output and logcat into a
+     results folder, whose path is printed at the end.
+
+Safety rules (the script refuses rather than guesses):
+  * The target must be an emulator: serial `emulator-<port>` AND the
+    `ro.kernel.qemu` / `ro.boot.qemu` property set to 1. A phone plugged in
+    over USB is never touched, even if it is the only device.
+  * adb is always called with an explicit `-s emulator-<port>` that has
+    passed the check above; the adb server is always the local default.
+  * It only installs, grants, runs and uninstalls (when a signature
+    mismatch forces it) the packages dev.koine.android and
+    dev.koine.android.test. It never deletes an AVD.
+  * The only text that reaches `adb shell` is fixed, plus the test class,
+    which must match a strict identifier pattern. No free-form adb
+    arguments exist.
+  * It touches neither the network nor the real bus: the tests it runs use
+    invented data.
+  * It exits non-zero when anything fails and cleans up (closes the
+    emulator it opened, kills Gradle) on errors, SIGINT and SIGTERM.
+
+Exit codes: 0 all tests passed, 1 tests failed, 2 usage or not a koine
+worktree, 3 environment (SDK, AVD, emulator), 4 build failed, 5 install
+failed, 6 a step timed out, 130 interrupted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+APP_ID = "dev.koine.android"
+TEST_ID = "dev.koine.android.test"
+RUNNER = f"{TEST_ID}/androidx.test.runner.AndroidJUnitRunner"
+NOTIFICATIONS_PERMISSION = "android.permission.POST_NOTIFICATIONS"
+SCREENSHOTS_DIR = f"/sdcard/Android/data/{APP_ID}/files/screenshots"
+
+AVDS = {29: "koine-api29", 30: "koine-api30", 36: "koine-api36"}
+DEFAULT_API = 36
+
+SERIAL_RE = re.compile(r"^emulator-(\d{4,5})$")
+CLASS_SIMPLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+CLASS_FQCN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$")
+CLASS_PACKAGE_PREFIX = "dev.koine.android."
+
+EXIT_OK = 0
+EXIT_TESTS = 1
+EXIT_USAGE = 2
+EXIT_ENV = 3
+EXIT_BUILD = 4
+EXIT_INSTALL = 5
+EXIT_TIMEOUT = 6
+EXIT_INTERRUPTED = 130
+
+TIMEOUTS = {
+    "probe": 30,
+    "build": 900,
+    "boot": 240,
+    "install": 120,
+    "grant": 30,
+    "tests": 900,
+    "pull": 60,
+    "logcat": 60,
+    "shutdown": 30,
+}
+
+
+class Fail(Exception):
+    """A step failed; `code` is the exit code the script ends with."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class Result:
+    code: int
+    out: str
+
+
+@dataclass
+class Context:
+    root: Path
+    sdk: Path
+    adb: Path
+    emulator: Path
+    results: Path
+    api: int
+    avd: str
+    test_class: str | None
+    env: dict[str, str] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+
+
+def say(message: str) -> None:
+    print(f"[koine-android-test] {message}", flush=True)
+
+
+def warn(message: str) -> None:
+    print(f"[koine-android-test] {message}", file=sys.stderr, flush=True)
+
+
+# --------------------------------------------------------------------------
+# Running child processes
+# --------------------------------------------------------------------------
+
+def kill_group(proc: subprocess.Popen, sig: int = signal.SIGKILL) -> None:
+    try:
+        os.killpg(proc.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run(
+    cmd: list[str],
+    *,
+    timeout: int,
+    what: str,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
+    log: Path | None = None,
+) -> Result:
+    """Runs `cmd` (never through a shell) in its own process group.
+
+    With `log`, the output goes to that file instead of memory. A timeout or
+    an interruption kills the whole group, so no stray Gradle or emulator
+    survives.
+    """
+    sink = open(log, "ab") if log else subprocess.PIPE
+    try:
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=sink,
+                stderr=subprocess.STDOUT,
+                env=env,
+                cwd=cwd,
+                start_new_session=True,
+            )
+        except OSError as err:
+            raise Fail(EXIT_ENV, f"cannot run {what}: {err}") from err
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_group(proc)
+            proc.communicate()
+            raise Fail(EXIT_TIMEOUT, f"{what} timed out after {timeout}s") from None
+        except BaseException:
+            kill_group(proc)
+            proc.wait()
+            raise
+    finally:
+        if log:
+            sink.close()
+    text = out.decode("utf-8", "replace") if out else ""
+    return Result(proc.returncode, text)
+
+
+def tail(path: Path, lines: int = 30) -> str:
+    try:
+        return "\n".join(path.read_text(errors="replace").splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
+def child_env(sdk: Path | None) -> dict[str, str]:
+    """Environment for every child: local adb server, SDK location pinned."""
+    env = dict(os.environ)
+    for name in ("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_SERIAL"):
+        env.pop(name, None)
+    if sdk is not None:
+        env["ANDROID_HOME"] = str(sdk)
+        env["ANDROID_SDK_ROOT"] = str(sdk)
+    return env
+
+
+# --------------------------------------------------------------------------
+# Arguments and paths
+# --------------------------------------------------------------------------
+
+def class_name(value: str) -> str:
+    if CLASS_SIMPLE_RE.match(value):
+        return value
+    if CLASS_FQCN_RE.match(value) and value.startswith(CLASS_PACKAGE_PREFIX):
+        return value
+    raise argparse.ArgumentTypeError(
+        "must be a test class name such as MyTest or "
+        f"{CLASS_PACKAGE_PREFIX}ui.MyTest"
+    )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="koine-android-test",
+        description=(
+            "Run the Android instrumented tests of a koine worktree on an "
+            "emulator. Nothing else is accepted."
+        ),
+        allow_abbrev=False,
+    )
+    parser.add_argument("worktree", help="path of a koine worktree")
+    parser.add_argument(
+        "--api",
+        type=int,
+        choices=sorted(AVDS),
+        default=DEFAULT_API,
+        help=f"emulator API level (default {DEFAULT_API})",
+    )
+    parser.add_argument(
+        "--class",
+        dest="test_class",
+        type=class_name,
+        default=None,
+        help="run only this test class (default: all of them)",
+    )
+    return parser.parse_args(argv)
+
+
+def validate_worktree(raw: str) -> Path:
+    """The path must be the root of a koine checkout with the Android app."""
+    try:
+        root = Path(raw).resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise Fail(EXIT_USAGE, f"not a directory: {raw}") from None
+    if not root.is_dir():
+        raise Fail(EXIT_USAGE, f"not a directory: {raw}")
+    gradle_file = root / "android" / "app" / "build.gradle.kts"
+    checks = [
+        (root / ".git").exists(),
+        (root / "crates" / "koined").is_dir(),
+        (root / "android" / "gradlew").is_file(),
+        gradle_file.is_file(),
+    ]
+    if not all(checks):
+        raise Fail(EXIT_USAGE, f"{root} is not a koine worktree")
+    if f'applicationId = "{APP_ID}"' not in gradle_file.read_text(errors="replace"):
+        raise Fail(EXIT_USAGE, f"{root} does not build the {APP_ID} app")
+    return root
+
+
+def resolve_test_class(root: Path, name: str) -> str:
+    """Turns a simple class name into its fully qualified name."""
+    if "." in name:
+        return name
+    base = root / "android" / "app" / "src" / "androidTest"
+    matches = []
+    for path in sorted(base.rglob("*")):
+        if path.suffix not in (".kt", ".java") or path.stem != name:
+            continue
+        text = path.read_text(errors="replace")
+        package = re.search(r"^package\s+([A-Za-z0-9_.]+)", text, re.M)
+        if package and re.search(rf"\bclass\s+{re.escape(name)}\b", text):
+            matches.append(f"{package.group(1)}.{name}")
+    if not matches:
+        raise Fail(EXIT_USAGE, f"no androidTest class named {name}")
+    if len(matches) > 1:
+        raise Fail(EXIT_USAGE, f"{name} is ambiguous: {', '.join(matches)}")
+    return matches[0]
+
+
+def find_sdk_tools(env: dict[str, str]) -> tuple[Path, Path, Path]:
+    candidates = [env.get("ANDROID_HOME"), env.get("ANDROID_SDK_ROOT")]
+    candidates.append(str(Path.home() / "Android" / "Sdk"))
+    for candidate in candidates:
+        if candidate and Path(candidate).is_dir():
+            sdk = Path(candidate)
+            break
+    else:
+        raise Fail(EXIT_ENV, "Android SDK not found (set ANDROID_HOME)")
+    adb = sdk / "platform-tools" / "adb"
+    emulator = sdk / "emulator" / "emulator"
+    for tool in (adb, emulator):
+        if not (tool.is_file() and os.access(tool, os.X_OK)):
+            raise Fail(EXIT_ENV, f"missing SDK tool: {tool}")
+    return sdk, adb, emulator
+
+
+def make_results_dir(api: int, now: datetime | None = None) -> Path:
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    path = Path(state) / "koine" / "android-test" / f"{stamp}-api{api}"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+# --------------------------------------------------------------------------
+# Emulator handling
+# --------------------------------------------------------------------------
+
+class Emulator:
+    """An adb target that has been proven to be an emulator."""
+
+    def __init__(self, ctx: Context, serial: str, owned: bool, proc=None):
+        if not SERIAL_RE.match(serial):
+            raise Fail(EXIT_ENV, f"refusing {serial}: not an emulator serial")
+        self.ctx = ctx
+        self.serial = serial
+        self.owned = owned
+        self.proc = proc
+
+    def adb(self, *args: str, timeout: int, what: str, log: Path | None = None) -> Result:
+        cmd = [str(self.ctx.adb), "-s", self.serial, *args]
+        return run(cmd, timeout=timeout, what=what, env=self.ctx.env, log=log)
+
+    def prop(self, name: str) -> str:
+        res = self.adb("shell", "getprop", name, timeout=TIMEOUTS["probe"], what=f"getprop {name}")
+        return res.out.strip()
+
+    def verify(self) -> None:
+        qemu = self.prop("ro.kernel.qemu") == "1" or self.prop("ro.boot.qemu") == "1"
+        if not qemu:
+            raise Fail(EXIT_ENV, f"refusing {self.serial}: it does not report being an emulator")
+
+    def avd_name(self) -> str:
+        res = self.adb("emu", "avd", "name", timeout=TIMEOUTS["probe"], what="emu avd name")
+        first = res.out.strip().splitlines()[0].strip() if res.out.strip() else ""
+        if first and first != "OK" and res.code == 0:
+            return first
+        for name in ("ro.boot.qemu.avd_name", "ro.kernel.qemu.avd_name", "qemu.avd_name"):
+            value = self.prop(name)
+            if value:
+                return value
+        return ""
+
+    def sdk_level(self) -> int:
+        try:
+            return int(self.prop("ro.build.version.sdk"))
+        except ValueError:
+            return 0
+
+    def shutdown(self) -> None:
+        """Closes the emulator, but only if this run opened it."""
+        if not self.owned:
+            return
+        try:
+            self.adb("emu", "kill", timeout=TIMEOUTS["shutdown"], what="emu kill")
+        except Exception as err:  # cleanup must never raise
+            warn(f"emu kill failed: {err}")
+        if self.proc is not None:
+            try:
+                self.proc.wait(timeout=TIMEOUTS["shutdown"])
+            except subprocess.TimeoutExpired:
+                kill_group(self.proc)
+                self.proc.wait()
+
+
+def list_emulator_serials(ctx: Context) -> list[str]:
+    res = run(
+        [str(ctx.adb), "devices"],
+        timeout=TIMEOUTS["probe"], what="adb devices", env=ctx.env,
+    )
+    serials = []
+    for line in res.out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and SERIAL_RE.match(parts[0]) and parts[1] == "device":
+            serials.append(parts[0])
+    return serials
+
+
+def port_is_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def pick_port(used_serials: set[str]) -> int:
+    for port in range(5554, 5586, 2):
+        if f"emulator-{port}" in used_serials:
+            continue
+        if port_is_free(port) and port_is_free(port + 1):
+            return port
+    raise Fail(EXIT_ENV, "no free emulator port")
+
+
+def ensure_avd_exists(ctx: Context) -> None:
+    res = run(
+        [str(ctx.emulator), "-list-avds"],
+        timeout=TIMEOUTS["probe"], what="emulator -list-avds", env=ctx.env,
+    )
+    if ctx.avd not in res.out.split():
+        raise Fail(EXIT_ENV, f"AVD {ctx.avd} does not exist")
+
+
+def acquire_emulator(ctx: Context) -> Emulator:
+    for serial in list_emulator_serials(ctx):
+        candidate = Emulator(ctx, serial, owned=False)
+        candidate.verify()
+        if candidate.avd_name() == ctx.avd:
+            say(f"reusing running emulator {serial} ({ctx.avd})")
+            return candidate
+
+    port = pick_port(set(list_emulator_serials(ctx)))
+    serial = f"emulator-{port}"
+    say(f"starting {ctx.avd} on {serial}")
+    log = ctx.results / "emulator.log"
+    sink = open(log, "ab")
+    try:
+        proc = subprocess.Popen(
+            [
+                str(ctx.emulator), "-avd", ctx.avd, "-port", str(port),
+                "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot",
+                "-gpu", "swiftshader_indirect",
+            ],
+            stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT,
+            env=ctx.env, start_new_session=True,
+        )
+    except OSError as err:
+        raise Fail(EXIT_ENV, f"cannot start the emulator: {err}") from err
+    finally:
+        sink.close()
+
+    emu = Emulator(ctx, serial, owned=True, proc=proc)
+    try:
+        wait_for_boot(ctx, emu, proc, log)
+        emu.verify()
+    except BaseException:
+        emu.shutdown()
+        raise
+    return emu
+
+
+def wait_for_boot(ctx: Context, emu: Emulator, proc, log: Path) -> None:
+    deadline = time.monotonic() + TIMEOUTS["boot"]
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise Fail(EXIT_ENV, f"the emulator exited early:\n{tail(log)}")
+        res = run(
+            [str(ctx.adb), "-s", emu.serial, "shell", "getprop", "sys.boot_completed"],
+            timeout=TIMEOUTS["probe"], what="boot check", env=ctx.env,
+        )
+        if res.out.strip() == "1":
+            return
+        time.sleep(2)
+    raise Fail(EXIT_TIMEOUT, f"{ctx.avd} did not boot in {TIMEOUTS['boot']}s")
+
+
+# --------------------------------------------------------------------------
+# Build, install, test, collect
+# --------------------------------------------------------------------------
+
+def build(ctx: Context) -> tuple[Path, Path]:
+    say("building the debug APKs with Gradle (no daemon)")
+    log = ctx.results / "gradle.log"
+    res = run(
+        [
+            str(ctx.root / "android" / "gradlew"),
+            "-p", str(ctx.root / "android"),
+            "assembleDebug", "assembleDebugAndroidTest",
+            "--no-daemon", "--console=plain",
+            "-Pkotlin.compiler.execution.strategy=in-process",
+        ],
+        timeout=TIMEOUTS["build"], what="gradle build",
+        env=ctx.env, cwd=ctx.root, log=log,
+    )
+    if res.code != 0:
+        raise Fail(EXIT_BUILD, f"the build failed (see {log}):\n{tail(log)}")
+    outputs = ctx.root / "android" / "app" / "build" / "outputs" / "apk"
+    app = outputs / "debug" / "app-debug.apk"
+    tests = outputs / "androidTest" / "debug" / "app-debug-androidTest.apk"
+    for apk in (app, tests):
+        if not apk.is_file():
+            raise Fail(EXIT_BUILD, f"the build did not produce {apk}")
+    return app, tests
+
+
+def install_apk(emu: Emulator, apk: Path, package: str) -> None:
+    """`install -r -d`; only a signature clash removes the (fixed) package."""
+    args = ("install", "-r", "-d", str(apk))
+    res = emu.adb(*args, timeout=TIMEOUTS["install"], what=f"install {apk.name}")
+    if res.code != 0 or "Success" not in res.out:
+        if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in res.out:
+            say(f"signature clash: replacing {package} (emulator only)")
+            emu.adb("uninstall", package, timeout=TIMEOUTS["install"], what=f"uninstall {package}")
+            res = emu.adb(*args, timeout=TIMEOUTS["install"], what=f"install {apk.name}")
+        if res.code != 0 or "Success" not in res.out:
+            raise Fail(EXIT_INSTALL, f"installing {apk.name} failed:\n{res.out.strip()}")
+
+
+def grant_notifications(ctx: Context, emu: Emulator) -> None:
+    if emu.sdk_level() < 33:
+        return
+    res = emu.adb(
+        "shell", "pm", "grant", APP_ID, NOTIFICATIONS_PERMISSION,
+        timeout=TIMEOUTS["grant"], what="pm grant",
+    )
+    if res.code != 0:
+        ctx.notes.append("could not grant the notifications permission")
+        warn("could not grant the notifications permission")
+
+
+INSTRUMENT_OK_RE = re.compile(r"^OK \((\d+) tests?\)", re.M)
+
+
+def parse_instrumentation(output: str) -> tuple[bool, str]:
+    """`am instrument` exits 0 even when tests fail, so read its output."""
+    for marker in ("FAILURES!!!", "INSTRUMENTATION_FAILED", "Process crashed", "shortMsg="):
+        if marker in output:
+            return False, f"failed ({marker})"
+    match = INSTRUMENT_OK_RE.search(output)
+    if match is None:
+        return False, "no result line in the instrumentation output"
+    count = int(match.group(1))
+    if count == 0:
+        return False, "no tests ran"
+    return True, f"{count} tests passed"
+
+
+def run_tests(ctx: Context, emu: Emulator) -> tuple[bool, str]:
+    emu.adb("shell", "rm", "-rf", SCREENSHOTS_DIR, timeout=TIMEOUTS["probe"], what="clear screenshots")
+    args = ["shell", "am", "instrument", "-w"]
+    if ctx.test_class:
+        args += ["-e", "class", ctx.test_class]
+    args.append(RUNNER)
+    say("running the instrumented tests" + (f" ({ctx.test_class})" if ctx.test_class else ""))
+    res = emu.adb(*args, timeout=TIMEOUTS["tests"], what="instrumented tests")
+    (ctx.results / "instrumentation.txt").write_text(res.out)
+    return parse_instrumentation(res.out)
+
+
+def collect(ctx: Context, emu: Emulator) -> None:
+    """Best effort: a missing screenshot folder must not hide the verdict."""
+    try:
+        res = emu.adb(
+            "pull", SCREENSHOTS_DIR, str(ctx.results / "screenshots"),
+            timeout=TIMEOUTS["pull"], what="pull screenshots",
+        )
+        if res.code != 0:
+            ctx.notes.append("no screenshots were produced")
+    except Fail as err:
+        ctx.notes.append(f"screenshots: {err.message}")
+    try:
+        res = emu.adb(
+            "logcat", "-d", "-v", "threadtime", "-t", "5000",
+            timeout=TIMEOUTS["logcat"], what="logcat",
+        )
+        (ctx.results / "logcat.txt").write_text(res.out)
+    except Fail as err:
+        ctx.notes.append(f"logcat: {err.message}")
+
+
+def write_summary(ctx: Context | None, results: Path | None, outcome: str, code: int) -> None:
+    if results is None:
+        return
+    lines = [f"outcome: {outcome}", f"exit code: {code}"]
+    if ctx is not None:
+        lines += [
+            f"worktree: {ctx.root}",
+            f"api: {ctx.api} ({ctx.avd})",
+            f"class: {ctx.test_class or 'all'}",
+        ]
+        lines += [f"note: {note}" for note in ctx.notes]
+    try:
+        (results / "summary.txt").write_text("\n".join(lines) + "\n")
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------
+# Entry point
+# --------------------------------------------------------------------------
+
+def _interrupt(signum, _frame):
+    raise KeyboardInterrupt
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _interrupt)
+
+    ctx: Context | None = None
+    results: Path | None = None
+    emu: Emulator | None = None
+    code = EXIT_ENV
+    outcome = "error"
+    try:
+        root = validate_worktree(args.worktree)
+        test_class = resolve_test_class(root, args.test_class) if args.test_class else None
+        env = child_env(None)
+        sdk, adb, emulator = find_sdk_tools(env)
+        env = child_env(sdk)
+        results = make_results_dir(args.api)
+        ctx = Context(
+            root=root, sdk=sdk, adb=adb, emulator=emulator, results=results,
+            api=args.api, avd=AVDS[args.api], test_class=test_class, env=env,
+        )
+        ensure_avd_exists(ctx)
+        app_apk, test_apk = build(ctx)
+        emu = acquire_emulator(ctx)
+        try:
+            install_apk(emu, app_apk, APP_ID)
+            install_apk(emu, test_apk, TEST_ID)
+            grant_notifications(ctx, emu)
+            passed, detail = run_tests(ctx, emu)
+        finally:
+            collect(ctx, emu)
+        say(detail)
+        code = EXIT_OK if passed else EXIT_TESTS
+        outcome = detail
+    except Fail as err:
+        warn(err.message)
+        code = err.code
+        outcome = err.message.splitlines()[0]
+    except KeyboardInterrupt:
+        warn("interrupted")
+        code = EXIT_INTERRUPTED
+        outcome = "interrupted"
+    finally:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        if emu is not None:
+            emu.shutdown()
+        write_summary(ctx, results, outcome, code)
+        if results is not None:
+            say(f"results: {results}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
