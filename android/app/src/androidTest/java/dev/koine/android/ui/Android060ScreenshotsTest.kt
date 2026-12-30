@@ -12,18 +12,24 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Density
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.koine.android.KoineApplication
 import dev.koine.android.data.launch.SessionOpenStatus
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.AgentConversationSummary
 import dev.koine.android.data.model.AgentQuota
+import dev.koine.android.data.model.ChatMessage
+import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.model.ConversationsActivityResponse
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.GroupMode
 import dev.koine.android.data.model.LauncherInfo
 import dev.koine.android.data.model.LauncherSession
 import dev.koine.android.data.model.QuotaWindow
+import dev.koine.android.data.push.NotificationMessageLine
 import dev.koine.android.ui.agents.QuotasScreen
 import dev.koine.android.ui.agents.SessionsScreen
+import dev.koine.android.ui.chats.ChatThreadScreen
 import dev.koine.android.ui.components.ConnectionIndicator
 import dev.koine.android.ui.settings.SettingsScreen
 import dev.koine.android.ui.theme.KoineTheme
@@ -255,6 +261,109 @@ class Android060ScreenshotsTest {
     fun capture08QuotasOfflineShown() {
         renderQuotas(showOffline = true, filename = "060_08_quotas_offline_shown.png")
         composeRule.onNodeWithText("prism").assertIsDisplayed()
+    }
+
+    @Test
+    fun capture09ChatHeaderLight() {
+        renderChatHeader(darkTheme = false, filename = "060_09_chat_header_light.png")
+        composeRule.onNodeWithText("reef").assertIsDisplayed()
+    }
+
+    @Test
+    fun capture10ChatHeaderDark() {
+        renderChatHeader(darkTheme = true, filename = "060_10_chat_header_dark.png")
+        composeRule.onNodeWithText("reef").assertIsDisplayed()
+    }
+
+    @Test
+    fun capture11NotificationShade() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.applicationContext as KoineApplication
+        val notifications = app.messageNotifications
+        val agent = ChatTarget.Agent("default:mac-claude")
+        val activity = ConversationsActivityResponse(
+            agents = listOf(
+                AgentConversationSummary(
+                    peer = agent.identity,
+                    lastAt = now.toString(),
+                    unread = 2,
+                    lastText = "Release 0.6.0 lista para pruebas.",
+                    lastFrom = agent.identity,
+                ),
+            ),
+        )
+        val previews = mapOf(
+            agent.key to listOf(
+                NotificationMessageLine("reef", "Cabecera con icono de cliente aplicada.", now.minusSeconds(15).toEpochMilli()),
+                NotificationMessageLine("reef", "Release 0.6.0 lista para pruebas.", now.toEpochMilli()),
+            ),
+        )
+        notifications.clear()
+        try {
+            notifications.reconcile(notifications.beginFetch(), activity, push = true, previews = previews)
+            Thread.sleep(600)
+            instrumentation.uiAutomation.executeShellCommand("cmd statusbar expand-notifications").close()
+            Thread.sleep(1000)
+            saveScreenshot("060_11_notification.png")
+        } finally {
+            instrumentation.uiAutomation.executeShellCommand("cmd statusbar collapse").close()
+            notifications.clear()
+        }
+    }
+
+    private fun renderChatHeader(darkTheme: Boolean, filename: String) {
+        val target = ChatTarget.Agent("default:mac-claude")
+        val sampleMessages = listOf(
+            ChatMessage(
+                id = "m1",
+                direction = "received",
+                peer = target.identity,
+                from = target.identity,
+                text = "Cabecera del chat 1:1 con icono del cliente junto al nombre.",
+                at = now.minusSeconds(90).toString(),
+            ),
+            ChatMessage(
+                id = "m2",
+                direction = "sent",
+                peer = target.identity,
+                text = "Perfecto, se ve limpio en claro y oscuro.",
+                at = now.minusSeconds(30).toString(),
+            ),
+        )
+        composeRule.setContent {
+            WithSpanishLocale {
+                KoineTheme(darkTheme = darkTheme) {
+                    ChatThreadScreen(
+                        target = target,
+                        title = "reef",
+                        subtitle = "En línea · MacBook Air",
+                        isOnline = true,
+                        group = null,
+                        cards = cards,
+                        messages = sampleMessages,
+                        failedMessages = emptyList(),
+                        attachmentsEnabled = true,
+                        draftText = "",
+                        pendingAttachments = emptyList(),
+                        isLoading = false,
+                        isSending = false,
+                        errorMessage = null,
+                        onBack = {},
+                        onRefresh = {},
+                        onDraftChange = {},
+                        onPickAttachment = {},
+                        onRemoveAttachment = {},
+                        onSend = {},
+                        onRetryFailed = {},
+                        onDiscardFailed = {},
+                        onDownloadAttachment = {},
+                        favoritesSupported = true,
+                        isFavorite = true,
+                    )
+                }
+            }
+        }
+        saveScreenshot(filename)
     }
 
     private fun renderMain(tab: MainTab, showOffline: Boolean, filename: String) {
