@@ -32,6 +32,18 @@ uses [semantic versioning](https://semver.org/).
   before.
 - Launcher: Codex starts with `--no-alt-screen`, so its conversation stays
   in the session's history; `--codex-alt-screen` turns it off.
+- **Confirmations**, in **Activity**: what agents ask you to confirm, with
+  similar commands together, why they ask, how long they wait, and what to do
+  to make them ask less. Commands are kept 30 days with known shapes of
+  secrets covered (`KOINED_CONFIRMATIONS`, `KOINED_CONFIRMATIONS_DAYS`).
+- The panel says when an agent's confirmations do not reach you, with a
+  button to manage all its conversations. It also notices bridges from before
+  this version.
+
+### Changed
+
+- **Tool approvals** offers all of an agent's conversations first, and says
+  that managing a single one ends with it.
 
 ## [0.32.0] - 2026-12-30
 

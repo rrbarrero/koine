@@ -18,6 +18,7 @@ use koined::adapters::outbound::sqlite::SqliteStore;
 use koined::adapters::outbound::{OsRandom, SystemClock, install_crypto_provider};
 use koined::app::admin::{Admin, DEFAULT_LOGIN_FAILURES, reset_totp};
 use koined::app::attachments::Attachments;
+use koined::app::confirmations::Confirmations;
 use koined::app::enroll::Enrollment;
 use koined::app::favorites::Favorites;
 use koined::app::groups::WorkingGroups;
@@ -216,6 +217,13 @@ async fn main() -> anyhow::Result<()> {
         live.clone(),
         operator.clone(),
     ));
+    let confirmations = Arc::new(Confirmations::new(
+        sqlite.clone(),
+        clock.clone(),
+        live.clone(),
+        cfg.confirmations,
+        cfg.confirmations_days,
+    ));
     let push = push_sender(&cfg)?;
     if let Some(sender) = &push {
         // Following starts here, before anything can arrive.
@@ -302,6 +310,7 @@ async fn main() -> anyhow::Result<()> {
         reserves: Arc::new(Reserves::new(sqlite.clone(), store.clone(), clock.clone())),
         tasks: tasks.clone(),
         proposals: proposals.clone(),
+        confirmations: confirmations.clone(),
     });
     tokio::spawn(wake_at_resets(
         live.clone(),
@@ -318,6 +327,9 @@ async fn main() -> anyhow::Result<()> {
         loop {
             tick.tick().await;
             sweeper.sweep_probes().await;
+            if let Err(e) = confirmations.prune() {
+                tracing::warn!("could not drop old confirmations: {e}");
+            }
             if let Err(e) = proposals.sweep() {
                 tracing::warn!("could not close old proposals: {e}");
             }

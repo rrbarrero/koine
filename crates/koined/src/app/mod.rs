@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod attachments;
 pub mod audit;
+pub mod confirmations;
 pub mod enroll;
 pub mod favorites;
 pub mod groups;

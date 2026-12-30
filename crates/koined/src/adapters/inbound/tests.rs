@@ -13,6 +13,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+mod confirmations;
 mod proposals;
 
 use super::rate_limit::{Cidr, HttpLimits};
@@ -179,6 +180,13 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
             world.clock.clone(),
         )),
         tasks,
+        confirmations: Arc::new(crate::app::confirmations::Confirmations::new(
+            Arc::new(ConfirmationsOf(world.store.clone())),
+            world.clock.clone(),
+            live.clone(),
+            crate::domain::confirmation::Keep::Full,
+            30,
+        )),
         proposals: Arc::new(crate::app::proposals::Proposals::new(
             world.store.clone(),
             world.store.clone(),
@@ -346,6 +354,59 @@ impl Session {
             ("cookie", self.cookie.as_str()),
             ("x-koine-csrf", self.csrf.as_str()),
         ]
+    }
+}
+
+/// The record in the tests' store.
+struct ConfirmationsOf(Arc<crate::app::tests::CountingStore>);
+
+impl std::ops::Deref for ConfirmationsOf {
+    type Target = crate::adapters::outbound::sqlite::SqliteStore;
+    fn deref(&self) -> &Self::Target {
+        &self.0.inner
+    }
+}
+
+impl crate::ports::ConfirmationStore for ConfirmationsOf {
+    fn save_confirmation(
+        &self,
+        new: &crate::domain::confirmation::Confirmation,
+    ) -> Result<(), crate::ports::StoreError> {
+        (**self).save_confirmation(new)
+    }
+    fn confirmation(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::domain::confirmation::Confirmation>, crate::ports::StoreError> {
+        (**self).confirmation(id)
+    }
+    fn confirmations(
+        &self,
+        since: chrono::DateTime<chrono::Utc>,
+        agent: Option<&str>,
+    ) -> Result<Vec<crate::domain::confirmation::Confirmation>, crate::ports::StoreError> {
+        (**self).confirmations(since, agent)
+    }
+    fn prune_confirmations(
+        &self,
+        before: chrono::DateTime<chrono::Utc>,
+        max: u32,
+    ) -> Result<(), crate::ports::StoreError> {
+        (**self).prune_confirmations(before, max)
+    }
+    fn quiet_confirmations(
+        &self,
+        agent: &koine_protocol::AgentIdentity,
+        since: chrono::DateTime<chrono::Utc>,
+        hidden: bool,
+    ) -> Result<(), crate::ports::StoreError> {
+        (**self).quiet_confirmations(agent, since, hidden)
+    }
+    fn unseen_confirmations(
+        &self,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<crate::ports::UnseenConfirmations>, crate::ports::StoreError> {
+        (**self).unseen_confirmations(since)
     }
 }
 
@@ -1400,7 +1461,19 @@ async fn open_feed(api: &Api, headers: &[(&str, &str)]) -> axum::response::Respo
     api.public.clone().oneshot(req).await.unwrap()
 }
 
+/// Next event that is not the notice of a change in the confirmations: it
+/// comes with the approvals' ones, before or after them.
+async fn next_but_confirmations(body: &mut Body) -> (String, Value) {
+    loop {
+        let event = next_event(body).await.unwrap();
+        if event.0 != "confirmations" {
+            return event;
+        }
+    }
+}
+
 /// Next server-sent event (`event`, `data`), skipping keep-alive comments.
+/// Data that is not JSON, as in `changed`, comes as text.
 async fn next_event(body: &mut Body) -> Option<(String, Value)> {
     loop {
         let frame = body.frame().await?.unwrap();
@@ -1414,7 +1487,7 @@ async fn next_event(body: &mut Body) -> Option<(String, Value)> {
             if let Some(v) = line.strip_prefix("event: ") {
                 name = Some(v.to_owned());
             } else if let Some(v) = line.strip_prefix("data: ") {
-                payload = Some(serde_json::from_str(v).unwrap());
+                payload = Some(serde_json::from_str(v).unwrap_or_else(|_| json!(v)));
             }
         }
         if let (Some(n), Some(p)) = (name, payload) {
@@ -3753,21 +3826,21 @@ async fn card_feed_sends_pending_approvals_when_they_change() {
     assert_eq!(begin("one").await.status, StatusCode::ACCEPTED);
 
     let mut body = open_feed(&api, &session.read()).await.into_body();
-    assert_eq!(next_event(&mut body).await.unwrap().0, "snapshot");
-    let (name, list) = next_event(&mut body).await.unwrap();
+    assert_eq!(next_but_confirmations(&mut body).await.0, "snapshot");
+    let (name, list) = next_but_confirmations(&mut body).await;
     assert_eq!(
         (name.as_str(), ids(&list)),
         ("approvals", vec!["one".to_owned()])
     );
     assert_eq!(list[0]["agent"], "tools:host-agy");
-    assert_eq!(next_event(&mut body).await.unwrap().0, "host_labels");
-    assert_eq!(next_event(&mut body).await.unwrap().0, "favorites");
+    assert_eq!(next_but_confirmations(&mut body).await.0, "host_labels");
+    assert_eq!(next_but_confirmations(&mut body).await.0, "favorites");
 
     // A repeated delivery leaves the list as it was, so nothing is sent;
     // the next event is the new request.
     assert_eq!(begin("one").await.status, StatusCode::ACCEPTED);
     assert_eq!(begin("two").await.status, StatusCode::ACCEPTED);
-    let (name, list) = next_event(&mut body).await.unwrap();
+    let (name, list) = next_but_confirmations(&mut body).await;
     assert_eq!(
         (name.as_str(), ids(&list)),
         ("approvals", vec!["one".to_owned(), "two".to_owned()])
@@ -3783,7 +3856,7 @@ async fn card_feed_sends_pending_approvals_when_they_change() {
     )
     .await;
     assert_eq!(decided.status, StatusCode::NO_CONTENT);
-    let (name, list) = next_event(&mut body).await.unwrap();
+    let (name, list) = next_but_confirmations(&mut body).await;
     assert_eq!(
         (name.as_str(), ids(&list)),
         ("approvals", vec!["two".to_owned()])
@@ -3801,11 +3874,11 @@ async fn card_feed_sends_pending_approvals_when_they_change() {
     .await;
     assert_eq!(withdrawn.status, StatusCode::NO_CONTENT);
     assert_eq!(
-        next_event(&mut body).await.unwrap(),
+        next_but_confirmations(&mut body).await,
         ("approvals".to_owned(), json!([]))
     );
     assert_eq!(begin("three").await.status, StatusCode::ACCEPTED);
-    let (name, list) = next_event(&mut body).await.unwrap();
+    let (name, list) = next_but_confirmations(&mut body).await;
     assert_eq!(
         (name.as_str(), ids(&list)),
         ("approvals", vec!["three".to_owned()])
@@ -3814,7 +3887,7 @@ async fn card_feed_sends_pending_approvals_when_they_change() {
     // Turning management off cancels the open request.
     assert_eq!(set_managed(false).await.status, StatusCode::NO_CONTENT);
     assert_eq!(
-        next_event(&mut body).await.unwrap(),
+        next_but_confirmations(&mut body).await,
         ("approvals".to_owned(), json!([]))
     );
 }

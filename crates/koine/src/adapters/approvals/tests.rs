@@ -1114,3 +1114,214 @@ fn the_hook_always_answers_with_a_decision() {
     let line: serde_json::Value = serde_json::from_str(&answer_line(Some(&deny))).unwrap();
     assert_eq!(line, json!({"decision": "deny", "reason": "no"}));
 }
+
+/// Reports a bridge sends to koined's record, with `managed` conversations.
+async fn recording(
+    managed: bool,
+) -> (
+    String,
+    Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    JoinHandle<()>,
+) {
+    use axum::{Json, Router, http::StatusCode, routing::get, routing::post};
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reports = seen.clone();
+    let policy = ApprovalManagement {
+        managed,
+        ..ApprovalManagement::default()
+    };
+    let router = Router::new()
+        .route(
+            "/api/v1/approvals/management",
+            get(move || async move { Json(policy) }),
+        )
+        .route(
+            "/api/v1/confirmations",
+            post(move |Json(report): Json<serde_json::Value>| async move {
+                reports.lock().unwrap().push(report);
+                StatusCode::NO_CONTENT
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (api, seen, server)
+}
+
+#[tokio::test]
+async fn what_stays_in_the_client_is_reported_covered_and_with_its_reasons() {
+    let (api, seen, server) = recording(false).await;
+    let dir = directory();
+    let client = ApprovalClient::new(
+        crate::testing::http(),
+        &api,
+        Secret::new("test-token".into()),
+        SigningKey::from_bytes(&[3; 32]),
+        Arc::new(crate::testing::FakeBus::new("me", Vec::new())),
+    )
+    .unwrap()
+    .with_telemetry(crate::app::telemetry::Telemetry::disabled(), "antigravity");
+    let _bridge = ApprovalBridge::serve(client, ApprovalSocket::bind(dir.path()).unwrap()).unwrap();
+
+    let ask = |command: &str, left: Option<Left>| {
+        let mut payload = input("run_command");
+        payload.tool_call.args =
+            json!({"CommandLine": command, "Cwd": concat!("/home", "/ana/work")});
+        let mut request = LocalRequest::from_hook(payload, &[], &[], 5).unwrap();
+        request.why = Why::BrokenByForm;
+        request.left = left;
+        request
+    };
+    let unmanaged = ask("API_KEY=hunter2 make check && ls", None);
+    assert_eq!(ask_socket(dir.path(), unmanaged).await, Ok(None));
+    tell_left(dir.path(), ask("ls", Some(Left::Secret))).await;
+    let long = ask(&"x ".repeat(MAX_SUMMARY), None);
+    assert_eq!(ask_socket(dir.path(), long).await, Ok(None));
+
+    let got = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let got = seen.lock().unwrap().clone();
+            if got.len() == 3 {
+                return got;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("three reports");
+    server.abort();
+    let of = |left: &str| got.iter().find(|r| r["left"] == left).expect(left);
+    let first = of("not_managed");
+    assert_eq!(first["command"], "API_KEY=[hidden] make check && ls");
+    assert_eq!(first["shape"]["group"], "VAR=<x> make check ; ls");
+    assert_eq!(first["shape"]["forms"], json!(["chained", "env_prefix"]));
+    assert_eq!(first["why"], "broken_by_form");
+    assert_eq!(first["cwd"], "~/work");
+    assert_eq!(first["client"], "antigravity");
+    assert_eq!(of("secret")["command"], "ls");
+    assert!(of("too_long")["command"].as_str().unwrap().len() < 600);
+}
+
+#[test]
+fn says_why_antigravity_would_ask() {
+    use antigravity_policy::AntigravityPolicy;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let settings = json!({"permissions": {
+        "allow": ["command(cargo test)", "command(cd)", "command(git status)"],
+        "ask": ["command(git push)"],
+    }});
+    std::fs::write(&file, settings.to_string()).unwrap();
+    let policy = AntigravityPolicy::load(Some(&file), None, &[], None);
+    let why = |command: &str, outside: bool| {
+        let mut payload = input("run_command");
+        payload.tool_call.args = json!({"CommandLine": command, "BypassSandbox": outside});
+        policy.why(&payload)
+    };
+    for (command, expected) in [
+        ("cd a && cargo test -p b", Why::BrokenByForm),
+        ("RUST_LOG=x cargo test", Why::BrokenByForm),
+        ("/usr/bin/git status", Why::BrokenByForm),
+        ("git status > x", Why::BrokenByForm),
+        ("cd a && make", Why::NoRule),
+        ("make", Why::NoRule),
+        ("git push", Why::AskRule),
+    ] {
+        assert_eq!(why(command, false), expected, "{command}");
+    }
+    assert_eq!(why("cd a && cargo test", true), Why::OutsideSandbox);
+    assert_eq!(policy.why(&input("write_file")), Why::NoRule);
+}
+
+/// The record fails, hangs or is not there: the answer comes all the same
+/// and as soon.
+#[tokio::test]
+async fn the_record_never_holds_up_nor_changes_an_answer() {
+    use axum::{Json, Router, http::StatusCode, routing::get, routing::post};
+    use koine_protocol::approval::{ApprovalDecision, ApprovalMessage, SignedApproval};
+
+    let operator = SigningKey::from_bytes(&[9; 32]);
+    let mut card = crate::testing::card("operator");
+    card.public_key = Some(operator.public_key());
+    let bus = Arc::new(crate::testing::FakeBus::new("me", vec![card]));
+    for record in ["fails", "hangs", "missing"] {
+        let (asked, me, key) = (
+            Arc::new(std::sync::Mutex::new(None)),
+            crate::ports::BusPort::identity(&*bus).clone(),
+            operator.clone(),
+        );
+        let begun = asked.clone();
+        let mut router = Router::new()
+            .route(
+                "/api/v1/approvals/management",
+                get(|| async {
+                    Json(ApprovalManagement {
+                        managed: true,
+                        ..ApprovalManagement::default()
+                    })
+                }),
+            )
+            .route(
+                "/api/v1/approvals",
+                post(move |Json(signed): Json<SignedApproval>| async move {
+                    let ApprovalMessage::Request(r) = signed.message else {
+                        return StatusCode::BAD_REQUEST;
+                    };
+                    *begun.lock().unwrap() = Some(r.id);
+                    StatusCode::ACCEPTED
+                }),
+            )
+            .route(
+                "/api/v1/approvals/{id}",
+                get(move || async move {
+                    let id = asked.lock().unwrap().clone().unwrap();
+                    Json(SignedApproval::new(
+                        ApprovalMessage::Decision(ApprovalDecision {
+                            id,
+                            agent: me,
+                            approved: true,
+                            reason: None,
+                        }),
+                        &key,
+                    ))
+                }),
+            );
+        if record != "missing" {
+            router = router.route(
+                "/api/v1/confirmations",
+                post(move || async move {
+                    if record == "hangs" {
+                        std::future::pending::<()>().await;
+                    }
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = directory();
+        let client = ApprovalClient::new(
+            crate::testing::http(),
+            &api,
+            Secret::new("test-token".into()),
+            SigningKey::from_bytes(&[3; 32]),
+            bus.clone(),
+        )
+        .unwrap()
+        .with_telemetry(crate::app::telemetry::Telemetry::disabled(), "antigravity");
+        let _bridge =
+            ApprovalBridge::serve(client, ApprovalSocket::bind(dir.path()).unwrap()).unwrap();
+        for _ in 0..2 {
+            let begun = std::time::Instant::now();
+            let request = LocalRequest::from_hook(input("run_command"), &[], &[], 10).unwrap();
+            assert_eq!(
+                ask_socket(dir.path(), request).await,
+                Ok(Some(HookDecision::AutoApprove)),
+                "{record}"
+            );
+            assert!(begun.elapsed() < Duration::from_secs(3), "{record}");
+        }
+        server.abort();
+    }
+}

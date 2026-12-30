@@ -187,6 +187,15 @@ Propuesta abierta: `{id, agent, reason, items:[…], created_at, expires_at, out
 - No marques la decisión como hecha hasta recibir el 204.
 - En OpenCode, denegar una petición rechaza también las demás pendientes de la misma `conversation`: avísalo si hay más de una.
 
+### 6.1 Confirmaciones que no llegan
+
+`GET /api/v1/admin/confirmations/unseen` → `{unseen:[{agent, count, first, last}]}`: agentes cuyas confirmaciones se quedan en su terminal porque el panel no gestiona sus conversaciones. Un koined anterior responde 404: oculta el aviso.
+
+- El evento `confirmations` (`changed`, sin datos) avisa de que la lista cambió.
+- Para que lleguen: `PUT /api/v1/admin/approval-management/{agent}` con `{managed: true, conversation: null}` (CSRF). Quita las opciones por conversación: si alguna estaba en falso, pregunta antes.
+- "Está bien así": `POST /api/v1/admin/confirmations/unseen/{agent}/hide` (CSRF) → 204.
+- El registro completo (`/api/v1/admin/confirmations` y `/summary`) es del panel. Lleva comandos: si la app lo usa algún día, no lo guardes en el dispositivo.
+
 ## 7. Experiencia y diseño
 
 Roberto lo ha pedido expresamente: **buena experiencia de usuario y una aplicación bonita**. Cuenta tanto como que funcione.

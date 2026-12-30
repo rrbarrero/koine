@@ -559,10 +559,11 @@ off by default and can be changed while a conversation is open.
    `~/.gemini/config/hooks.json`. The hook finds the socket of the project
    from the `cwd` Antigravity passes it, so no project needs its own
    `.agents/hooks.json`. Restart Antigravity to load it.
-3. In the Agents view, open **Tool approvals** for the agent. Leave the
-   conversation ID blank to manage all its conversations, or enter a
-   `conversationId` to override that one conversation. Setting management
-   for the whole agent clears its conversation overrides. Pending requests
+3. In the Agents view, open **Tool approvals** for the agent and turn on
+   **Approve all its conversations from the panel**. **Only one
+   conversation** takes a `conversationId` and ends with it: a new session is
+   not managed. Setting management for the whole agent clears its
+   conversation overrides. Pending requests
    appear on the agent with the tool, bounded arguments, directory and
    conversation. The administrator can approve or deny with an optional reason.
 
@@ -1091,6 +1092,44 @@ whole if any event is invalid. Events are kept 30 days, at most 200,000
 `KOINED_TELEMETRY=false` turns recording off. Administrators read them with
 `GET /api/v1/admin/telemetry?agent=<namespace>:<id>&type=&since=&until=&limit=`,
 newest first (at most 1,000; `before=<id>` pages back).
+
+#### Confirmations
+
+koined records each confirmation agents ask for, so that you can make them
+ask less: agent, client, host, directory, tool, command, why it was asked,
+how it ended, who answered and how long it waited. **Activity** shows them
+with similar commands together (`cargo test -p <x>`) and what you can do
+about each group:
+
+- **Manage all**, when they do not reach you because nobody manages the
+  agent's conversations. The same notice shows on the agent and in its chat.
+- A **habit**, when a rule of the client already allows the command but not
+  in that form: chained, with variables before it, with `$(...)`. The button
+  opens the agent's role with the line added.
+- A **rule** to copy, for an exact command approved five times or more and
+  never denied, and only for Antigravity so far. koine never changes a
+  client's permissions, and suggests no rule for what is risky: interpreters,
+  `env`, `sudo`, deleting, pushing, or anything outside the sandbox. A rule
+  also allows the same command with more words after it.
+
+Always approved does not mean safe: read a rule before you add it.
+
+Why a command was asked for depends on what each client lets the bridge
+know: Antigravity's rules, Codex's sandbox and network requests, and for
+OpenCode only that its settings end in asking. When Antigravity's rules seem
+to allow a call, koine leaves it to Antigravity and does not record it, even
+if Antigravity then asks. Bridges from before 0.33.0 send no reasons.
+
+Commands can hold secrets. What is recorded has known shapes covered:
+variables set before a command, values of options such as `--token` or
+`--password`, headers, credentials in addresses, keys and long opaque
+strings; text inside a command (`<<`) is counted, not kept, and a command is
+cut at 500 characters. This can miss a secret with an unusual shape.
+`KOINED_CONFIRMATIONS=groups` keeps only what similar commands have in
+common, and `off` nothing. They are kept 30 days
+(`KOINED_CONFIRMATIONS_DAYS`), at most 20,000, only administrators read them,
+and they never go to logs, notifications or the events above. Deleting an
+agent deletes its record.
 
 In the panel:
 

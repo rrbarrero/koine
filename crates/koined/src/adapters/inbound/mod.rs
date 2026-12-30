@@ -3,6 +3,7 @@
 pub mod api_admin;
 mod api_approvals;
 pub mod api_attachments;
+pub mod api_confirmations;
 pub mod api_devices;
 pub mod api_enroll;
 pub mod api_favorites;
@@ -30,6 +31,7 @@ use chrono::Duration;
 
 use crate::app::admin::Admin;
 use crate::app::attachments::Attachments;
+use crate::app::confirmations::Confirmations;
 use crate::app::enroll::Enrollment;
 use crate::app::favorites::Favorites;
 use crate::app::groups::WorkingGroups;
@@ -83,6 +85,8 @@ pub struct PublicState {
     pub reserves: Arc<Reserves>,
     /// Group tasks.
     pub tasks: Arc<Tasks>,
+    /// The record of confirmations.
+    pub confirmations: Arc<Confirmations>,
     /// Roles, and what agents propose.
     pub proposals: Arc<Proposals>,
 }
@@ -302,6 +306,7 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         )
         .merge(api_tasks::routes())
         .merge(api_proposals::routes())
+        .merge(api_confirmations::routes())
         .route("/healthz", get(|| async { "ok" }))
         .merge(web::router())
         .with_state(state)

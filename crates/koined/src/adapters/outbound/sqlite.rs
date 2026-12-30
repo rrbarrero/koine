@@ -28,12 +28,14 @@ use crate::domain::task::{Coordinators, Task};
 use crate::domain::telemetry::{Counters, EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
 use crate::ports::{
-    DeviceStore, EventLog, NamespaceInfo, ProposalStore, ReserveStore, Store, StoreError, TaskStore,
+    ConfirmationStore, DeviceStore, EventLog, NamespaceInfo, ProposalStore, ReserveStore, Store,
+    StoreError, TaskStore, UnseenConfirmations,
 };
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
 use super::sqlite_approvals;
 use super::sqlite_chats::{self, Chat};
+use super::sqlite_confirmations;
 use super::sqlite_devices;
 use super::sqlite_events;
 use super::sqlite_favorites;
@@ -42,6 +44,7 @@ use super::sqlite_proposals;
 use super::sqlite_reserves;
 use super::sqlite_tasks;
 use crate::domain::approval::ApprovalStatus;
+use crate::domain::confirmation::Confirmation;
 use crate::domain::proposal::{Before, Change, Proposal, Role, State};
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 
@@ -220,6 +223,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_favorites::MIGRATION,
     sqlite_chats::MIGRATION,
     sqlite_proposals::MIGRATION,
+    sqlite_confirmations::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -582,6 +586,44 @@ impl SqliteStore {
     ) -> Result<T, StoreError> {
         let mut conn = self.conn.lock().map_err(backend)?;
         f(&mut conn)
+    }
+}
+
+impl ConfirmationStore for SqliteStore {
+    fn save_confirmation(&self, new: &Confirmation) -> Result<(), StoreError> {
+        self.with(|c| sqlite_confirmations::save(c, new))
+    }
+
+    fn confirmation(&self, id: &str) -> Result<Option<Confirmation>, StoreError> {
+        self.with(|c| sqlite_confirmations::get(c, id))
+    }
+
+    fn confirmations(
+        &self,
+        since: DateTime<Utc>,
+        agent: Option<&str>,
+    ) -> Result<Vec<Confirmation>, StoreError> {
+        self.with(|c| sqlite_confirmations::since(c, since, agent))
+    }
+
+    fn prune_confirmations(&self, before: DateTime<Utc>, max: u32) -> Result<(), StoreError> {
+        self.with(|c| sqlite_confirmations::prune(c, before, max))
+    }
+
+    fn quiet_confirmations(
+        &self,
+        agent: &AgentIdentity,
+        since: DateTime<Utc>,
+        hidden: bool,
+    ) -> Result<(), StoreError> {
+        self.with(|c| sqlite_confirmations::quiet(c, agent, since, hidden))
+    }
+
+    fn unseen_confirmations(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<UnseenConfirmations>, StoreError> {
+        self.with(|c| sqlite_confirmations::unseen(c, since))
     }
 }
 

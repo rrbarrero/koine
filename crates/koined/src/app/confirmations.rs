@@ -1,0 +1,642 @@
+//! Records each confirmation agents ask for and how it ends, and adds it up
+//! for the operator. Recording never stands in the way of an approval: a
+//! failure here only loses an entry.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use chrono::{DateTime, Duration, Utc};
+use koine_protocol::approval::{ApprovalRequest, MAX_IDENTIFIER, PUSH_TOOL};
+use koine_protocol::confirmation::{
+    ConfirmationReport, Form, Left, MAX_COMMAND, MAX_GROUP, Shape, Why, cover, cover_path, shape,
+};
+use koine_protocol::{AgentIdentity, MessageId};
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+use super::live::LiveCards;
+use crate::domain::confirmation::{Confirmation, Keep, Outcome, suggest};
+use crate::ports::{Clock, ConfirmationStore, StoreError};
+
+/// Most confirmations kept, whatever their age.
+const MAX_ROWS: u32 = 20_000;
+/// Groups listed.
+const MAX_GROUPS: usize = 100;
+/// Confirmations of a group listed.
+const MAX_LISTED: usize = 200;
+/// How long after a bridge asks what is managed its request arrives, if it
+/// is going to.
+pub const FOLLOWS: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Why a report is refused.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfirmationError {
+    /// Bad data (`400`).
+    #[error("{0}")]
+    Invalid(&'static str),
+    /// Storage failed (`500`).
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// What the operator asks to see.
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    /// Days back, at most those kept.
+    pub days: Option<i64>,
+    /// `<namespace>:<agent>`.
+    pub agent: Option<String>,
+    /// Client.
+    pub client: Option<String>,
+}
+
+/// The record.
+pub struct Confirmations {
+    store: Arc<dyn ConfirmationStore>,
+    clock: Arc<dyn Clock>,
+    live: Arc<LiveCards>,
+    keep: Keep,
+    days: i64,
+    changes: broadcast::Sender<()>,
+    /// When each agent's bridge last sent a request or a report.
+    heard: Mutex<HashMap<AgentIdentity, DateTime<Utc>>>,
+}
+
+/// The command of a request, and why it was asked as far as its text says:
+/// bridges before the record put Codex's reason in the summary.
+fn read_summary<'a>(tool: &str, summary: &'a str) -> (Option<&'a str>, Why) {
+    if !matches!(tool, "run_command" | "Bash" | "bash" | "shell") {
+        return (None, Why::Unknown);
+    }
+    if let Some(rest) = summary.strip_prefix("[network access to ") {
+        let command = rest.split_once("]\n").map_or("", |(_, c)| c);
+        return (Some(command), Why::Network);
+    }
+    match summary.rsplit_once("\n[outside the sandbox: ") {
+        Some((command, reason)) if reason.ends_with(']') => (Some(command), Why::OutsideSandbox),
+        _ => (Some(summary), Why::Unknown),
+    }
+}
+
+fn median(mut all: Vec<i64>) -> Option<i64> {
+    all.sort_unstable();
+    all.get(all.len() / 2).copied()
+}
+
+impl Confirmations {
+    /// A record in `store` that keeps `keep` for `days`.
+    pub fn new(
+        store: Arc<dyn ConfirmationStore>,
+        clock: Arc<dyn Clock>,
+        live: Arc<LiveCards>,
+        keep: Keep,
+        days: i64,
+    ) -> Self {
+        Self {
+            store,
+            clock,
+            live,
+            keep,
+            days: days.max(1),
+            changes: broadcast::channel(16).0,
+            heard: Mutex::default(),
+        }
+    }
+
+    /// The record's clock.
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
+    /// A tick when what stays in the clients changes.
+    pub fn follow(&self) -> broadcast::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    fn changed(&self) {
+        // No receivers is fine: nobody is looking.
+        let _ = self.changes.send(());
+    }
+
+    fn off(&self) -> bool {
+        self.keep == Keep::Off
+    }
+
+    fn hear(&self, agent: &AgentIdentity) {
+        self.heard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(agent.clone(), self.clock.now());
+    }
+
+    fn save(&self, mut c: Confirmation) -> Result<(), StoreError> {
+        if self.keep == Keep::Groups {
+            c.command.clear();
+        }
+        self.store.save_confirmation(&c)
+    }
+
+    /// Client and host of `agent`, from its card.
+    fn where_is(&self, agent: &AgentIdentity) -> (String, String) {
+        self.live
+            .get(agent)
+            .map(|c| (c.kind.as_str().to_owned(), c.host))
+            .unwrap_or_default()
+    }
+
+    /// A request koined kept for the operator.
+    pub fn requested(&self, request: &ApprovalRequest) {
+        self.hear(&request.agent);
+        if self.off() {
+            return;
+        }
+        let (client, host) = self.where_is(&request.agent);
+        let (command, why) = read_summary(&request.tool, &request.summary);
+        let entry = Confirmation {
+            id: request.id.to_string(),
+            agent: request.agent.to_string(),
+            at: self.clock.now(),
+            expires_at: Some(request.expires_at),
+            client,
+            host,
+            cwd: cover_path(&request.cwd),
+            shape: shape(&request.tool, command),
+            command: match command {
+                Some(command) => cover(command),
+                // A push says a task's title and a remote: enough with its
+                // tool.
+                None if request.tool == PUSH_TOOL => String::new(),
+                None => cover(&request.summary),
+            },
+            tool: request.tool.clone(),
+            why,
+            left: None,
+            outcome: Outcome::Waiting,
+            decided_by: None,
+            ended_at: None,
+        };
+        if let Err(e) = self.save(entry) {
+            tracing::warn!("could not record a confirmation: {e}");
+        }
+    }
+
+    fn end(&self, id: &MessageId, outcome: Outcome, by: Option<&str>) {
+        if self.off() {
+            return;
+        }
+        let done = self.store.confirmation(id.as_str()).and_then(|found| {
+            let Some(mut c) = found.filter(|c| c.outcome == Outcome::Waiting) else {
+                return Ok(());
+            };
+            c.outcome = outcome;
+            c.decided_by = by.map(str::to_owned);
+            c.ended_at = Some(self.clock.now());
+            self.store.save_confirmation(&c)
+        });
+        if let Err(e) = done {
+            tracing::warn!("could not record how a confirmation ended: {e}");
+        }
+    }
+
+    /// Administrator `by` answered the request `id`.
+    pub fn decided(&self, id: &MessageId, approved: bool, by: &str) {
+        let outcome = if approved {
+            Outcome::Approved
+        } else {
+            Outcome::Denied
+        };
+        self.end(id, outcome, Some(by));
+    }
+
+    /// The client settled the request `id` by itself.
+    pub fn withdrawn(&self, id: &MessageId) {
+        self.end(id, Outcome::InClient, None);
+    }
+
+    /// What the bridge of `agent` tells: more about a request, or a
+    /// confirmation that stayed in its client.
+    pub fn report(
+        &self,
+        agent: &AgentIdentity,
+        report: &ConfirmationReport,
+    ) -> Result<(), ConfirmationError> {
+        let short =
+            |s: &str, max: usize| s.chars().count() <= max && !s.chars().any(char::is_control);
+        if !short(&report.tool, MAX_IDENTIFIER)
+            || report.tool.is_empty()
+            || !short(&report.client, 32)
+            || !short(&report.cwd, MAX_COMMAND)
+            || !short(&report.command, MAX_COMMAND)
+            || !short(&report.shape.group, MAX_GROUP)
+            || report.shape.forms.len() > 16
+        {
+            return Err(ConfirmationError::Invalid(
+                "a text is too long or has control characters",
+            ));
+        }
+        self.hear(agent);
+        if self.off() {
+            return Ok(());
+        }
+        if let Some(id) = &report.request {
+            let Some(mut c) = self.store.confirmation(id.as_str())? else {
+                return Ok(());
+            };
+            // Another agent's request says nothing.
+            if c.agent == agent.to_string() {
+                c.why = report.why;
+                c.client.clone_from(&report.client);
+                self.save(c)?;
+            }
+            return Ok(());
+        }
+        let now = self.clock.now();
+        let (_, host) = self.where_is(agent);
+        self.save(Confirmation {
+            id: format!("cf-{}", uuid::Uuid::new_v4().simple()),
+            agent: agent.to_string(),
+            // A clock that is off does not move it out of the record.
+            at: report.at.clamp(now - Duration::hours(1), now),
+            expires_at: None,
+            client: report.client.clone(),
+            host,
+            // Covered again: what a bridge sends is not taken on trust.
+            cwd: cover_path(&report.cwd),
+            command: cover(&report.command),
+            tool: report.tool.clone(),
+            shape: report.shape.clone(),
+            why: report.why,
+            left: Some(report.left.unwrap_or(Left::Unknown)),
+            outcome: Outcome::InClient,
+            decided_by: None,
+            ended_at: None,
+        })?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Whether `agent` sent nothing since `asked`, when its bridge asked
+    /// what is managed: it does so only with a confirmation at hand, so
+    /// that one stayed in the client. For bridges that do not report it.
+    pub fn nothing_followed(&self, agent: &AgentIdentity, asked: DateTime<Utc>) {
+        let heard = self
+            .heard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(agent)
+            .is_some_and(|at| *at >= asked);
+        if heard || self.off() {
+            return;
+        }
+        let (client, host) = self.where_is(agent);
+        let entry = Confirmation {
+            id: format!("cf-{}", uuid::Uuid::new_v4().simple()),
+            agent: agent.to_string(),
+            at: asked,
+            expires_at: None,
+            client,
+            host,
+            cwd: String::new(),
+            tool: "unknown".into(),
+            command: String::new(),
+            shape: Shape {
+                group: "(not known: its bridge is from before 0.33.0)".into(),
+                ..Shape::default()
+            },
+            why: Why::Unknown,
+            left: Some(Left::NotManaged),
+            outcome: Outcome::InClient,
+            decided_by: None,
+            ended_at: None,
+        };
+        match self.save(entry) {
+            Ok(()) => self.changed(),
+            Err(e) => tracing::warn!("could not record a confirmation: {e}"),
+        }
+    }
+
+    /// The operator changed what is managed of `agent`. For all its
+    /// conversations, what stayed in its client before no longer counts,
+    /// and is told again from now on. For one, nothing changes: the others
+    /// still do not arrive.
+    pub fn management_changed(&self, agent: &AgentIdentity, conversation: Option<&str>) {
+        if conversation.is_none() {
+            self.quiet(agent, false);
+        }
+    }
+
+    /// The operator attends `agent` in its terminal: not told until the
+    /// management of all its conversations changes.
+    pub fn hide(&self, agent: &AgentIdentity) {
+        self.quiet(agent, true);
+    }
+
+    fn quiet(&self, agent: &AgentIdentity, hidden: bool) {
+        match self
+            .store
+            .quiet_confirmations(agent, self.clock.now(), hidden)
+        {
+            Ok(()) => self.changed(),
+            Err(e) => tracing::warn!("could not keep a choice about confirmations: {e}"),
+        }
+    }
+
+    /// Agents whose confirmations stay in their client because the panel
+    /// does not manage them, in the last day.
+    pub fn unseen(&self) -> Result<Value, StoreError> {
+        let list = self
+            .store
+            .unseen_confirmations(self.clock.now() - Duration::days(1))?;
+        Ok(json!({ "unseen": list }))
+    }
+
+    fn read(&self, filter: &Filter) -> Result<Vec<Confirmation>, StoreError> {
+        let now = self.clock.now();
+        let days = filter.days.unwrap_or(7).clamp(1, self.days);
+        let mut all: Vec<Confirmation> = self
+            .store
+            .confirmations(now - Duration::days(days), filter.agent.as_deref())?
+            .into_iter()
+            .map(|c| c.at_time(now))
+            .collect();
+        if let Some(client) = &filter.client {
+            all.retain(|c| &c.client == client);
+        }
+        Ok(all)
+    }
+
+    /// Who asks, for what and why, added up.
+    pub fn summary(&self, filter: &Filter) -> Result<Value, StoreError> {
+        let all = self.read(filter)?;
+        let mut agents: BTreeMap<&str, Vec<&Confirmation>> = BTreeMap::new();
+        let mut groups: BTreeMap<(&str, &str, &str), Vec<&Confirmation>> = BTreeMap::new();
+        let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
+        let mut forms: BTreeMap<String, usize> = BTreeMap::new();
+        for c in &all {
+            agents.entry(&c.agent).or_default().push(c);
+            groups
+                .entry((&c.client, &c.tool, &c.shape.group))
+                .or_default()
+                .push(c);
+            *reasons.entry(name(&c.why)).or_default() += 1;
+            for f in &c.shape.forms {
+                *forms.entry(name(f)).or_default() += 1;
+            }
+        }
+        let mut agents: Vec<Value> = agents
+            .into_iter()
+            .map(|(agent, list)| {
+                let mut v = counted(&list);
+                v["agent"] = json!(agent);
+                v
+            })
+            .collect();
+        agents.sort_by_key(|v| std::cmp::Reverse(v["total"].as_u64()));
+        let mut groups: Vec<Value> = groups
+            .into_iter()
+            .map(|((client, tool, group), list)| {
+                let mut forms: BTreeMap<Form, usize> = BTreeMap::new();
+                let mut why: BTreeMap<String, usize> = BTreeMap::new();
+                for c in &list {
+                    for f in &c.shape.forms {
+                        *forms.entry(*f).or_default() += 1;
+                    }
+                    *why.entry(name(&c.why)).or_default() += 1;
+                }
+                let mut who: Vec<&str> = list.iter().map(|c| c.agent.as_str()).collect();
+                who.sort_unstable();
+                who.dedup();
+                let mut v = counted(&list);
+                v["client"] = json!(client);
+                v["tool"] = json!(tool);
+                v["group"] = json!(group);
+                v["agents"] = json!(who);
+                v["forms"] = json!(
+                    forms
+                        .iter()
+                        .map(|(f, n)| (name(f), *n))
+                        .collect::<BTreeMap<_, _>>()
+                );
+                v["why"] = json!(why);
+                v["risky"] = json!(list.iter().any(|c| c.shape.risky));
+                v["suggestion"] = json!(suggest(&list));
+                v
+            })
+            .collect();
+        groups.sort_by_key(|v| std::cmp::Reverse(v["total"].as_u64()));
+        let more = groups.len().saturating_sub(MAX_GROUPS);
+        groups.truncate(MAX_GROUPS);
+        Ok(json!({
+            "keep": self.keep, "days_kept": self.days, "total": all.len(),
+            "agents": agents, "groups": groups, "more_groups": more, "why": reasons,
+            "forms": forms,
+        }))
+    }
+
+    /// The confirmations of one group, latest first.
+    pub fn of_group(&self, filter: &Filter, tool: &str, group: &str) -> Result<Value, StoreError> {
+        let mut all = self.read(filter)?;
+        all.retain(|c| c.tool == tool && c.shape.group == group);
+        let total = all.len();
+        all.truncate(MAX_LISTED);
+        Ok(json!({ "total": total, "confirmations": all }))
+    }
+
+    /// Drops what is older than the days kept.
+    pub fn prune(&self) -> Result<(), StoreError> {
+        let before = self.clock.now() - Duration::days(self.days);
+        self.store.prune_confirmations(before, MAX_ROWS)
+    }
+}
+
+/// A plain enum's name in the API.
+fn name(value: &impl serde::Serialize) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn counted(list: &[&Confirmation]) -> Value {
+    let count = |o: Outcome| list.iter().filter(|c| c.outcome == o).count();
+    json!({
+        "total": list.len(),
+        "approved": count(Outcome::Approved), "denied": count(Outcome::Denied),
+        "expired": count(Outcome::Expired), "in_client": count(Outcome::InClient),
+        "waiting": count(Outcome::Waiting),
+        "waited_secs": median(list.iter().filter_map(|c| c.waited_secs()).collect()),
+        "last": list.iter().map(|c| c.at).max(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_bridges_say_the_reason_in_the_text() {
+        assert_eq!(
+            read_summary("Bash", "[network access to a.test]\ncurl x"),
+            (Some("curl x"), Why::Network)
+        );
+        assert_eq!(
+            read_summary("Bash", "ls\n[outside the sandbox: to see]"),
+            (Some("ls"), Why::OutsideSandbox)
+        );
+        assert_eq!(
+            read_summary("run_command", "ls"),
+            (Some("ls"), Why::Unknown)
+        );
+        assert_eq!(read_summary("write_file", "{}"), (None, Why::Unknown));
+    }
+
+    #[test]
+    fn the_middle_of_the_waits() {
+        assert_eq!(median(vec![]), None);
+        assert_eq!(median(vec![900, 1, 5]), Some(5));
+    }
+
+    fn agent() -> AgentIdentity {
+        AgentIdentity::parse("team:ann").unwrap()
+    }
+
+    fn request(id: &str, summary: &str) -> ApprovalRequest {
+        ApprovalRequest {
+            id: MessageId::parse(id).unwrap(),
+            agent: agent(),
+            conversation: "c".into(),
+            tool: "run_command".into(),
+            summary: summary.into(),
+            truncated: false,
+            cwd: concat!("/home", "/ana/w").into(),
+            expires_at: DateTime::UNIX_EPOCH + Duration::days(20_000),
+        }
+    }
+
+    fn left(command: &str) -> ConfirmationReport {
+        ConfirmationReport {
+            request: None,
+            at: DateTime::UNIX_EPOCH,
+            tool: "run_command".into(),
+            client: "antigravity".into(),
+            cwd: concat!("/home", "/ana/w").into(),
+            command: command.into(),
+            shape: shape("run_command", Some(command)),
+            why: Why::NoRule,
+            left: Some(Left::NotManaged),
+        }
+    }
+
+    /// What is on disk, not what the panel is given: every byte SQLite
+    /// wrote, its journal too.
+    #[test]
+    fn no_secret_of_a_known_shape_reaches_the_disk() {
+        use crate::adapters::outbound::sqlite::SqliteStore;
+        use crate::ports::Store;
+        let dir = tempfile::tempdir().unwrap();
+        for (n, keep) in [Keep::Full, Keep::Groups].into_iter().enumerate() {
+            let path = dir.path().join(format!("{n}.db"));
+            let store = Arc::new(SqliteStore::open(&path).unwrap());
+            let clock = Arc::new(crate::testing::FakeClock::new());
+            let now = clock.now();
+            store
+                .create_namespace(agent().namespace(), "", now)
+                .unwrap();
+            store
+                .insert_agent(&crate::domain::agent::Agent {
+                    identity: agent(),
+                    token_id: "t".into(),
+                    token_hash: "h".into(),
+                    generation: 1,
+                    public_key: None,
+                    enabled: true,
+                    created_at: now,
+                    machine: None,
+                })
+                .unwrap();
+            let record = Confirmations::new(store.clone(), clock, Arc::default(), keep, 30);
+            let commands = [
+                "TOKEN=hunter2 make check",
+                "curl -H 'Authorization: Bearer hunter2' https://u:hunter2@example.com",
+                "tool --password hunter2 --api-key=hunter2",
+                "cat > a <<EOF\nhunter2\nEOF",
+            ];
+            for (i, command) in commands.iter().enumerate() {
+                record.requested(&request(&format!("r{i}"), command));
+                // Not managed, from a bridge that forgot to cover it.
+                record
+                    .report(&agent(), &left(&command.replace('\n', " ")))
+                    .unwrap();
+            }
+            let kept = store
+                .confirmations(DateTime::UNIX_EPOCH - Duration::days(1), None)
+                .unwrap();
+            assert_eq!(kept.len(), 8);
+            assert_eq!(
+                kept.iter().any(|c| c.command.is_empty()),
+                keep == Keep::Groups
+            );
+            drop((record, store));
+            for file in std::fs::read_dir(dir.path()).unwrap() {
+                let file = file.unwrap().path();
+                let bytes = std::fs::read(&file).unwrap();
+                let has = |what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+                assert!(!has(b"hunter2"), "{} {keep:?}", file.display());
+                assert!(
+                    !has(concat!("/home", "/ana").as_bytes()),
+                    "{}",
+                    file.display()
+                );
+            }
+        }
+    }
+
+    /// A store where nothing works.
+    struct Broken;
+
+    impl ConfirmationStore for Broken {
+        fn save_confirmation(&self, _: &Confirmation) -> Result<(), StoreError> {
+            Err(StoreError::Backend("disk full".into()))
+        }
+        fn confirmation(&self, _: &str) -> Result<Option<Confirmation>, StoreError> {
+            Err(StoreError::Backend("disk full".into()))
+        }
+        fn confirmations(
+            &self,
+            _: DateTime<Utc>,
+            _: Option<&str>,
+        ) -> Result<Vec<Confirmation>, StoreError> {
+            Err(StoreError::Backend("disk full".into()))
+        }
+        fn prune_confirmations(&self, _: DateTime<Utc>, _: u32) -> Result<(), StoreError> {
+            Err(StoreError::Backend("disk full".into()))
+        }
+        fn quiet_confirmations(
+            &self,
+            _: &AgentIdentity,
+            _: DateTime<Utc>,
+            _: bool,
+        ) -> Result<(), StoreError> {
+            Err(StoreError::Backend("disk full".into()))
+        }
+        fn unseen_confirmations(
+            &self,
+            _: DateTime<Utc>,
+        ) -> Result<Vec<crate::ports::UnseenConfirmations>, StoreError> {
+            Err(StoreError::Backend("disk full".into()))
+        }
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_written_only_loses_the_entry() {
+        let clock = Arc::new(crate::testing::FakeClock::new());
+        let record = Confirmations::new(Arc::new(Broken), clock, Arc::default(), Keep::Full, 30);
+        let id = MessageId::parse("r").unwrap();
+        // None of these can fail or panic: their callers go on.
+        record.requested(&request("r", "ls"));
+        record.decided(&id, true, "admin");
+        record.withdrawn(&id);
+        record.nothing_followed(&agent(), DateTime::UNIX_EPOCH);
+        record.management_changed(&agent(), None);
+    }
+}

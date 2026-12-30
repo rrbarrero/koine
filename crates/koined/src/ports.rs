@@ -15,6 +15,7 @@ use koine_protocol::{
 use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::AuditEvent;
+use crate::domain::confirmation::Confirmation;
 use crate::domain::device::Device;
 use crate::domain::favorite::Favorite;
 use crate::domain::host_label::HostLabel;
@@ -521,6 +522,49 @@ pub trait TaskStore: Send + Sync {
     fn capabilities(&self) -> Result<Vec<(AgentIdentity, Vec<String>)>, StoreError>;
     /// Replaces `agent`'s capabilities.
     fn set_capabilities(&self, agent: &AgentIdentity, list: &[String]) -> Result<(), StoreError>;
+}
+
+/// An agent whose confirmations stay in its client.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnseenConfirmations {
+    /// `<namespace>:<agent>`.
+    pub agent: String,
+    /// How many.
+    pub count: u32,
+    /// The first of them.
+    pub first: DateTime<Utc>,
+    /// The latest.
+    pub last: DateTime<Utc>,
+}
+
+/// Storage of the record of confirmations.
+pub trait ConfirmationStore: Send + Sync {
+    /// Keeps `new`, or its new state. Of an agent that is gone, nothing.
+    fn save_confirmation(&self, new: &Confirmation) -> Result<(), StoreError>;
+    /// The one with this id.
+    fn confirmation(&self, id: &str) -> Result<Option<Confirmation>, StoreError>;
+    /// Those asked from `since` on, of `agent` or of all, latest first.
+    fn confirmations(
+        &self,
+        since: DateTime<Utc>,
+        agent: Option<&str>,
+    ) -> Result<Vec<Confirmation>, StoreError>;
+    /// Drops those asked before `before` and all but the latest `max`.
+    fn prune_confirmations(&self, before: DateTime<Utc>, max: u32) -> Result<(), StoreError>;
+    /// Counts what stays in `agent`'s client from `since` on, or, `hidden`,
+    /// not at all.
+    fn quiet_confirmations(
+        &self,
+        agent: &AgentIdentity,
+        since: DateTime<Utc>,
+        hidden: bool,
+    ) -> Result<(), StoreError>;
+    /// The agents with confirmations that stayed in their client from
+    /// `since` on because nobody manages them.
+    fn unseen_confirmations(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<UnseenConfirmations>, StoreError>;
 }
 
 /// Storage of what agents propose and of their roles.

@@ -108,6 +108,7 @@ pub struct HttpLimits {
     device: Mutex<Limiter>,
     enroll: Mutex<Limiter>,
     approvals: Mutex<Limiter>,
+    confirmations: Mutex<Limiter>,
     launches: Mutex<Limiter>,
     keys: Mutex<Limiter>,
     trusted: Vec<Cidr>,
@@ -122,6 +123,7 @@ impl HttpLimits {
             device: Mutex::new(Limiter::new(rate)),
             enroll: Mutex::new(Limiter::new(rate)),
             approvals: Mutex::new(Limiter::new(APPROVALS_PER_AGENT)),
+            confirmations: Mutex::new(Limiter::new(APPROVALS_PER_AGENT)),
             launches: Mutex::new(Limiter::new(LAUNCHES_PER_ADMIN)),
             keys: Mutex::new(Limiter::new(KEYS_PER_ADMIN)),
             trusted,
@@ -133,6 +135,15 @@ impl HttpLimits {
     pub fn take_approval(&self, agent: &AgentIdentity) -> Result<(), u64> {
         let now = self.clock.now();
         let mut limiter = self.approvals.lock().expect("approval limiter");
+        limiter.forget_idle(now - chrono::Duration::minutes(2));
+        limiter.take(&agent.to_string(), now)
+    }
+
+    /// Takes a report about a confirmation from the agent's budget, apart
+    /// from the approvals: reporting never uses up theirs.
+    pub fn take_confirmation(&self, agent: &AgentIdentity) -> Result<(), u64> {
+        let now = self.clock.now();
+        let mut limiter = self.confirmations.lock().expect("confirmation limiter");
         limiter.forget_idle(now - chrono::Duration::minutes(2));
         limiter.take(&agent.to_string(), now)
     }

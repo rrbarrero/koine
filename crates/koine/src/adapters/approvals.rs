@@ -15,6 +15,7 @@ use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
 use koine_protocol::SigningKey;
 use koine_protocol::approval::{MAX_CWD, MAX_IDENTIFIER, MAX_SUMMARY, MAX_WAIT_SECONDS};
+use koine_protocol::confirmation::{Left, Why};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -81,6 +82,17 @@ struct LocalRequest {
     wait_seconds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codex: Option<codex::RequestContext>,
+    /// Why the client asks.
+    #[serde(default = "unknown_why")]
+    why: Why,
+    /// Set when it stays in the client whatever the panel manages: only
+    /// for the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left: Option<Left>,
+}
+
+fn unknown_why() -> Why {
+    Why::Unknown
 }
 
 /// Koine's own MCP tools: reviewing them would block the session on
@@ -173,8 +185,22 @@ impl LocalRequest {
             cwd: cwd[..cwd.floor_char_boundary(MAX_CWD)].to_owned(),
             wait_seconds,
             codex: None,
+            why: Why::Unknown,
+            left: None,
         };
         req.valid().then_some(req)
+    }
+
+    fn review(&self, expires_at: DateTime<Utc>) -> Review {
+        Review {
+            conversation: self.conversation.clone(),
+            tool: self.tool.clone(),
+            summary: self.summary.clone(),
+            truncated: self.truncated,
+            cwd: self.cwd.clone(),
+            expires_at,
+            why: self.why,
+        }
     }
 
     fn valid(&self) -> bool {
@@ -397,12 +423,14 @@ async fn traced_hook(
             }
         }
     };
-    let Some(req) = LocalRequest::from_hook(input, tools, exclude, wait_seconds) else {
+    let why = policy.why(&input);
+    let Some(mut req) = LocalRequest::from_hook(input, tools, exclude, wait_seconds) else {
         return (
             None,
             "the request is empty or too long: left to Antigravity".into(),
         );
     };
+    req.why = why;
     let wait = req.wait_seconds;
     let socket = dir.join(SOCKET);
     match timeout(Duration::from_secs(wait), exchange(&dir, req)).await {
@@ -440,6 +468,12 @@ async fn ask_socket(state_dir: &Path, req: LocalRequest) -> Result<Option<HookDe
         )),
         Err(_) => Err(format!("no decision within {wait}s")),
     }
+}
+
+/// Tells the bridge of a confirmation that stays in the client, without
+/// waiting for more than a moment.
+async fn tell_left(dir: &Path, req: LocalRequest) {
+    let _ = timeout(Duration::from_millis(500), exchange(dir, req)).await;
 }
 
 /// One request over the bridge's socket. `Ok(None)` when it answers with
@@ -666,6 +700,14 @@ impl ApprovalBridge {
             tracing::info!("approval socket: unreadable request, dropped");
             return;
         };
+        if let Some(left) = request.left.filter(|_| request.valid()) {
+            // Nothing to decide: the hook does not wait for this.
+            self.client.left(&request.review(Utc::now()), left);
+            return;
+        }
+        if request.valid() && request.truncated {
+            self.client.left(&request.review(Utc::now()), Left::TooLong);
+        }
         if !request.valid() || request.truncated {
             tracing::info!(
                 "approval request for {} dropped: invalid or truncated",
@@ -724,18 +766,7 @@ impl ApprovalBridge {
         request: LocalRequest,
         expires_at: DateTime<Utc>,
     ) -> anyhow::Result<Option<HookDecision>> {
-        let Some(submitted) = self
-            .client
-            .submit(Review {
-                conversation: request.conversation,
-                tool: request.tool,
-                summary: request.summary,
-                truncated: request.truncated,
-                cwd: request.cwd,
-                expires_at,
-            })
-            .await?
-        else {
+        let Some(submitted) = self.client.submit(request.review(expires_at)).await? else {
             return Ok(None);
         };
         let decision = self.client.decision(&submitted).await?;

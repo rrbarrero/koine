@@ -1,5 +1,6 @@
 //! Codex PermissionRequest adapter for ordinary Bash prompts in interactive CLI threads.
 
+use koine_protocol::confirmation;
 use serde_json::{Value, json};
 
 use super::*;
@@ -179,9 +180,19 @@ impl HookInput {
             .as_str()
             .filter(|command| !command.trim().is_empty())
             .ok_or("no command: left to Codex")?;
-        if mentions_secret(command) {
-            return Err("the command looks like it carries a secret: left to Codex".into());
-        }
+        // Never sent whole: only its covered form, for the record.
+        let secret = mentions_secret(command);
+        let command = if secret {
+            confirmation::cover(command)
+        } else {
+            command.to_owned()
+        };
+        let command = command.as_str();
+        let why = match self.tool_input.get("description") {
+            Some(Value::String(r)) if r.starts_with("network-access ") => Why::Network,
+            Some(Value::String(r)) if !r.trim().is_empty() => Why::OutsideSandbox,
+            _ => Why::Unknown,
+        };
         // Codex 0.174 sends its reason as `description`: "network-access
         // <target>" for network access, the agent's justification when it
         // asks to run outside the sandbox.
@@ -222,6 +233,8 @@ impl HookInput {
                 session_cwd,
                 turn_id: self.turn_id,
             }),
+            why,
+            left: secret.then_some(Left::Secret),
         };
         if request.valid() {
             Ok(request)
@@ -328,6 +341,13 @@ async fn traced_hook(
         Ok(request) => request,
         Err(why) => return (None, why),
     };
+    if request.left.is_some() {
+        super::tell_left(&dir, request).await;
+        return (
+            None,
+            "the command looks like it carries a secret: left to Codex".into(),
+        );
+    }
     match ask_socket(&dir, request).await {
         Ok(Some(decision)) => {
             let verdict = match decision {
@@ -450,7 +470,6 @@ mod tests {
                 "tool_input",
                 json!({"command": "x".repeat(MAX_SUMMARY + 1)}),
             ),
-            ("tool_input", json!({"command": "TOKEN=example echo probe"})),
         ] {
             let mut payload = input();
             payload[field] = replacement;
@@ -499,12 +518,35 @@ mod tests {
             why("permission_mode", json!("bypassPermissions")),
             "permission mode \"bypassPermissions\": left to Codex"
         );
-        let secret = why(
-            "tool_input",
-            json!({"command": "curl -H 'Authorization: x' example.test"}),
-        );
-        assert!(!secret.contains("curl"), "{secret}");
-        assert!(secret.contains("secret"), "{secret}");
+    }
+
+    #[test]
+    fn a_command_with_a_secret_goes_covered_and_only_for_the_record() {
+        for command in [
+            "TOKEN=hunter2 echo probe",
+            "curl -H 'Authorization: hunter2' example.test",
+        ] {
+            let mut payload = input();
+            payload["tool_input"] = json!({"command": command});
+            let request = parse(payload).unwrap();
+            assert_eq!(request.left, Some(Left::Secret));
+            assert!(!request.summary.contains("hunter2"), "{}", request.summary);
+        }
+        let request = parse(input()).unwrap();
+        assert_eq!(request.left, None);
+    }
+
+    #[test]
+    fn says_why_codex_asks_when_it_tells() {
+        for (description, why) in [
+            (json!("network-access https://a.test:443"), Why::Network),
+            (json!("needs to write"), Why::OutsideSandbox),
+            (json!(null), Why::Unknown),
+        ] {
+            let mut payload = input();
+            payload["tool_input"] = json!({"command": "ls", "description": description});
+            assert_eq!(parse(payload).unwrap().why, why, "{description}");
+        }
     }
 
     #[test]

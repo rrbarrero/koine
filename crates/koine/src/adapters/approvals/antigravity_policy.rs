@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+use koine_protocol::confirmation::{self, Why};
 use serde::Deserialize;
 
 use super::HookInput;
@@ -262,6 +263,36 @@ impl AntigravityPolicy {
         }
 
         LocalDecision::AskPanel
+    }
+
+    /// Why Antigravity would ask about a call it does not decide alone.
+    pub(super) fn why(&self, input: &HookInput) -> Why {
+        let tool = input.tool_call.name.as_str();
+        let args = &input.tool_call.args;
+        let cwd = effective_cwd(input);
+        if self.matches_any(&self.ask, tool, args, cwd) {
+            return Why::AskRule;
+        }
+        if tool != "run_command" {
+            return Why::NoRule;
+        }
+        if !matches!(
+            args.get("BypassSandbox"),
+            None | Some(serde_json::Value::Bool(false))
+        ) {
+            return Why::OutsideSandbox;
+        }
+        let command = args.get("CommandLine").and_then(|v| v.as_str());
+        let parts = command.map(confirmation::parts).unwrap_or_default();
+        let covered = |part: &Vec<String>| {
+            let alone = part.join(" ");
+            self.allow.iter().any(|r| matches_command_rule(r, &alone))
+        };
+        if !parts.is_empty() && parts.iter().all(covered) {
+            Why::BrokenByForm
+        } else {
+            Why::NoRule
+        }
     }
 
     fn mode_auto_approves_command(&self, bypass_sandbox: bool) -> bool {

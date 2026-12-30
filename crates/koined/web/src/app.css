@@ -296,6 +296,28 @@
   .host {
     @apply bg-background overflow-hidden rounded-xl border;
   }
+  /* Confirmations: who asks, for what, and what to do about it. */
+  .unseen {
+    @apply flex flex-wrap items-center gap-2 rounded-lg bg-amber-100 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100;
+  }
+  #chat-unseen > .unseen {
+    @apply rounded-none;
+  }
+  .btn.unseen-flag {
+    @apply border-amber-400 text-amber-800 dark:text-amber-300;
+  }
+  .confirm-agent {
+    @apply bg-background flex flex-wrap items-baseline gap-x-2 rounded-lg border px-3 py-2 text-sm;
+  }
+  .confirm-group {
+    @apply bg-background rounded-xl border;
+  }
+  .confirm-group > summary {
+    @apply focus-visible:outline-ring flex min-h-11 cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-2.5 hover:bg-muted/50 focus-visible:outline-2;
+  }
+  .confirm-tip {
+    @apply bg-muted/50 grid gap-2 rounded-lg p-3 text-sm;
+  }
   /* What agents propose. The texts always show whole. */
   .proposal {
     @apply bg-background grid gap-4 rounded-xl border border-amber-300 p-4 dark:border-amber-500/40;

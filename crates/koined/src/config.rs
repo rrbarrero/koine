@@ -215,6 +215,16 @@ pub struct Config {
     #[arg(long, env = "KOINED_TELEMETRY_MAX_EVENTS", default_value_t = 200_000)]
     pub telemetry_max_events: u64,
 
+    /// What is kept of each confirmation agents ask for: `full` (the
+    /// command, with known shapes of secrets covered), `groups` (only what
+    /// similar commands have in common) or `off`.
+    #[arg(long, env = "KOINED_CONFIRMATIONS", default_value = "full")]
+    pub confirmations: crate::domain::confirmation::Keep,
+
+    /// Days confirmations are kept.
+    #[arg(long, env = "KOINED_CONFIRMATIONS_DAYS", default_value_t = 30)]
+    pub confirmations_days: i64,
+
     /// Default invitation lifetime in seconds (at most 86400).
     #[arg(long, env = "KOINED_INVITE_DEFAULT_TTL_SECS", default_value_t = 900)]
     pub invite_default_ttl_secs: i64,

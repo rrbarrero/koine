@@ -43,6 +43,7 @@ const state = {
   activity: null,      // agent whose events #activity-dialog shows: { id, events, oldest, more }
   summaryWindow: "24h", // window of the Activity view: 1h, 24h, 7d or 30d
   usagePairs: false, // whether every message pair shows, not just the busiest
+  unseen: new Map(),   // "<ns>:<id>" -> confirmations that stayed in its client: { count, first, last }
   proposals: null,     // GET /api/v1/admin/proposals: { open, decided, roles }
   tasks: null,         // GET /api/v1/admin/tasks: { tasks, coordinators, capabilities, capability_names, limits }
 };
@@ -286,7 +287,7 @@ function showView(name) {
   document.body.dataset.view = name;
   for (const v of ["chats", "agents", "groups", "tasks", "activity", "connect", "namespaces"]) $(`view-${v}`).hidden = v !== name;
   if (name === "chats") renderChats();
-  if (name === "activity") { loadSummary(); loadUsage(); }
+  if (name === "activity") { loadSummary(); loadUsage(); loadConfirmations(); }
   if (name === "connect") loadInvites();
   if (name === "groups") { loadGroups(); loadTasks(); loadProposals(); }
   if (name === "tasks") { loadTasks(); if (!state.groupsLoaded) loadGroups(); }
@@ -359,6 +360,7 @@ function startFeed() {
   feed.addEventListener("starred", (ev) => onStarred(JSON.parse(ev.data)));
   feed.addEventListener("tasks", () => loadTasks());
   feed.addEventListener("proposals", () => loadProposals());
+  feed.addEventListener("confirmations", () => loadUnseen());
   feed.addEventListener("approvals", (ev) => {
     // Newer than any read still in flight.
     state.approvalsRead++;
@@ -1261,6 +1263,12 @@ function renderAgentRow(row, entry, showNamespace) {
     unread ? unreadIndicator(unread) : null,
     pendingItems.length ? approvalRowButton(id, pendingItems) : null,
     agent && !agent.enabled ? el("span", { class: "flag", "data-tone": "danger", text: "Disabled" }) : null,
+    state.unseen.has(id) && !selecting ? (() => {
+      const b = button("Confirmations do not reach you", () => openApprovals(id));
+      b.classList.add("unseen-flag");
+      b.setAttribute("aria-label", `The confirmations of ${displayName} do not reach you: open Tool approvals`);
+      return b;
+    })() : null,
     !agent ? el("span", { class: "flag", text: "Not enrolled" }) : null,
     key.odd ? el("span", { class: "flag", "data-tone": "danger", text: "Key differs" }) : null,
     selecting ? null : terminalButton(row, entry, displayName),
@@ -2239,6 +2247,7 @@ for (const b of document.querySelectorAll("#view-activity [data-window]")) {
     for (const other of document.querySelectorAll("#view-activity [data-window]")) other.setAttribute("aria-pressed", String(other === b));
     loadSummary();
     loadUsage();
+    loadConfirmations();
   });
 }
 $("activity-export").addEventListener("click", () =>
@@ -2623,7 +2632,7 @@ function renderChatHeader() {
   if (!state.chat) return;
   if ($("chat-info-dialog").open) renderChatInfo();
   renderChatTerminal();
-  if (state.chat.group) return renderGroupChatHeader();
+  if (state.chat.group) { $("chat-unseen").replaceChildren(); return renderGroupChatHeader(); }
   const { id } = state.chat;
   const card = state.cards.get(id);
   const agentId = id.slice(id.indexOf(":") + 1);
@@ -2641,6 +2650,7 @@ function renderChatHeader() {
       el("span", { class: "truncate", text: [client, hostName(card.host)].filter(Boolean).join(" on ") })]
     : ["No card"]));
   renderChatQuota(id, card);
+  $("chat-unseen").replaceChildren(...[unseenNotice(id)].filter(Boolean));
   renderChatApproval(id);
   $("chat-send").disabled = !online;
   $("chat-attach").hidden = !state.chat.attachments;
@@ -4776,9 +4786,9 @@ function updateApprovalScope() {
     ? policy.conversations[conversation] : policy.managed);
   const toggle = $("approval-managed-toggle");
   toggle.checked = Boolean(enabled);
-  $("approval-switch-label").textContent = conversation ? "Approve this conversation from the panel" : "Approve from the panel";
+  $("approval-switch-label").textContent = conversation ? "Approve only this conversation from the panel" : "Approve all its conversations from the panel";
   $("approval-managed").textContent = !policy ? "Loading…"
-    : enabled ? "Its tool calls wait here for your decision."
+    : enabled ? (conversation ? "It ends with this conversation: a new session is not managed." : "Its tool calls wait here for your decision, also in new sessions.")
       : "Its tool calls are approved on its own machine.";
   const choices = new Set(Object.keys(policy?.conversations || {}));
   for (const request of state.approvals) {
@@ -4982,6 +4992,7 @@ function openApprovals(peer) {
   $("approvals-agent").textContent = display !== peer ? `${display} · ${peer}` : peer;
   $("approvals-error").textContent = "";
   approvalConversation.value = "";
+  $("approval-one").open = false;
   approvalsList.replaceChildren();
   const hasPending = activeApprovalsForAgent(peer).length > 0;
   renderPendingApprovals(hasPending);
@@ -5037,7 +5048,7 @@ $("approval-managed-toggle").addEventListener("change", async (event) => {
   $("approvals-error").textContent = "";
   try {
     await api("PUT", approvalPath(peer), { managed, conversation });
-    await Promise.all([loadApprovalPolicy(peer), loadApprovals()]);
+    await Promise.all([loadApprovalPolicy(peer), loadApprovals(), loadUnseen()]);
   } catch (e) {
     if (e.status !== 401) $("approvals-error").textContent = e.message;
   } finally {
@@ -6610,11 +6621,16 @@ function countRole() {
   invisibleNote($("role-invisible"), $("role-text"), countRole);
 }
 
-function openRole(id) {
+function openRole(id, line = "") {
   const role = roleOf(id);
   roleAgent = id;
   $("role-heading").textContent = `Role of ${agentName(...id.split(":"))}`;
   $("role-text").value = role?.role || "";
+  // A line suggested from its confirmations: once, and to be read.
+  const has = line && $("role-text").value.includes(line);
+  if (line && !has) $("role-text").value = `${$("role-text").value.trimEnd()}\n${line}`.trimStart();
+  $("role-tip").textContent = !line ? "" : has ? "Its role already says this. If it keeps asking, say it in another way instead of adding more."
+    : "The last line is new. If another one says something similar, replace it instead of keeping both.";
   $("role-changed").textContent = roleChanged(role);
   $("role-error").textContent = "";
   $("role-notify").checked = true;
@@ -6638,6 +6654,208 @@ $("role-form").addEventListener("submit", async (ev) => {
     $("role-save").disabled = false;
   }
 });
+
+// ---------- confirmations ----------
+
+// What agents ask confirmation for, added up, to make them ask less. Always
+// approved is not the same as safe: suggestions are only text to copy, and
+// nothing here changes a client's permissions.
+
+const whyTexts = {
+  no_rule: "no rule covers it", broken_by_form: "its form breaks a rule", ask_rule: "a rule says to ask",
+  outside_sandbox: "outside the sandbox", network: "network access", client_settings: "the client's settings", unknown: "reason not known",
+};
+const formTexts = {
+  chained: "chained", piped: "piped", redirected: "redirected", substitution: "$(…)", variable: "$VARIABLE", braces: "{…} or (…)",
+  env_prefix: "variables before it", program_path: "program by its path", several_lines: "several lines", embedded_text: "text inside (<<)", open_quote: "with a quote not closed",
+};
+const leftTexts = {
+  not_managed: "not managed from the panel", too_long: "too long for the panel", secret: "it looks like it carries a secret",
+  not_reviewed: "a tool the panel does not review", unavailable: "the panel could not be asked", unknown: "left to the client",
+};
+const outcomeTexts = { waiting: "Waiting", approved: "Approved", denied: "Denied", expired: "Nobody answered", in_client: "In its terminal" };
+const becauseTexts = {
+  risky: "No rule suggested: it can run other code, cannot be undone, reaches out of the project or runs outside the sandbox.", few: "No rule suggested yet: you approved it fewer than 5 times.", denied: "No rule suggested: you denied it at least once.",
+  varies: "No rule suggested: it is different each time, and a rule would allow more than you approved.",
+  covered: "No rule suggested: part of the command is not kept.", not_known: "No rule suggested: why it asks is not known.",
+};
+
+const fmtWait = (secs) => (secs === null || secs === undefined ? "" : secs < 60 ? `${secs} s` : secs < 3600 ? `${Math.round(secs / 60)} min` : `${Math.round(secs / 360) / 10} h`);
+const windowDays = { "1h": 1, "24h": 1, "7d": 7, "30d": 30 };
+let confirmationsLoad = 0;
+
+function confirmationsQuery(more = {}) {
+  const q = new URLSearchParams({ days: String(windowDays[state.summaryWindow]), ...more });
+  if ($("confirm-agent").value) q.set("agent", $("confirm-agent").value);
+  if ($("confirm-client").value) q.set("client", $("confirm-client").value);
+  return q;
+}
+
+async function loadConfirmations() {
+  const request = ++confirmationsLoad;
+  let all;
+  try {
+    all = await api("GET", `/api/v1/admin/confirmations/summary?${confirmationsQuery()}`);
+  } catch (e) {
+    // An older koined has no record.
+    if (request === confirmationsLoad) $("confirmations").hidden = true;
+    if (e.status !== 401 && e.status !== 404) flash(`Could not load the confirmations: ${e.message}`, true);
+    return;
+  }
+  if (request !== confirmationsLoad) return;
+  $("confirmations").hidden = false;
+  renderConfirmations(all);
+}
+
+function keepOptions(select, first, values, label) {
+  const now = select.value;
+  // What is chosen stays listed, also with nothing in this window.
+  const list = now && !values.includes(now) ? [...values, now] : values;
+  select.replaceChildren(el("option", { value: "", text: first }), ...list.map((v) => el("option", { value: v, text: label(v) })));
+  select.value = now;
+}
+
+const outcomeCounts = (c) => [
+  c.approved && `${c.approved} approved`, c.denied && `${c.denied} denied`, c.expired && `${c.expired} without answer`,
+  c.in_client && `${c.in_client} in its terminal`, c.waiting && `${c.waiting} waiting`,
+].filter(Boolean).join(" · ");
+
+function renderConfirmations(all) {
+  keepOptions($("confirm-agent"), "All agents", all.agents.map((a) => a.agent), peerDisplayName);
+  keepOptions($("confirm-client"), "All clients", [...new Set(all.groups.map((g) => g.client))].filter(Boolean).sort(), (c) => clientNames.get(c) || c);
+  const days = windowDays[state.summaryWindow];
+  $("confirm-total").textContent = all.keep === "off" ? "Recording is off (KOINED_CONFIRMATIONS)."
+    : `${plural(all.total, "confirmation")} in the last ${days === 1 ? "24 hours" : `${days} days`}. Kept ${plural(all.days_kept, "day")}${all.keep === "groups" ? ", without the commands" : ", with known shapes of secrets covered"}.`;
+  $("confirm-agents").replaceChildren(...all.agents.map((a) => el("li", { class: "confirm-agent" },
+    el("strong", { text: peerDisplayName(a.agent) }), el("span", { class: "tabular-nums", text: String(a.total) }),
+    el("span", { class: "text-muted-foreground text-xs", text: [outcomeCounts(a), a.waited_secs !== null && `usual wait ${fmtWait(a.waited_secs)}`].filter(Boolean).join(" · ") }))));
+  const forms = Object.entries(all.forms).sort((x, y) => y[1] - x[1]).map(([f, n]) => `${n} ${formTexts[f] || f}`);
+  $("confirm-forms").textContent = forms.length ? `Forms a client's rules do not match: ${forms.join(", ")}.` : "";
+  const open = new Set([...document.querySelectorAll("#confirm-groups details[open]")].map((d) => d.dataset.key));
+  $("confirm-groups").replaceChildren(...all.groups.map((g) => confirmationGroup(g, open)));
+  $("confirm-more").textContent = all.more_groups ? `And ${plural(all.more_groups, "group")} more, asked for less often.` : "";
+  $("confirm-none").hidden = all.total !== 0 || all.keep === "off";
+}
+
+const countList = (counts, texts) => Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${texts[k] || k}${Object.keys(counts).length > 1 ? ` (${n})` : ""}`).join(", ");
+
+function confirmationGroup(g, open) {
+  const key = `${g.client} ${g.tool} ${g.group}`;
+  const list = el("ul", { class: "grid gap-2" });
+  const row = el("details", { class: "confirm-group", "data-key": key },
+    el("summary", {},
+      el("span", { class: "grid min-w-0 flex-1 gap-0.5" },
+        el("span", { class: "flex min-w-0 flex-wrap items-center gap-2" },
+          el("code", { class: "wrap-anywhere text-sm" }, shownText(g.group)),
+          g.risky ? el("span", { class: "flag", "data-tone": "danger", text: "Risky" }) : null),
+        el("span", { class: "text-muted-foreground text-xs", text: [clientNames.get(g.client) || g.client, g.tool, outcomeCounts(g)].filter(Boolean).join(" · ") })),
+      el("strong", { class: "tabular-nums", "aria-label": plural(g.total, "time"), text: String(g.total) })),
+    el("div", { class: "grid gap-3 border-t p-4" },
+      el("dl", { class: "info-facts" }, [
+        ["Asked because", countList(g.why, whyTexts)],
+        Object.keys(g.forms).length && ["Its form", countList(g.forms, formTexts)],
+        ["Agents", g.agents.map(peerDisplayName).join(", ")],
+        g.waited_secs !== null && ["Usual wait", fmtWait(g.waited_secs)],
+      ].filter(Boolean).flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })])),
+      confirmationSuggestion(g),
+      list));
+  const load = async () => {
+    list.replaceChildren(el("li", { class: "text-muted-foreground text-sm", text: "Loading…" }));
+    try {
+      const found = await api("GET", `/api/v1/admin/confirmations?${confirmationsQuery({ tool: g.tool, group: g.group })}`);
+      const mine = found.confirmations.filter((c) => c.client === g.client);
+      list.replaceChildren(...mine.map(confirmationItem));
+      if (found.total > found.confirmations.length) list.append(el("li", { class: "text-muted-foreground text-xs", text: `The latest ${found.confirmations.length} of ${found.total}.` }));
+    } catch (e) { if (e.status !== 401) list.replaceChildren(el("li", { class: "text-destructive text-sm", text: e.message })); }
+  };
+  row.addEventListener("toggle", () => { if (row.open) load(); });
+  if (open.has(key)) row.open = true;
+  return row;
+}
+
+function confirmationItem(c) {
+  return el("li", { class: "grid gap-0.5 border-s-2 ps-3" },
+    c.command ? el("code", { class: "text-xs wrap-anywhere" }, shownText(c.command)) : null,
+    el("span", { class: "text-muted-foreground text-xs", text: [
+      `${peerDisplayName(c.agent)}${c.host ? ` on ${hostName(c.host)}` : ""}`, c.cwd, fmtTime(c.at),
+      `${outcomeTexts[c.outcome] || c.outcome}${c.decided_by ? ` by ${c.decided_by}` : ""}${c.ended_at ? ` after ${fmtWait(Math.max(0, Math.round((Date.parse(c.ended_at) - Date.parse(c.at)) / 1000)))}` : ""}`,
+      c.left && leftTexts[c.left],
+    ].filter(Boolean).join(" · ") }));
+}
+
+function copyText(text) {
+  return button("Copy", async () => {
+    try { await navigator.clipboard.writeText(text); flash("Copied."); } catch { flash("Could not copy: select the text instead.", true); }
+  });
+}
+
+function confirmationSuggestion(g) {
+  const s = g.suggestion;
+  if (s.kind === "manage") {
+    return el("div", { class: "confirm-tip" }, el("p", { text: "These do not reach you: nobody manages the agent's conversations from the panel." }),
+      el("div", { class: "flex flex-wrap gap-2" }, s.agents.map((a) => button(`Manage all of ${peerDisplayName(a)}`, () => manageAll(a), "primary"))));
+  }
+  if (s.kind === "habit") {
+    return el("div", { class: "confirm-tip" }, el("p", {}, "A rule already allows this, but not in this form. A line for the role: ", el("q", { text: s.line })),
+      el("div", { class: "flex flex-wrap gap-2" }, s.agents.map((a) => button(`Role of ${peerDisplayName(a)}`, () => openRole(a, s.line)))));
+  }
+  if (s.kind === "rules") {
+    return el("div", { class: "confirm-tip" },
+      el("p", { text: `You approved this ${g.approved} times and never denied it. That does not make it safe: read it before you allow it. It would also allow the same command with more words after it and, if it builds, tests or runs the project, whatever the project's code does by then.` }),
+      s.rules.map((r) => el("div", { class: "flex flex-wrap items-center gap-2" }, el("code", { class: "text-xs wrap-anywhere", text: r }), copyText(r))),
+      el("p", { class: "text-muted-foreground text-xs", text: `Goes in ${s.file}, under ${s.place}, on the agent's machine. koine does not change it.` }));
+  }
+  const text = s.because === "client" ? `No rule suggested: koine does not know for certain how to write one for ${clientNames.get(g.client) || g.client || "this client"}.` : becauseTexts[s.because];
+  return text ? el("p", { class: "text-muted-foreground text-sm", text }) : null;
+}
+
+for (const id of ["confirm-agent", "confirm-client"]) $(id).addEventListener("change", loadConfirmations);
+
+// ----- the ones that do not arrive -----
+
+async function loadUnseen() {
+  try {
+    state.unseen = new Map((await api("GET", "/api/v1/admin/confirmations/unseen")).unseen.map((u) => [u.agent, u]));
+  } catch { return; }
+  renderAgents();
+  $("confirm-unseen").replaceChildren(...[...state.unseen.keys()].map((a) => unseenNotice(a, true)));
+}
+
+// Says that an agent's confirmations stay in its terminal; null when they
+// do not.
+function unseenNotice(id, named = false) {
+  const u = state.unseen.get(id);
+  if (!u) return null;
+  const since = new Date(u.first).toDateString() === new Date().toDateString()
+    ? new Date(u.first).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : fmtTime(u.first);
+  return el("div", { class: "unseen", role: "status" },
+    el("p", { class: "min-w-0 grow basis-60", text: `${named ? `${peerDisplayName(id)}: its` : "Its"} confirmations do not reach you: ${u.count} since ${since}.` }),
+    button("Manage all its conversations", () => manageAll(id), "primary"),
+    button("It is fine like this", () => hideUnseen(id), "ghost"));
+}
+
+async function manageAll(id) {
+  try {
+    const policy = await api("GET", approvalPath(id));
+    const off = Object.values(policy.conversations).filter((on) => !on).length;
+    if (off && !await ask(`Manage all of ${peerDisplayName(id)}?`,
+      `${plural(off, "conversation")} of this agent ${off === 1 ? "is" : "are"} set to be approved on its own machine. This clears that.`, "Manage all", false)) return;
+    await api("PUT", approvalPath(id), { managed: true, conversation: null });
+    flash(`From now on, the confirmations of ${peerDisplayName(id)} come here. One already open in its terminal stays there.`);
+  } catch (e) {
+    if (e.status !== 401) flash(`Not done: ${e.message}`, true);
+    return;
+  }
+  loadUnseen();
+  if (!$("view-activity").hidden) loadConfirmations();
+}
+
+async function hideUnseen(id) {
+  try {
+    await api("POST", `/api/v1/admin/confirmations/unseen/${encodeURIComponent(id)}/hide`);
+  } catch (e) { if (e.status !== 401) flash(`Not done: ${e.message}`, true); return; }
+  loadUnseen();
+}
 
 // ---------- group tasks ----------
 
@@ -6919,6 +7137,7 @@ function refreshAll() {
   loadApprovals();
   loadTasks();
   loadProposals();
+  loadUnseen();
 }
 
 setInterval(() => { if (state.csrf && !$("view-agents").hidden) loadAgents(); }, 30000);

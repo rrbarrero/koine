@@ -154,6 +154,7 @@
           </header>
           <div id="chat-quota" class="chat-quota" hidden></div>
           <div id="chat-approval" class="chat-approval" hidden></div>
+          <div id="chat-unseen" class="empty:hidden"></div>
           <div class="chat-body">
             <div class="chat-main">
               <div class="relative flex min-h-0 flex-1 flex-col">
@@ -453,6 +454,23 @@
         </div>
         <p id="activity-no-groups" class="text-muted-foreground text-sm" hidden>No working groups yet.</p>
       </section>
+      <section id="confirmations" class="grid gap-3" aria-labelledby="confirmations-heading" hidden>
+        <div class="grid gap-1">
+          <h2 id="confirmations-heading" class="section-title">Confirmations</h2>
+          <p class="text-muted-foreground text-sm">What agents asked you to confirm, with similar commands together. Always approved does not mean safe.</p>
+        </div>
+        <div id="confirm-unseen" class="grid gap-2 empty:hidden"></div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="confirm-agent" class="select w-auto max-w-full" aria-label="Agent"><option value="">All agents</option></select>
+          <select id="confirm-client" class="select w-auto" aria-label="Client"><option value="">All clients</option></select>
+          <p id="confirm-total" class="text-muted-foreground text-xs" role="status"></p>
+        </div>
+        <ul id="confirm-agents" class="flex flex-wrap gap-2 empty:hidden" aria-label="Who asks most"></ul>
+        <p id="confirm-forms" class="text-muted-foreground text-xs empty:hidden"></p>
+        <div id="confirm-groups" class="grid gap-2"></div>
+        <p id="confirm-more" class="text-muted-foreground text-xs empty:hidden"></p>
+        <p id="confirm-none" class="text-muted-foreground text-sm" hidden>Nobody asked for anything in this time.</p>
+      </section>
       <section class="grid gap-2" aria-labelledby="usage-quota-heading">
         <h2 id="usage-quota-heading" class="section-title">Quota spent per turn</h2>
         <p class="usage-note">How much of each quota window went on the turns koine started, and how much on using the client directly. Agents on the same client account share one quota, so they appear together.</p>
@@ -637,6 +655,7 @@
         <div class="text-muted-foreground flex flex-wrap justify-between gap-x-4 text-xs">
           <span id="role-changed"></span><span id="role-count" class="tabular-nums"></span>
         </div>
+        <p id="role-tip" class="text-muted-foreground text-xs empty:hidden"></p>
         <div id="role-invisible" class="empty:hidden"></div>
         <p id="role-error" class="text-destructive text-sm empty:hidden" role="alert"></p>
       </section>
@@ -775,11 +794,14 @@
           </span>
           <input id="approval-managed-toggle" type="checkbox" role="switch" class="input" aria-describedby="approval-managed" disabled>
         </label>
-        <div class="grid gap-1.5">
-          <label class="label text-xs text-muted-foreground" for="approval-conversation">Only for one conversation (optional)</label>
-          <input id="approval-conversation" class="input w-full" maxlength="128" list="approval-conversations" placeholder="Conversation ID; blank means all of them">
-          <datalist id="approval-conversations"></datalist>
-        </div>
+        <details id="approval-one" class="text-sm">
+          <summary class="text-muted-foreground cursor-pointer text-xs">Only one conversation</summary>
+          <div class="grid gap-1.5 pt-2">
+            <label class="label text-xs text-muted-foreground" for="approval-conversation">Conversation ID. It ends with it: a new session is not managed.</label>
+            <input id="approval-conversation" class="input w-full" maxlength="128" list="approval-conversations" placeholder="Blank means all of them">
+            <datalist id="approval-conversations"></datalist>
+          </div>
+        </details>
       </form>
     </section>
   </div>

@@ -17,6 +17,7 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use koine_protocol::approval::{MAX_CWD, MAX_IDENTIFIER, MAX_SUMMARY};
+use koine_protocol::confirmation::{Left, Why};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -579,9 +580,6 @@ impl OpencodeApprovals {
             () = settled.cancelled() => return Ok(()),
             () = tokio::time::sleep(self.settings.grace) => {}
         }
-        if !self.settings.actions.contains(&asked.action) {
-            return Ok(());
-        }
         let root = self.roots.of(self.api.sessions(), &asked.session).await?;
         let bound = self.bound.bound().await;
         let sole = match bound {
@@ -608,7 +606,13 @@ impl OpencodeApprovals {
             cwd: cwd[..cwd.floor_char_boundary(MAX_CWD)].to_owned(),
             expires_at: chrono::Utc::now()
                 + chrono::Duration::from_std(self.settings.wait).expect("bounded wait"),
+            // OpenCode publishes only what its own rules ended in asking.
+            why: Why::ClientSettings,
         };
+        if !self.settings.actions.contains(&asked.action) {
+            self.client.left(&review, Left::NotReviewed);
+            return Ok(());
+        }
         let Some(submitted) = self.client.submit(review).await? else {
             return Ok(());
         };

@@ -2,6 +2,7 @@
 //! koined and verifies the decision before any client acts on it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::bail;
@@ -9,6 +10,7 @@ use chrono::{DateTime, Utc};
 use koine_protocol::approval::{
     ApprovalDecision, ApprovalManagement, ApprovalMessage, ApprovalRequest, SignedApproval,
 };
+use koine_protocol::confirmation::{self, ConfirmationReport, Left, Why};
 use koine_protocol::{AgentId, MessageId, OPERATOR_ID, PublicKey, SigningKey};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
@@ -36,6 +38,8 @@ pub struct Review {
     pub cwd: String,
     /// When the client stops waiting for the panel.
     pub expires_at: DateTime<Utc>,
+    /// Why the client asks.
+    pub why: Why,
 }
 
 /// A request koined keeps for the operator. Dropped without a decision or
@@ -96,6 +100,8 @@ pub struct ApprovalClient {
     management: Mutex<Option<(Instant, ApprovalManagement)>>,
     telemetry: Telemetry,
     client: String,
+    /// koined has no record of confirmations.
+    no_record: Arc<AtomicBool>,
 }
 
 impl ApprovalClient {
@@ -120,6 +126,7 @@ impl ApprovalClient {
             management: Mutex::new(None),
             telemetry: Telemetry::disabled(),
             client: String::new(),
+            no_record: Arc::default(),
         })
     }
 
@@ -172,6 +179,7 @@ impl ApprovalClient {
     pub async fn submit(&self, review: Review) -> anyhow::Result<Option<Submitted>> {
         if review.truncated {
             tracing::info!("approval for {} not sent: truncated", review.tool);
+            self.left(&review, Left::TooLong);
             return Ok(None);
         }
         if !self.manages(&review.conversation).await? {
@@ -180,6 +188,7 @@ impl ApprovalClient {
                 review.tool,
                 review.conversation
             );
+            self.left(&review, Left::NotManaged);
             return Ok(None);
         }
         self.send(review).await
@@ -196,10 +205,12 @@ impl ApprovalClient {
             .and_then(|c| c.public_key)
         else {
             tracing::info!("approval for {} not sent: no operator key yet", review.tool);
+            self.left(&review, Left::Unavailable);
             return Ok(None);
         };
         let id = MessageId::parse(uuid::Uuid::new_v4().simple().to_string())?;
         let tool = field(&review.tool);
+        let more = self.told(&review, Some(id.clone()), None);
         let message = SignedApproval::new(
             ApprovalMessage::Request(ApprovalRequest {
                 id: id.clone(),
@@ -221,6 +232,11 @@ impl ApprovalClient {
         let status = response.error_for_status()?.status();
         if status != reqwest::StatusCode::ACCEPTED {
             tracing::info!("approval for {tool} not kept by koined: {status}");
+            self.tell(ConfirmationReport {
+                request: None,
+                left: Some(Left::Unavailable),
+                ..more
+            });
             return Ok(None);
         }
         let report = Report {
@@ -230,11 +246,80 @@ impl ApprovalClient {
             done: std::sync::atomic::AtomicBool::new(false),
         };
         report.record(ApprovalOutcome::Requested);
+        self.tell(more);
         Ok(Some(Submitted {
             id,
             operator: key,
             report,
         }))
+    }
+
+    /// Records a confirmation that stays in the client.
+    pub fn left(&self, review: &Review, left: Left) {
+        self.tell(self.told(review, None, Some(left)));
+    }
+
+    fn told(
+        &self,
+        review: &Review,
+        request: Option<MessageId>,
+        left: Option<Left>,
+    ) -> ConfirmationReport {
+        // Codex's reason goes in the summary, for the panel: not here.
+        let command = review
+            .summary
+            .split_once("]\n")
+            .filter(|(head, _)| head.starts_with("[network access to "))
+            .map_or(review.summary.as_str(), |(_, c)| c);
+        let command = command
+            .rsplit_once("\n[outside the sandbox: ")
+            .map_or(command, |(c, _)| c);
+        let is_command = matches!(
+            review.tool.as_str(),
+            "run_command" | "Bash" | "bash" | "shell"
+        );
+        ConfirmationReport {
+            request,
+            at: Utc::now(),
+            tool: review.tool.clone(),
+            client: self.client.clone(),
+            cwd: confirmation::cover_path(&review.cwd),
+            command: confirmation::cover(command),
+            shape: confirmation::shape(&review.tool, is_command.then_some(command)),
+            why: review.why,
+            left,
+        }
+    }
+
+    /// Sends `report` without holding anything up. A koined that keeps no
+    /// record is not told again.
+    fn tell(&self, report: ConfirmationReport) {
+        if self.client.is_empty() || self.no_record.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut url = self.api.clone();
+        url.path_segments_mut()
+            .expect("checked API URL")
+            .pop_if_empty()
+            .extend(["api", "v1", "confirmations"]);
+        let request = self
+            .http
+            .post(url)
+            .bearer_auth(self.token.expose())
+            .json(&report);
+        let no_record = self.no_record.clone();
+        tokio::spawn(async move {
+            match request.send().await {
+                Ok(r) if r.status() == reqwest::StatusCode::NOT_FOUND => {
+                    no_record.store(true, Ordering::Relaxed);
+                }
+                Ok(r) if !r.status().is_success() => {
+                    tracing::debug!("confirmation not recorded: {}", r.status());
+                }
+                Ok(_) => {}
+                Err(e) => tracing::debug!("confirmation not recorded: {}", e.without_url()),
+            }
+        });
     }
 
     /// Waits for the operator's decision on `submitted`, verified against the
@@ -309,6 +394,7 @@ impl crate::ports::OperatorApproval for ApprovalClient {
             truncated: false,
             cwd: cwd.into(),
             expires_at: chrono::Utc::now() + chrono::Duration::from_std(wait)?,
+            why: Why::Unknown,
         };
         let Some(submitted) = self.send(review).await? else {
             return Ok(OperatorAnswer::None);

@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use koine_protocol::approval::SignedApproval;
+use koine_protocol::approval::{ApprovalMessage, SignedApproval};
 use koine_protocol::{AgentIdentity, MessageId};
 use serde::Deserialize;
 
@@ -14,6 +14,7 @@ use super::PublicState;
 use super::api_admin::{admin_error, session};
 use super::api_attachments::{caller, unauthorized};
 use super::api_operator::{error, operator_error};
+use crate::app::confirmations::FOLLOWS;
 use crate::app::operator::OperatorError;
 use crate::domain::approval::ApprovalStatus;
 use crate::ports::StoreError;
@@ -38,7 +39,12 @@ pub async fn begin(
         ));
     }
     match state.operator.begin_approval(&agent, &signed) {
-        Ok(true) => no_store(StatusCode::ACCEPTED),
+        Ok(true) => {
+            if let ApprovalMessage::Request(request) = &signed.message {
+                state.confirmations.requested(request);
+            }
+            no_store(StatusCode::ACCEPTED)
+        }
         Ok(false) => no_store(StatusCode::NO_CONTENT),
         Err(e) => operator_error(&e),
     }
@@ -78,7 +84,12 @@ pub async fn cancel(
         ));
     }
     match state.operator.cancel_approval(&agent, &id) {
-        Ok(_) => no_store(StatusCode::NO_CONTENT),
+        Ok(cancelled) => {
+            if cancelled {
+                state.confirmations.withdrawn(&id);
+            }
+            no_store(StatusCode::NO_CONTENT)
+        }
         Err(e) => operator_error(&e),
     }
 }
@@ -92,7 +103,19 @@ pub async fn bridge_management(
         return unauthorized();
     };
     match state.operator.approval_management(&agent) {
-        Ok(policy) => no_store(Json(policy)),
+        Ok(policy) => {
+            // Bridges ask only with a confirmation at hand. If none comes
+            // from an agent nobody manages, it stayed in its client.
+            if !policy.managed {
+                let asked = state.confirmations.now();
+                let confirmations = state.confirmations.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(FOLLOWS).await;
+                    confirmations.nothing_followed(&agent, asked);
+                });
+            }
+            no_store(Json(policy))
+        }
         Err(e) => operator_error(&e),
     }
 }
@@ -130,7 +153,10 @@ pub async fn decide(
         .operator
         .decide_approval(&actor, &id, input.approved, input.reason)
     {
-        Ok(true) => no_store(StatusCode::NO_CONTENT),
+        Ok(true) => {
+            state.confirmations.decided(&id, input.approved, &actor);
+            no_store(StatusCode::NO_CONTENT)
+        }
         Ok(false) => error(StatusCode::CONFLICT, "approval is no longer pending"),
         Err(e) => operator_error(&e),
     }
@@ -174,7 +200,12 @@ pub async fn set_management(
         .set_approval_management(&actor, &agent, input.conversation.as_deref(), input.managed)
         .await
     {
-        Ok(()) => no_store(StatusCode::NO_CONTENT),
+        Ok(()) => {
+            state
+                .confirmations
+                .management_changed(&agent, input.conversation.as_deref());
+            no_store(StatusCode::NO_CONTENT)
+        }
         Err(e @ OperatorError::Store(StoreError::Conflict(_))) => error(StatusCode::CONFLICT, e),
         Err(e) => operator_error(&e),
     }
