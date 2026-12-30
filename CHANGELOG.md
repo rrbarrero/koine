@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-30
+
 ### Added
 
 - `deploy/scripts/deploy-release.py` deploys a published koined release on a
