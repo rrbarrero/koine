@@ -4452,6 +4452,282 @@ async fn the_panel_watches_and_types_into_a_terminal_only_as_the_host_allows() {
 }
 
 #[tokio::test]
+async fn the_panel_fits_reads_history_and_types_once_per_request_only_where_the_launcher_can() {
+    use koine_protocol::launch::{
+        FEATURE_FIT, FEATURE_HISTORY, FEATURE_NEWLINE, FEATURE_PAGE_KEYS, Input, LaunchCommand,
+        LaunchedSession, LauncherInfo, NamedKey, ScreenHistory, TerminalAccess,
+    };
+    use koine_protocol::{AgentCard, AgentId, AgentKind};
+
+    use crate::app::live::CardChange;
+
+    let api = api();
+    let s = login(&api).await;
+    let session = "koine-codex-x-123456";
+    let launcher = |terminal: TerminalAccess, features: &[&str]| AgentCard {
+        id: AgentId::parse("cachyos-launcher").unwrap(),
+        alias: None,
+        namespace: koine_protocol::Namespace::parse("default").unwrap(),
+        kind: AgentKind::Other("launcher".into()),
+        host: "cachyos".into(),
+        cwd: "/srv/work".into(),
+        description: String::new(),
+        online: true,
+        since: api.world.clock.now(),
+        version: String::new(),
+        public_key: None,
+        wake: false,
+        group_modes: false,
+        approvals: Vec::new(),
+        launcher: Some(LauncherInfo {
+            clients: vec!["codex".into()],
+            projects: vec!["/srv/work/x".into()],
+            sessions: vec![LaunchedSession {
+                name: session.into(),
+                client: "codex".into(),
+                project: "/srv/work/x".into(),
+                started_at: chrono::DateTime::UNIX_EPOCH,
+            }],
+            terminal,
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
+            newline_clients: vec!["codex".into()],
+        }),
+        quota: None,
+        os: None,
+        arch: None,
+        last_failure: None,
+        quota_pause: None,
+    };
+    let set = |terminal, features: &[&str]| {
+        api.live
+            .apply(CardChange::Updated(Box::new(launcher(terminal, features))));
+    };
+    let base = format!("/api/v1/admin/launchers/default:cachyos-launcher/sessions/{session}");
+    let open_screen = |query: &str| {
+        let router = api.public.clone();
+        let cookie = s.cookie.clone();
+        let uri = format!("{base}/screen{query}");
+        async move {
+            let mut req = Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(
+                "203.0.113.1:40000".parse::<SocketAddr>().unwrap(),
+            ));
+            router.oneshot(req).await.unwrap()
+        }
+    };
+    let type_keys = |body: Value| {
+        let (router, headers, uri) = (api.public.clone(), s.write(), format!("{base}/keys"));
+        async move { call(&router, "POST", &uri, "203.0.113.1", &headers, body).await }
+    };
+    let delivered = || std::mem::take(&mut *api.operator_bus.delivered.lock().unwrap());
+    let commands = || -> Vec<LaunchCommand> {
+        delivered()
+            .into_iter()
+            .filter_map(|(_, e)| e.launch)
+            .collect()
+    };
+    let fit = |cols, rows| LaunchCommand::Fit {
+        session: session.into(),
+        cols,
+        rows,
+    };
+    let watch = LaunchCommand::Watch {
+        session: session.into(),
+    };
+    let all = [
+        FEATURE_FIT,
+        FEATURE_HISTORY,
+        FEATURE_NEWLINE,
+        FEATURE_PAGE_KEYS,
+    ];
+
+    // An older launcher announces nothing: no fit, no new keys, no history;
+    // the panel's request id still types once.
+    set(TerminalAccess::Control, &[]);
+    let listed = get(&api, &s, "/api/v1/admin/launchers").await;
+    assert_eq!(listed.body[0]["features"], json!([]));
+    let old = open_screen("?cols=46&rows=30").await;
+    assert_eq!(old.status(), StatusCode::OK);
+    assert_eq!(old.headers()["cache-control"], "no-store");
+    assert_eq!(
+        commands(),
+        std::slice::from_ref(&watch),
+        "never a command it would drop"
+    );
+    drop(old);
+    for key in ["newline", "page_up"] {
+        let r = type_keys(json!({"input": [{"key": key}]})).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+        assert!(
+            r.body["error"].as_str().unwrap().contains("update koine"),
+            "{}",
+            r.body
+        );
+    }
+    let h = get(&api, &s, &format!("{base}/history")).await;
+    assert_eq!(h.status, StatusCode::FORBIDDEN);
+    assert!(commands().is_empty());
+    let once = json!({"id": "req-1", "input": [{"text": "2"}]});
+    assert_eq!(type_keys(once.clone()).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        type_keys(once.clone()).await.status,
+        StatusCode::NO_CONTENT,
+        "the browser repeats it"
+    );
+    assert_eq!(commands().len(), 1, "typed once");
+    let other = type_keys(json!({"id": "req-1", "input": [{"text": "3"}]})).await;
+    assert_eq!(
+        other.status,
+        StatusCode::BAD_REQUEST,
+        "same id, other keys: {}",
+        other.body
+    );
+    let bad = type_keys(json!({"id": "a b", "input": [{"text": "3"}]})).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    assert!(commands().is_empty());
+    // Repeats arriving together still type once.
+    let twice = json!({"id": "req-2", "input": [{"text": "4"}, {"key": "enter"}]});
+    let (a, b) = tokio::join!(type_keys(twice.clone()), type_keys(twice));
+    assert_eq!(
+        (a.status, b.status),
+        (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT)
+    );
+    assert_eq!(commands().len(), 1);
+
+    // A launcher that fits: the smallest screen that asks wins; a computer
+    // does not ask; nothing is asked when the last phone goes.
+    set(TerminalAccess::Control, &all);
+    let listed = get(&api, &s, "/api/v1/admin/launchers").await;
+    assert_eq!(listed.body[0]["features"], json!(all));
+    assert_eq!(listed.body[0]["newline_clients"], json!(["codex"]));
+    let wide = open_screen("?cols=60&rows=20").await;
+    assert_eq!(commands(), [watch.clone(), fit(60, 20)]);
+    let narrow = open_screen("?cols=46&rows=30").await;
+    assert_eq!(commands(), [watch.clone(), fit(46, 20)]);
+    let desk = open_screen("").await;
+    assert_eq!(commands(), std::slice::from_ref(&watch));
+    let tiny = open_screen("?cols=5&rows=2").await;
+    assert_eq!(
+        commands(),
+        [watch.clone(), fit(40, 12)],
+        "clamped to what a launcher fits"
+    );
+    drop(tiny);
+    drop(narrow);
+    drop(wide);
+    assert!(
+        commands().is_empty(),
+        "no unfit: the launcher's lease ends on its own"
+    );
+    drop(desk);
+    let audit = get(&api, &s, "/api/v1/admin/audit?limit=40").await;
+    let subjects: Vec<String> = audit
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"].as_str().unwrap().starts_with("terminal_fit"))
+        .map(|e| {
+            format!(
+                "{} {}",
+                e["action"].as_str().unwrap(),
+                e["subject"].as_str().unwrap()
+            )
+        })
+        .collect();
+    let subject = format!("default:cachyos-launcher {session}");
+    assert_eq!(
+        subjects,
+        [
+            format!("terminal_fit_ended {subject}"),
+            format!("terminal_fitted {subject} 40x12"),
+            format!("terminal_fitted {subject} 46x20"),
+            format!("terminal_fitted {subject} 60x20"),
+        ]
+    );
+
+    // New keys go through.
+    let r = type_keys(
+        json!({"input": [{"text": "a"}, {"key": "newline"}, {"text": "b"}, {"key": "page_up"}]}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(
+        commands(),
+        [LaunchCommand::Keys {
+            session: session.into(),
+            input: vec![
+                Input::Text("a".into()),
+                Input::Key(NamedKey::Newline),
+                Input::Text("b".into()),
+                Input::Key(NamedKey::PageUp),
+            ],
+        }]
+    );
+
+    // History: asked of the launcher, answered on its screen topic.
+    let topic = "koine/v1/default/agents/cachyos-launcher/screen";
+    let answer = |request: &str, session: &str| {
+        serde_json::to_vec(&ScreenHistory {
+            session: session.into(),
+            request: request.into(),
+            content: "old 1\nold 2\nold 3\n> now\n".into(),
+            cols: 80,
+            lines: 3,
+            truncated: false,
+            alternate: false,
+            at: chrono::DateTime::UNIX_EPOCH,
+        })
+        .unwrap()
+    };
+    let launcher_side = async {
+        for _ in 0..200 {
+            let found = commands().into_iter().find_map(|c| match c {
+                LaunchCommand::History { request, lines, .. } => Some((request, lines)),
+                _ => None,
+            });
+            if let Some((request, lines)) = found {
+                assert_eq!(lines, 2000, "clamped");
+                api.operator
+                    .receive_screen(topic, &answer(&request, "koine-codex-other-000000"));
+                api.operator.receive_screen(
+                    "koine/v1/default/agents/cachyos-other/screen",
+                    &answer(&request, session),
+                );
+                api.operator
+                    .receive_screen(topic, &answer(&request, session));
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("no history command");
+    };
+    let history_uri = format!("{base}/history?lines=99999");
+    let (h, ()) = tokio::join!(get(&api, &s, &history_uri), launcher_side);
+    assert_eq!(h.status, StatusCode::OK, "{}", h.body);
+    assert_eq!(h.headers["cache-control"], "no-store");
+    assert_eq!(h.body["content"], "old 1\nold 2\nold 3\n> now\n");
+    assert_eq!(h.body["lines"], 3);
+    let audit = get(&api, &s, "/api/v1/admin/audit?limit=1").await;
+    assert_eq!(audit.body[0]["action"], "terminal_history_viewed");
+    assert_eq!(audit.body[0]["subject"], format!("{subject} 3 lines"));
+
+    // View only: history yes; fit and typing no.
+    set(TerminalAccess::View, &all);
+    let viewer = open_screen("?cols=46&rows=30").await;
+    assert_eq!(commands(), std::slice::from_ref(&watch));
+    drop(viewer);
+    let r = type_keys(json!({"input": [{"key": "newline"}]})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(commands().is_empty());
+}
+
+#[tokio::test]
 async fn bridges_report_only_about_themselves_and_admins_read_the_events() {
     let api = api();
     let s = login(&api).await;

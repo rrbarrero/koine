@@ -7,7 +7,7 @@ mod approvals;
 mod launch;
 mod terminal;
 
-pub use terminal::{LauncherScreen, Watch};
+pub use terminal::{LauncherHistory, LauncherScreen, Watch};
 
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -147,6 +147,10 @@ pub struct Operator {
     first_messages: std::sync::Mutex<Vec<launch::FirstMessage>>,
     /// Screens of watched launcher sessions, as they arrive.
     screens: broadcast::Sender<terminal::LauncherScreen>,
+    /// Histories launchers sent back, as they arrive.
+    histories: broadcast::Sender<terminal::LauncherHistory>,
+    /// Who watches which terminal at what size, and recent typing requests.
+    terminals: terminal::TerminalState,
 }
 
 impl Operator {
@@ -164,6 +168,8 @@ impl Operator {
         let mut fresh = [0u8; 32];
         random.fill(&mut fresh);
         let key = SigningKey::from_bytes(&store.operator_key(&fresh)?);
+        let mut typing_key = [0u8; 32];
+        random.fill(&mut typing_key);
         let since = clock.now();
         Ok(Self {
             store,
@@ -178,6 +184,8 @@ impl Operator {
             approvals: broadcast::channel(APPROVAL_TICKS).0,
             first_messages: std::sync::Mutex::default(),
             screens: broadcast::channel(terminal::SCREENS_CAPACITY).0,
+            histories: broadcast::channel(terminal::HISTORIES_CAPACITY).0,
+            terminals: terminal::TerminalState::new(typing_key),
         })
     }
 

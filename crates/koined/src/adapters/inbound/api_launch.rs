@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -38,6 +38,7 @@ pub async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> 
                 "os": c.os, "arch": c.arch,
                 "clients": info.clients, "projects": info.projects, "sessions": info.sessions,
                 "terminal": info.terminal,
+                "features": info.features, "newline_clients": info.newline_clients,
             })
         })
         .collect();
@@ -168,13 +169,24 @@ fn screen_feed(feed: ScreenFeed) -> impl Stream<Item = Result<Event, Infallible>
     })
 }
 
+/// `GET .../screen` query: the panel's screen, in columns and rows, to fit
+/// the session to.
+#[derive(Deserialize)]
+pub struct ScreenQuery {
+    cols: Option<u16>,
+    rows: Option<u16>,
+}
+
 /// `GET /api/v1/admin/launchers/{id}/sessions/{name}/screen`: server-sent
 /// events with the session's screen (`screen`) each time it changes, while
 /// the panel keeps the stream open; `closed` says why it ended. Needs the
-/// launcher started with `--terminal view` or `control`.
+/// launcher started with `--terminal view` or `control`. With `?cols=&rows=`,
+/// on a launcher with `--terminal control` that fits sessions, the session
+/// fits the smallest screen that asks, until 30 s after the last one goes.
 pub async fn screen(
     State(state): State<Arc<PublicState>>,
     Path((id, name)): Path<(String, String)>,
+    Query(query): Query<ScreenQuery>,
     headers: HeaderMap,
 ) -> Response {
     let by = match session(&state, &headers, false).await {
@@ -186,7 +198,7 @@ pub async fn screen(
     };
     let watch = match state
         .operator
-        .watch_terminal(&by.username, &id, &name)
+        .watch_terminal(&by.username, &id, &name, query.cols.zip(query.rows))
         .await
     {
         Ok(w) => w,
@@ -203,21 +215,79 @@ pub async fn screen(
         renew,
         done: false,
     };
-    Sse::new(screen_feed(feed))
-        .keep_alive(KeepAlive::default())
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Sse::new(screen_feed(feed)).keep_alive(KeepAlive::default()),
+    )
         .into_response()
+}
+
+/// `GET .../history` query.
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    #[serde(default = "default_history_lines")]
+    lines: u32,
+}
+
+fn default_history_lines() -> u32 {
+    500
+}
+
+/// `GET /api/v1/admin/launchers/{id}/sessions/{name}/history?lines=N`: the
+/// last `N` lines of the session's history (at most 2000) and its screen,
+/// as the launcher reads them now. Same access as watching; never cached.
+/// On the alternate screen `alternate` is true and there are no lines.
+pub async fn history(
+    State(state): State<Arc<PublicState>>,
+    Path((id, name)): Path<(String, String)>,
+    Query(query): Query<HistoryQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, false).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    match state
+        .operator
+        .history(&by.username, &id, &name, query.lines)
+        .await
+    {
+        Ok(h) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({
+                "content": h.content, "cols": h.cols, "lines": h.lines,
+                "truncated": h.truncated, "alternate": h.alternate, "at": h.at,
+            })),
+        )
+            .into_response(),
+        Err(e) => no_store(operator_error(&e)),
+    }
+}
+
+fn no_store(mut r: Response) -> Response {
+    r.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    r
 }
 
 /// `POST /api/v1/admin/launchers/{id}/sessions/{name}/keys` body.
 #[derive(Deserialize)]
 pub struct KeysRequest {
     input: Vec<Input>,
+    /// Chosen by the panel for each request: a repeat types nothing.
+    #[serde(default)]
+    id: Option<String>,
 }
 
 /// `POST /api/v1/admin/launchers/{id}/sessions/{name}/keys`: types into
-/// the session, in order: `{"input": [{"text": "2"}, {"key": "enter"}]}`.
-/// Needs the launcher started with `--terminal control`. The audit trail
-/// records how many characters and which named keys, never the text.
+/// the session, in order: `{"id": "…", "input": [{"text": "2"}, {"key":
+/// "enter"}]}`. Needs the launcher started with `--terminal control`. A
+/// request with the same `id` as an earlier one in the last 10 minutes
+/// types nothing and gets the earlier answer; with other keys it is refused.
+/// The audit trail records how many characters and which named keys, never
+/// the text.
 pub async fn keys(
     State(state): State<Arc<PublicState>>,
     Path((id, name)): Path<(String, String)>,
@@ -240,7 +310,7 @@ pub async fn keys(
     }
     match state
         .operator
-        .type_into(&by.username, &id, &name, req.input)
+        .type_into(&by.username, &id, &name, req.input, req.id)
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

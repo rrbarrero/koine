@@ -103,6 +103,16 @@ pub enum AuditAction {
     /// <session>`, how many characters and which named keys; never the
     /// text).
     TerminalInput,
+    /// A launcher session was fitted to the screens watching it (subject:
+    /// `<launcher> <session> <cols>x<rows>`).
+    TerminalFitted,
+    /// The last screen asking for a fit stopped watching; the launcher gives
+    /// the session back its size within 30 s (subject: `<launcher>
+    /// <session>`).
+    TerminalFitEnded,
+    /// An administrator read a launcher session's history (subject:
+    /// `<launcher> <session> <n> lines`; never the text).
+    TerminalHistoryViewed,
     /// An administrator changed a client's quota reserve (subject: the client).
     QuotaReserveChanged,
     /// An administrator let an agent ignore the quota reserve for a while
@@ -171,7 +181,7 @@ pub enum AuditAction {
     RoleChanged,
 }
 
-const ACTIONS: [(AuditAction, &str); 68] = [
+const ACTIONS: [(AuditAction, &str); 71] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -221,6 +231,12 @@ const ACTIONS: [(AuditAction, &str); 68] = [
     (AuditAction::TerminalViewed, "terminal_viewed"),
     (AuditAction::TerminalViewEnded, "terminal_view_ended"),
     (AuditAction::TerminalInput, "terminal_input"),
+    (AuditAction::TerminalFitted, "terminal_fitted"),
+    (AuditAction::TerminalFitEnded, "terminal_fit_ended"),
+    (
+        AuditAction::TerminalHistoryViewed,
+        "terminal_history_viewed",
+    ),
     (AuditAction::QuotaReserveChanged, "quota_reserve_changed"),
     (AuditAction::QuotaOverrideSet, "quota_override_set"),
     (AuditAction::QuotaOverrideCleared, "quota_override_cleared"),

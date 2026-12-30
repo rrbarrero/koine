@@ -16,6 +16,12 @@ uses [semantic versioning](https://semver.org/).
   announces all of it on its card, so older panels and koined are not
   affected. Needs `--terminal control` (history: `view`); fitting needs
   tmux 3.0.
+- koined: `GET …/screen?cols=&rows=` fits the session to the smallest
+  phone watching it (only on launchers that announce it); `GET …/history`
+  returns the session's last lines, never cached; `POST …/keys` takes an
+  `id` so a request the browser repeats types once, and a repeat with other
+  keys is refused. Audit: `terminal_fitted`, `terminal_fit_ended`,
+  `terminal_history_viewed` (line counts, never text).
 - Launcher: Codex starts with `--no-alt-screen`, so its conversation stays
   in the session's history; `--codex-alt-screen` turns it off.
 

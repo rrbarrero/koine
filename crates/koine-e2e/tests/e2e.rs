@@ -2677,6 +2677,256 @@ async fn the_panel_sees_and_types_into_a_launcher_sessions_terminal() {
     bus.shutdown().await;
 }
 
+/// A terminal that fits, keeps history and records what it types.
+#[derive(Default)]
+struct FittingTerminals {
+    fits: std::sync::Mutex<Vec<(u16, u16)>>,
+    typed: std::sync::Mutex<Vec<koine_protocol::launch::Input>>,
+}
+
+impl koine::app::launcher::Terminals for FittingTerminals {
+    fn capture(&self, _name: &str) -> anyhow::Result<koine::app::launcher::Capture> {
+        let fitted = self.fits.lock().unwrap().last().copied();
+        let (cols, rows) = fitted.unwrap_or((120, 40));
+        Ok(koine::app::launcher::Capture {
+            cols,
+            rows,
+            cursor_x: 0,
+            cursor_y: 0,
+            content: format!("screen {cols}x{rows}"),
+            alternate: false,
+            history: 2,
+            attached: false,
+            fitted: fitted.is_some(),
+        })
+    }
+    fn send(&self, _name: &str, input: &[koine_protocol::launch::Input]) -> anyhow::Result<()> {
+        self.typed.lock().unwrap().extend_from_slice(input);
+        Ok(())
+    }
+    fn history(
+        &self,
+        _name: &str,
+        lines: u32,
+    ) -> anyhow::Result<koine::app::launcher::HistoryCapture> {
+        Ok(koine::app::launcher::HistoryCapture {
+            content: "earlier line 1\nearlier line 2\nscreen\n".into(),
+            cols: 120,
+            lines: lines.min(2),
+            alternate: false,
+        })
+    }
+    fn can_fit(&self) -> bool {
+        true
+    }
+    fn fit(
+        &self,
+        _name: &str,
+        cols: u16,
+        rows: u16,
+    ) -> anyhow::Result<koine::app::launcher::Fitting> {
+        self.fits.lock().unwrap().push((cols, rows));
+        Ok(koine::app::launcher::Fitting::Fitted)
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the docker compose dev stack (make test-e2e)"]
+async fn the_panel_fits_a_session_reads_its_history_and_types_each_request_once() {
+    use koine::app::launcher::{Client, Launcher};
+    use koine_protocol::launch::{Input, LAUNCHER_KIND, LauncherInfo, NamedKey, TerminalAccess};
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let (token, key) = admin.enroll(&ns, "fit").await;
+    let identity = AgentIdentity::new(ns.clone(), AgentId::parse(agent_id("fit")).unwrap());
+    let project = tempfile::tempdir().unwrap();
+    let project_path = project.path().canonicalize().unwrap();
+    let terminals = Arc::new(FittingTerminals::default());
+    let launcher = Arc::new(
+        Launcher::new(
+            Arc::new(MemorySessions::default()),
+            Arc::new(FixedProjects(std::sync::Mutex::new(vec![
+                project_path.clone(),
+            ]))),
+            vec![Client {
+                name: "codex".into(),
+                argv: vec!["/usr/bin/true".into()],
+            }],
+        )
+        .with_terminal(TerminalAccess::Control, terminals.clone()),
+    );
+    let card = AgentCard {
+        id: identity.agent_id().clone(),
+        alias: None,
+        namespace: ns.clone(),
+        kind: AgentKind::Other(LAUNCHER_KIND.into()),
+        host: "e2e".into(),
+        cwd: "/".into(),
+        description: String::new(),
+        online: true,
+        since: chrono::Utc::now(),
+        version: String::new(),
+        public_key: Some(key.public_key()),
+        wake: false,
+        group_modes: false,
+        approvals: Vec::new(),
+        launcher: Some(LauncherInfo {
+            clients: vec!["codex".into()],
+            projects: vec![project_path.display().to_string()],
+            terminal: TerminalAccess::Control,
+            ..Default::default()
+        }),
+        quota: None,
+        os: None,
+        arch: None,
+        last_failure: None,
+        quota_pause: None,
+    };
+    let (bus, rx) =
+        MqttBus::connect(&connection(&identity, &token), card, BusOptions::default()).unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(koine::cli::launcher::serve(
+        bus.clone(),
+        rx,
+        launcher,
+        key,
+        identity.clone(),
+        Duration::from_secs(1),
+        async {
+            let _ = stop_rx.await;
+        },
+    ));
+
+    let id = identity.to_string();
+    let base = format!("/api/v1/admin/launchers/{id}/sessions");
+    let mut started = false;
+    let mut name = String::new();
+    for _ in 0..100 {
+        let listed = admin.get("/api/v1/admin/launchers").await;
+        let mine = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["id"] == id.as_str())
+            .cloned();
+        if let Some(l) = mine {
+            if !started {
+                assert_eq!(
+                    l["features"],
+                    json!(["history", "fit", "newline", "page_keys"])
+                );
+                assert_eq!(l["newline_clients"], json!(["codex"]));
+                admin
+                    .post(
+                        &base,
+                        json!({"client": "codex", "project": project_path.display().to_string()}),
+                    )
+                    .await;
+                started = true;
+            }
+            if let Some(s) = l["sessions"].as_array().and_then(|s| s.first()) {
+                name = s["name"].as_str().unwrap().to_owned();
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!name.is_empty(), "the card lists the session");
+
+    // A phone watches at 46x30: the launcher fits the session and says so.
+    let mut screen = admin
+        .http
+        .get(format!("{API}{base}/{name}/screen?cols=46&rows=30"))
+        .header("cookie", &admin.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert!(screen.status().is_success(), "{}", screen.status());
+    let mut seen = String::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !seen.contains("screen 46x30") {
+            let chunk = screen
+                .chunk()
+                .await
+                .unwrap()
+                .expect("the stream stays open");
+            seen.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not fitted: {seen}"));
+    assert!(seen.contains(r#""fitted":true"#), "{seen}");
+    assert_eq!(terminals.fits.lock().unwrap()[0], (46, 30));
+
+    // Its history comes back through the broker.
+    let history = admin.get(&format!("{base}/{name}/history?lines=50")).await;
+    assert_eq!(history["lines"], 2, "{history}");
+    assert!(
+        history["content"]
+            .as_str()
+            .unwrap()
+            .contains("earlier line 1")
+    );
+
+    // A request repeated with its id types once; a newline goes as a key.
+    let keys = |body: Value| {
+        admin
+            .http
+            .post(format!("{API}{base}/{name}/keys"))
+            .header("cookie", &admin.cookie)
+            .header("x-koine-csrf", &admin.csrf)
+            .json(&body)
+            .send()
+    };
+    let body = json!({"id": "e2e-1", "input": [{"text": "a"}, {"key": "newline"}, {"text": "b"}]});
+    for _ in 0..3 {
+        assert_eq!(keys(body.clone()).await.unwrap().status().as_u16(), 204);
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        *terminals.typed.lock().unwrap(),
+        [
+            Input::Text("a".into()),
+            Input::Key(NamedKey::Newline),
+            Input::Text("b".into())
+        ]
+    );
+    drop(screen);
+
+    let audit = admin.get("/api/v1/admin/audit?limit=200").await;
+    let has = |action: &str, subject: &str| {
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == action && e["subject"] == subject)
+    };
+    let subject = format!("{id} {name}");
+    assert!(
+        has("terminal_fitted", &format!("{subject} 46x30")),
+        "{audit}"
+    );
+    assert!(
+        has("terminal_history_viewed", &format!("{subject} 2 lines")),
+        "{audit}"
+    );
+    let inputs = audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            e["action"] == "terminal_input"
+                && e["subject"].as_str().unwrap_or("").starts_with(&subject)
+        })
+        .count();
+    assert_eq!(inputs, 1, "{audit}");
+
+    let _ = stop_tx.send(());
+    serving.await.unwrap().unwrap();
+    bus.shutdown().await;
+}
+
 /// Capturing Antigravity's statusLine JSON through `koine statusline` writes a
 /// private sanitized quota file, the bridge publishes it on its retained card,
 /// and `koined` delivers it to the admin panel's SSE stream without any PII.
