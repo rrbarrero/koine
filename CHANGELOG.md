@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-30
+
 ### Added
 
 - Launcher: fits a watched session to the phone's screen while the panel
@@ -39,6 +41,14 @@ uses [semantic versioning](https://semver.org/).
 - The panel says when an agent's confirmations do not reach you, with a
   button to manage all its conversations. It also notices bridges from before
   this version.
+- Android app 0.7.0: opens client sessions on online hosts from **Agents**;
+  message notifications show the text (never on the locked screen) and take
+  replies, which are not sent if a mention cannot be resolved; stars messages,
+  lists them and opens the chat at one of them; client icons instead of text
+  badges; **Settings**, with offline agents hidden by default and the
+  read-aloud speed.
+- `android/scripts/koine-android-test` builds the app and runs its tests on
+  an emulator, never on a phone.
 
 ### Changed
 
