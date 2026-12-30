@@ -11,7 +11,9 @@
 //! TLS to github.com, with the public web roots built into koine, protects
 //! the way there. The new binary must answer `--version` with the expected
 //! version before it replaces this one, in one rename, and the previous
-//! binary stays next to it for `koine update --rollback`.
+//! binary stays next to it for `koine rollback`. `koine update` only goes
+//! forward; `koine downgrade` goes back, so that allowing `koine update`
+//! never allows going back.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,7 +29,7 @@ use crate::adapters::host::hostname;
 use crate::adapters::mqtt::{self, BrokerUrl, Connection};
 use crate::adapters::profiles::ProfileDir;
 use crate::adapters::tls;
-use crate::config::{UpdateArgs, VERSION};
+use crate::config::{DowngradeArgs, UpdateArgs, VERSION};
 use koine_protocol::{AgentCard, Topics};
 
 /// Where releases are described.
@@ -147,27 +149,50 @@ fn is_hex64(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// What `koine update` decides between two versions.
+/// What `koine update` does. It only goes forward: going back is
+/// `koine downgrade` or `koine rollback`, so that a rule allowing
+/// `koine update` never allows going back.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Plan {
+pub enum Forward {
     /// Already there.
     Same,
-    /// Newer.
-    Upgrade,
-    /// Older, and allowed.
-    Downgrade,
+    /// Install this newer release.
+    Install(Version),
+    /// The enrolled koined is older than this koine: nothing to do.
+    KoinedOlder(Version),
 }
 
-/// Going from `current` to `wanted`, refusing an older one unless allowed.
-pub fn plan(current: Version, wanted: Version, allow_downgrade: bool) -> anyhow::Result<Plan> {
-    Ok(match wanted.cmp(&current) {
-        std::cmp::Ordering::Equal => Plan::Same,
-        std::cmp::Ordering::Greater => Plan::Upgrade,
-        std::cmp::Ordering::Less if allow_downgrade => Plan::Downgrade,
-        std::cmp::Ordering::Less => bail!(
-            "{wanted} is older than this koine ({current}); add --allow-downgrade to go back to it"
+/// From `current`, with `--version` as `asked` and the enrolled koined's
+/// version as `koined`: never an older release.
+pub fn forward(
+    current: Version,
+    asked: Option<Version>,
+    koined: Option<Version>,
+) -> anyhow::Result<Forward> {
+    match (asked, koined) {
+        (Some(v), _) if v < current => bail!(
+            "{v} is older than this koine ({current}); `koine update` only goes forward: `koine downgrade {v}` goes back to it"
         ),
-    })
+        (Some(v), _) if v == current => Ok(Forward::Same),
+        (Some(v), _) => Ok(Forward::Install(v)),
+        (None, Some(v)) if v < current => Ok(Forward::KoinedOlder(v)),
+        (None, Some(v)) if v == current => Ok(Forward::Same),
+        (None, Some(v)) => Ok(Forward::Install(v)),
+        (None, None) => bail!(
+            "cannot read the enrolled koined's version (no enrolled profile answered); pass --version X.Y.Z"
+        ),
+    }
+}
+
+/// From `current` back to `wanted`, which must be older.
+pub fn backward(current: Version, wanted: Version) -> anyhow::Result<Version> {
+    match wanted.cmp(&current) {
+        std::cmp::Ordering::Less => Ok(wanted),
+        std::cmp::Ordering::Equal => bail!("koine is already {current}"),
+        std::cmp::Ordering::Greater => bail!(
+            "{wanted} is newer than this koine ({current}): `koine update --version {wanted}` installs it"
+        ),
+    }
 }
 
 /// Downloads, so that tests need no network.
@@ -545,107 +570,176 @@ fn refresh_hooks(out: &mut dyn Write) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `koine update`.
-pub async fn run(args: &UpdateArgs, out: &mut dyn Write) -> anyhow::Result<()> {
-    if args.hooks {
-        return refresh_hooks(out);
-    }
+/// This binary, the one `koine` that a change replaces, and where the
+/// previous one is kept. Run as `koine.previous` (after going back to a
+/// release without these commands), it changes `koine` next to it.
+fn places() -> anyhow::Result<(PathBuf, PathBuf, PathBuf)> {
     let mut binary = this_binary()?;
     let dir = binary
         .parent()
         .context("the binary has no folder")?
         .to_owned();
     let previous = dir.join(PREVIOUS);
-    // After going back to a release without `koine update`, the rollback
-    // runs from the kept binary: it puts itself back as `koine`.
     if binary == previous {
         binary = dir.join("koine");
     }
-    if args.rollback {
-        writable(&dir)?;
-        roll_back(&binary, &previous)?;
-        writeln!(
-            out,
-            "{} is back: {}",
-            version_of(&binary)?,
-            binary.display()
-        )?;
-        return Ok(());
-    }
-    let current = release_of(VERSION).context("this koine has no release version")?;
-    let target = platform().with_context(|| {
+    Ok((binary, dir, previous))
+}
+
+fn current() -> anyhow::Result<Version> {
+    release_of(VERSION).context("this koine has no release version")
+}
+
+fn target_platform() -> anyhow::Result<&'static str> {
+    platform().with_context(|| {
         format!(
             "koine publishes no binary for this platform ({} {}); build it with cargo",
             std::env::consts::OS,
             std::env::consts::ARCH
         )
-    })?;
-    let dirs = ProfileDir::from_env()?;
-    let view = bus_view(&dirs).await;
-    let wanted = match (&args.version, &view) {
-        (Some(v), _) => Version::parse(v).context("--version takes X.Y.Z")?,
-        (None, Some((v, _))) => *v,
-        (None, None) => bail!(
-            "cannot read the enrolled koined's version (no enrolled profile answered); pass --version X.Y.Z"
-        ),
-    };
-    let step = plan(current, wanted, args.allow_downgrade)?;
-    if step == Plan::Same {
-        writeln!(out, "koine is already {current} ({})", binary.display())?;
-    } else {
-        writable(&dir)?;
-        let fetch = GitHub::new()?;
-        let download = download(&fetch, wanted, target).await?;
-        writeln!(out, "Checked the archive of {wanted}: {}", download.checked)?;
-        if args.check {
+    })
+}
+
+/// `koine update`: forward only.
+pub async fn run(args: &UpdateArgs, out: &mut dyn Write) -> anyhow::Result<()> {
+    if args.hooks {
+        return refresh_hooks(out);
+    }
+    let (binary, dir, previous) = places()?;
+    let current = current()?;
+    let asked = args
+        .version
+        .as_deref()
+        .map(|v| Version::parse(v).context("--version takes X.Y.Z"))
+        .transpose()?;
+    let view = bus_view(&ProfileDir::from_env()?).await;
+    match forward(current, asked, view.as_ref().map(|(v, _)| *v))? {
+        Forward::Same => {
+            writeln!(out, "koine is already {current} ({})", binary.display())?;
+            if !args.check {
+                after(&binary, current, view.as_ref(), out)?;
+            }
+            Ok(())
+        }
+        Forward::KoinedOlder(v) => {
             writeln!(
                 out,
-                "It would replace {} ({current}) with {wanted}. Nothing was changed.",
-                binary.display()
+                "The enrolled koined is {v}, older than this koine ({current}): nothing changed. \
+                 `koine downgrade {v}` goes back to it."
             )?;
-            return Ok(());
+            Ok(())
         }
-        let work = Work::new(&dir)?;
-        let new = unpack(&download, wanted, &work.0)?;
-        swap(&binary, &new, &previous)?;
-        drop(work);
+        Forward::Install(v) => {
+            install(&binary, &dir, &previous, current, v, args.check, out).await?;
+            if !args.check {
+                after(&binary, v, view.as_ref(), out)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// `koine downgrade X.Y.Z`: back to an older release.
+pub async fn downgrade(args: &DowngradeArgs, out: &mut dyn Write) -> anyhow::Result<()> {
+    let (binary, dir, previous) = places()?;
+    let current = current()?;
+    let wanted = backward(
+        current,
+        Version::parse(&args.version).context("downgrade takes X.Y.Z")?,
+    )?;
+    install(&binary, &dir, &previous, current, wanted, args.check, out).await?;
+    if !args.check {
+        let view = bus_view(&ProfileDir::from_env()?).await;
+        after(&binary, wanted, view.as_ref(), out)?;
+    }
+    Ok(())
+}
+
+/// `koine rollback`: puts the previous binary back.
+pub fn rollback(out: &mut dyn Write) -> anyhow::Result<()> {
+    let (binary, dir, previous) = places()?;
+    writable(&dir)?;
+    roll_back(&binary, &previous)?;
+    writeln!(
+        out,
+        "{} is back: {}",
+        version_of(&binary)?,
+        binary.display()
+    )?;
+    Ok(())
+}
+
+/// Downloads, checks and puts `wanted` in place of `binary`.
+async fn install(
+    binary: &Path,
+    dir: &Path,
+    previous: &Path,
+    current: Version,
+    wanted: Version,
+    check: bool,
+    out: &mut dyn Write,
+) -> anyhow::Result<()> {
+    let target = target_platform()?;
+    writable(dir)?;
+    let fetch = GitHub::new()?;
+    let download = download(&fetch, wanted, target).await?;
+    writeln!(out, "Checked the archive of {wanted}: {}", download.checked)?;
+    if check {
         writeln!(
             out,
-            "koine {wanted} is in place: {} (the previous one is {}; `koine update --rollback` puts it back)",
-            binary.display(),
-            previous.display()
+            "It would replace {} ({current}) with {wanted}. Nothing was changed.",
+            binary.display()
         )?;
-    }
-    if args.check {
         return Ok(());
     }
-    // The new binary knows its own hooks.
-    let refreshed = Command::new(&binary)
+    let work = Work::new(dir)?;
+    let new = unpack(&download, wanted, &work.0)?;
+    swap(binary, &new, previous)?;
+    drop(work);
+    writeln!(
+        out,
+        "koine {wanted} is in place: {} (the previous one is {}; `koine rollback` puts it back)",
+        binary.display(),
+        previous.display()
+    )?;
+    Ok(())
+}
+
+/// After a change: the hooks, refreshed by the binary now in place, and the
+/// processes still on another version.
+fn after(
+    binary: &Path,
+    now: Version,
+    view: Option<&(Version, Vec<AgentCard>)>,
+    out: &mut dyn Write,
+) -> anyhow::Result<()> {
+    // The binary in place knows its own hooks.
+    let refreshed = Command::new(binary)
         .args(["update", "--hooks"])
         .stdin(Stdio::null())
         .output()
-        .context("cannot run the new koine to refresh the hooks")?;
+        .context("cannot run koine to refresh the hooks")?;
     out.write_all(&refreshed.stdout)?;
     if !refreshed.status.success() {
         let said = String::from_utf8_lossy(&refreshed.stderr);
         if said.contains("unrecognized subcommand") {
             writeln!(
                 out,
-                "koine {wanted} cannot refresh client hooks (it has no `koine update`): they stay as they were"
+                "koine {now} cannot refresh client hooks (it has no `koine update`): they stay as they were"
             )?;
         } else {
             writeln!(out, "Could not refresh the client hooks: {}", said.trim())?;
         }
     }
-    match &view {
+    match view {
         Some((_, cards)) => {
-            let old = still_old(cards, &hostname(), wanted);
+            let old = still_old(cards, &hostname(), now);
             if old.is_empty() {
                 writeln!(out, "No koine process of this host is on another version.")?;
             } else {
                 writeln!(
                     out,
-                    "Still running another version until restarted (koine update restarts nothing):"
+                    "Still running another version until restarted (nothing was restarted):"
                 )?;
                 for line in old {
                     writeln!(out, "  {line}")?;

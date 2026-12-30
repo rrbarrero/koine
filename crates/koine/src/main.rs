@@ -192,6 +192,10 @@ async fn async_main(command: Command) -> anyhow::Result<()> {
             finish(&journal, result)
         }
         Command::Update(args) => koine::cli::update::run(&args, &mut std::io::stdout()).await,
+        Command::Downgrade(args) => {
+            koine::cli::update::downgrade(&args, &mut std::io::stdout()).await
+        }
+        Command::Rollback => koine::cli::update::rollback(&mut std::io::stdout()),
         Command::Status(args) => {
             let dirs = ProfileDir::from_env()?;
             let only = args.profile.as_deref().map(str::parse).transpose()?;

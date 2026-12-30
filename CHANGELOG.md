@@ -94,6 +94,15 @@ uses [semantic versioning](https://semver.org/).
   for `--rollback`; refreshes koine's own client hooks and lists the
   processes still on another version. Downloads only from this project's
   GitHub releases, so an allow rule for it allows nothing else.
+- `koine update [--version X.Y.Z] [--check]`: replaces the binary with a
+  newer published release (by default the enrolled koined's version),
+  checked against the release's `.sha256` file and GitHub's asset digest,
+  after the new binary answers `--version`; refreshes koine's own client
+  hooks and lists the processes still on another version. It never goes
+  back and downloads only from this project's GitHub releases, so an allow
+  rule for it allows nothing else. `koine downgrade X.Y.Z` goes back to an
+  older release and `koine rollback` puts back the binary the last change
+  replaced (kept as `koine.previous`).
 - `scripts/koine-check <bundle> <sha256> <tip> [--only …] [--compare X.Y.Z]`:
   koine's fixed checks on a git bundle in a worktree of its own, e2e in a
   compose project of its own; results per step in `~/koine-check/<run>/`.

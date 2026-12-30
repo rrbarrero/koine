@@ -116,9 +116,12 @@ for your platform from the
 cargo install --locked --git https://github.com/rrbarrero/koine koine
 ```
 
-Later, `koine update` brings it to the version of the koined it is enrolled
-with (`--version X.Y.Z` picks another, `--check` only says what it would
-do). It downloads only from this project's GitHub releases: nothing on the
+Later, `koine update` brings it forward to the version of the koined it is
+enrolled with (`--version X.Y.Z` picks a newer one, `--check` only says what
+it would do). It never goes back: given an older version it refuses, and
+when the enrolled koined is older it says so and changes nothing. Going back
+is `koine downgrade X.Y.Z`, or `koine rollback` to the binary the last
+change replaced. It downloads only from this project's GitHub releases: nothing on the
 command line or in the environment changes where from, so allowing an agent
 to run `koine update` allows nothing else. The archive must match two
 SHA-256 digests that reach it by different ways, the `.sha256` file the
@@ -126,10 +129,9 @@ release uploads and the digest GitHub computes for the asset; both come from
 GitHub, so they catch a broken or swapped upload, not someone who controls
 the repository's releases. The new binary must answer `--version` before it
 replaces the current one in a single rename; the previous one stays next to
-it as `koine.previous`, and `koine update --rollback` puts it back (after
-going back to a release without `koine update`, run
-`koine.previous update --rollback`). It refuses an older release unless
-`--allow-downgrade`, a folder the user cannot write, and a platform with no
+it as `koine.previous`, and `koine rollback` puts it back (after going back
+to a release without these commands, run `koine.previous rollback`). It
+refuses a folder the user cannot write, and a platform with no
 published binary (a Mac whose build did not make it to the release gets the
 `cargo install` command for that tag). Then it refreshes koine's own entries
 in the client hooks already configured (Codex's and Antigravity's), never
@@ -151,21 +153,18 @@ $a/koine --version
 install -m 755 $a/koine "$(command -v koine)"
 ```
 
-**Allowing it to an agent.** A rule that allows `koine update` also allows
-`koine update --version <older> --allow-downgrade` and `koine update
---rollback` without asking, so an agent could go back to a release with a
-known problem. In Codex the closest rules are below; a later `prompt` rule
-wins over `allow`, but a rule matches only a fixed prefix of the words and
-has no wildcard, so `koine update --version 0.32.0 --allow-downgrade` (the
-flag after a version) still runs without asking. Codex rules cannot express
-"`koine update` without `--allow-downgrade` anywhere"; checked with
-`codex execpolicy check`. Antigravity's `command(…)` matches prefixes the
-same way.
+**Allowing it to an agent.** Since `koine update` only goes forward and
+downloads only koine's own releases, a rule that allows it allows nothing
+else; `koine downgrade` and `koine rollback` still ask. Codex
+(`~/.codex/rules/default.rules`, checked with `codex execpolicy check`) and
+Antigravity (`permissions.allow` in `~/.gemini/antigravity-cli/settings.json`):
 
 ```python
-# ~/.codex/rules/default.rules
 prefix_rule(pattern = ["koine", "update"], decision = "allow")
-prefix_rule(pattern = ["koine", "update", ["--rollback", "--allow-downgrade"]], decision = "prompt")
+```
+
+```json
+"permissions": { "allow": ["command(koine update)"] }
 ```
 
 ### 3. Connect each machine once

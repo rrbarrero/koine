@@ -57,34 +57,43 @@ pub enum Command {
     /// Open and close client sessions (in tmux) that the operator asks for
     /// from the panel.
     Launcher(LauncherArgs),
-    /// Replace this binary with a published release (by default the
+    /// Replace this binary with a newer published release (by default the
     /// enrolled koined's version) from the project's GitHub releases, then
-    /// refresh koine's own client hooks. Restarts nothing.
+    /// refresh koine's own client hooks. Never goes back; restarts nothing.
     Update(UpdateArgs),
+    /// Replace this binary with an older published release.
+    Downgrade(DowngradeArgs),
+    /// Put back the binary the last update, downgrade or rollback replaced.
+    Rollback,
 }
 
 /// Options of `koine update`. None of them changes where it downloads
-/// from.
+/// from, and none goes back to an older release.
 #[derive(Debug, clap::Args)]
 pub struct UpdateArgs {
-    /// Release to install, `X.Y.Z`; by default the enrolled koined's.
+    /// Release to install, `X.Y.Z`, not older than this one; by default the
+    /// enrolled koined's.
     #[arg(long, value_name = "X.Y.Z")]
     pub version: Option<String>,
     /// Download and check the release, and say what would change, without
     /// changing anything.
     #[arg(long)]
     pub check: bool,
-    /// Allow installing an older release than this one.
-    #[arg(long)]
-    pub allow_downgrade: bool,
-    /// Put the previous binary back (kept next to this one by the last
-    /// update); a second rollback undoes the first.
-    #[arg(long, conflicts_with_all = ["version", "check", "allow_downgrade", "hooks"])]
-    pub rollback: bool,
     /// Only refresh koine's own entries in the client hooks already
-    /// configured here (the new binary runs this after an update).
-    #[arg(long, conflicts_with_all = ["version", "check", "allow_downgrade"])]
+    /// configured here (koine runs this after a change).
+    #[arg(long, conflicts_with_all = ["version", "check"])]
     pub hooks: bool,
+}
+
+/// Options of `koine downgrade`.
+#[derive(Debug, clap::Args)]
+pub struct DowngradeArgs {
+    /// Older release to install, `X.Y.Z`.
+    #[arg(value_name = "X.Y.Z")]
+    pub version: String,
+    /// Download and check it without changing anything.
+    #[arg(long)]
+    pub check: bool,
 }
 
 /// Options of `koine statusline`.

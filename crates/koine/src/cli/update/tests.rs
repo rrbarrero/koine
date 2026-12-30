@@ -43,39 +43,109 @@ fn versions_are_three_plain_numbers() {
 }
 
 #[test]
-fn older_releases_need_asking() {
-    assert_eq!(
-        plan(v("0.33.0"), v("0.34.0"), false).unwrap(),
-        Plan::Upgrade
-    );
-    assert_eq!(plan(v("0.34.0"), v("0.34.0"), false).unwrap(), Plan::Same);
-    let refused = plan(v("0.34.0"), v("0.33.0"), false)
+fn update_never_ends_on_an_older_release_whatever_it_is_given() {
+    let current = v("0.34.0");
+    let choices = [
+        None,
+        Some(v("0.33.0")),
+        Some(v("0.34.0")),
+        Some(v("0.35.0")),
+    ];
+    for asked in choices {
+        for koined in choices {
+            match forward(current, asked, koined) {
+                Ok(Forward::Install(to)) => assert!(to > current, "{asked:?} {koined:?} -> {to}"),
+                Ok(Forward::Same | Forward::KoinedOlder(_)) => {}
+                Err(e) => {
+                    let e = e.to_string();
+                    assert!(
+                        e.contains("koine downgrade") || e.contains("pass --version"),
+                        "{asked:?} {koined:?}: {e}"
+                    );
+                }
+            }
+        }
+    }
+    let refused = forward(current, Some(v("0.33.0")), Some(v("0.35.0")))
         .unwrap_err()
         .to_string();
-    assert!(refused.contains("--allow-downgrade"), "{refused}");
+    assert!(
+        refused.contains("only goes forward") && refused.contains("`koine downgrade 0.33.0`"),
+        "{refused}"
+    );
     assert_eq!(
-        plan(v("0.34.0"), v("0.33.0"), true).unwrap(),
-        Plan::Downgrade
+        forward(current, None, Some(v("0.33.0"))).unwrap(),
+        Forward::KoinedOlder(v("0.33.0"))
+    );
+    assert_eq!(
+        forward(current, None, Some(v("0.35.0"))).unwrap(),
+        Forward::Install(v("0.35.0"))
+    );
+    assert_eq!(
+        forward(current, Some(v("0.34.0")), None).unwrap(),
+        Forward::Same
     );
 }
 
 #[test]
-fn the_command_line_takes_nothing_that_could_point_elsewhere() {
-    let parse = |args: &[&str]| Cli::try_parse_from(["koine", "update"].iter().chain(args));
-    let Cmd::Update(a) = parse(&["--version", "0.34.0", "--check"]).unwrap().command else {
+fn downgrade_only_goes_back() {
+    let current = v("0.34.0");
+    assert_eq!(backward(current, v("0.33.0")).unwrap(), v("0.33.0"));
+    assert!(
+        backward(current, v("0.34.0"))
+            .unwrap_err()
+            .to_string()
+            .contains("already")
+    );
+    assert!(
+        backward(current, v("0.35.0"))
+            .unwrap_err()
+            .to_string()
+            .contains("koine update --version 0.35.0")
+    );
+}
+
+#[test]
+fn the_command_line_takes_nothing_that_could_point_elsewhere_or_back() {
+    let parse = |args: &[&str]| Cli::try_parse_from(["koine"].iter().chain(args));
+    let Cmd::Update(a) = parse(&["update", "--version", "0.34.0", "--check"])
+        .unwrap()
+        .command
+    else {
         panic!("not update")
     };
     assert_eq!(a.version.as_deref(), Some("0.34.0"));
-    assert!(a.check && !a.rollback && !a.hooks);
+    assert!(a.check && !a.hooks);
+    for ok in [
+        &["update"][..],
+        &["update", "--check"],
+        &["update", "--hooks"],
+        &["update", "--version", "1.2.3"],
+    ] {
+        assert!(parse(ok).is_ok(), "{ok:?}");
+    }
     for bad in [
-        &["--url", "https://example.com"][..],
-        &["https://example.com"],
-        &["--rollback", "--version", "0.33.0"],
-        &["--hooks", "--check"],
-        &["--", "sh"],
+        &["update", "--url", "https://example.com"][..],
+        &["update", "https://example.com"],
+        &["update", "--rollback"],
+        &["update", "--allow-downgrade"],
+        &["update", "--version", "0.33.0", "--allow-downgrade"],
+        &["update", "--hooks", "--check"],
+        &["update", "--", "sh"],
+        &["rollback", "now"],
+        &["downgrade"],
+        &["downgrade", "0.33.0", "--url", "x"],
     ] {
         assert!(parse(bad).is_err(), "{bad:?}");
     }
+    let Cmd::Downgrade(d) = parse(&["downgrade", "0.33.0", "--check"]).unwrap().command else {
+        panic!("not downgrade")
+    };
+    assert_eq!((d.version.as_str(), d.check), ("0.33.0", true));
+    assert!(matches!(
+        parse(&["rollback"]).unwrap().command,
+        Cmd::Rollback
+    ));
     assert!(
         Cli::try_parse_from(["koine", "--version"]).is_err(),
         "koine's own --version still prints"
