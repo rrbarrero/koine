@@ -66,6 +66,17 @@ async fn main() -> anyhow::Result<()> {
     );
     let store: Arc<dyn Store> = sqlite.clone();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let started = std::time::Instant::now();
+    match sqlite.clean_old_approvals(clock.now()) {
+        Ok(true) => tracing::info!(
+            ms = started.elapsed().as_millis(),
+            "rebuilt the database to remove old tool approvals"
+        ),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(
+            "could not remove old tool approvals from the database, next start tries again: {e}"
+        ),
+    }
     if let Some(username) = &cfg.reset_totp {
         if reset_totp(&*store, &*clock, username)? {
             println!("removed the second factor of {username}; the next sign-in sets up a new one");
@@ -327,6 +338,9 @@ async fn main() -> anyhow::Result<()> {
         loop {
             tick.tick().await;
             sweeper.sweep_probes().await;
+            if let Err(e) = operator.settle_approvals() {
+                tracing::warn!("could not clear old tool approvals: {e}");
+            }
             if let Err(e) = confirmations.prune() {
                 tracing::warn!("could not drop old confirmations: {e}");
             }

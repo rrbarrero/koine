@@ -148,6 +148,11 @@ impl Operator {
         Ok(cancelled)
     }
 
+    /// Forgets what answered and expired requests no longer need.
+    pub fn settle_approvals(&self) -> Result<(), OperatorError> {
+        Ok(self.store.settle_approvals(self.clock.now())?)
+    }
+
     /// All active requests for the admin panel.
     pub fn pending_approvals(&self) -> Result<Vec<ApprovalRequest>, OperatorError> {
         Ok(self.store.pending_approvals(self.clock.now())?)

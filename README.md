@@ -582,6 +582,15 @@ decision only after verifying the operator's signature. The bridge checks
 management when a hook arrives and caches it for five seconds. koined
 limits approval submissions to 30 per minute per agent.
 
+koined forgets the command and its directory as soon as you answer or the
+request is withdrawn, and the rest, your reason included, when it expires (10
+minutes at most, plus 30 seconds). It overwrites what it deletes. The first
+start after updating from 0.32.0 or earlier rebuilds the database once to
+remove what those versions left. That needs free disk space for two more
+copies of it; if it fails, koined starts anyway, logs it and tries again on
+the next start. Outside Docker, `SQLITE_TMPDIR` chooses where one of those
+copies goes. Backups made before keep what they had.
+
 An unmanaged tool call, truncated arguments or directory, timeout, error,
 or unavailable bridge produces
 `{"decision":"allow"}`, which leaves the decision to Antigravity. Each
@@ -1013,7 +1022,10 @@ refuses when the task's repository is the name of a local remote, or when
 local git config (`url.*.insteadOf`, `pushInsteadOf`) would rewrite it, so
 the push goes to the URL the operator saw. koined records the push only
 with an unused approval whose text names that task, commit, repository and
-branch, and each approval records one push.
+branch, and each approval records one push. For that, the approved text stays
+until the push is recorded, at most an hour after the request expires.
+Credentials in the repository's address are covered in it, but not in the
+task, which keeps its title and address: do not put secrets in either.
 
 This only covers pushes through `push_integration`. An agent with a shell
 can still run `git push` itself; koine does not stop that. Use the

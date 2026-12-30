@@ -44,6 +44,12 @@ uses [semantic versioning](https://semver.org/).
 
 - **Tool approvals** offers all of an agent's conversations first, and says
   that managing a single one ends with it.
+- koined forgets the command of a tool approval once it is answered,
+  withdrawn or expired, instead of when another request arrives, and
+  overwrites what it deletes. The first start rebuilds the database once to
+  remove what earlier versions left; it needs free space for two more copies
+  of it. Backups made before are not changed.
+- Credentials in a repository's address are covered in the approval of a push.
 
 ## [0.32.0] - 2026-12-30
 

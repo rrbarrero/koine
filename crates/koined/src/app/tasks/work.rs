@@ -348,13 +348,15 @@ impl Tasks {
             &task.repo,
             &task::integration_branch(&task.id),
         );
+        // The kept request has them covered.
+        let expected = koine_protocol::approval::cover_credentials(&expected);
         let approved =
             self.store
                 .take_approval(caller, &approval)?
                 .is_some_and(|(request, signed)| {
                     request.tool == koine_protocol::approval::PUSH_TOOL
                         && &request.agent == caller
-                        && request.summary == expected
+                        && koine_protocol::approval::cover_credentials(&request.summary) == expected
                         && matches!(
                             &signed.message,
                             koine_protocol::approval::ApprovalMessage::Decision(d)

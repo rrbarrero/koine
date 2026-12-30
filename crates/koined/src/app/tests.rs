@@ -187,6 +187,9 @@ impl Store for CountingStore {
     ) -> Result<bool, StoreError> {
         self.inner.cancel_approval(agent, id, audit)
     }
+    fn settle_approvals(&self, now: chrono::DateTime<chrono::Utc>) -> Result<(), StoreError> {
+        self.inner.settle_approvals(now)
+    }
     fn operator_key(&self, fresh: &[u8; 32]) -> Result<[u8; 32], StoreError> {
         self.inner.operator_key(fresh)
     }

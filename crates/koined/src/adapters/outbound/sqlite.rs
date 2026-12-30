@@ -224,6 +224,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_chats::MIGRATION,
     sqlite_proposals::MIGRATION,
     sqlite_confirmations::MIGRATION,
+    sqlite_approvals::CLEARING_MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -546,6 +547,9 @@ pub(super) fn insert_audit(c: &Connection, e: &AuditEvent) -> Result<(), StoreEr
     Ok(())
 }
 
+/// How long a statement waits for another process.
+pub(super) const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// SQLite-backed [`Store`].
 pub struct SqliteStore {
     conn: Mutex<Connection>,
@@ -566,7 +570,9 @@ impl SqliteStore {
 
     fn init(mut conn: Connection) -> anyhow::Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Overwrites what is deleted: a command may carry a secret.
+        conn.pragma_update(None, "secure_delete", "ON")?;
+        conn.busy_timeout(BUSY)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let version = usize::try_from(version)?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
@@ -577,6 +583,38 @@ impl SqliteStore {
         }
         Ok(Self {
             conn: Mutex::new(conn),
+        })
+    }
+
+    /// Clears what earlier versions left of tool approvals: the settled
+    /// ones first, then, once in the life of the database, the traces of
+    /// those deleted. Needs free space for two more copies of it. `false`
+    /// if the rebuild was already done; after an error it is tried again
+    /// the next time.
+    ///
+    /// # Errors
+    ///
+    /// Fails without enough space or while another process reads.
+    pub fn clean_old_approvals(&self, now: DateTime<Utc>) -> Result<bool, StoreError> {
+        self.with(|c| {
+            sqlite_approvals::sweep(c, now)?;
+            sqlite_approvals::rebuild_once(c, now)
+        })
+    }
+
+    /// Runs a change to the tool approvals and leaves no earlier copy of
+    /// them in the write-ahead log. If the log cannot be emptied now, the
+    /// next periodic pass does it.
+    fn clearing<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.with(|c| {
+            let done = f(c)?;
+            if let Err(e) = sqlite_approvals::empty_log(c) {
+                tracing::warn!("could not empty the write-ahead log: {e}");
+            }
+            Ok(done)
         })
     }
 
@@ -1762,7 +1800,7 @@ impl Store for SqliteStore {
         managed: bool,
         audit: &AuditEvent,
     ) -> Result<(), StoreError> {
-        self.with(|c| sqlite_approvals::set_management(c, agent, conversation, managed, audit))
+        self.clearing(|c| sqlite_approvals::set_management(c, agent, conversation, managed, audit))
     }
 
     fn begin_approval(
@@ -1800,7 +1838,7 @@ impl Store for SqliteStore {
         decision: &SignedApproval,
         audit: &AuditEvent,
     ) -> Result<bool, StoreError> {
-        self.with(|c| sqlite_approvals::decide(c, id, decision, audit))
+        self.clearing(|c| sqlite_approvals::decide(c, id, decision, audit))
     }
 
     fn take_approval(
@@ -1808,7 +1846,7 @@ impl Store for SqliteStore {
         agent: &AgentIdentity,
         id: &koine_protocol::MessageId,
     ) -> Result<Option<(ApprovalRequest, SignedApproval)>, StoreError> {
-        self.with(|c| sqlite_approvals::take(c, agent, id))
+        self.clearing(|c| sqlite_approvals::take(c, agent, id))
     }
 
     fn cancel_approval(
@@ -1817,7 +1855,11 @@ impl Store for SqliteStore {
         id: &koine_protocol::MessageId,
         audit: &AuditEvent,
     ) -> Result<bool, StoreError> {
-        self.with(|c| sqlite_approvals::cancel(c, agent, id, audit))
+        self.clearing(|c| sqlite_approvals::cancel(c, agent, id, audit))
+    }
+
+    fn settle_approvals(&self, now: DateTime<Utc>) -> Result<(), StoreError> {
+        self.clearing(|c| sqlite_approvals::sweep(c, now))
     }
 
     fn recent_events(&self, limit: u32) -> Result<Vec<AuditEvent>, StoreError> {

@@ -122,3 +122,76 @@ pub fn push_summary(task: &str, title: &str, commit: &str, remote: &str, branch:
         "Push the integration of task {task} \"{title}\"\ncommit {commit}\nto {remote}\nas branch {branch}"
     )
 }
+
+/// `text` with the credentials of its URLs (`https://user:token@host`)
+/// covered. `git@`, the usual user of an SSH remote, is no secret and stays.
+#[must_use]
+pub fn cover_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        out.push_str(before);
+        let end = after
+            .find(|c: char| c.is_whitespace() || "/?#\"".contains(c))
+            .unwrap_or(after.len());
+        rest = after;
+        if let Some(user) = after[..end].rfind('@')
+            && &after[..user] != "git"
+        {
+            out.push_str("[hidden]");
+            rest = &after[user..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credentials_in_a_url_are_covered() {
+        for (text, covered) in [
+            (
+                "to https://ana:t0ken@example.com/shop.git\nas branch b",
+                "to https://[hidden]@example.com/shop.git\nas branch b",
+            ),
+            ("https://t0ken@example.com", "https://[hidden]@example.com"),
+            (
+                "https://ana:p@ss@example.com/a",
+                "https://[hidden]@example.com/a",
+            ),
+            ("ssh://git@example.com/a", "ssh://git@example.com/a"),
+            (
+                "ssh://git:t0ken@example.com/a",
+                "ssh://[hidden]@example.com/a",
+            ),
+            ("git@example.com:shop.git", "git@example.com:shop.git"),
+            ("https://example.com/@ana", "https://example.com/@ana"),
+            (
+                "a https://x:1@example.com b https://y:2@example.org",
+                "a https://[hidden]@example.com b https://[hidden]@example.org",
+            ),
+        ] {
+            assert_eq!(cover_credentials(text), covered);
+            assert_eq!(cover_credentials(covered), covered, "covered once");
+        }
+    }
+
+    #[test]
+    fn covering_a_push_keeps_what_the_operator_approves() {
+        let commit = "a".repeat(40);
+        let text = push_summary(
+            "t1",
+            "Refunds",
+            &commit,
+            "https://x:1@example.com/a",
+            "main",
+        );
+        let covered = cover_credentials(&text);
+        assert!(covered.contains(&commit) && covered.contains("example.com/a"));
+        assert!(!covered.contains("x:1"));
+    }
+}

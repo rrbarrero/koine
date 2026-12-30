@@ -390,6 +390,9 @@ pub trait Store: Send + Sync {
         id: &koine_protocol::MessageId,
         audit: &AuditEvent,
     ) -> Result<bool, StoreError>;
+    /// Forgets the commands of answered requests and removes the expired
+    /// ones, whether or not another request arrives.
+    fn settle_approvals(&self, now: DateTime<Utc>) -> Result<(), StoreError>;
     /// The operator's signing key, storing `fresh` if there is none yet.
     fn operator_key(&self, fresh: &[u8; 32]) -> Result<[u8; 32], StoreError>;
     /// Keeps a message of the operator (old ones may be pruned, but not starred ones). `false` if
