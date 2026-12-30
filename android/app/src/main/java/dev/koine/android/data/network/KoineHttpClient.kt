@@ -33,6 +33,7 @@ import dev.koine.android.data.model.ProposalsOverview
 import dev.koine.android.data.model.PushTokenRequest
 import dev.koine.android.data.model.RejectProposalRequest
 import dev.koine.android.data.model.SessionResponse
+import dev.koine.android.data.model.SetRoleRequest
 import dev.koine.android.data.model.StarredListResponse
 import dev.koine.android.data.model.StartSessionRequest
 import dev.koine.android.data.model.TotpRequest
@@ -104,6 +105,7 @@ interface KoineApi {
         changes: List<ProposalChange>? = null,
     ): ApiResult<Unit>
     suspend fun rejectProposal(id: String, reason: String = ""): ApiResult<Unit>
+    suspend fun setAgentRole(agentId: String, role: String, notify: Boolean): ApiResult<Unit>
     suspend fun downloadAttachment(key: String, destFile: File): ApiResult<File>
     suspend fun fetchAdminAgents(): ApiResult<List<AdminAgentRecord>>
     suspend fun createDevice(name: String): ApiResult<CreateDeviceResponse>
@@ -629,6 +631,19 @@ class KoineHttpClient(
                 .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
                 .header(CSRF_HEADER, session.csrf)
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        }
+    }
+
+    override suspend fun setAgentRole(agentId: String, role: String, notify: Boolean): ApiResult<Unit> {
+        val encodedId = encodePathSegment(agentId)
+        val payload = KoineJson.encodeToString(SetRoleRequest(role = role, notify = notify))
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/agents/$encodedId/role")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .put(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
         }
     }

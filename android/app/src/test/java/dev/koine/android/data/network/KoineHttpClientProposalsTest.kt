@@ -357,6 +357,54 @@ class KoineHttpClientProposalsTest {
         assertTrue(SseEventParser.parse("proposals", "changed") is SseEvent.ProposalsChanged)
     }
 
+    @Test
+    fun setAgentRoleSendsPutWithRoleAndNotifyAndRetriesOnlyOnCsrf() = runTest {
+        authenticate("csrf-1")
+        // First attempt 403 CSRF -> refresh session -> retry 204
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"bad csrf"}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"username":"admin","csrf":"csrf-2","expires_at":"2026-12-31T00:00:00Z"}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(204))
+
+        val res = client.setAgentRole("team:m-bob", "Handles releases", notify = true)
+        assertTrue(res is ApiResult.Success)
+
+        val first = server.takeRequest()
+        assertEquals("PUT", first.method)
+        assertEquals("/api/v1/admin/agents/team%3Am-bob/role", first.path)
+        assertEquals("csrf-1", first.getHeader("x-koine-csrf"))
+        val body = KoineJson.parseToJsonElement(first.body.readUtf8()).jsonObject
+        assertEquals("Handles releases", body["role"]?.jsonPrimitive?.content)
+        assertEquals("true", body["notify"]?.jsonPrimitive?.content)
+
+        val refresh = server.takeRequest()
+        assertEquals("/api/v1/auth/session", refresh.path)
+
+        val retry = server.takeRequest()
+        assertEquals("PUT", retry.method)
+        assertEquals("csrf-2", retry.getHeader("x-koine-csrf"))
+
+        // Clearing role with empty string and notify = false
+        server.enqueue(MockResponse().setResponseCode(204))
+        val clear = client.setAgentRole("team:m-bob", "", notify = false)
+        assertTrue(clear is ApiResult.Success)
+        val clearReq = server.takeRequest()
+        val clearBody = KoineJson.parseToJsonElement(clearReq.body.readUtf8()).jsonObject
+        assertEquals("", clearBody["role"]?.jsonPrimitive?.content)
+        assertEquals("false", clearBody["notify"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun setAgentRoleReturnsBadRequestOn400() = runTest {
+        authenticate()
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"role too long"}"""))
+        val res = client.setAgentRole("team:m-bob", "x", notify = false)
+        assertTrue(res is ApiResult.Failure && res.error is ApiError.BadRequest)
+    }
+
     private fun jsonResponse(
         request: okhttp3.Request,
         code: Int,

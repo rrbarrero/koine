@@ -20,12 +20,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.HowToVote
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
@@ -48,7 +51,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,11 +66,14 @@ import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.QuotaPause
+import dev.koine.android.data.model.RoleRecord
 import dev.koine.android.data.quota.QuotaLogic
 import dev.koine.android.data.quota.QuotaStateInfo
 import dev.koine.android.data.quota.TightestQuotaResult
 import dev.koine.android.data.settings.OfflineVisibilityLogic
 import dev.koine.android.ui.components.ClientIcon
+import dev.koine.android.ui.proposals.ProposalPlainText
+import dev.koine.android.ui.proposals.RoleEditorDialog
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
 import dev.koine.android.ui.theme.KoineTheme
 
@@ -95,6 +105,14 @@ fun AgentsScreen(
     onOpenApprovals: () -> Unit,
     onOpenQuotas: () -> Unit = {},
     onOpenSessions: () -> Unit = {},
+    proposalsSupported: Boolean = false,
+    openProposalsCount: Int = 0,
+    rolesByAgent: Map<String, RoleRecord> = emptyMap(),
+    savingRoleAgentIds: Set<String> = emptySet(),
+    roleSaveErrorMessage: String? = null,
+    onOpenProposals: () -> Unit = {},
+    onSaveRole: (agentId: String, role: String, notify: Boolean, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
+    onClearRoleSaveError: () -> Unit = {},
     showOfflineAgents: Boolean = true,
     onOpenSettings: () -> Unit = {},
     nowMs: Long = System.currentTimeMillis(),
@@ -103,6 +121,7 @@ fun AgentsScreen(
     val colors = KoineTheme.colors
     var query by rememberSaveable { mutableStateOf("") }
     var selectedQuotaAgentId by remember { mutableStateOf<String?>(null) }
+    var selectedRoleAgentId by remember { mutableStateOf<String?>(null) }
     val unassignedLabel = stringResource(R.string.agents_unassigned_machine)
 
     val entries = remember(cards, adminAgents, hostLabels, approvals, unassignedLabel, nowMs) {
@@ -218,6 +237,15 @@ fun AgentsScreen(
                         )
                     }
                 }
+            }
+        }
+
+        if (proposalsSupported) {
+            item(key = "agents_proposals_entry") {
+                ProposalsEntryCard(
+                    openCount = openProposalsCount,
+                    onClick = onOpenProposals,
+                )
             }
         }
 
@@ -349,7 +377,13 @@ fun AgentsScreen(
                     AgentDirectoryCard(
                         entry = entry,
                         nowMs = nowMs,
+                        proposalsSupported = proposalsSupported,
+                        roleRecord = rolesByAgent[entry.identity],
                         onOpenChat = { onOpenChat(ChatTarget.Agent(entry.identity)) },
+                        onOpenRole = {
+                            onClearRoleSaveError()
+                            selectedRoleAgentId = entry.identity
+                        },
                         onOpenApprovals = onOpenApprovals,
                         onOpenQuotaDetail = {
                             if (entry.quotaState != null || entry.quotaPause != null) {
@@ -379,13 +413,120 @@ fun AgentsScreen(
             nowMs = nowMs,
         )
     }
+
+    val roleAgentId = selectedRoleAgentId
+    if (roleAgentId != null) {
+        val entry = entries.find { it.identity == roleAgentId }
+        val displayName = entry?.displayName ?: roleAgentId.substringAfter(':', roleAgentId)
+        RoleEditorDialog(
+            agentIdentity = roleAgentId,
+            agentDisplayName = displayName,
+            currentRole = rolesByAgent[roleAgentId],
+            isSaving = roleAgentId in savingRoleAgentIds,
+            errorMessage = roleSaveErrorMessage,
+            onDismiss = {
+                selectedRoleAgentId = null
+                onClearRoleSaveError()
+            },
+            onSave = { role, notify ->
+                onSaveRole(roleAgentId, role, notify) {
+                    selectedRoleAgentId = null
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ProposalsEntryCard(
+    openCount: Int,
+    onClick: () -> Unit,
+) {
+    val colors = KoineTheme.colors
+    val subtitle = when (openCount) {
+        0 -> stringResource(R.string.proposals_entry_none)
+        1 -> stringResource(R.string.proposals_entry_open_one)
+        else -> stringResource(R.string.proposals_entry_open_many, openCount)
+    }
+    val entryCd = stringResource(R.string.proposals_entry_cd)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("agents_proposals_entry")
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "$entryCd: $subtitle" },
+        shape = RoundedCornerShape(16.dp),
+        color = colors.card,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (openCount > 0) colors.amberBorder else colors.border,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (openCount > 0) colors.amberSoft else colors.brandSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.HowToVote,
+                    contentDescription = null,
+                    tint = if (openCount > 0) colors.amberInk else colors.brandInk,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.proposals_entry_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (openCount > 0) colors.amberInk else colors.mutedForeground,
+                )
+            }
+            if (openCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.amber,
+                ) {
+                    Text(
+                        text = if (openCount > 99) "99+" else openCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = androidx.compose.ui.graphics.Color(0xFF451A03),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.mutedForeground,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
 }
 
 @Composable
 private fun AgentDirectoryCard(
     entry: AgentDirectoryEntry,
     nowMs: Long,
+    proposalsSupported: Boolean,
+    roleRecord: RoleRecord?,
     onOpenChat: () -> Unit,
+    onOpenRole: () -> Unit,
     onOpenApprovals: () -> Unit,
     onOpenQuotaDetail: () -> Unit,
 ) {
@@ -483,21 +624,68 @@ private fun AgentDirectoryCard(
 
                 Spacer(Modifier.width(8.dp))
 
-                OutlinedButton(
-                    onClick = onOpenChat,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, colors.border),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ChatBubbleOutline,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.agents_open_chat),
-                        style = MaterialTheme.typography.labelMedium,
+                    if (proposalsSupported) {
+                        val roleCd = stringResource(R.string.roles_button_cd, entry.displayName)
+                        OutlinedButton(
+                            onClick = onOpenRole,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.border),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .testTag("agent_role_btn_${entry.identity}")
+                                .semantics { contentDescription = roleCd },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Badge,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.roles_button),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenChat,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.border),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.agents_open_chat),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
+
+            if (proposalsSupported && roleRecord != null && roleRecord.role.isNotBlank()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenRole),
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.cardSubtle,
+                    border = BorderStroke(1.dp, colors.border),
+                ) {
+                    ProposalPlainText(
+                        text = roleRecord.role,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     )
                 }
             }

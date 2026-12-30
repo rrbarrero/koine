@@ -37,7 +37,10 @@ import dev.koine.android.data.model.LoginStepResult
 import dev.koine.android.data.model.MessageAttachment
 import dev.koine.android.data.model.NamespaceRecord
 import dev.koine.android.data.model.PendingAttachment
+import dev.koine.android.data.model.Proposal
+import dev.koine.android.data.model.ProposalChange
 import dev.koine.android.data.model.ProposalsOverview
+import dev.koine.android.data.proposals.ProposalLogic
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.SseEvent
 import dev.koine.android.data.push.FcmTokenHelper
@@ -112,10 +115,15 @@ data class AppUiState(
     val isLoadingStarred: Boolean = false,
     val starredErrorMessage: String? = null,
     // Proposals and roles
+    val showProposalsScreen: Boolean = false,
     val proposalsOverview: ProposalsOverview? = null,
     val proposalsSupported: Boolean = true,
     val isLoadingProposals: Boolean = false,
     val proposalsErrorMessage: String? = null,
+    val decidingProposalIds: Set<String> = emptySet(),
+    val proposalActionErrorMessage: String? = null,
+    val savingRoleAgentIds: Set<String> = emptySet(),
+    val roleSaveErrorMessage: String? = null,
     val drafts: Map<String, String> = emptyMap(),
     val pendingAttachments: Map<String, List<PendingAttachment>> = emptyMap(),
     val failedMessages: Map<String, List<FailedOutgoingMessage>> = emptyMap(),
@@ -1313,9 +1321,202 @@ class AppViewModel internal constructor(
         _uiState.update { it.copy(starredFilterChat = filterChat) }
     }
 
+    fun openProposals() {
+        _uiState.update {
+            it.copy(
+                showProposalsScreen = true,
+                proposalActionErrorMessage = null,
+            )
+        }
+        refreshProposals()
+    }
+
+    fun closeProposals() {
+        _uiState.update {
+            it.copy(
+                showProposalsScreen = false,
+                proposalActionErrorMessage = null,
+            )
+        }
+    }
+
+    fun dismissProposalActionError() {
+        _uiState.update { it.copy(proposalActionErrorMessage = null) }
+    }
+
+    fun clearRoleSaveError() {
+        _uiState.update { it.copy(roleSaveErrorMessage = null) }
+    }
+
     fun refreshProposals() {
         viewModelScope.launch {
             loadProposalsInternal(showLoading = true)
+        }
+    }
+
+    fun approveProposal(
+        proposal: Proposal,
+        editedChanges: List<ProposalChange>?,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (proposal.id in _uiState.value.decidingProposalIds) return
+        if (editedChanges != null) {
+            if (!ProposalLogic.canApproveEdited(editedChanges)) return
+        } else {
+            if (!ProposalLogic.canApproveAsIs(proposal)) return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    decidingProposalIds = it.decidingProposalIds + proposal.id,
+                    proposalActionErrorMessage = null,
+                )
+            }
+            when (val res = httpClient.approveProposal(proposal.id, proposal.version, editedChanges)) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            decidingProposalIds = it.decidingProposalIds - proposal.id,
+                            proposalActionErrorMessage = null,
+                            toastMessage = app.getString(R.string.proposals_toast_approved),
+                        )
+                    }
+                    onSuccess()
+                    loadProposalsInternal(showLoading = false)
+                    refreshGroupsOnly()
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update { it.copy(decidingProposalIds = it.decidingProposalIds - proposal.id) }
+                    handleProposalMutationError(res.error)
+                }
+            }
+        }
+    }
+
+    fun rejectProposal(
+        proposal: Proposal,
+        reason: String,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (proposal.id in _uiState.value.decidingProposalIds) return
+        if (!ProposalLogic.fitsRejectReason(reason)) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    decidingProposalIds = it.decidingProposalIds + proposal.id,
+                    proposalActionErrorMessage = null,
+                )
+            }
+            when (val res = httpClient.rejectProposal(proposal.id, reason)) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            decidingProposalIds = it.decidingProposalIds - proposal.id,
+                            proposalActionErrorMessage = null,
+                            toastMessage = app.getString(R.string.proposals_toast_rejected),
+                        )
+                    }
+                    onSuccess()
+                    loadProposalsInternal(showLoading = false)
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update { it.copy(decidingProposalIds = it.decidingProposalIds - proposal.id) }
+                    handleProposalMutationError(res.error)
+                }
+            }
+        }
+    }
+
+    private suspend fun handleProposalMutationError(error: ApiError) {
+        when (error) {
+            is ApiError.Unauthorized -> handleSessionExpired()
+            is ApiError.Conflict -> {
+                _uiState.update {
+                    it.copy(proposalActionErrorMessage = app.getString(R.string.proposals_error_conflict))
+                }
+                loadProposalsInternal(showLoading = false)
+            }
+            is ApiError.NotFound -> {
+                _uiState.update {
+                    it.copy(proposalActionErrorMessage = app.getString(R.string.proposals_error_not_found))
+                }
+                loadProposalsInternal(showLoading = false)
+            }
+            is ApiError.Network -> {
+                // Never claim the action wasn't applied; reload and show current state.
+                _uiState.update {
+                    it.copy(proposalActionErrorMessage = app.getString(R.string.proposals_error_network_uncertain))
+                }
+                loadProposalsInternal(showLoading = false)
+            }
+            is ApiError.BadRequest -> {
+                _uiState.update {
+                    it.copy(
+                        proposalActionErrorMessage = app.getString(
+                            R.string.proposals_error_bad_request,
+                            error.message,
+                        ),
+                    )
+                }
+            }
+            else -> {
+                _uiState.update {
+                    it.copy(proposalActionErrorMessage = formatGeneralError(error))
+                }
+            }
+        }
+    }
+
+    fun saveAgentRole(
+        agentId: String,
+        role: String,
+        notify: Boolean,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (agentId in _uiState.value.savingRoleAgentIds) return
+        if (!ProposalLogic.fitsChangeText("set_role", role)) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    savingRoleAgentIds = it.savingRoleAgentIds + agentId,
+                    roleSaveErrorMessage = null,
+                )
+            }
+            when (val res = httpClient.setAgentRole(agentId, role, notify)) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            savingRoleAgentIds = it.savingRoleAgentIds - agentId,
+                            roleSaveErrorMessage = null,
+                            toastMessage = app.getString(R.string.roles_toast_saved),
+                        )
+                    }
+                    onSuccess()
+                    loadProposalsInternal(showLoading = false)
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update { it.copy(savingRoleAgentIds = it.savingRoleAgentIds - agentId) }
+                    when (res.error) {
+                        is ApiError.Unauthorized -> handleSessionExpired()
+                        is ApiError.Network -> {
+                            _uiState.update {
+                                it.copy(
+                                    roleSaveErrorMessage = app.getString(R.string.roles_error_network_uncertain),
+                                )
+                            }
+                            loadProposalsInternal(showLoading = false)
+                        }
+                        else -> {
+                            _uiState.update {
+                                it.copy(roleSaveErrorMessage = formatGeneralError(res.error))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

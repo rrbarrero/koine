@@ -63,6 +63,7 @@ import dev.koine.android.ui.components.KoineBrandMark
 import dev.koine.android.ui.devices.BiometricEnrollmentOfferDialog
 import dev.koine.android.ui.devices.DevicesScreen
 import dev.koine.android.ui.login.LoginScreen
+import dev.koine.android.ui.proposals.ProposalsScreen
 import dev.koine.android.ui.theme.KoineTheme
 
 class MainActivity : FragmentActivity() {
@@ -270,6 +271,22 @@ class MainActivity : FragmentActivity() {
                                 onOpenChat = viewModel::openChatFromSessions,
                                 onDismissStatus = viewModel::dismissSessionOpenStatus,
                             )
+                        } else if (state.showProposalsScreen) {
+                            BackHandler { viewModel.closeProposals() }
+                            ProposalsScreen(
+                                overview = state.proposalsOverview,
+                                cards = state.cards,
+                                groups = state.groups,
+                                isLoading = state.isLoadingProposals,
+                                loadErrorMessage = state.proposalsErrorMessage,
+                                actionErrorMessage = state.proposalActionErrorMessage,
+                                decidingIds = state.decidingProposalIds,
+                                onRefresh = viewModel::refreshProposals,
+                                onDismissActionError = viewModel::dismissProposalActionError,
+                                onApprove = viewModel::approveProposal,
+                                onReject = viewModel::rejectProposal,
+                                onBack = viewModel::closeProposals,
+                            )
                         } else if (state.showStarredScreen) {
                             BackHandler { viewModel.closeStarredMessages() }
                             StarredMessagesScreen(
@@ -415,6 +432,11 @@ class MainActivity : FragmentActivity() {
                                     favoritesSupported = state.favoritesSupported,
                                     isLoadingChats = state.isLoadingChats,
                                     showOfflineAgents = state.showOfflineAgents,
+                                    proposalsSupported = state.proposalsSupported,
+                                    openProposalsCount = state.proposalsOverview?.open?.size ?: 0,
+                                    rolesByAgent = state.proposalsOverview?.roles?.associateBy { it.agent }.orEmpty(),
+                                    savingRoleAgentIds = state.savingRoleAgentIds,
+                                    roleSaveErrorMessage = state.roleSaveErrorMessage,
                                     onSelectTab = viewModel::selectTab,
                                     onRefreshApprovals = viewModel::refreshApprovals,
                                     onApprove = viewModel::approve,
@@ -428,6 +450,9 @@ class MainActivity : FragmentActivity() {
                                     onOpenStarred = { viewModel.openStarredMessages(null) },
                                     onOpenQuotas = viewModel::openQuotas,
                                     onOpenSessions = viewModel::openSessions,
+                                    onOpenProposals = viewModel::openProposals,
+                                    onSaveRole = viewModel::saveAgentRole,
+                                    onClearRoleSaveError = viewModel::clearRoleSaveError,
                                     onOpenSettings = viewModel::openSettings,
                                     onOpenDevices = viewModel::openDevices,
                                     onLogout = viewModel::logout,

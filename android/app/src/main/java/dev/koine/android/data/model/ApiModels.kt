@@ -496,6 +496,12 @@ data class RejectProposalRequest(
     val reason: String,
 )
 
+@Serializable
+data class SetRoleRequest(
+    val role: String,
+    val notify: Boolean,
+)
+
 sealed interface ChatTarget {
     val key: String
     val favoriteKind: String

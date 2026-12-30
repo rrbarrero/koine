@@ -57,6 +57,7 @@ import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
+import dev.koine.android.data.model.RoleRecord
 import dev.koine.android.ui.agents.AgentsScreen
 import dev.koine.android.ui.approvals.ApprovalsScreen
 import dev.koine.android.ui.chats.ChatsListScreen
@@ -89,6 +90,11 @@ fun MainShell(
     favoritesSupported: Boolean = false,
     isLoadingChats: Boolean = false,
     showOfflineAgents: Boolean = true,
+    proposalsSupported: Boolean = false,
+    openProposalsCount: Int = 0,
+    rolesByAgent: Map<String, RoleRecord> = emptyMap(),
+    savingRoleAgentIds: Set<String> = emptySet(),
+    roleSaveErrorMessage: String? = null,
     onSelectTab: (MainTab) -> Unit,
     onRefreshApprovals: () -> Unit,
     onApprove: (ApprovalItem) -> Unit,
@@ -102,6 +108,9 @@ fun MainShell(
     onOpenStarred: () -> Unit = {},
     onOpenQuotas: () -> Unit = {},
     onOpenSessions: () -> Unit = {},
+    onOpenProposals: () -> Unit = {},
+    onSaveRole: (agentId: String, role: String, notify: Boolean, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
+    onClearRoleSaveError: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenDevices: () -> Unit = {},
     onLogout: () -> Unit,
@@ -379,6 +388,14 @@ fun MainShell(
                     onOpenApprovals = { onSelectTab(MainTab.Approvals) },
                     onOpenQuotas = onOpenQuotas,
                     onOpenSessions = onOpenSessions,
+                    proposalsSupported = proposalsSupported,
+                    openProposalsCount = openProposalsCount,
+                    rolesByAgent = rolesByAgent,
+                    savingRoleAgentIds = savingRoleAgentIds,
+                    roleSaveErrorMessage = roleSaveErrorMessage,
+                    onOpenProposals = onOpenProposals,
+                    onSaveRole = onSaveRole,
+                    onClearRoleSaveError = onClearRoleSaveError,
                     showOfflineAgents = showOfflineAgents,
                     onOpenSettings = onOpenSettings,
                 )
