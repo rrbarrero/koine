@@ -6750,6 +6750,19 @@ function rowsOf(list) {
   return [...rows.values()];
 }
 
+// The rows koined counted, with the unanswered ones older than the period.
+function mergeRows(rows, extra) {
+  const out = rows.map((r) => ({ first: r.first, times: [...r.times] }));
+  const keyOf = (c) => (c.command ? `${c.agent}\u0000${c.tool}\u0000${c.command}` : c.id);
+  const byKey = new Map(out.map((r) => [keyOf(r.first), r]));
+  for (const c of extra) {
+    const row = byKey.get(keyOf(c));
+    if (row) row.times.push(c);
+    else out.push({ first: c, times: [c] });
+  }
+  return out;
+}
+
 // Newest first, or the most repeated first (then the newest).
 // What still waits for an answer goes first, whatever the order.
 function sortRows(rows, order, waitingFirst = true) {
@@ -6821,7 +6834,8 @@ let confirmOrder = "newest";
 let confirmOnlyUnanswered = false;
 
 function confirmationsQuery() {
-  const q = new URLSearchParams({ days: $("confirm-window").value });
+  // Counted over the whole period by koined (an older one sends the list).
+  const q = new URLSearchParams({ days: $("confirm-window").value, rows: "1" });
   if ($("confirm-agent").value) q.set("agent", $("confirm-agent").value);
   if ($("confirm-search").value.trim()) q.set("q", $("confirm-search").value.trim());
   return q;
@@ -6858,7 +6872,9 @@ const unansweredIds = () => new Set(state.unanswered.map((u) => u.id));
 function renderConfirmations() {
   const all = confirmAll;
   if (!all) return;
-  const list = all.confirmations || [];
+  // Each time keeps what the row's newest has, with what was its own.
+  const grouped = all.rows ? all.rows.map((r) => ({ first: r.first, times: r.times.map((t) => ({ ...r.first, ...t })) })) : null;
+  const list = grouped ? grouped.flatMap((r) => r.times) : all.confirmations || [];
   // Those nobody answered are in the list too, even if older than the period.
   const ids = new Set(list.map((c) => c.id));
   const search = $("confirm-search").value.trim().toLowerCase();
@@ -6872,7 +6888,7 @@ function renderConfirmations() {
   select.replaceChildren(el("option", { value: "", text: "All agents" }), ...names.map((a) => el("option", { value: a, text: agentLabel(a) })));
   select.value = chosen;
   const nobody = unansweredIds();
-  let rows = sortRows(rowsOf([...list, ...extra]), confirmOrder);
+  let rows = sortRows(grouped ? mergeRows(grouped, extra) : rowsOf([...list, ...extra]), confirmOrder);
   const unansweredRows = rows.filter((r) => nobody.has(r.first.id));
   $("confirm-unanswered-filter").hidden = unansweredRows.length === 0 && !confirmOnlyUnanswered;
   $("confirm-unanswered-filter").textContent = confirmOnlyUnanswered ? "Show all" : `${unansweredRows.length} nobody answered`;
@@ -6895,7 +6911,9 @@ function renderConfirmations() {
   $("confirm-gaps").textContent = `Not in this list: ${notInRecord()}`;
   $("confirm-send-list").disabled = rows.length === 0;
   $("confirm-copy-list").disabled = rows.length === 0;
-  $("confirm-more").textContent = all.total > list.length ? `The newest ${list.length} of ${all.total}. Choose an agent or search to see the others.` : "";
+  $("confirm-more").textContent = all.more_rows
+    ? `And ${all.more_rows} more distinct commands (${all.more_requests} requests), asked less recently: choose an agent or a shorter period to see them.`
+    : !grouped && all.total > list.length ? `The newest ${list.length} of ${all.total}. Choose an agent or search to see the others.` : "";
   renderMarked();
 }
 
@@ -7138,7 +7156,7 @@ function requestsLog(rows, scope, now = Date.now()) {
     "",
     `Exported ${isoMinute(new Date(now).toISOString())} from the koine panel. ${all.length} ${all.length === 1 ? "request" : "requests"}, ${distinct.length} distinct ${distinct.length === 1 ? "command" : "commands"}. Times are UTC.`,
     "",
-    `Not in this log: ${notInRecord()}`,
+    `Not in this log: ${notInRecord()}${confirmAll?.more_rows ? ` Also left out: ${confirmAll.more_rows} distinct commands (${confirmAll.more_requests} requests) asked less recently than these; a shorter period or one agent brings them in.` : ""}`,
     "",
     "Each command is exactly as koine kept it, between the fences. [hidden] marks a part that looked like a secret; a note says when a command was cut.",
     "",

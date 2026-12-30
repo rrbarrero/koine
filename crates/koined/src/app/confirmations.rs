@@ -29,6 +29,8 @@ const MAX_GROUPS: usize = 100;
 const MAX_LISTED: usize = 200;
 /// Most confirmations [`Confirmations::list`] returns.
 const MAX_ALL: usize = 500;
+/// Most distinct commands [`Confirmations::grouped`] returns.
+const MAX_DISTINCT: usize = 2000;
 /// How long after a bridge asks what is managed its request arrives, if it
 /// is going to.
 pub const FOLLOWS: std::time::Duration = std::time::Duration::from_secs(10);
@@ -523,6 +525,62 @@ impl Confirmations {
         )
     }
 
+    /// Every confirmation in `filter` whose command holds `search`, one
+    /// row per distinct command of each agent, counted over the whole
+    /// period: the newest whole, and each time it was asked, newest first.
+    /// At most [`MAX_DISTINCT`] rows, the most recently asked; `more_rows` and
+    /// `more_requests` count what is left out.
+    pub fn grouped(&self, filter: &Filter, search: &str) -> Result<Value, StoreError> {
+        let mut all = self.read(filter)?;
+        let search = search.trim().to_lowercase();
+        if !search.is_empty() {
+            all.retain(|c| c.command.to_lowercase().contains(&search));
+        }
+        all.sort_by_key(|c| std::cmp::Reverse(c.at));
+        let total = all.len();
+        let mut rows: Vec<(String, Vec<Confirmation>)> = Vec::new();
+        let mut at: BTreeMap<String, usize> = BTreeMap::new();
+        for c in all {
+            let key = if c.command.is_empty() {
+                c.id.clone()
+            } else {
+                format!("{}\u{0}{}\u{0}{}", c.agent, c.tool, c.command)
+            };
+            match at.get(&key) {
+                Some(&i) => rows[i].1.push(c),
+                None => {
+                    at.insert(key.clone(), rows.len());
+                    rows.push((key, vec![c]));
+                }
+            }
+        }
+        let more_rows = rows.len().saturating_sub(MAX_DISTINCT);
+        let more_requests: usize = rows.iter().skip(MAX_DISTINCT).map(|(_, t)| t.len()).sum();
+        rows.truncate(MAX_DISTINCT);
+        let rows: Vec<Value> = rows
+            .into_iter()
+            .map(|(_, times)| {
+                let first = json!(times[0]);
+                let times: Vec<Value> = times
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "id": t.id, "at": t.at, "outcome": t.outcome, "ended_at": t.ended_at,
+                            "not_run": t.not_run, "decided_by": t.decided_by, "left": t.left,
+                            "cwd": t.cwd, "host": t.host, "asked": t.asked, "cut": t.cut,
+                            "expires_at": t.expires_at,
+                        })
+                    })
+                    .collect();
+                json!({ "first": first, "times": times })
+            })
+            .collect();
+        Ok(json!({
+            "keep": self.keep, "days_kept": self.days, "total": total, "rows": rows,
+            "more_rows": more_rows, "more_requests": more_requests,
+        }))
+    }
+
     /// Records that `by` asked `to` to fix the confirmations `ids`; ids
     /// it does not know are left out. Returns how many it marked.
     pub fn asked_to_fix(
@@ -819,6 +877,58 @@ mod tests {
             .map(|c| c["asked"]["to"].as_str())
             .collect();
         assert_eq!(asked, [None, Some("team:lamp"), Some("team:lamp")]);
+    }
+
+    #[test]
+    fn repeats_are_counted_over_the_whole_period_not_a_page() {
+        use crate::adapters::outbound::sqlite::SqliteStore;
+        use crate::ports::Store;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteStore::open(&dir.path().join("k.db")).unwrap());
+        let clock = Arc::new(crate::testing::FakeClock::new());
+        let now = clock.now();
+        store
+            .create_namespace(agent().namespace(), "", now)
+            .unwrap();
+        store
+            .insert_agent(&crate::domain::agent::Agent {
+                identity: agent(),
+                token_id: "t".into(),
+                token_hash: "h".into(),
+                generation: 1,
+                public_key: None,
+                enabled: true,
+                created_at: now,
+                machine: None,
+            })
+            .unwrap();
+        let record = Confirmations::new(store, clock.clone(), Arc::default(), Keep::Full, 30);
+        // More than a page of the plain list, the same command in between.
+        for i in 0..700 {
+            let command = if i % 7 == 0 {
+                "docker logs --tail 200 koined".to_owned()
+            } else {
+                format!("ls dir{i}")
+            };
+            record.requested(&request(&format!("r{i}"), &command));
+            clock.advance(Duration::seconds(5));
+        }
+        let rows = record.grouped(&Filter::default(), "").unwrap();
+        assert_eq!(rows["total"], 700);
+        let docker = rows["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["first"]["command"] == "docker logs --tail 200 koined")
+            .unwrap();
+        assert_eq!(
+            docker["times"].as_array().unwrap().len(),
+            100,
+            "every time, not only the newest 500 requests"
+        );
+        assert_eq!(rows["more_rows"], 0);
+        let found = record.grouped(&Filter::default(), "DOCKER").unwrap();
+        assert_eq!(found["rows"].as_array().unwrap().len(), 1);
     }
 
     #[test]

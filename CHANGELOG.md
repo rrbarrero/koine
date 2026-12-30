@@ -47,6 +47,15 @@ uses [semantic versioning](https://semver.org/).
   (`KOINE_E2E_PROJECT`, `KOINE_E2E_PORT`, `KOINE_E2E_SUBNET`); defaults
   unchanged.
 
+### Changed
+
+- Requests counts each command over the whole period in koined (`GET
+  /api/v1/admin/confirmations?rows=1`: one row per distinct command with
+  every time it was asked), so "Most repeated" and the log sent to an agent
+  are no longer cut at the newest 500 requests. Past 2,000 distinct
+  commands the screen and the log say how many commands and requests were
+  left out.
+
 ## [0.33.2] - 2026-12-31
 
 ### Changed

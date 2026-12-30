@@ -97,6 +97,9 @@ pub struct Asked {
     /// Text the command must hold, for the list of all of them.
     #[serde(default)]
     q: String,
+    /// One row per distinct command, counted over the whole period.
+    #[serde(default)]
+    rows: bool,
 }
 
 impl Asked {
@@ -143,7 +146,9 @@ async fn list(
         Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
     };
     // Without a group: every request, newest first.
-    let listed = if q.tool.is_empty() && q.group.is_empty() {
+    let listed = if q.rows {
+        state.confirmations.grouped(&q.filter(), &q.q)
+    } else if q.tool.is_empty() && q.group.is_empty() {
         state.confirmations.list(&q.filter(), &q.q)
     } else {
         state.confirmations.of_group(&q.filter(), &q.tool, &q.group)
@@ -282,10 +287,10 @@ async fn fix(
         Ok(i) => i,
         Err(e) => return error(e.status(), e.body_text()),
     };
-    if input.text.trim().is_empty() || input.ids.len() > 2000 {
+    if input.text.trim().is_empty() || input.ids.len() > 20_000 {
         return error(
             StatusCode::BAD_REQUEST,
-            "a message and at most 2000 requests",
+            "a message and at most 20,000 requests",
         );
     }
     let to = input.to.to_string();
