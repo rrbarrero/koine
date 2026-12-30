@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -74,6 +75,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.koine.android.R
 import dev.koine.android.data.chats.ChatLogic
 import dev.koine.android.data.model.AgentCard
@@ -83,6 +85,7 @@ import dev.koine.android.data.model.FailedOutgoingMessage
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.MessageAttachment
 import dev.koine.android.data.model.PendingAttachment
+import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.theme.KoineTheme
 import dev.koine.android.ui.speech.ReadAloudButton
 import kotlinx.coroutines.launch
@@ -238,6 +241,13 @@ fun ChatThreadScreen(
                     }
                 }
 
+                val agentKind = if (group == null && target is ChatTarget.Agent) {
+                    cards[target.identity]?.kind?.trim()?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                val titleRowMinHeight = with(LocalDensity.current) { 22.sp.toDp() }
+
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -249,13 +259,28 @@ fun ChatThreadScreen(
                             },
                         ),
                 ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = titleRowMinHeight),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (agentKind != null) {
+                            ClientIcon(
+                                kind = agentKind,
+                                fallbackTagStyle = ChatTypography.listTag,
+                            )
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
