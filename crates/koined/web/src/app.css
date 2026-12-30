@@ -1471,15 +1471,111 @@
     @apply bg-primary text-primary-foreground shrink-0 rounded-full px-2 py-0.5 text-xs font-bold;
   }
 
-  /* A launcher session's screen: always dark, like a terminal. */
+  /* Open sessions: one line each, all of it the button. */
+  .open-sessions-head {
+    @apply flex items-center justify-between gap-2 py-2 ps-4 pe-2;
+  }
+  .session-list {
+    @apply divide-y;
+  }
+  .open-sessions-head + .session-list {
+    @apply border-t;
+  }
+  .session-row {
+    @apply flex items-center pe-2;
+  }
+  .session-open {
+    @apply focus-visible:outline-ring flex min-h-14 min-w-0 flex-1 items-center gap-3 px-4 py-2 text-start focus-visible:outline-2 focus-visible:-outline-offset-2;
+  }
+  button.session-open {
+    @apply cursor-pointer hover:bg-muted/50;
+  }
+  .session-none {
+    @apply text-muted-foreground px-4 py-3 text-sm;
+  }
+
+  /* A session's terminal. It fills a phone's screen, and most of a
+     computer's. */
+  .dialog > .term {
+    @apply flex max-w-none! flex-col gap-0 overflow-hidden p-0;
+    width: calc(100vw - 3rem);
+    height: calc(100dvh - 3rem);
+    max-height: none;
+  }
+  .dialog > .term > .term-head {
+    @apply flex shrink-0 flex-row items-center gap-1 border-b py-1.5 ps-1 pe-2 text-start;
+  }
+  .term-head h2 {
+    @apply text-base leading-snug font-semibold outline-none;
+  }
+  .term-status {
+    @apply text-muted-foreground truncate text-xs;
+  }
+  .term-zoom {
+    @apply flex shrink-0 items-center;
+  }
+  .term-icon-btn {
+    @apply size-9 p-0 text-sm;
+  }
+  .term-notice {
+    @apply flex shrink-0 flex-wrap items-center gap-2 border-b border-amber-300 bg-amber-100 px-3 py-2 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100;
+  }
+  .term-body {
+    @apply relative flex min-h-0 flex-1;
+    background: #1e1e1e;
+  }
+  /* The screen: always dark, like a terminal. */
   .terminal {
-    @apply max-h-[65vh] min-h-48 overflow-auto rounded-lg p-3 font-mono text-xs leading-tight whitespace-pre outline-none focus-visible:ring-2 focus-visible:ring-ring;
+    @apply m-0 min-h-0 min-w-0 flex-1 overflow-auto p-2 font-mono leading-tight whitespace-pre outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset;
+    font-size: 0.75rem;
+    font-stretch: 75%;
     background: #1e1e1e;
     color: #e5e5e5;
+    overscroll-behavior: contain;
+  }
+  .terminal[data-old="true"] {
+    opacity: 0.45;
   }
   .term-cursor {
     background: #e5e5e5;
     color: #1e1e1e;
+  }
+  .term-follow {
+    @apply absolute end-3 bottom-3 shadow-lg;
+  }
+  .term-controls {
+    @apply grid shrink-0 grid-cols-[minmax(0,1fr)] gap-1.5 border-t px-2 py-2;
+  }
+  .term-compose {
+    @apply flex items-end gap-1.5;
+  }
+  .term-input {
+    @apply bg-background border-input focus-visible:ring-ring/50 focus-visible:border-ring max-h-[30dvh] min-h-9 min-w-0 flex-1 resize-none rounded-lg border px-3 py-1.5 font-mono text-sm outline-none focus-visible:ring-[3px];
+  }
+  .term-notice > p {
+    @apply min-w-0 grow basis-72;
+  }
+  .term-hint {
+    @apply text-muted-foreground text-xs empty:hidden;
+  }
+  .term-hint[data-warn="true"] {
+    @apply text-amber-800 dark:text-amber-300;
+  }
+  /* One line of keys; Ctrl-C stands apart and asks for a second press. */
+  .term-keys {
+    @apply flex gap-1;
+  }
+  .term-key {
+    @apply bg-secondary text-secondary-foreground focus-visible:outline-ring h-9 min-w-0 flex-1 cursor-pointer touch-manipulation rounded-md px-0 text-xs font-semibold whitespace-nowrap select-none focus-visible:outline-2 active:brightness-90;
+  }
+  .term-key[data-key="ctrl_c"] {
+    @apply me-3 flex-[1.4];
+  }
+  .term-key[data-armed="true"] {
+    @apply bg-destructive text-white;
+  }
+  .term-controls [aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-50;
   }
 
   .chat-avatar {
@@ -1883,6 +1979,37 @@
   }
 
   @media (width < 48rem) {
+    /* Its height and top follow the space the keyboard leaves. */
+    .dialog > .term {
+      @apply inset-0 h-dvh max-h-none w-full translate-none rounded-none ring-0;
+    }
+    .dialog > .term > .term-head {
+      padding-top: calc(0.25rem + env(safe-area-inset-top));
+      padding-bottom: 0.25rem;
+    }
+    .term-icon-btn {
+      @apply size-11;
+    }
+    .term-controls {
+      padding-bottom: calc(0.5rem + env(safe-area-inset-bottom));
+    }
+    .term-controls[data-keyboard="true"] {
+      padding-bottom: 0.5rem;
+    }
+    /* 16 px keeps iOS from zooming in on focus. */
+    .term-input {
+      @apply min-h-11 py-2 text-base;
+    }
+    .term-send,
+    .term-write {
+      @apply h-11 px-3;
+    }
+    .term-key {
+      @apply h-11 text-sm;
+    }
+    .term-key[data-key="ctrl_c"] {
+      @apply me-2 text-xs;
+    }
     :is(#chat-info-dialog, #starred-dialog) > div {
       @apply inset-0 h-dvh max-h-none w-full translate-none rounded-none ring-0;
     }

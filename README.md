@@ -652,14 +652,14 @@ of `notify_telegram`. See the [migration notes](examples/README.md).
 ### Start sessions from the panel
 
 `koine launcher` runs on a host and lets the panel open a client there:
-**Start or see open sessions** in a host's **⋯** menu lists the open
-sessions and picks a client and a project for a new one; the launcher opens
-the client in a detached tmux session. Its bridge creates the
+**Agents** lists the **Open sessions** of every host, and **Start a session**
+(there, or in a host's **⋯** menu) picks a client and a project for a new
+one; the launcher opens the client in a detached tmux session. Its bridge creates the
 project's agent with the machine token as usual (run `koine init
 --write-config` for that client once), so the agent appears in the list and
 you write to it from the panel. An optional first message is sent as you
 once the agent connects. Attach on the host with `tmux attach -t koine-…`;
-**Close** ends the session.
+**Close session**, in the session's **⋯** menu, ends it.
 
 The launcher needs tmux and an enrolled machine. It creates its own agent,
 `<machine>-launcher`, and offers:
@@ -688,17 +688,33 @@ close. To run it as a service, see
 
 #### Terminals in the panel
 
-With `--terminal view` (or `KOINE_LAUNCHER_TERMINAL=view`), **Terminal** on
-an agent's row in **Agents**, or next to a session in **Sessions**, shows
-its screen as tmux does, with colours and the cursor, updated while it
-changes. The row has the button while the agent is online and a session of
+With `--terminal view` (or `KOINE_LAUNCHER_TERMINAL=view`), a session in
+**Open sessions** opens its screen as tmux shows it, with colours and the
+cursor, updated while it changes. So does **Terminal** on an agent's row, and
+the terminal button of its chat, while the agent is online and a session of
 its host matches its client and project; if more than one could be its own,
-the button opens **Sessions** instead of guessing. With `--terminal control` you can also
-type into it: click the screen and type, use the key buttons (Enter, Esc,
-Tab, ⌫, arrows, Ctrl-C), or the text box, which suits a phone. That is
-enough to answer a client's own prompt, such as typing `2` and Enter at a
-Codex approval. The default is `off`: the panel only opens and closes
-sessions.
+they list those sessions instead of guessing. The default is `off`: the panel
+only opens and closes sessions.
+
+With `--terminal control` you can also type into it:
+
+- the text box: **Send** writes the text and presses Enter once the screen
+  shows it, because Codex takes an Enter that comes with the text for a line
+  break. If the screen does not show it clearly, the panel says so, leaves
+  the text written and offers **Press Enter**; it never writes it twice on
+  its own. **No Enter** only writes. Line breaks reach Claude Code as such;
+  the other clients would send the message at the first one, so the panel
+  warns that they go as spaces and asks before sending;
+- the keys below it. Ctrl-C asks for a second press;
+- on a computer, the screen itself: click it and type.
+
+The text takes the width there is, down to 9 px; below that the screen
+scrolls sideways after the cursor. **A−**, **A+** and **Fit** change the size,
+kept per device. When the connection drops, the panel marks the screen as
+old, with its time, and reconnects by itself; nothing can be typed meanwhile.
+Each terminal has its own address (`#/terminal/<launcher>/<session>`), which
+survives a reload, a bookmark and signing in. It holds only those two names,
+and browsers do not send that part to the server.
 
 The host decides: the launcher publishes its setting on its card, and
 neither the panel nor koined can raise it. `control` lets whoever holds the

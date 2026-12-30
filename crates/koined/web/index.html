@@ -139,6 +139,9 @@
               <h2 id="chat-title" class="flex min-w-0 items-center gap-2 outline-none" tabindex="-1"><span id="chat-dot" class="dot shrink-0"></span><span id="chat-name" class="truncate"></span></h2>
               <p class="chat-sub"><span id="chat-where" class="chat-where"></span><span class="chat-id-sep" aria-hidden="true">·</span><span id="chat-id" class="chat-id"></span></p>
             </div>
+            <button id="chat-terminal" type="button" class="btn chat-icon-btn" data-variant="ghost" aria-label="Terminal" title="Terminal" hidden>
+              <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
+            </button>
             <button id="chat-favorite" type="button" class="btn chat-icon-btn chat-favorite" data-variant="ghost" aria-pressed="false" aria-label="Add to favorites" title="Add to favorites">
               <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z"/></svg>
             </button>
@@ -244,6 +247,14 @@
           <button id="agents-filters-done" type="button" class="btn" data-variant="outline" data-size="sm">Done</button>
         </div>
       </div>
+
+      <section id="open-sessions" class="host" aria-labelledby="open-sessions-heading" hidden>
+        <header class="open-sessions-head">
+          <h2 id="open-sessions-heading" class="host-name">Open sessions</h2>
+          <button id="open-sessions-start" type="button" class="btn" data-variant="outline" data-size="sm">Start a session</button>
+        </header>
+        <ul id="open-sessions-list" class="session-list"></ul>
+      </section>
 
       <div id="agents-hosts" class="grid gap-3"></div>
       <div id="agents-empty" class="empty-note" hidden>
@@ -736,12 +747,26 @@
 </dialog>
 
 <dialog id="sessions-dialog" class="dialog" aria-labelledby="sessions-title">
-  <div class="w-[min(42rem,calc(100vw-2rem))] max-w-none!">
+  <div class="w-[min(36rem,calc(100vw-2rem))] max-w-none!">
     <header>
-      <h2 id="sessions-title">Sessions</h2>
+      <h2 id="sessions-title">Open sessions</h2>
+      <p id="sessions-note"></p>
+    </header>
+    <section class="grid max-h-[60dvh] gap-3 overflow-y-auto">
+      <ul id="session-list" class="session-list rounded-lg border"></ul>
+      <div class="flex justify-end"><button id="sessions-start" type="button" class="btn" data-variant="outline" data-size="sm">Start a session</button></div>
+    </section>
+    <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
+  </div>
+</dialog>
+
+<dialog id="session-start-dialog" class="dialog" aria-labelledby="session-start-title">
+  <div class="w-[min(36rem,calc(100vw-2rem))] max-w-none!">
+    <header>
+      <h2 id="session-start-title">Start a session</h2>
       <p>Open a client in a project of a host that runs <code>koine launcher</code>. It runs in tmux; its agent appears in the list once it connects.</p>
     </header>
-    <section class="grid max-h-[60vh] gap-4 overflow-y-auto">
+    <section class="max-h-[60dvh] overflow-y-auto">
       <form id="session-start" class="grid gap-3">
         <div class="grid gap-3 sm:grid-cols-2">
           <label class="label grid gap-1.5">Host
@@ -760,43 +785,52 @@
         <p id="session-error" class="text-destructive text-sm empty:hidden" role="status"></p>
         <div class="flex justify-end"><button id="session-submit" type="submit" class="btn" data-size="sm">Start session</button></div>
       </form>
-      <div class="grid gap-2">
-        <h3 class="text-sm font-semibold">Open sessions</h3>
-        <ul id="session-list" class="grid gap-2"></ul>
-      </div>
     </section>
     <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
   </div>
 </dialog>
 
 <dialog id="terminal-dialog" class="dialog" aria-labelledby="terminal-title">
-  <div class="w-[min(64rem,calc(100vw-1rem))] max-w-none!">
-    <header>
-      <h2 id="terminal-title">Terminal</h2>
-      <p id="terminal-status" class="text-muted-foreground text-sm" role="status"></p>
-    </header>
-    <section class="grid gap-3">
-      <pre id="terminal-screen" class="terminal" tabindex="0" aria-label="Session screen"></pre>
-      <div id="terminal-controls" class="grid gap-2" hidden>
-        <div class="flex flex-wrap gap-1.5" role="group" aria-label="Keys">
-          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="enter">Enter</button>
-          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="escape">Esc</button>
-          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="tab">Tab</button>
-          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="backspace" aria-label="Backspace">⌫</button>
-          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="up" aria-label="Up">↑</button>
-          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="down" aria-label="Down">↓</button>
-          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="left" aria-label="Left">←</button>
-          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="right" aria-label="Right">→</button>
-          <button type="button" class="btn" data-variant="outline" data-size="sm" data-key="ctrl_c">Ctrl-C</button>
-        </div>
-        <form id="terminal-type" class="flex gap-2">
-          <input id="terminal-text" class="input min-w-0 flex-1 font-mono" autocomplete="off" spellcheck="false" maxlength="4096" placeholder="Text to type" aria-label="Text to type">
-          <button class="btn" type="submit" data-size="sm">Type</button>
-        </form>
-        <p class="text-muted-foreground text-xs">Click the screen to type into it directly. Enter is a key: press it to send what you typed.</p>
+  <div class="term">
+    <header class="term-head">
+      <button id="terminal-back" type="button" class="btn term-icon-btn" data-variant="ghost" aria-label="Close the terminal"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6"/></svg></button>
+      <div class="grid min-w-0 flex-1">
+        <h2 id="terminal-title" class="truncate" tabindex="-1">Terminal</h2>
+        <p id="terminal-status" class="term-status" role="status"></p>
       </div>
-    </section>
-    <form method="dialog"><button class="btn" data-variant="ghost" data-size="sm" aria-label="Close">✕</button></form>
+      <div class="term-zoom" role="group" aria-label="Text size">
+        <button id="terminal-smaller" type="button" class="btn term-icon-btn" data-variant="ghost" aria-label="Smaller text" title="Smaller text">A−</button>
+        <button id="terminal-fit" type="button" class="btn term-icon-btn" data-variant="ghost" aria-label="Fit the width" title="Fit the width">Fit</button>
+        <button id="terminal-larger" type="button" class="btn term-icon-btn" data-variant="ghost" aria-label="Larger text" title="Larger text">A+</button>
+      </div>
+    </header>
+    <div id="terminal-notice" class="term-notice" role="alert" hidden>
+      <p id="terminal-notice-text"></p>
+      <div id="terminal-notice-actions" class="flex flex-wrap gap-2"></div>
+    </div>
+    <div class="term-body">
+      <pre id="terminal-screen" class="terminal" tabindex="0" aria-label="Session screen"></pre>
+      <button id="terminal-follow" type="button" class="btn term-follow" data-variant="outline" data-size="sm" hidden>Go to the cursor</button>
+    </div>
+    <div id="terminal-controls" class="term-controls" hidden>
+      <form id="terminal-type" class="term-compose">
+        <textarea id="terminal-text" class="term-input" rows="1" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Write here…" aria-label="Text for the session" aria-describedby="terminal-hint"></textarea>
+        <button id="terminal-write" type="button" class="btn term-write" data-variant="outline" title="Write the text without pressing Enter">No Enter</button>
+        <button id="terminal-send" type="submit" class="btn term-send" title="Write the text and press Enter">Send</button>
+      </form>
+      <p id="terminal-hint" class="term-hint"></p>
+      <div id="terminal-keys" class="term-keys" role="group" aria-label="Keys">
+          <button type="button" class="term-key" data-key="ctrl_c" aria-label="Control C" title="Control C">Ctrl-C</button>
+          <button type="button" class="term-key" data-key="escape" aria-label="Escape" title="Escape">Esc</button>
+          <button type="button" class="term-key" data-key="tab" aria-label="Tab" title="Tab">Tab</button>
+          <button type="button" class="term-key" data-key="left" aria-label="Left" title="Left">←</button>
+          <button type="button" class="term-key" data-key="up" aria-label="Up" title="Up">↑</button>
+          <button type="button" class="term-key" data-key="down" aria-label="Down" title="Down">↓</button>
+          <button type="button" class="term-key" data-key="right" aria-label="Right" title="Right">→</button>
+          <button type="button" class="term-key" data-key="backspace" aria-label="Backspace" title="Backspace">⌫</button>
+          <button type="button" class="term-key" data-key="enter" aria-label="Enter" title="Enter">⏎</button>
+      </div>
+    </div>
   </div>
 </dialog>
 

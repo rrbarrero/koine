@@ -171,6 +171,8 @@ function showLogin() {
   if ($("approvals-dialog").open) $("approvals-dialog").close();
   state.csrf = null;
   state.ticket = null;
+  // Its address stays, to come back to it after signing in.
+  hideTerminal();
   $("app-view").hidden = true;
   $("login-view").hidden = false;
   for (const id of ["code-form", "recovery-view"]) $(id).hidden = true;
@@ -184,6 +186,7 @@ function showApp() {
   $("who-initial").textContent = (state.username || "?").slice(0, 1).toUpperCase();
   startFeed();
   refreshAll();
+  followAddress();
 }
 
 $("login-form").addEventListener("submit", async (ev) => {
@@ -267,6 +270,7 @@ $("recovery-done").addEventListener("click", () => {
 
 $("logout").addEventListener("click", async () => {
   try { await api("POST", "/api/v1/auth/logout"); } catch { /* already gone */ }
+  terminalDrafts.clear();
   showLogin();
 });
 
@@ -1210,19 +1214,36 @@ function agentTerminals({ status, kind, card }, entry) {
 }
 
 // Opens the agent's terminal. When several sessions match, or another agent
-// matches the same one, the list of sessions opens instead of a guess.
-function terminalButton(row, entry, displayName) {
+// matches the same one, their list opens instead of a guess.
+function openAgentTerminal(row, entry) {
   const found = agentTerminals(row, entry);
-  if (!found.length) return null;
-  const open = () => {
-    const twins = entry.all.filter((r) => r.status === "online" && r.kind === row.kind && r.card.cwd === row.card.cwd);
-    if (found.length === 1 && twins.length <= 1) openTerminal(found[0].launcher, found[0].session);
-    else openSessions(found[0].launcher.id);
-  };
-  const btn = button("Terminal", open);
+  if (!found.length) return;
+  const twins = entry.all.filter((r) => r.status === "online" && r.kind === row.kind && r.card.cwd === row.card.cwd);
+  if (found.length === 1 && twins.length <= 1) openTerminal(found[0].launcher, found[0].session);
+  else openSessions(new Set(found.map(({ launcher, session }) => `${launcher.id} ${session.name}`)), "More than one agent or session fits, so choose which to open.");
+}
+
+function terminalButton(row, entry, displayName) {
+  if (!agentTerminals(row, entry).length) return null;
+  const btn = button("Terminal", () => openAgentTerminal(row, entry));
   btn.setAttribute("aria-label", `Terminal of ${displayName}`);
   return btn;
 }
+
+// The open chat's agent, as the list of hosts has it.
+function chatAgent() {
+  if (!state.chat || state.chat.group) return null;
+  for (const entry of state.entries) {
+    const row = entry.all.find((r) => r.id === state.chat.id);
+    if (row) return { row, entry };
+  }
+  return null;
+}
+function renderChatTerminal() {
+  const agent = chatAgent();
+  $("chat-terminal").hidden = !agent || !agentTerminals(agent.row, agent.entry).length;
+}
+$("chat-terminal").addEventListener("click", () => { const a = chatAgent(); if (a) openAgentTerminal(a.row, a.entry); });
 
 function renderAgentRow(row, entry, showNamespace) {
   const { id, namespace, agentId, agent, card, kind, client, status: presence } = row;
@@ -1563,7 +1584,7 @@ function hostMenu(anchor, section) {
   openMenu(anchor, `Actions for ${name || "unknown host"}`, [
     host && { label: "Rename host", run: () => openHostRename(entry) },
     host && "-",
-    launcher && { label: "Start or see open sessions", run: () => openSessions(launcher.id) },
+    launcher && { label: "Start a session", run: () => openStart(launcher.id) },
     online.length && { label: `Write to its ${plural(online.length, "online agent")}`, run: () => openCircular(online) },
     ...machines.filter((m) => m.enabled).map((m) => ({
       label: machines.length > 1 ? `Disable machine ${m.name}` : "Disable machine", run: () => disableMachine(m), danger: true,
@@ -2598,6 +2619,7 @@ const sendKeys = () => el("span", { class: "pointer-coarse:hidden", text: "Enter
 function renderChatHeader() {
   if (!state.chat) return;
   if ($("chat-info-dialog").open) renderChatInfo();
+  renderChatTerminal();
   if (state.chat.group) return renderGroupChatHeader();
   const { id } = state.chat;
   const card = state.cards.get(id);
@@ -5022,6 +5044,7 @@ $("approval-managed-toggle").addEventListener("change", async (event) => {
 function setHostLabels(list) {
   state.hostLabels = new Map(list.map((l) => [l.host, l.label]));
   renderAgents();
+  renderOpenSessions();
   if (sessionsDialog.open) renderSessions();
 }
 
@@ -5165,18 +5188,28 @@ $("group-rename-reset").addEventListener("click", () => saveGroupAlias(""));
 
 // Sessions opened through hosts' launchers.
 const sessionsDialog = $("sessions-dialog");
+const startDialog = $("session-start-dialog");
 
+// Whether it could be read.
 async function loadLaunchers() {
   const before = JSON.stringify(state.launchers);
   try {
     state.launchers = await api("GET", "/api/v1/admin/launchers");
   } catch (e) {
     if (e.status !== 401) $("session-error").textContent = e.message;
-    return;
+    return false;
   }
-  if (sessionsDialog.open) renderSessions();
-  // Only on a change: drawing the list again drops the focus in it.
-  if (JSON.stringify(state.launchers) !== before) renderAgents();
+  const changed = JSON.stringify(state.launchers) !== before || !state.launchersLoaded;
+  state.launchersLoaded = true;
+  // Only on a change: drawing the lists again drops the focus in them.
+  if (changed) {
+    if (sessionsDialog.open) renderSessions();
+    if (startDialog.open) renderStart();
+    renderOpenSessions();
+    renderAgents();
+  }
+  checkTerminal();
+  return true;
 }
 
 function fillSelect(select, values, label = (v) => v) {
@@ -5185,20 +5218,69 @@ function fillSelect(select, values, label = (v) => v) {
   if (values.includes(keep)) select.value = keep;
 }
 
+// The hour is enough for today's.
+function sinceTime(iso) {
+  const at = new Date(iso);
+  return at.toDateString() === new Date().toDateString()
+    ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : at.toLocaleDateString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+const canView = (launcher) => launcher.terminal === "view" || launcher.terminal === "control";
+
+function sessionItem(launcher, session) {
+  const client = clientNames.get(session.client) || session.client;
+  const host = hostName(launcher.host) || launcher.id;
+  const project = projectName(session.project);
+  const inner = [
+    clientIcon(session.client, client),
+    el("span", { class: "grid min-w-0 flex-1" },
+      el("span", { class: "truncate text-sm font-medium", title: session.project, text: `${project} · ${client}` }),
+      el("span", { class: "text-muted-foreground truncate text-xs", text: `${host} · since ${sinceTime(session.started_at)}` })),
+    launcher.terminal === "control" ? null
+      : el("span", { class: "flag", text: launcher.terminal === "view" ? "View only" : "Terminal off",
+        title: launcher.terminal === "view" ? undefined : "Start its launcher with --terminal view or control to see it here" }),
+  ];
+  return el("li", { class: "session-row", "data-session": `${launcher.id} ${session.name}` },
+    canView(launcher)
+      ? el("button", { type: "button", class: "session-open", "aria-label": `Terminal of ${client} in ${project} on ${host}`,
+        onclick: () => { sessionsDialog.close(); openTerminal(launcher, session); } }, inner)
+      : el("div", { class: "session-open" }, inner),
+    moreButton(`Actions for ${client} in ${project} on ${host}`, (btn) => openMenu(btn, `Actions for ${session.name}`, [
+      { label: "Close session", run: () => closeSession(launcher, session), danger: true },
+    ], el("p", { class: "text-muted-foreground font-mono text-xs wrap-anywhere", text: `${session.project} · tmux ${session.name}` }))));
+}
+
+// Draws `list` with the sessions `keep` lets through, latest first, and
+// leaves the focus where it was.
+function drawSessions(list, keep, none) {
+  const focused = list.contains(document.activeElement) ? document.activeElement.closest("[data-session]")?.dataset.session : null;
+  const onMenu = document.activeElement?.matches(".icon-btn");
+  const all = state.launchers.flatMap((l) => l.sessions.map((s) => [l, s])).filter(([l, s]) => keep(l, s))
+    .sort((a, b) => b[1].started_at.localeCompare(a[1].started_at));
+  list.replaceChildren(...(all.length ? all.map(([l, s]) => sessionItem(l, s)) : [el("li", { class: "session-none", text: none })]));
+  if (!focused) return;
+  const row = [...list.children].find((li) => li.dataset.session === focused);
+  row?.querySelector(onMenu ? ".icon-btn" : ".session-open")?.focus({ preventScroll: true });
+}
+
+function renderOpenSessions() {
+  $("open-sessions").hidden = !state.launchers.length;
+  drawSessions($("open-sessions-list"), () => true, "No open sessions.");
+}
+
 function renderSessions() {
+  const only = state.sessionsOnly;
+  drawSessions($("session-list"), (l, s) => !only || only.has(`${l.id} ${s.name}`), "None is open now.");
+}
+
+function renderStart() {
   fillSelect($("session-host"), state.launchers.map((l) => l.id),
     (id) => hostName(state.launchers.find((l) => l.id === id)?.host) || id);
   const launcher = state.launchers.find((l) => l.id === $("session-host").value);
   fillSelect($("session-client"), launcher ? launcher.clients : [], (c) => clientNames.get(c) || c);
   fillSelect($("session-project"), launcher ? launcher.projects : []);
   $("session-submit").disabled = !launcher || !launcher.clients.length || !launcher.projects.length;
-  const items = state.launchers.flatMap((l) => l.sessions.map((s) => el("li", { class: "flex flex-wrap items-center gap-2 text-sm" },
-    el("span", { class: "font-medium", text: `${hostName(l.host)}: ${clientNames.get(s.client) || s.client}` }),
-    el("span", { class: "text-muted-foreground font-mono text-xs wrap-anywhere", text: s.project }),
-    el("span", { class: "text-muted-foreground text-xs", text: `tmux ${s.name} · ${fmtTime(s.started_at)}` }),
-    l.terminal === "view" || l.terminal === "control" ? button("Terminal", () => openTerminal(l, s)) : null,
-    button("Close session", () => closeSession(l, s), "destructive"))));
-  $("session-list").replaceChildren(...(items.length ? items : [el("li", { class: "text-muted-foreground text-sm", text: "None." })]));
 }
 
 async function closeSession(launcher, session) {
@@ -5213,13 +5295,24 @@ async function closeSession(launcher, session) {
   setTimeout(loadLaunchers, 2000);
 }
 
-function openSessions(launcherId) {
-  $("session-error").textContent = "";
+// The list of open sessions; with `only` (a Set of "launcher session"),
+// those, and `note` says why.
+function openSessions(only = null, note = "") {
+  state.sessionsOnly = only;
+  $("sessions-note").textContent = note;
   renderSessions();
-  if (launcherId) { $("session-host").value = launcherId; renderSessions(); }
   sessionsDialog.showModal();
 }
-$("session-host").addEventListener("change", renderSessions);
+
+function openStart(launcherId) {
+  $("session-error").textContent = "";
+  renderStart();
+  if (launcherId) { $("session-host").value = launcherId; renderStart(); }
+  startDialog.showModal();
+}
+$("open-sessions-start").addEventListener("click", () => openStart());
+$("sessions-start").addEventListener("click", () => { sessionsDialog.close(); openStart(); });
+$("session-host").addEventListener("change", renderStart);
 $("session-start").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const id = $("session-host").value;
@@ -5233,7 +5326,8 @@ $("session-start").addEventListener("submit", async (ev) => {
       first_message: $("session-first").value.trim() || null,
     });
     $("session-first").value = "";
-    flash(`Asked ${host} to open the session. Its agent appears in the list once it connects.`);
+    startDialog.close();
+    flash(`Asked ${host} to open the session. It shows under Open sessions in a moment.`);
     setTimeout(loadLaunchers, 3000);
   } catch (e) {
     $("session-error").textContent = e.message;
@@ -5242,12 +5336,118 @@ $("session-start").addEventListener("submit", async (ev) => {
   }
 });
 
+// ---------- terminal rules ----------
+
+// Pure: what the terminal decides, apart from the page.
+
+// A session's address in the panel: #/terminal/<launcher>/<session>. Only
+// names, and after the #, so no server or proxy sees it.
+const terminalHash = (id, name) => `#/terminal/${encodeURIComponent(id)}/${encodeURIComponent(name)}`;
+function parseTerminalHash(hash) {
+  const m = /^#\/terminal\/([^/]+)\/([^/]+)$/.exec(hash);
+  if (!m) return null;
+  try {
+    const [id, name] = [decodeURIComponent(m[1]), decodeURIComponent(m[2])];
+    return /^[\w.:-]{1,200}$/.test(id) && /^[\w.-]{1,200}$/.test(name) ? { id, name } : null;
+  } catch { return null; }
+}
+
+// Where a session stands in the launchers koined lists (only the online
+// ones). tmux names repeat, so the start time tells a new one apart.
+function findSession(launchers, id, name, startedAt = null) {
+  const launcher = launchers.find((l) => l.id === id);
+  if (!launcher) return { at: "offline" };
+  const session = launcher.sessions.find((s) => s.name === name);
+  if (!session) return { at: "ended", launcher };
+  if (startedAt && session.started_at !== startedAt) return { at: "ended", launcher, again: true };
+  if (launcher.terminal !== "view" && launcher.terminal !== "control") return { at: "off", launcher, session };
+  return { at: "open", launcher, session };
+}
+
+// Limits of one request (koine_protocol::launch::check_input).
+const TYPED_CHARS = 4096;
+const TYPED_PIECES = 64;
+
+// Clients where `\` and Enter write a line break. The others would send the
+// message at the Enter, so theirs go as spaces.
+const lineBreakClients = new Set(["claude"]);
+
+// What goes for `text`: tabs would complete something and other control
+// characters are refused.
+const cleanText = (text) => text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "").replace(/\n+$/, "");
+const joinsLines = (text, client) => !lineBreakClients.has(client) && cleanText(text).includes("\n");
+
+// The requests that write `text`, each a list of pieces, without the last
+// Enter.
+function textBatches(text, client) {
+  let clean = cleanText(text);
+  if (joinsLines(text, client)) clean = clean.replace(/ *\n+ */g, " ");
+  const batches = [[]];
+  let chars = 0;
+  // `pieces` stay together: a `\` never waits for its Enter.
+  const put = (...pieces) => {
+    const n = pieces.reduce((sum, p) => sum + (p.text ? [...p.text].length : 0), 0);
+    if (batches.at(-1).length + pieces.length > TYPED_PIECES || chars + n > TYPED_CHARS) { batches.push([]); chars = 0; }
+    batches.at(-1).push(...pieces);
+    chars += n;
+  };
+  clean.split("\n").forEach((line, i) => {
+    if (i) put({ text: "\\" }, { key: "enter" });
+    const all = [...line];
+    for (let at = 0; at < all.length; at += TYPED_CHARS) put({ text: all.slice(at, at + TYPED_CHARS).join("") });
+  });
+  return batches.filter((b) => b.length);
+}
+
+// What a screen shows, line by line, without colours, borders or spaces.
+const screenText = (content) => content.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[^@-~]*[@-~]/g, "")
+  .replace(/[^\S\n]|[\u2500-\u259f]/g, "");
+// How many times it shows `tail`, also when a client's box wraps it. A few
+// characters, such as a 2, could be anything: they count only on a line of
+// their own, as in a prompt, and not in "2. Yes".
+function countOf(shown, tail) {
+  if (!tail) return 0;
+  if (tail.length > 3) return shown.replaceAll("\n", "").split(tail).length - 1;
+  return shown.split("\n").filter((line) => line.endsWith(tail) && !/[\p{L}\p{N}]/u.test(line.slice(0, -tail.length))).length;
+}
+// How a client shows a long paste: [Pasted text #1], [Pasted Content 3001 chars].
+const pastes = (shown) => (shown.match(/\[Pasted/g) || []).length;
+const textTail = (text) => [...cleanText(text).replace(/[\s\u2500-\u259f]/g, "")].slice(-16).join("");
+
+// Whether `now` shows the text that `before` did not: its end once more, or
+// one more collapsed paste.
+const showsText = (before, now, tail) => countOf(now, tail) > countOf(before, tail) || pastes(now) > pastes(before);
+
+// Splits direct typing into requests. An Enter right behind text is a line
+// break for Codex, and Escape with a key behind it is Alt with that key:
+// each goes on its own. Returns the first request and leaves the rest.
+function takeTyped(keys) {
+  const alone = (p) => p.key === "enter" || p.key === "escape";
+  if (keys.length && alone(keys[0])) return keys.splice(0, 1);
+  const stop = keys.findIndex(alone);
+  return keys.splice(0, Math.min(stop < 0 ? keys.length : stop, TYPED_PIECES));
+}
+
+// The font size that shows `cols` columns in `width` px; `advance` is a
+// character's width at 1 px.
+const FONT = { min: 9, max: 15, least: 6, most: 28 };
+const fitFont = (width, cols, advance) =>
+  Math.max(FONT.min, Math.min(FONT.max, Math.floor((width / (cols * advance)) * 10) / 10));
+
+// The scroll offset that keeps [from, to] in view with `margin` around,
+// moving as little as possible.
+function scrollFor(offset, view, from, to, margin) {
+  if (to + margin <= view) return 0;
+  if (from - margin < offset) return Math.max(0, from - margin);
+  if (to + margin > offset + view) return to + margin - view;
+  return offset;
+}
+
 // ---------- terminals ----------
 
 // The screen of a launcher's session, as tmux shows it, and, when the host
 // allows it (`koine launcher --terminal control`), the keys typed into it.
 const terminalDialog = $("terminal-dialog");
-const terminal = { feed: null, launcher: null, session: null, text: "", keys: [], timer: null };
 
 // The 16 ANSI colours, then the 6×6×6 cube and the greys of 256.
 const ANSI = ["#1e1e1e", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5",
@@ -5358,91 +5558,539 @@ function renderScreen(s) {
   $("terminal-screen").replaceChildren(...nodes);
 }
 
-const terminalUrl = () =>
-  `/api/v1/admin/launchers/${encodeURIComponent(terminal.launcher.id)}/sessions/${encodeURIComponent(terminal.session.name)}`;
+// What the open terminal is: which session, its feed and what waits to go.
+// A new object each time, so late answers of the previous one go nowhere.
+let terminal = null;
+// Text not sent yet, by session, while the page lives.
+const terminalDrafts = new Map();
+const terminalFontKey = "koine.terminal.font";
+// A live feed repeats the screen every 10 s even if nothing changed.
+const TERMINAL_SILENCE = 25000;
+const TERMINAL_RETRY = [1000, 2000, 5000, 10000];
+
+const terminalUrl = (t) =>
+  `/api/v1/admin/launchers/${encodeURIComponent(t.id)}/sessions/${encodeURIComponent(t.name)}`;
+const terminalDraftKey = (t) => `${t.id} ${t.name}`;
+const terminalCanType = () => terminal?.link === "live" && terminal.access === "control";
 
 function openTerminal(launcher, session) {
-  closeTerminalFeed();
-  Object.assign(terminal, { launcher, session, text: "", keys: [] });
-  const control = launcher.terminal === "control";
-  $("terminal-title").textContent = `${hostName(launcher.host)}: ${clientNames.get(session.client) || session.client}`;
-  $("terminal-status").textContent = `tmux ${session.name} · connecting…`;
-  $("terminal-controls").hidden = !control;
-  $("terminal-screen").replaceChildren();
-  const feed = new EventSource(`${terminalUrl()}/screen`);
-  terminal.feed = feed;
-  feed.addEventListener("screen", (ev) => {
-    const s = JSON.parse(ev.data);
-    $("terminal-status").textContent = `tmux ${session.name} · ${s.cols}×${s.rows}${control ? "" : " · view only"}`;
-    renderScreen(s);
-  });
-  feed.addEventListener("closed", (ev) => {
-    $("terminal-status").textContent = `Stopped: ${ev.data}`;
-    closeTerminalFeed();
-  });
-  feed.onerror = () => {
-    if (feed.readyState === EventSource.CLOSED) {
-      $("terminal-status").textContent = "Not available: the host may not allow it, or the session closed.";
-    }
+  const hash = terminalHash(launcher.id, session.name);
+  if (location.hash !== hash) history[terminal ? "replaceState" : "pushState"]({ terminal: true }, "", hash);
+  showTerminal(launcher.id, session.name);
+}
+
+// Follows the address: Back, Forward, a bookmark, or signing in.
+function followAddress() {
+  if (!state.csrf) return;
+  const at = parseTerminalHash(location.hash);
+  if (!at) { hideTerminal(); return; }
+  if (terminal?.id !== at.id || terminal.name !== at.name) showTerminal(at.id, at.name);
+}
+window.addEventListener("popstate", followAddress);
+
+function showTerminal(id, name) {
+  if (terminal) dropTerminal();
+  terminal = {
+    id, name, startedAt: null, client: "", access: null, link: "connecting", seen: null, at: 0, frames: 0,
+    feed: null, retry: null, tries: 0, keys: [], sending: null, job: false, closed: false, follow: true, notice: null,
   };
-  terminalDialog.showModal();
-  if (control) $("terminal-screen").focus();
+  $("terminal-screen").replaceChildren();
+  $("terminal-screen").scrollTo(0, 0);
+  $("terminal-text").value = terminalDrafts.get(terminalDraftKey(terminal)) || "";
+  $("terminal-text").readOnly = false;
+  describeTerminal();
+  setLink("connecting");
+  if (!terminalDialog.open) terminalDialog.showModal();
+  sizeTerminalText();
+  fitTerminal();
+  // On a phone the keyboard waits until it is asked for.
+  $(coarsePointer.matches ? "terminal-title" : "terminal-screen").focus({ preventScroll: true });
+  connectTerminal(terminal, !state.launchersLoaded);
 }
 
-function closeTerminalFeed() {
-  terminal.feed?.close();
-  terminal.feed = null;
+// Stops looking at it. A message half way (text written, Enter to come)
+// ends on its own first.
+function dropTerminal() {
+  const t = terminal;
+  if (!t) return;
+  keepDraft();
+  terminal = null;
+  t.closed = true;
+  clearTimeout(t.retry);
+  disarmCtrlC();
+  if (!t.job) endFeed(t);
 }
-terminalDialog.addEventListener("close", () => { flushTerminal(); closeTerminalFeed(); });
 
-// What was typed goes out at most every 100 ms, in order.
-function queueTyped(piece) {
-  if (piece.text !== undefined) {
-    const last = terminal.keys.at(-1);
-    if (last?.text !== undefined) last.text += piece.text; else terminal.keys.push(piece);
-  } else {
-    terminal.keys.push(piece);
+function hideTerminal() {
+  dropTerminal();
+  if (terminalDialog.open) terminalDialog.close();
+  $("terminal-screen").replaceChildren();
+}
+
+// Closed by the reader: the address goes too.
+terminalDialog.addEventListener("close", () => {
+  // The event comes later: by then another one may be open.
+  if (!terminal || terminalDialog.open) return;
+  dropTerminal();
+  $("terminal-screen").replaceChildren();
+  if (!parseTerminalHash(location.hash)) return;
+  if (history.state?.terminal) history.back();
+  else history.replaceState(null, "", location.pathname + location.search);
+});
+$("terminal-back").addEventListener("click", () => terminalDialog.close());
+
+function endFeed(t) {
+  t.feed?.close();
+  t.feed = null;
+}
+
+function describeTerminal() {
+  const { launcher, session } = findSession(state.launchers, terminal.id, terminal.name);
+  if (session && !terminal.startedAt) terminal.startedAt = session.started_at;
+  if (session) terminal.client = session.client;
+  if (launcher) terminal.access = launcher.terminal;
+  const client = clientNames.get(terminal.client) || terminal.client;
+  terminal.title = session
+    ? `${projectName(session.project)} · ${client}`
+    : terminal.title || terminal.name;
+  terminal.where = launcher ? hostName(launcher.host) : terminal.where || terminal.id;
+  $("terminal-title").textContent = terminal.title;
+  $("terminal-controls").hidden = terminal.access !== "control";
+  hintTerminal();
+}
+
+const terminalClock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+// How the terminal is, in words, and what may be done about it.
+function setLink(link, why = "") {
+  terminal.link = link;
+  terminal.why = why;
+  const old = terminal.at ? `This is the screen from ${terminalClock(terminal.at)}. ` : "";
+  const list = () => { terminalDialog.close(); openSessions(); };
+  const text = {
+    connecting: "Connecting…",
+    live: terminal.access === "control" ? "Live" : "Live · view only",
+    old: "Not live",
+    ended: "Ended",
+    off: "Terminal off",
+  }[link];
+  const status = `${terminal.where} · ${text}`;
+  if ($("terminal-status").textContent !== status) $("terminal-status").textContent = status;
+  $("terminal-screen").dataset.old = String(link !== "live" && link !== "connecting");
+  linkNotice = link === "old" ? [`${old}${why} Trying again on its own.`, [["Try now", () => connectTerminal(terminal, true)]]]
+    : link === "ended" ? [`${why} ${old}`, [["Open sessions", list]]]
+      : link === "off" ? ["Its launcher does not show terminals: start it with --terminal view or control.", [["Open sessions", list]]]
+        : null;
+  drawNotice();
+  enableTerminal();
+}
+
+// The notice under the title: the link's, or else what happened to a message.
+let linkNotice = null;
+function drawNotice() {
+  const [text, actions] = linkNotice || terminal?.notice || ["", []];
+  $("terminal-notice").hidden = !text;
+  if ($("terminal-notice-text").textContent !== text) $("terminal-notice-text").textContent = text;
+  $("terminal-notice-actions").replaceChildren(...actions.map(([label, run]) => {
+    const b = button(label, run);
+    b.addEventListener("mousedown", (ev) => ev.preventDefault());
+    return b;
+  }));
+  $("terminal-notice-actions").hidden = !actions.length;
+}
+function tellTerminal(t, text, actions = []) {
+  if (t !== terminal) { if (text) flash(`${t.title}: ${text}`, true); return; }
+  t.notice = text ? [text, actions] : null;
+  drawNotice();
+}
+
+// Disabled for the eye and for readers, but the focus and the phone's
+// keyboard stay.
+function enableTerminal() {
+  const on = terminalCanType() && !terminal.job;
+  for (const b of $("terminal-controls").querySelectorAll("button")) b.setAttribute("aria-disabled", String(!on));
+}
+
+async function connectTerminal(t, reload) {
+  clearTimeout(t.retry);
+  t.retry = null;
+  endFeed(t);
+  if (reload && !await loadLaunchers()) {
+    if (t === terminal && state.csrf) retryTerminal(t, "koined does not answer.");
+    return;
   }
-  terminal.timer ??= setTimeout(flushTerminal, 100);
+  // Loading may have connected or closed it meanwhile.
+  if (t !== terminal || t.feed) return;
+  describeTerminal();
+  const { at, again } = findSession(state.launchers, t.id, t.name, t.startedAt);
+  if (at === "offline") { retryTerminal(t, "Its launcher is offline."); return; }
+  if (at === "ended") {
+    setLink("ended", again ? "This session ended; another one is open in the same project." : "This session is not open any more.");
+    return;
+  }
+  if (at === "off") { setLink("off"); return; }
+  const feed = new EventSource(`${terminalUrl(t)}/screen`);
+  t.feed = feed;
+  t.at ||= 0;
+  watchSilence(t);
+  feed.addEventListener("screen", (ev) => {
+    if (t.feed !== feed) return;
+    const s = JSON.parse(ev.data);
+    t.seen = s;
+    t.at = Date.now();
+    t.frames++;
+    t.tries = 0;
+    t.shown = screenText(s.content);
+    watchSilence(t);
+    if (t !== terminal) return;
+    if (t.link !== "live") setLink("live");
+    drawScreen();
+  });
+  feed.addEventListener("closed", () => { if (t.feed === feed) lostTerminal(t, "The launcher stopped sending it."); });
+  feed.onerror = () => { if (t.feed === feed) lostTerminal(t, "The connection was lost."); };
 }
 
-async function flushTerminal() {
-  clearTimeout(terminal.timer);
-  terminal.timer = null;
-  const input = terminal.keys.splice(0, 64);
-  if (!input.length || !terminal.session) return;
+function watchSilence(t) {
+  clearTimeout(t.retry);
+  t.retry = setTimeout(() => lostTerminal(t, "Nothing arrives from the session."), TERMINAL_SILENCE);
+}
+
+function lostTerminal(t, why) {
+  endFeed(t);
+  if (t === terminal) retryTerminal(t, why);
+}
+
+function retryTerminal(t, why) {
+  setLink("old", why);
+  clearTimeout(t.retry);
+  const wait = TERMINAL_RETRY[Math.min(t.tries++, TERMINAL_RETRY.length - 1)];
+  t.retry = setTimeout(() => connectTerminal(t, true), wait);
+}
+
+// After each reading of the launchers: the session may have ended, or its
+// host may have changed what it allows.
+function checkTerminal() {
+  const t = terminal;
+  if (!t || t.link !== "live") return;
+  const access = t.access;
+  describeTerminal();
+  const { at } = findSession(state.launchers, t.id, t.name, t.startedAt);
+  if (at !== "open") connectTerminal(t, false);
+  else if (t.access !== access) setLink("live");
+}
+
+// Back to the page or to the network: what is on screen may be old, and a
+// feed that slept on a phone can look open without being so.
+let hiddenAt = 0;
+function resumeTerminal() {
+  if (!terminal || !state.csrf || terminal.link === "ended" || terminal.link === "off") return;
+  terminal.tries = 0;
+  if (terminal.at) setLink("old", "Reconnecting.");
+  connectTerminal(terminal, true);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (Date.now() - hiddenAt > 3000) resumeTerminal();
+});
+window.addEventListener("pageshow", (ev) => { if (ev.persisted) resumeTerminal(); });
+window.addEventListener("online", resumeTerminal);
+window.addEventListener("offline", () => { if (terminal && terminal.link !== "ended" && terminal.link !== "off") lostTerminal(terminal, "This device is offline."); });
+
+// ---------- terminal: size and scroll ----------
+
+function terminalZoom() {
+  try { return Number(localStorage.getItem(terminalFontKey)) || null; } catch { return null; }
+}
+function setTerminalZoom(size) {
   try {
-    await api("POST", `${terminalUrl()}/keys`, { input });
-  } catch (e) {
-    if (e.status !== 401) $("terminal-status").textContent = `Not typed: ${e.message}`;
-  }
-  if (terminal.keys.length) terminal.timer ??= setTimeout(flushTerminal, 100);
+    if (size) localStorage.setItem(terminalFontKey, String(size)); else localStorage.removeItem(terminalFontKey);
+  } catch { /* it still holds for this page */ }
+  terminalZoomNow = size;
+  drawScreen();
 }
+let terminalZoomNow = terminalZoom();
+
+// A character's width at 1 px.
+function terminalAdvance() {
+  const probe = el("span", { text: "0".repeat(100) });
+  probe.style.cssText = "position:absolute;visibility:hidden;font-size:100px";
+  $("terminal-screen").append(probe);
+  // Not getBoundingClientRect: the dialog opens with a zoom.
+  const width = probe.offsetWidth / 10000;
+  probe.remove();
+  return width || 0.6;
+}
+
+function terminalFont() {
+  if (!terminal?.seen) return FONT.max;
+  const screen = $("terminal-screen");
+  const pad = parseFloat(getComputedStyle(screen).paddingLeft) * 2;
+  return terminalZoomNow || fitFont(screen.clientWidth - pad, terminal.seen.cols, terminalAdvance());
+}
+
+// Where the page itself left the scroll: any other place is the reader's.
+let ourScroll = "";
+const scrollPlace = () => `${$("terminal-screen").scrollLeft} ${$("terminal-screen").scrollTop}`;
+function scrollScreen(left, top) {
+  $("terminal-screen").scrollTo(left, top);
+  ourScroll = scrollPlace();
+}
+function drawScreen() {
+  if (!terminal?.seen) return;
+  const screen = $("terminal-screen");
+  const { scrollLeft, scrollTop } = screen;
+  renderScreen(terminal.seen);
+  screen.style.fontSize = `${terminalFont()}px`;
+  $("terminal-fit").setAttribute("aria-pressed", String(!terminalZoomNow));
+  if (terminal.follow) followCursor();
+  else scrollScreen(scrollLeft, scrollTop);
+}
+
+const cursorNode = () => $("terminal-screen").querySelector(".term-cursor");
+function followCursor() {
+  const screen = $("terminal-screen");
+  const cursor = cursorNode();
+  terminal.follow = true;
+  $("terminal-follow").hidden = true;
+  if (!cursor) return;
+  const box = screen.getBoundingClientRect();
+  const c = cursor.getBoundingClientRect();
+  const x = c.left - box.left + screen.scrollLeft;
+  const y = c.top - box.top + screen.scrollTop;
+  scrollScreen(
+    scrollFor(screen.scrollLeft, screen.clientWidth, x, x + c.width, c.width * 4),
+    scrollFor(screen.scrollTop, screen.clientHeight, y, y + c.height, c.height * 2),
+  );
+}
+
+// Whoever scrolls away from the cursor stays there until they come back.
+$("terminal-screen").addEventListener("scroll", () => {
+  if (scrollPlace() === ourScroll) return;
+  const cursor = cursorNode()?.getBoundingClientRect();
+  if (!cursor || !terminal) return;
+  const box = $("terminal-screen").getBoundingClientRect();
+  terminal.follow = cursor.left >= box.left && cursor.right <= box.right && cursor.top >= box.top && cursor.bottom <= box.bottom;
+  $("terminal-follow").hidden = terminal.follow;
+});
+$("terminal-follow").addEventListener("click", followCursor);
+const zoomBy = (step) => setTerminalZoom(Math.max(FONT.least, Math.min(FONT.most, Math.round(terminalFont()) + step)));
+$("terminal-smaller").addEventListener("click", () => zoomBy(-1));
+$("terminal-larger").addEventListener("click", () => zoomBy(1));
+$("terminal-fit").addEventListener("click", () => setTerminalZoom(null));
+new ResizeObserver(() => drawScreen()).observe($("terminal-screen"));
+
+// On phones the terminal takes the space the keyboard leaves.
+function fitTerminal() {
+  const box = terminalDialog.firstElementChild;
+  const vv = window.visualViewport;
+  const fits = terminalDialog.open && phoneWidth.matches && vv;
+  box.style.height = fits ? `${vv.height}px` : "";
+  box.style.top = fits ? `${vv.offsetTop}px` : "";
+  $("terminal-controls").dataset.keyboard = String(Boolean(fits && window.innerHeight - vv.height > 100));
+}
+window.visualViewport?.addEventListener("resize", fitTerminal);
+window.visualViewport?.addEventListener("scroll", fitTerminal);
+phoneWidth.addEventListener("change", fitTerminal);
+
+// ---------- terminal: typing ----------
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Direct typing goes out in order, one request at a time.
+function queueTyped(piece) {
+  const t = terminal;
+  if (!terminalCanType() || t.job) return;
+  const last = t.keys.at(-1);
+  if (piece.text !== undefined && last?.text !== undefined) last.text += piece.text; else t.keys.push(piece);
+  t.follow = true;
+  t.sending ??= sendTyped(t).finally(() => { t.sending = null; });
+}
+
+async function sendTyped(t) {
+  await pause(60);
+  while (t.keys.length) {
+    const input = takeTyped(t.keys);
+    try {
+      await api("POST", `${terminalUrl(t)}/keys`, { input });
+    } catch (e) {
+      // What was behind it would land out of place.
+      t.keys = [];
+      if (e.status !== 401) tellTerminal(t, `Not typed: ${e.message}`);
+      return;
+    }
+    // Codex joins an Enter less than 150 ms behind the text to it.
+    const next = t.keys[0]?.key;
+    await pause(next === "enter" || input[0].key === "escape" ? 250 : 40);
+  }
+}
+
+const shownWithin = (chars) => (chars > 200 ? 15000 : 5000);
+
+// Waits until the session shows what was written, and a little more: a
+// client busy with a long text takes an Enter for part of it. False when it
+// cannot tell.
+async function textShown(t, before, tail, chars) {
+  const start = Date.now();
+  let since = 0;
+  while (Date.now() - start < shownWithin(chars)) {
+    await pause(80);
+    if (!t.feed) { since = 0; continue; }
+    if (!showsText(before, t.shown || "", tail)) since = 0;
+    else if (!since) since = Date.now();
+    else if (Date.now() - since >= 400) return true;
+  }
+  return false;
+}
+
+// Writes the box's text, once, and with `enter` presses Enter behind it.
+async function sendTerminalText(enter) {
+  const t = terminal;
+  const box = $("terminal-text");
+  const text = box.value;
+  if (!terminalCanType() || t.job || !cleanText(text)) return;
+  if (joinsLines(text, t.client)) {
+    const client = clientNames.get(t.client) || t.client;
+    if (!await ask("Send it as one line?", `${client} would send the message at the first line break, so each one goes as a space. That breaks code and commands of several lines.`, "Send as one line", false)) return;
+    if (t !== terminal || !terminalCanType() || t.job) return;
+  }
+  t.job = true;
+  t.follow = true;
+  box.readOnly = true;
+  tellTerminal(t, "");
+  enableTerminal();
+  const current = () => t === terminal;
+  const release = (keep) => {
+    t.job = false;
+    if (t.closed) endFeed(t);
+    if (keep) terminalDrafts.set(terminalDraftKey(t), text); else terminalDrafts.delete(terminalDraftKey(t));
+    if (!current()) return;
+    box.readOnly = false;
+    box.value = keep ? text : "";
+    sizeTerminalText();
+    hintTerminal();
+    enableTerminal();
+  };
+  await t.sending;
+  const before = t.shown || "";
+  const batches = textBatches(text, t.client);
+  let written = 0;
+  try {
+    for (const input of batches) {
+      await api("POST", `${terminalUrl(t)}/keys`, { input });
+      written++;
+    }
+  } catch (e) {
+    release(true);
+    // Refused is certain; a lost answer is not.
+    const certain = e instanceof ApiError && !written;
+    tellTerminal(t, `${certain ? "Not sent" : "It may have been written only in part, or not at all"}: ${e.message}. Your text is still in the box.${certain ? "" : " Look at the session before sending it again."}`);
+    return;
+  }
+  if (!enter) { release(false); return; }
+  const back = ["Put the text back in the box", () => {
+    if (!current()) return;
+    box.value = text;
+    sizeTerminalText();
+    hintTerminal();
+    keepDraft();
+    tellTerminal(t, "");
+  }];
+  const press = ["Press Enter", () => { if (terminalCanType()) { tellTerminal(t, ""); queueTyped({ key: "enter" }); } }];
+  if (!await textShown(t, before, textTail(text), cleanText(text).length)) {
+    release(false);
+    tellTerminal(t, "Written, but the screen does not show it clearly, so Enter was not pressed. If you see your text there, press Enter.", [press, back]);
+    return;
+  }
+  try {
+    await api("POST", `${terminalUrl(t)}/keys`, { input: [{ key: "enter" }] });
+    release(false);
+  } catch (e) {
+    release(false);
+    tellTerminal(t, `The text is written, but Enter may not have been pressed: ${e.message}.`, [press]);
+  }
+}
+
+$("terminal-type").addEventListener("submit", (ev) => { ev.preventDefault(); sendTerminalText(true); });
+$("terminal-write").addEventListener("click", () => sendTerminalText(false));
+
+function keepDraft() {
+  if (!terminal || terminal.job) return;
+  const text = $("terminal-text").value;
+  if (text) terminalDrafts.set(terminalDraftKey(terminal), text); else terminalDrafts.delete(terminalDraftKey(terminal));
+}
+
+function sizeTerminalText() {
+  const box = $("terminal-text");
+  box.style.height = "auto";
+  box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+}
+
+function hintTerminal() {
+  const joins = joinsLines($("terminal-text").value, terminal?.client);
+  $("terminal-hint").dataset.warn = String(joins);
+  const text = joins
+    ? `Line breaks will go as spaces: ${clientNames.get(terminal.client) || terminal.client} would send the message at the first one.`
+    : coarsePointer.matches ? "" : "Enter sends · Shift+Enter adds a line. Or click the screen and type into it.";
+  if ($("terminal-hint").textContent !== text) $("terminal-hint").textContent = text;
+}
+$("terminal-text").addEventListener("input", () => { sizeTerminalText(); hintTerminal(); keepDraft(); });
+$("terminal-text").addEventListener("keydown", (ev) => {
+  if (ev.key !== "Enter" || ev.isComposing) return;
+  if (ev.ctrlKey || ev.metaKey || (!ev.shiftKey && !coarsePointer.matches)) {
+    ev.preventDefault();
+    $("terminal-type").requestSubmit();
+  }
+});
 
 const terminalKeys = {
   Enter: "enter", Escape: "escape", Tab: "tab", Backspace: "backspace",
   ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
 };
 $("terminal-screen").addEventListener("keydown", (ev) => {
-  if (terminal.launcher?.terminal !== "control" || ev.metaKey || ev.altKey) return;
+  // Shift+Tab leaves the screen: from there, Tab goes to the session.
+  if (terminal?.access !== "control" || ev.metaKey || ev.altKey || (ev.key === "Tab" && ev.shiftKey)) return;
   let piece = null;
-  if (ev.ctrlKey) piece = ev.key.toLowerCase() === "c" ? { key: "ctrl_c" } : null;
+  if (ev.ctrlKey) piece = ev.key.toLowerCase() === "c" && !String(getSelection()) ? { key: "ctrl_c" } : null;
   else if (terminalKeys[ev.key]) piece = { key: terminalKeys[ev.key] };
   else if (ev.key.length === 1) piece = { text: ev.key };
   if (!piece) return;
   ev.preventDefault();
   queueTyped(piece);
 });
-for (const b of document.querySelectorAll("#terminal-controls [data-key]")) {
-  b.addEventListener("click", () => { queueTyped({ key: b.dataset.key }); $("terminal-screen").focus(); });
+
+// Ctrl-C stops the client: the button asks for a second press, and not one
+// so close that it is the same tap.
+let ctrlCArmed = 0;
+let ctrlCTimer = null;
+const ctrlCButton = document.querySelector('#terminal-keys [data-key="ctrl_c"]');
+function disarmCtrlC() {
+  clearTimeout(ctrlCTimer);
+  ctrlCArmed = 0;
+  delete ctrlCButton.dataset.armed;
+  ctrlCButton.textContent = "Ctrl-C";
+  ctrlCButton.setAttribute("aria-label", "Control C");
 }
-$("terminal-type").addEventListener("submit", (ev) => {
-  ev.preventDefault();
-  const text = $("terminal-text").value;
-  if (!text) return;
-  queueTyped({ text });
-  $("terminal-text").value = "";
-});
+function pressCtrlC() {
+  const since = Date.now() - ctrlCArmed;
+  if (ctrlCArmed && since < 350) return;
+  if (ctrlCArmed) { disarmCtrlC(); queueTyped({ key: "ctrl_c" }); return; }
+  ctrlCArmed = Date.now();
+  ctrlCButton.dataset.armed = "true";
+  ctrlCButton.textContent = "Sure?";
+  ctrlCButton.setAttribute("aria-label", "Press again to send Control C");
+  ctrlCTimer = setTimeout(disarmCtrlC, 3000);
+}
+for (const b of document.querySelectorAll("#terminal-keys [data-key]")) {
+  b.addEventListener("click", () => {
+    if (b.getAttribute("aria-disabled") === "true") return;
+    if (b === ctrlCButton) { pressCtrlC(); return; }
+    disarmCtrlC();
+    queueTyped({ key: b.dataset.key });
+  });
+}
+// A key pressed with the finger or the mouse leaves the focus, and the
+// phone's keyboard, where they were.
+$("terminal-controls").addEventListener("mousedown", (ev) => { if (ev.target.closest("button")) ev.preventDefault(); });
 
 // ---------- group tasks ----------
 
@@ -5731,7 +6379,9 @@ setInterval(() => {
   if ($("quota-dialog").open) renderQuotaDialog();
   if (chatIsOpen()) renderChatHeader();
 }, 60000);
-setInterval(() => { if (state.csrf && (!$("view-agents").hidden || sessionsDialog.open)) loadLaunchers(); }, 10000);
+setInterval(() => {
+  if (state.csrf && !document.hidden && (!$("view-agents").hidden || chatIsOpen() || sessionsDialog.open || terminal?.link === "live")) loadLaunchers();
+}, 10000);
 // The feed brings each change; this read is the fallback.
 setInterval(() => { if (state.csrf) loadApprovals(); }, 30000);
 // A phone suspends a page in the background, feed included: catch up as

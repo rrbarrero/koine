@@ -14,6 +14,25 @@ uses [semantic versioning](https://semver.org/).
   a mount, a network or a variable, copies and checks the database, and puts
   the previous version back if the new one is not right. `--check` says what
   it would do.
+- Panel: **Agents** lists the open sessions of every host, and one tap opens
+  a session's terminal. A chat has a button for its agent's terminal.
+- Panel: each terminal has its own address, so reload, bookmarks and Back
+  work, also after signing in again.
+- Panel: the terminal's text size fits the width and can be changed; each
+  device remembers it.
+
+### Changed
+
+- Panel: on a phone the terminal fills the screen above the keyboard, with a
+  text box of several lines and one row of keys. **Send** writes the text and
+  presses Enter; Ctrl-C asks for a second press.
+- Panel: a terminal that loses the connection says how old its screen is and
+  reconnects by itself, and says when the session ended.
+
+### Fixed
+
+- Panel: text and Enter typed quickly into a Codex terminal were sent
+  together, and Codex added a line instead of sending the message.
 
 ## [0.30.0] - 2026-12-30
 
