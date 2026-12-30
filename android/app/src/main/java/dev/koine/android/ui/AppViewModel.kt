@@ -37,6 +37,7 @@ import dev.koine.android.data.model.LoginStepResult
 import dev.koine.android.data.model.MessageAttachment
 import dev.koine.android.data.model.NamespaceRecord
 import dev.koine.android.data.model.PendingAttachment
+import dev.koine.android.data.model.ProposalsOverview
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.SseEvent
 import dev.koine.android.data.push.FcmTokenHelper
@@ -110,6 +111,11 @@ data class AppUiState(
     val starredLimit: Int = 500,
     val isLoadingStarred: Boolean = false,
     val starredErrorMessage: String? = null,
+    // Proposals and roles
+    val proposalsOverview: ProposalsOverview? = null,
+    val proposalsSupported: Boolean = true,
+    val isLoadingProposals: Boolean = false,
+    val proposalsErrorMessage: String? = null,
     val drafts: Map<String, String> = emptyMap(),
     val pendingAttachments: Map<String, List<PendingAttachment>> = emptyMap(),
     val failedMessages: Map<String, List<FailedOutgoingMessage>> = emptyMap(),
@@ -1305,6 +1311,57 @@ class AppViewModel internal constructor(
         _uiState.update { it.copy(starredFilterChat = filterChat) }
     }
 
+    fun refreshProposals() {
+        viewModelScope.launch {
+            loadProposalsInternal(showLoading = true)
+        }
+    }
+
+    private suspend fun loadProposalsInternal(showLoading: Boolean) {
+        if (showLoading) {
+            _uiState.update { it.copy(isLoadingProposals = true, proposalsErrorMessage = null) }
+        }
+        when (val res = httpClient.fetchProposals()) {
+            is ApiResult.Success -> {
+                _uiState.update {
+                    it.copy(
+                        proposalsOverview = res.value,
+                        proposalsSupported = true,
+                        isLoadingProposals = false,
+                        proposalsErrorMessage = null,
+                    )
+                }
+            }
+            is ApiResult.Failure -> {
+                when (res.error) {
+                    is ApiError.Unauthorized -> {
+                        _uiState.update { it.copy(isLoadingProposals = false) }
+                        handleSessionExpired()
+                    }
+                    // Older koined: the feature is hidden, not an error.
+                    is ApiError.NotFound -> {
+                        _uiState.update {
+                            it.copy(
+                                proposalsOverview = null,
+                                proposalsSupported = false,
+                                isLoadingProposals = false,
+                                proposalsErrorMessage = null,
+                            )
+                        }
+                    }
+                    else -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingProposals = false,
+                                proposalsErrorMessage = formatGeneralError(res.error),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun refreshStarredMessages() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingStarred = true, starredErrorMessage = null) }
@@ -2092,6 +2149,11 @@ class AppViewModel internal constructor(
                     if (_uiState.value.showStarredScreen) {
                         refreshStarredMessages()
                     }
+                }
+            }
+            SseEvent.ProposalsChanged -> {
+                if (_uiState.value.proposalsSupported) {
+                    viewModelScope.launch { loadProposalsInternal(showLoading = false) }
                 }
             }
             is SseEvent.Message -> {

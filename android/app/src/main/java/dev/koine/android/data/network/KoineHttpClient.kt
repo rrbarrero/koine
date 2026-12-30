@@ -8,6 +8,7 @@ import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalDecisionRequest
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.ApproveProposalRequest
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.ConversationResponse
 import dev.koine.android.data.model.ConversationsActivityResponse
@@ -27,7 +28,10 @@ import dev.koine.android.data.model.LoginStepResult
 import dev.koine.android.data.model.MessageContextResponse
 import dev.koine.android.data.model.NamespaceRecord
 import dev.koine.android.data.model.PendingAttachment
+import dev.koine.android.data.model.ProposalChange
+import dev.koine.android.data.model.ProposalsOverview
 import dev.koine.android.data.model.PushTokenRequest
+import dev.koine.android.data.model.RejectProposalRequest
 import dev.koine.android.data.model.SessionResponse
 import dev.koine.android.data.model.StarredListResponse
 import dev.koine.android.data.model.StartSessionRequest
@@ -93,6 +97,13 @@ interface KoineApi {
     suspend fun starMessage(peer: String, direction: String, id: String): ApiResult<Unit>
     suspend fun unstarMessage(peer: String, direction: String, id: String): ApiResult<Unit>
     suspend fun fetchMessageContext(peer: String, direction: String, id: String): ApiResult<MessageContextResponse>
+    suspend fun fetchProposals(): ApiResult<ProposalsOverview>
+    suspend fun approveProposal(
+        id: String,
+        version: String,
+        changes: List<ProposalChange>? = null,
+    ): ApiResult<Unit>
+    suspend fun rejectProposal(id: String, reason: String = ""): ApiResult<Unit>
     suspend fun downloadAttachment(key: String, destFile: File): ApiResult<File>
     suspend fun fetchAdminAgents(): ApiResult<List<AdminAgentRecord>>
     suspend fun createDevice(name: String): ApiResult<CreateDeviceResponse>
@@ -575,6 +586,50 @@ class KoineHttpClient(
             .build()
         return execute(request) { _, rawBody ->
             KoineJson.decodeFromString<MessageContextResponse>(rawBody)
+        }
+    }
+
+    override suspend fun fetchProposals(): ApiResult<ProposalsOverview> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/proposals")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<ProposalsOverview>(rawBody)
+        }
+    }
+
+    override suspend fun approveProposal(
+        id: String,
+        version: String,
+        changes: List<ProposalChange>?,
+    ): ApiResult<Unit> {
+        val encodedId = encodePathSegment(id)
+        val payload = KoineJson.encodeToString(
+            ApproveProposalRequest(version = version, changes = changes),
+        )
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/proposals/$encodedId/approve")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        }
+    }
+
+    override suspend fun rejectProposal(id: String, reason: String): ApiResult<Unit> {
+        val encodedId = encodePathSegment(id)
+        val payload = KoineJson.encodeToString(RejectProposalRequest(reason = reason))
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/proposals/$encodedId/reject")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
         }
     }
 

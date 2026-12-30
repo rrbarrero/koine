@@ -397,6 +397,105 @@ data class StartSessionRequest(
     val firstMessage: String? = null,
 )
 
+@Serializable
+data class ProposalOpenTask(
+    val id: String = "",
+    val title: String = "",
+)
+
+@Serializable
+data class ProposalSnapshot(
+    val problem: String? = null,
+    val description: String? = null,
+    @SerialName("shown_name")
+    val shownName: String? = null,
+    val members: List<String>? = null,
+    val coordinator: String? = null,
+    val substitute: String? = null,
+    @SerialName("open_tasks")
+    val openTasks: List<ProposalOpenTask>? = null,
+    val role: String? = null,
+)
+
+@Serializable
+data class ProposalItem(
+    val kind: String = "",
+    val agent: String = "",
+    val role: String = "",
+    val group: String = "",
+    val description: String = "",
+    @SerialName("shown_name")
+    val shownName: String = "",
+    val members: List<String> = emptyList(),
+    val before: ProposalSnapshot = ProposalSnapshot(),
+    val now: ProposalSnapshot = ProposalSnapshot(),
+    val others: Boolean = false,
+    @SerialName("out_of_date")
+    val outOfDate: Boolean = false,
+)
+
+@Serializable
+data class ProposalChange(
+    val kind: String,
+    val agent: String? = null,
+    val role: String? = null,
+    val group: String? = null,
+    val description: String? = null,
+    @SerialName("shown_name")
+    val shownName: String? = null,
+    val members: List<String>? = null,
+)
+
+@Serializable
+data class Proposal(
+    val id: String,
+    val agent: String = "",
+    val state: String = "",
+    val reason: String = "",
+    val items: List<ProposalItem> = emptyList(),
+    @SerialName("created_at")
+    val createdAt: String = "",
+    @SerialName("expires_at")
+    val expiresAt: String? = null,
+    @SerialName("out_of_date")
+    val outOfDate: Boolean = false,
+    val version: String = "",
+    val edited: List<ProposalChange>? = null,
+    val note: String? = null,
+    @SerialName("decided_at")
+    val decidedAt: String? = null,
+    @SerialName("decided_by")
+    val decidedBy: String? = null,
+)
+
+@Serializable
+data class RoleRecord(
+    val agent: String,
+    val role: String = "",
+    @SerialName("updated_at")
+    val updatedAt: String = "",
+    @SerialName("updated_by")
+    val updatedBy: String = "",
+)
+
+@Serializable
+data class ProposalsOverview(
+    val open: List<Proposal> = emptyList(),
+    val decided: List<Proposal> = emptyList(),
+    val roles: List<RoleRecord> = emptyList(),
+)
+
+@Serializable
+data class ApproveProposalRequest(
+    val version: String,
+    val changes: List<ProposalChange>? = null,
+)
+
+@Serializable
+data class RejectProposalRequest(
+    val reason: String,
+)
+
 sealed interface ChatTarget {
     val key: String
     val favoriteKind: String
