@@ -57,6 +57,7 @@ pub fn card(id: &str) -> AgentCard {
         arch: None,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     }
 }
 

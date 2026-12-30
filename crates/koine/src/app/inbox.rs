@@ -182,6 +182,8 @@ pub struct Inbox {
     quota: Option<QuotaGate>,
     /// Where `koine wait` sees what is unread.
     unread: Option<Arc<dyn UnreadSignal>>,
+    /// When the agent last called a tool of koine.
+    last_call: Arc<std::sync::Mutex<Option<Instant>>>,
 }
 
 /// Why a message waits instead of starting a turn.
@@ -247,6 +249,7 @@ impl Inbox {
             last_refusal: Arc::default(),
             quota: None,
             unread: None,
+            last_call: Arc::default(),
         }
     }
 
@@ -547,6 +550,46 @@ impl Inbox {
             }
         }
         self.announce(&st);
+    }
+
+    /// The agent called a tool: it is not stuck in a prompt.
+    pub fn agent_called(&self) {
+        *self.last_call.lock().expect("last call") = Some(Instant::now());
+    }
+
+    /// Whether it called one in the last `span`.
+    pub fn called_within(&self, span: Duration) -> bool {
+        self.last_call
+            .lock()
+            .expect("last call")
+            .is_some_and(|at| at.elapsed() < span)
+    }
+
+    /// The messages the agent could have read by `now` and has not, for
+    /// noticing that it may be stuck. Not the informative ones, nor those
+    /// that wait for the turn limit or a quota pause. A client that takes
+    /// messages through its channel does not say whether it read them, so
+    /// only failed deliveries count there.
+    pub async fn left_unread(&self, now: DateTime<Utc>) -> Vec<String> {
+        if self.quota.as_ref().and_then(QuotaGate::pause).is_some() {
+            return Vec::new();
+        }
+        let st = self.state.lock().await;
+        let limited = st
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("turn limit reached"));
+        if self.pushes() && limited {
+            return Vec::new();
+        }
+        st.pending
+            .iter()
+            .filter(|m| !m.envelope.fyi)
+            .filter(|m| !self.keeps_copy() || !m.ack.is_settled())
+            .map(|m| m.envelope.id.as_str())
+            .filter(|id| st.held.get(*id).is_none_or(|until| *until <= now))
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Periodic retry: keeps draining while batches make progress.
@@ -964,6 +1007,30 @@ mod tests {
         let kept = inbox.take_pending(None).await;
         assert_eq!(kept.len(), CLAUDE_COPY_CAP);
         assert_eq!(kept[0].envelope.id.as_str(), "5");
+    }
+
+    #[tokio::test]
+    async fn what_is_left_unread_is_what_the_agent_could_have_read() {
+        let now = Utc::now();
+        let (pull, _) = inbox(FakeTarget::pull(), None);
+        pull.receive(inbound("m1", "peer", None)).await;
+        let mut copy = inbound("m2", "peer", None);
+        copy.envelope.fyi = true;
+        pull.receive(copy).await;
+        assert_eq!(pull.left_unread(now).await, ["m1"]);
+        pull.take_pending(None).await;
+        assert!(pull.left_unread(now).await.is_empty());
+
+        // Claude Code keeps a copy of what its channel already gave it.
+        let (claude, _) = inbox(FakeTarget::claude_like(), None);
+        claude.receive(inbound("m1", "peer", None)).await;
+        assert!(claude.left_unread(now).await.is_empty());
+
+        // Over the turn limit, a message waits for koine, not for the agent.
+        let busy = Inbox::new(Arc::new(FakeTarget::push(vec![])), None, Some("s".into()))
+            .with_turn_limit(0);
+        busy.receive(inbound("m1", "peer", None)).await;
+        assert!(busy.left_unread(now).await.is_empty());
     }
 
     fn acks(count: &std::sync::atomic::AtomicUsize) -> usize {

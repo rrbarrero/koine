@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use super::confirmations::Confirmations;
 use super::operator::{Operator, OperatorError};
 use super::proposals::Proposals;
+use super::waiting::Waiting;
 use crate::domain::operator::{Direction, OperatorMessage};
 use crate::domain::push::PushNotice;
 use crate::ports::{Clock, DeviceStore, PushError, PushSender};
@@ -42,6 +43,9 @@ pub struct PushFeed {
     /// Proposals open at the last read.
     proposed: HashSet<String>,
     confirmations: Option<Arc<Confirmations>>,
+    waiting: Option<(Arc<Waiting>, broadcast::Receiver<()>)>,
+    /// Waits at the last read.
+    stuck: HashSet<MessageId>,
     /// Approvals open at the last read.
     open: HashMap<MessageId, DateTime<Utc>>,
     queue: mpsc::Sender<PushNotice>,
@@ -65,6 +69,8 @@ impl PushFeed {
             proposals: None,
             proposed: HashSet::new(),
             confirmations: None,
+            waiting: None,
+            stuck: HashSet::new(),
             open: HashMap::new(),
             queue,
         };
@@ -86,6 +92,30 @@ impl PushFeed {
     pub fn with_unanswered(mut self, confirmations: Arc<Confirmations>) -> Self {
         self.confirmations = Some(confirmations);
         self
+    }
+
+    /// Announces each agent that may be stuck too, from now on.
+    #[must_use]
+    pub fn with_waiting(mut self, waiting: Arc<Waiting>) -> Self {
+        let ticks = waiting.follow();
+        self.waiting = Some((waiting, ticks));
+        self
+    }
+
+    /// One notification for each new wait, and another when it ends.
+    fn waits(&mut self) {
+        let Some((waiting, _)) = &self.waiting else {
+            return;
+        };
+        let (stuck, new) = waiting.announce();
+        let now = self.clock.now();
+        for id in new {
+            self.push(PushNotice::waiting(id.as_str(), now));
+        }
+        for id in self.stuck.difference(&stuck) {
+            self.push(PushNotice::waiting_resolved(id.as_str(), now));
+        }
+        self.stuck = stuck;
     }
 
     fn open_proposals(&self) -> Option<HashSet<String>> {
@@ -126,8 +156,12 @@ impl PushFeed {
                     Ok(()) | Err(RecvError::Lagged(_)) => self.approvals(),
                     Err(RecvError::Closed) => return,
                 },
-                tick = next_proposal(&mut self.proposals) => match tick {
+                tick = next_tick(&mut self.proposals) => match tick {
                     Ok(()) | Err(RecvError::Lagged(_)) => self.proposals(),
+                    Err(RecvError::Closed) => return,
+                },
+                tick = next_tick(&mut self.waiting) => match tick {
+                    Ok(()) | Err(RecvError::Lagged(_)) => self.waits(),
                     Err(RecvError::Closed) => return,
                 },
                 () = check, if !self.open.is_empty() => {
@@ -206,10 +240,10 @@ impl PushFeed {
     }
 }
 
-async fn next_proposal(
-    proposals: &mut Option<(Arc<Proposals>, broadcast::Receiver<()>)>,
+async fn next_tick<T>(
+    source: &mut Option<(Arc<T>, broadcast::Receiver<()>)>,
 ) -> Result<(), RecvError> {
-    match proposals {
+    match source {
         Some((_, ticks)) => ticks.recv().await,
         None => std::future::pending().await,
     }

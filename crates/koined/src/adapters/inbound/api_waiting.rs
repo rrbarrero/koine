@@ -1,0 +1,63 @@
+//! Agents that may be stuck: bridges report with their agent's token,
+//! administrators read. Commands may be private, so nothing is cached.
+
+use std::sync::Arc;
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, put};
+use axum::{Json, Router};
+use koine_protocol::waiting::WaitReport;
+use serde_json::json;
+
+use super::PublicState;
+use super::api_admin::{admin_error, session};
+use super::api_attachments::{caller, unauthorized};
+use super::api_operator::error;
+
+const MAX_BODY: usize = 64 * 1024;
+
+/// The routes, for bridges and for the operator.
+pub fn routes() -> Router<Arc<PublicState>> {
+    Router::new()
+        .route("/api/v1/waiting", put(report))
+        .route("/api/v1/admin/waiting", get(list))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+}
+
+fn no_store(body: impl IntoResponse) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], body).into_response()
+}
+
+async fn report(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    input: Result<Json<WaitReport>, JsonRejection>,
+) -> Response {
+    let Some(agent) = caller(&state, &headers) else {
+        return unauthorized();
+    };
+    if let Err(retry) = state.limits.take_waiting(&agent) {
+        return no_store((
+            [(header::RETRY_AFTER, retry.to_string())],
+            error(StatusCode::TOO_MANY_REQUESTS, "waiting report rate limit"),
+        ));
+    }
+    let Json(input) = match input {
+        Ok(i) => i,
+        Err(e) => return error(e.status(), e.body_text()),
+    };
+    match state.waiting.report(&agent, input) {
+        Ok(()) => no_store(StatusCode::NO_CONTENT),
+        Err(e) => error(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    no_store(Json(json!({ "waiting": state.waiting.list() })))
+}

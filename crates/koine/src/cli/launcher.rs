@@ -113,6 +113,7 @@ pub async fn run(args: &LauncherArgs, journal: &Journal) -> anyhow::Result<()> {
         arch,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     };
     let (bus, rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), cards)?;
     tracing::info!(%identity, "launcher running");

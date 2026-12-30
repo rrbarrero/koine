@@ -453,6 +453,13 @@ async fn bridge(
         approvals.push("opencode".to_owned());
     }
     let (os, arch) = koine_protocol::card::local_platform();
+    let watches = match (&api_url, &token) {
+        (Some(_), Some(_)) if built.target.supports_direct_push() => {
+            vec![koine_protocol::waiting::WATCH_UNDELIVERED.to_owned()]
+        }
+        (Some(_), Some(_)) => vec![koine_protocol::waiting::WATCH_UNREAD.to_owned()],
+        _ => Vec::new(),
+    };
     let card = AgentCard {
         id: agent_id.clone(),
         alias: Some(alias),
@@ -474,6 +481,7 @@ async fn bridge(
         arch,
         last_failure: last_failure.clone(),
         quota_pause: None,
+        watches,
     };
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
     let mqtt_bus = bus.clone();
@@ -617,6 +625,23 @@ async fn bridge(
     let intake = Intake::new(agent_id, args.allow_from.clone(), args.verify_mode());
     tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
     tokio::spawn(inbox.clone().run(inbox_rx));
+
+    let waits = koine::app::waiting::Waits::default();
+    if let (Some(api), Some(token)) = (&api_url, &token) {
+        let api = tls::http_client(&tls_config, Duration::from_secs(10)).and_then(|http| {
+            koine::adapters::waiting_http::HttpWaiting::new(http, api, token.clone())
+        });
+        match api {
+            Ok(api) => {
+                tokio::spawn(koine::app::waiting::watch_unread(
+                    inbox.clone(),
+                    waits.clone(),
+                ));
+                tokio::spawn(koine::app::waiting::tell(waits, Arc::new(api)));
+            }
+            Err(e) => tracing::warn!("koined will not know when the agent is stuck: {e:#}"),
+        }
+    }
 
     let _opencode_approvals = match opencode_approvals {
         Some(service_file) => {

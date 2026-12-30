@@ -48,6 +48,7 @@ pub fn card(
         arch: None,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     }
 }
 

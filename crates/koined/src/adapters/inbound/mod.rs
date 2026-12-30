@@ -16,6 +16,7 @@ mod api_reserves;
 pub mod api_starred;
 pub mod api_tasks;
 pub mod api_telemetry;
+pub mod api_waiting;
 pub mod card_watch;
 pub mod mqtt_hook;
 pub mod operator_link;
@@ -45,6 +46,7 @@ use crate::app::roster::Rosters;
 use crate::app::starred::Starred;
 use crate::app::tasks::Tasks;
 use crate::app::telemetry::Telemetry;
+use crate::app::waiting::Waiting;
 use rate_limit::HttpLimits;
 
 /// State of the public listener.
@@ -87,6 +89,8 @@ pub struct PublicState {
     pub tasks: Arc<Tasks>,
     /// The record of confirmations.
     pub confirmations: Arc<Confirmations>,
+    /// Agents that may be stuck.
+    pub waiting: Arc<Waiting>,
     /// Roles, and what agents propose.
     pub proposals: Arc<Proposals>,
 }
@@ -307,6 +311,7 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .merge(api_tasks::routes())
         .merge(api_proposals::routes())
         .merge(api_confirmations::routes())
+        .merge(api_waiting::routes())
         .route("/healthz", get(|| async { "ok" }))
         .merge(web::router())
         .with_state(state)

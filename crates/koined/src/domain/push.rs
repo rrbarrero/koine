@@ -24,6 +24,10 @@ pub enum PushKind {
     Proposal,
     /// Nobody answered an approval in time.
     Unanswered,
+    /// An agent may be stuck.
+    Waiting,
+    /// It no longer is.
+    WaitingResolved,
 }
 
 impl PushKind {
@@ -35,13 +39,15 @@ impl PushKind {
             Self::Message => "message",
             Self::Proposal => "proposal",
             Self::Unanswered => "unanswered",
+            Self::Waiting => "waiting",
+            Self::WaitingResolved => "waiting_resolved",
         }
     }
 
     /// Whether it should wake a sleeping device: only what shows a
     /// notification does.
     pub fn urgent(self) -> bool {
-        !matches!(self, Self::ApprovalResolved)
+        !matches!(self, Self::ApprovalResolved | Self::WaitingResolved)
     }
 }
 
@@ -98,6 +104,24 @@ impl PushNotice {
     pub fn unanswered(id: impl Into<String>, now: DateTime<Utc>) -> Self {
         Self {
             kind: PushKind::Unanswered,
+            id: id.into(),
+            expires_at: now + MESSAGE_TTL,
+        }
+    }
+
+    /// An agent that may be stuck until somebody looks.
+    pub fn waiting(id: impl Into<String>, now: DateTime<Utc>) -> Self {
+        Self {
+            kind: PushKind::Waiting,
+            id: id.into(),
+            expires_at: now + MESSAGE_TTL,
+        }
+    }
+
+    /// An agent that no longer is. It outlives the notice it takes back.
+    pub fn waiting_resolved(id: impl Into<String>, now: DateTime<Utc>) -> Self {
+        Self {
+            kind: PushKind::WaitingResolved,
             id: id.into(),
             expires_at: now + MESSAGE_TTL,
         }

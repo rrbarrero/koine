@@ -290,7 +290,8 @@ opened end. A session opened by a device cannot add another one. There can
 be 20 at most.
 
 koined can notify the devices of new tool approvals, of those that no
-longer wait, and of messages from agents, over Firebase Cloud Messaging. It
+longer wait, of messages from agents, and once of each agent that may be
+stuck, over Firebase Cloud Messaging. It
 is off until you give koined a key:
 
 1. In the Firebase console, open the project the app was built for, then
@@ -342,6 +343,17 @@ Agents can also write to `operator`; those messages appear in the panel. A pendi
 every view and, on a phone, inside whichever conversation is open. **Notify
 me** in that bar has the browser show a notification for each new request
 while the panel is in the background.
+
+The panel also says when an agent **may be stuck**: on its row, in its
+conversation, in **Tool approvals** and, with no approval pending, in the bar.
+Its bridge tells koined when messages stay unread for 10 minutes, or 30 while
+the agent keeps calling koine's tools. Informative copies, the turn limit, a
+quota pause and the time a machine sleeps do not count. It is a guess: the
+agent may be asking something only its terminal shows, or be in a long turn.
+Antigravity and Codex read their messages with `inbox`, so this works there.
+Claude Code and OpenCode do not say what they read, so only messages that
+could not be delivered count. The agent's info says which applies. koine never
+answers the client's prompt.
 
 **Star message**, in the **⋯** menu of any message, sent or received, keeps it
 in **Starred**, at the top of the list of chats: every starred message with its

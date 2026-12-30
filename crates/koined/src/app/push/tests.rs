@@ -367,3 +367,46 @@ async fn an_approval_nobody_answers_is_announced_once_more() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_wait_is_announced_once_and_taken_back_when_it_ends() {
+    use koine_protocol::waiting::{Wait, WaitKind, WaitReport};
+
+    let s = setup().await;
+    let live = Arc::new(LiveCards::default());
+    let card = serde_json::from_value(serde_json::json!({
+        "id": "ann", "namespace": "ns", "kind": "antigravity", "host": "h",
+        "cwd": "/w", "online": true, "since": "2026-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    live.apply(crate::app::live::CardChange::Updated(Box::new(card)));
+    let waiting = Arc::new(Waiting::new(live, s.world.clock.clone()));
+    let (feed, mut notices) = PushFeed::new(s.operator.clone(), s.world.clock.clone()).unwrap();
+    let mut feed = feed.with_waiting(waiting.clone());
+    let say = |waits| waiting.report(&s.agent, WaitReport { waits }).unwrap();
+    say(vec![Wait {
+        id: MessageId::parse("w1").unwrap(),
+        kind: WaitKind::Unread,
+        since: s.world.clock.now(),
+        tool: None,
+        command: None,
+        count: 2,
+        announced: false,
+    }]);
+    feed.waits();
+    feed.waits();
+    say(vec![]);
+    feed.waits();
+    feed.waits();
+    let mut sent = Vec::new();
+    while let Ok(n) = notices.try_recv() {
+        sent.push((n.kind, n.id));
+    }
+    assert_eq!(
+        sent,
+        [
+            (PushKind::Waiting, "w1".to_owned()),
+            (PushKind::WaitingResolved, "w1".to_owned())
+        ]
+    );
+}

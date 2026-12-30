@@ -1113,6 +1113,7 @@ impl McpServer {
         hint: Option<&str>,
         flush: bool,
     ) {
+        self.service.inbox().agent_called();
         if let Some(session) = self.caller_session(ctx, hint) {
             if flush {
                 self.service.inbox().observe_session(&session).await;

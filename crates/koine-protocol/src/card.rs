@@ -109,6 +109,11 @@ pub struct AgentCard {
     /// below its reserve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_pause: Option<crate::reserve::QuotaPause>,
+    /// What this bridge can notice when its agent may be stuck: the
+    /// `WATCH_*` of [`crate::waiting`]. Empty in older bridges and without
+    /// koined.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watches: Vec<String>,
 }
 
 /// A bridge run that ended with an error.

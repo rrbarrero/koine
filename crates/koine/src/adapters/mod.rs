@@ -27,4 +27,5 @@ pub mod tls;
 pub mod tmux;
 pub mod unread_file;
 pub mod wait_presence;
+pub mod waiting_http;
 pub mod wake;

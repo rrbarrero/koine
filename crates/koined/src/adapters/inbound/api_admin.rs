@@ -711,6 +711,7 @@ struct Feed {
     task_changes: tokio::sync::broadcast::Receiver<()>,
     proposal_changes: tokio::sync::broadcast::Receiver<()>,
     confirmation_changes: tokio::sync::broadcast::Receiver<()>,
+    waiting_changes: tokio::sync::broadcast::Receiver<()>,
     /// Last pending list sent, so an unchanged list is not sent again.
     sent_approvals: Option<String>,
     operator: Arc<Operator>,
@@ -858,6 +859,13 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
                     ),
                     Err(RecvError::Closed) => return None,
                 },
+                // And which agents may be stuck.
+                tick = feed.waiting_changes.recv() => match tick {
+                    Ok(()) | Err(RecvError::Lagged(_)) => feed.pending.push_back(
+                        Event::default().event("waiting").data("changed"),
+                    ),
+                    Err(RecvError::Closed) => return None,
+                },
                 // And the proposals and roles.
                 tick = feed.proposal_changes.recv() => match tick {
                     Ok(()) | Err(RecvError::Lagged(_)) => feed.pending.push_back(
@@ -884,7 +892,8 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
 /// whenever they change, `starred` for each star put on a message or taken
 /// from it, `tasks` whenever the group tasks change and
 /// `proposals` whenever proposals or roles do, and `confirmations` when
-/// what stays in the agents' clients does.
+/// what stays in the agents' clients does, and `waiting` when the agents
+/// that may be stuck do.
 pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return error(&e);
@@ -908,6 +917,7 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
         task_changes: state.tasks.follow(),
         proposal_changes: state.proposals.follow(),
         confirmation_changes: state.confirmations.follow(),
+        waiting_changes: state.waiting.follow(),
         host_labels: state.host_labels.clone(),
         sent_approvals: None,
         operator: state.operator.clone(),

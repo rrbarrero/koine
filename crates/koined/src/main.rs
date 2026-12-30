@@ -35,6 +35,7 @@ use koined::app::roster::{CardReads, Rosters};
 use koined::app::starred::Starred;
 use koined::app::tasks::{Tasks, keep_reconciled, notify};
 use koined::app::telemetry::{BROKER_QUEUE, BrokerEvents, Retention, Telemetry, run_retention};
+use koined::app::waiting::Waiting;
 use koined::config::{Config, read_secret_file};
 use koined::domain::flood::FloodPolicy;
 use koined::domain::rate::Rate;
@@ -235,6 +236,7 @@ async fn main() -> anyhow::Result<()> {
         cfg.confirmations,
         cfg.confirmations_days,
     ));
+    let waiting = Arc::new(Waiting::new(live.clone(), clock.clone()));
     let push = push_sender(&cfg)?;
     if let Some(sender) = &push {
         // Following starts here, before anything can arrive.
@@ -242,6 +244,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(
             feed.with_proposals(proposals.clone())
                 .with_unanswered(confirmations.clone())
+                .with_waiting(waiting.clone())
                 .run(),
         );
         tokio::spawn(deliver(
@@ -326,6 +329,7 @@ async fn main() -> anyhow::Result<()> {
         tasks: tasks.clone(),
         proposals: proposals.clone(),
         confirmations: confirmations.clone(),
+        waiting: waiting.clone(),
     });
     tokio::spawn(wake_at_resets(
         live.clone(),
@@ -348,6 +352,7 @@ async fn main() -> anyhow::Result<()> {
             if let Err(e) = confirmations.sweep_unanswered() {
                 tracing::warn!("could not read what nobody answered: {e}");
             }
+            waiting.sweep();
             if let Err(e) = confirmations.prune() {
                 tracing::warn!("could not drop old confirmations: {e}");
             }

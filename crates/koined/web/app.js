@@ -44,6 +44,9 @@ const state = {
   summaryWindow: "24h", // window of the Activity view: 1h, 24h, 7d or 30d
   usagePairs: false, // whether every message pair shows, not just the busiest
   unanswered: [],      // approvals nobody answered in time, latest first
+  waiting: [],         // agents that may be stuck, oldest first: { agent, id, kind, since, tool, command, count }
+  seenWaits: null,     // ids already shown; null before the first read
+  hiddenWaits: new Set(), // ids the person took off the banner
   unseen: new Map(),   // "<ns>:<id>" -> confirmations that stayed in its client: { count, first, last }
   proposals: null,     // GET /api/v1/admin/proposals: { open, decided, roles }
   tasks: null,         // GET /api/v1/admin/tasks: { tasks, coordinators, capabilities, capability_names, limits }
@@ -164,6 +167,8 @@ function showLogin() {
   state.approvalExpiry = null;
   state.approvals = [];
   state.unanswered = [];
+  state.waiting = [];
+  state.seenWaits = null;
   state.approvalsInitialized = false;
   state.seenApprovals.clear();
   for (const n of state.openNotifications.values()) { try { n.close(); } catch { /* ignore */ } }
@@ -364,6 +369,7 @@ function startFeed() {
   feed.addEventListener("tasks", () => loadTasks());
   feed.addEventListener("proposals", () => loadProposals());
   feed.addEventListener("confirmations", () => { loadUnseen(); loadUnanswered(); refreshRequestsSoon(); });
+  feed.addEventListener("waiting", () => loadWaiting());
   feed.addEventListener("approvals", (ev) => {
     // Newer than any read still in flight.
     state.approvalsRead++;
@@ -1181,6 +1187,7 @@ function agentFacts(row) {
     agent?.machine && ["Machine", agent.machine],
     ["Access", agent ? (agent.enabled ? `Enabled, token generation ${agent.generation}` : "Disabled") : "Not enrolled"],
     card && ["Signature", key.text],
+    card?.online && !card.launcher && ["If it gets stuck", watchText(card)],
     card?.last_failure && ["Last failure", `${fmtAge(Date.now() - Date.parse(card.last_failure.at))}: ${card.last_failure.error}`, fmtTime(card.last_failure.at)],
   ].filter(Boolean);
 }
@@ -1268,6 +1275,7 @@ function renderAgentRow(row, entry, showNamespace) {
     pendingItems.length ? approvalRowButton(id, pendingItems) : null,
     agent && !agent.enabled ? el("span", { class: "flag", "data-tone": "danger", text: "Disabled" }) : null,
     unansweredOf(id).length && !selecting ? unansweredFlag(id, displayName) : null,
+    waitsOf(id).length && !selecting ? waitingFlag(row, entry, displayName) : null,
     state.unseen.has(id) && !selecting ? (() => {
       const b = button("Confirmations do not reach you", () => openApprovals(id));
       b.classList.add("unseen-flag");
@@ -2654,7 +2662,7 @@ function renderChatHeader() {
       el("span", { class: "truncate", text: [client, hostName(card.host)].filter(Boolean).join(" on ") })]
     : ["No card"]));
   renderChatQuota(id, card);
-  $("chat-unseen").replaceChildren(...[unseenNotice(id)].filter(Boolean));
+  $("chat-unseen").replaceChildren(...[...waitsOf(id).map((w) => waitNotice(w)), unseenNotice(id)].filter(Boolean));
   renderChatApproval(id);
   $("chat-send").disabled = !online;
   $("chat-attach").hidden = !state.chat.attachments;
@@ -4657,8 +4665,10 @@ function renderApprovalBanner(now = Date.now()) {
     badgeEl.hidden = true;
   }
   if (!count) {
-    banner.hidden = true;
-    banner.replaceChildren();
+    const waits = state.waiting.filter((w) => !state.hiddenWaits.has(w.id));
+    banner.hidden = !waits.length;
+    banner.replaceChildren(...(waits.length ? [waitBanner(waits)] : []));
+    if (waits.length) document.title = `(${waits.length}) koine`;
     return;
   }
   const oldest = active[0];
@@ -4834,6 +4844,7 @@ function renderPendingApprovals(focusDeny = false) {
   }
 
   $("approvals-unanswered").replaceChildren(...unansweredOf(state.approvalPeer).map((c) => unansweredNotice(c)));
+  $("approvals-waiting").replaceChildren(...waitsOf(state.approvalPeer).map((w) => waitNotice(w)));
   const drafts = new Map(Array.from(approvalsList.querySelectorAll("[data-approval-reason]"),
     (input) => [input.dataset.approvalReason, input.value]));
 
@@ -7400,6 +7411,109 @@ async function dismissUnanswered(c) {
   loadUnanswered();
 }
 
+// ----- agents that may be stuck -----
+
+function waitsOf(id) {
+  return state.waiting.filter((w) => w.agent === id);
+}
+
+async function loadWaiting() {
+  try {
+    state.waiting = (await api("GET", "/api/v1/admin/waiting")).waiting;
+  } catch (e) {
+    // An older koined does not know.
+    if (e.status !== 404) return;
+    state.waiting = [];
+  }
+  notifyNewWaits();
+  state.seenWaits = new Set(state.waiting.map((w) => w.id));
+  renderAgents();
+  renderApprovalBanner();
+  if (chatIsOpen()) renderChatHeader();
+  if (approvalsDialog.open) renderPendingApprovals(false);
+}
+
+function waitText(w) {
+  const at = new Date(w.since);
+  const since = at.toDateString() === new Date().toDateString()
+    ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : fmtTime(w.since);
+  if (w.kind === "unread") return `${plural(w.count, "message")} unread since ${since}. It may be waiting for you in its terminal.`;
+  return `It may be waiting for you in its terminal since ${since}.`;
+}
+
+// Opens its terminal if its launcher shows it; null when there is none.
+function waitTerminal(id) {
+  for (const entry of state.entries) {
+    const row = entry.all.find((r) => r.id === id);
+    if (row && agentTerminals(row, entry).length) return () => { approvalsDialog.close(); openAgentTerminal(row, entry); };
+  }
+  return null;
+}
+
+function waitAction(id) {
+  const open = waitTerminal(id);
+  return open ? button("Open its terminal", open, "primary")
+    : el("p", { class: "w-full text-xs", text: `Its terminal does not open from here: look at it on ${hostName(state.cards.get(id)?.host || "") || "its machine"}.` });
+}
+
+function waitNotice(w) {
+  return el("div", { class: "unseen", role: "status" },
+    el("div", { class: "min-w-0 grow basis-60" },
+      el("p", { text: waitText(w) }),
+      w.command ? el("p", { class: "font-mono text-xs wrap-anywhere" }, shownText(w.command)) : w.tool ? el("p", { class: "font-mono text-xs", text: w.tool }) : null),
+    waitAction(w.agent));
+}
+
+function waitingFlag(row, entry, displayName) {
+  const terminal = agentTerminals(row, entry).length;
+  const b = button("May be waiting for you", () => terminal ? openAgentTerminal(row, entry) : openChat(row.id));
+  b.classList.add("unseen-flag");
+  b.setAttribute("aria-label", `${displayName} may be waiting for you: open its ${terminal ? "terminal" : "conversation"}`);
+  return b;
+}
+
+function waitBanner(waits) {
+  const [w] = waits;
+  const open = waitTerminal(w.agent);
+  return el("div", { class: "approval-banner-inner" },
+    el("div", { class: "approval-banner-lead" },
+      el("span", { class: "approval-pulse", "aria-hidden": "true" }),
+      el("div", { class: "grid min-w-0 flex-1 gap-0.5" },
+        el("div", { class: "flex flex-wrap items-center gap-x-2 gap-y-1" },
+          el("strong", { class: "text-sm font-semibold", text: `${peerDisplayName(w.agent)} may be stuck` }),
+          waits.length > 1 ? el("span", { class: "approval-count-pill tabular-nums", text: `1 of ${waits.length}` }) : null),
+        el("p", { class: "text-xs", text: waitText(w) }))),
+    el("div", { class: "approval-banner-actions" },
+      notifyOffered()
+        ? el("button", { type: "button", class: "btn approval-notify-btn", "data-variant": "ghost", "data-size": "sm",
+          onclick: enableApprovalNotifications, text: "Notify me" })
+        : null,
+      button("Hide", () => { state.hiddenWaits.add(w.id); renderApprovalBanner(); }, "ghost"),
+      el("button", { type: "button", class: "btn approval-review-btn",
+        onclick: () => { if (open) open(); else openChat(w.agent); }, text: open ? "Open its terminal" : "Open its chat" })));
+}
+
+function notifyNewWaits() {
+  if (!state.seenWaits || document.hasFocus()) return;
+  if (!("Notification" in window) || Notification.permission !== "granted" || !approvalNotifyEnabled()) return;
+  for (const w of state.waiting) {
+    if (state.seenWaits.has(w.id)) continue;
+    try {
+      // Without the command: a notification may show on a locked screen.
+      const n = new Notification(`${peerDisplayName(w.agent)} may be stuck`, { body: waitText(w), tag: w.id });
+      n.onclick = () => { window.focus(); openChat(w.agent); n.close(); };
+    } catch { /* ignore notification errors */ }
+  }
+}
+
+// What koine would notice if this agent got stuck, for its details.
+function watchText(card) {
+  const watches = card.watches || [];
+  if (watches.includes("unread")) return "Tells you if messages stay unread";
+  if (watches.includes("undelivered")) return "Tells you only of messages it could not deliver: this client does not say what it read";
+  return "Does not tell you: its bridge is older";
+}
+
 // ---------- group tasks ----------
 
 // The operator writes a task for a group; its coordinator (an agent) splits
@@ -7682,6 +7796,7 @@ function refreshAll() {
   loadProposals();
   loadUnseen();
   loadUnanswered();
+  loadWaiting();
 }
 
 setInterval(() => { if (state.csrf && !$("view-agents").hidden) loadAgents(); }, 30000);

@@ -46,6 +46,13 @@ uses [semantic versioning](https://semver.org/).
   to try again** and **Dismiss**. Asking again sends the agent a message and
   approves nothing: its new request is answered as any other. Your devices
   get one notification for each.
+- koined, the panel and the notifications tell you when an agent may be
+  stuck: it has left messages unread for 10 minutes (30 if it keeps calling
+  koine's tools). The notice says since when and opens the agent's terminal
+  if its launcher shows it. Needs bridges of this version; an agent's info
+  says what its bridge can notice.
+- API: `GET /api/v1/admin/waiting`, the `waiting` event and the `waiting`
+  and `waiting_resolved` notifications.
 
 ### Changed
 

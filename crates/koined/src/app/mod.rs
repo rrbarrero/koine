@@ -21,6 +21,7 @@ pub mod roster;
 pub mod starred;
 pub mod tasks;
 pub mod telemetry;
+pub mod waiting;
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -238,6 +238,7 @@ fn connect_agent_with_wake(
         arch,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     };
     let fast = BusOptions {
         reconnect_base: Duration::from_millis(200),
@@ -2456,6 +2457,7 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
         arch: None,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     };
     let (bus, rx) =
         MqttBus::connect(&connection(&identity, &token), card, BusOptions::default()).unwrap();
@@ -2683,6 +2685,7 @@ async fn the_panel_sees_and_types_into_a_launcher_sessions_terminal() {
         arch: None,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     };
     let (bus, rx) =
         MqttBus::connect(&connection(&identity, &token), card, BusOptions::default()).unwrap();
@@ -2910,6 +2913,7 @@ async fn the_panel_fits_a_session_reads_its_history_and_types_each_request_once(
         arch: None,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     };
     let (bus, rx) =
         MqttBus::connect(&connection(&identity, &token), card, BusOptions::default()).unwrap();

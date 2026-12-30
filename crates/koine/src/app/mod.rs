@@ -11,4 +11,5 @@ pub mod role;
 pub mod service;
 pub mod task_work;
 pub mod telemetry;
+pub mod waiting;
 pub mod wake;

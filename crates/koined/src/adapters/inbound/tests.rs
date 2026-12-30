@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 mod confirmations;
 mod proposals;
+mod waiting;
 
 use super::rate_limit::{Cidr, HttpLimits};
 use super::{PublicState, mqtt_hook, public_router};
@@ -186,6 +187,10 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
             live.clone(),
             crate::domain::confirmation::Keep::Full,
             30,
+        )),
+        waiting: Arc::new(crate::app::waiting::Waiting::new(
+            live.clone(),
+            world.clock.clone(),
         )),
         proposals: Arc::new(crate::app::proposals::Proposals::new(
             world.store.clone(),
@@ -1230,6 +1235,7 @@ fn panel_card(ns: &str, id: &str, online: bool) -> koine_protocol::AgentCard {
         arch: None,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     }
 }
 
@@ -2165,6 +2171,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
         arch: None,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     };
     api.live.apply(CardChange::Updated(Box::new(card.clone())));
     let uri = "/api/v1/admin/conversations/team:m-bob";
@@ -2774,6 +2781,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             arch: None,
             last_failure: None,
             quota_pause: None,
+            watches: Vec::new(),
         })));
     }
     let (status, _, body) = call_raw(
@@ -2907,6 +2915,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             arch: None,
             last_failure: None,
             quota_pause: None,
+            watches: Vec::new(),
         })));
     }
     let claim = |id: &str, from: &str, signed: bool| {
@@ -3010,6 +3019,7 @@ async fn a_groups_mode_decides_who_a_message_reaches() {
             arch: None,
             last_failure: None,
             quota_pause: None,
+            watches: Vec::new(),
         })));
     }
     let groups = get(&api, &s, "/api/v1/admin/groups").await;
@@ -3179,6 +3189,7 @@ async fn agents_are_told_when_their_groups_change() {
             arch: None,
             last_failure: None,
             quota_pause: None,
+            watches: Vec::new(),
         })));
     }
     let sent = || {
@@ -3427,6 +3438,7 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
             arch: None,
             last_failure: None,
             quota_pause: None,
+            watches: Vec::new(),
         })));
     }
     let uri = "/api/v1/admin/messages";
@@ -4193,6 +4205,7 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
         arch: Some("x86_64".into()),
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     };
     let info = LauncherInfo {
         clients: vec!["codex".into()],
@@ -4374,6 +4387,7 @@ async fn the_panel_watches_and_types_into_a_terminal_only_as_the_host_allows() {
         arch: None,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     };
     let set = |terminal| {
         api.live
@@ -4577,6 +4591,7 @@ async fn the_panel_fits_reads_history_and_types_once_per_request_only_where_the_
         arch: None,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     };
     let set = |terminal, features: &[&str]| {
         api.live
@@ -5426,6 +5441,7 @@ fn online(ns: &str, id: &str) -> koine_protocol::AgentCard {
         arch: None,
         last_failure: None,
         quota_pause: None,
+        watches: Vec::new(),
     }
 }
 
