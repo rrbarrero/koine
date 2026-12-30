@@ -1704,3 +1704,49 @@ async fn what_was_approved_in_the_panel_is_not_asked_twice() {
     assert_eq!(pane.0.lock().unwrap().1, Some(true));
     http.abort();
 }
+
+#[test]
+fn a_question_nobody_would_see_becomes_a_message() {
+    let refused = |tool: &str, unattended: bool| question_refusal(&input(tool), || unattended);
+    let Some(HookDecision::Deny { reason }) = refused(QUESTION_TOOL, true) else {
+        panic!("refused");
+    };
+    for part in ["`operator`", "Do not ask again here", "end your turn"] {
+        assert!(reason.contains(part), "{reason}");
+    }
+    assert_eq!(refused(QUESTION_TOOL, false), None, "somebody is there");
+    assert_eq!(refused("run_command", true), None);
+}
+
+#[test]
+fn with_the_bridge_gone_nothing_waits_in_an_empty_terminal() {
+    let ask = || Some(HookDecision::Ask);
+    let denied = unseen_prompt(ask(), true, || true);
+    assert!(matches!(denied, Some(HookDecision::Deny { reason }) if reason.contains("NOT run")));
+    assert_eq!(
+        unseen_prompt(ask(), true, || false),
+        ask(),
+        "somebody sees it"
+    );
+    assert_eq!(
+        unseen_prompt(ask(), false, || true),
+        ask(),
+        "the bridge answers"
+    );
+    let approved = Some(HookDecision::AutoApprove);
+    assert_eq!(
+        unseen_prompt(approved, true, || true),
+        Some(HookDecision::AutoApprove)
+    );
+}
+
+#[tokio::test]
+async fn a_bridge_that_died_does_not_serve() {
+    let dir = directory();
+    assert!(!served(dir.path()).await);
+    let socket = ApprovalSocket::bind(dir.path()).unwrap();
+    assert!(served(dir.path()).await);
+    drop(socket);
+    drop(UnixListener::bind(dir.path().join(SOCKET)).unwrap());
+    assert!(!served(dir.path()).await, "only its socket is left");
+}

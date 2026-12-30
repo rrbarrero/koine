@@ -28,22 +28,27 @@ pub struct OwnPane {
     pub(super) client: Option<Vec<u32>>,
 }
 
-/// The pane of `out`, lines of [`FORMAT`], that runs one of `mine`.
-fn pick(out: &str, mine: &[u32]) -> Option<String> {
+/// The pane of `out`, lines of [`format`], that runs one of `mine`, and
+/// whether somebody is attached to its session on the host.
+fn pick(out: &str, mine: &[u32]) -> Option<(String, bool)> {
     out.lines().find_map(|line| {
         let mut parts = line.split('\t');
         let (pid, pane, session) = (parts.next()?, parts.next()?, parts.next()?);
         let marked = parts.next() == Some("1");
+        let attended = parts.next().is_none_or(|n| n != "0");
         let own = pid.parse().is_ok_and(|pid| mine.contains(&pid));
         let named = pane
             .strip_prefix('%')
             .is_some_and(|n| n.parse::<u32>().is_ok());
-        (own && marked && named && session.starts_with(SESSION_PREFIX)).then(|| pane.to_owned())
+        (own && marked && named && session.starts_with(SESSION_PREFIX))
+            .then(|| (pane.to_owned(), attended))
     })
 }
 
 fn format() -> String {
-    format!("#{{pane_pid}}\t#{{pane_id}}\t#{{session_name}}\t#{{{ANSWERS_MARK}}}")
+    format!(
+        "#{{pane_pid}}\t#{{pane_id}}\t#{{session_name}}\t#{{{ANSWERS_MARK}}}\t#{{session_attached}}"
+    )
 }
 
 fn tmux(socket: Option<&str>, args: &[&str]) -> anyhow::Result<String> {
@@ -64,14 +69,27 @@ fn tmux(socket: Option<&str>, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-impl FindPane for OwnPane {
-    fn find(&self) -> Option<Box<dyn Pane>> {
+impl OwnPane {
+    fn look(&self) -> Option<(String, bool)> {
         let socket = self.socket.as_deref();
         let panes = tmux(socket, &["list-panes", "-a", "-F", &format()]).ok()?;
         let client = self.client.clone().unwrap_or_else(ancestors);
+        pick(&panes, &client)
+    }
+
+    /// Whether the client is in a session where the panel may type and
+    /// nobody is attached on the host: whatever it asks there, only the
+    /// panel can see it.
+    pub fn unattended(&self) -> bool {
+        self.look().is_some_and(|(_, attended)| !attended)
+    }
+}
+
+impl FindPane for OwnPane {
+    fn find(&self) -> Option<Box<dyn Pane>> {
         Some(Box::new(TmuxPane {
             socket: self.socket.clone(),
-            pane: pick(&panes, &client)?,
+            pane: self.look()?.0,
         }))
     }
 }
@@ -104,9 +122,11 @@ mod tests {
 
     #[test]
     fn only_a_marked_session_of_a_launcher_is_used() {
-        let line = |session: &str, mark: &str| format!("100\t%7\t{session}\t{mark}\n");
+        let line = |session: &str, mark: &str| format!("100\t%7\t{session}\t{mark}\t0\n");
         let good = line("koine-antigravity-shop-0a1b2c", "1");
-        assert_eq!(pick(&good, &[90, 100]), Some("%7".into()));
+        assert_eq!(pick(&good, &[90, 100]), Some(("%7".into(), false)));
+        let attended = good.replace("\t0\n", "\t1\n");
+        assert_eq!(pick(&attended, &[100]), Some(("%7".into(), true)));
         assert_eq!(pick(&good, &[90]), None, "another client's");
         for (session, mark) in [("koine-antigravity-shop-0a1b2c", ""), ("work", "1")] {
             assert_eq!(pick(&line(session, mark), &[100]), None);

@@ -714,6 +714,14 @@ mod tests {
             let pid = pid.parse().unwrap();
             assert!(find(pid).is_none(), "no mark yet");
             server.tmux.let_answer(S, true).unwrap();
+            let own = OwnPane {
+                socket: Some(server.socket.clone()),
+                client: Some(vec![pid]),
+            };
+            assert!(own.unattended());
+            let viewer = server.attach(S, 100, 40);
+            assert!(!own.unattended(), "somebody is there to answer");
+            server.detach(S, viewer);
             assert!(find(1).is_none(), "another client's");
             let pane = find(pid).unwrap();
             for _ in 0..50 {

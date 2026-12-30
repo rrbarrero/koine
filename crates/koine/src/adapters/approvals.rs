@@ -174,6 +174,46 @@ fn after(event: CallEvent, decision: Option<&HookDecision>) -> Option<CallEvent>
     Some(CallEvent::Opened { call })
 }
 
+/// What the agent reads when it asks a question in a terminal where nobody
+/// is.
+const ASK_BY_MESSAGE: &str = "Nobody is at this terminal, so nobody would see this question. \
+Send it to the user as a message instead: use koine's send tool, to `operator`, with the question \
+and the options. The answer will arrive as a message. Do not ask again here: go on with something \
+that does not depend on it, or end your turn.";
+
+/// What the agent reads when a call has nobody to approve it.
+const BRIDGE_GONE: &str = "koine's bridge in this session stopped, so nobody can be asked about \
+this and it was NOT run. The user has been told. Do not try again: go on with something that does \
+not need permission, or end your turn. It works again once this session is restarted.";
+
+/// The answer to a question that only an empty terminal would show.
+fn question_refusal(input: &HookInput, unattended: impl Fn() -> bool) -> Option<HookDecision> {
+    let question = input.hook_event_name == "PreToolUse" && input.tool_call.name == QUESTION_TOOL;
+    (question && unattended()).then(|| HookDecision::Deny {
+        reason: ASK_BY_MESSAGE.into(),
+    })
+}
+
+/// `decision`, when a prompt it leads to would be seen by nobody: with the
+/// bridge gone there is no way to answer it from the panel either.
+fn unseen_prompt(
+    decision: Option<HookDecision>,
+    bridge_gone: bool,
+    unattended: impl Fn() -> bool,
+) -> Option<HookDecision> {
+    match decision {
+        Some(HookDecision::Ask) if bridge_gone && unattended() => Some(HookDecision::Deny {
+            reason: BRIDGE_GONE.into(),
+        }),
+        other => other,
+    }
+}
+
+/// Whether a bridge serves `dir`: one that died leaves its socket behind.
+async fn served(dir: &Path) -> bool {
+    UnixStream::connect(dir.join(SOCKET)).await.is_ok()
+}
+
 /// The socket's directory for the project of `cwd`.
 fn bridge_dir(state_dir: Option<&Path>, cwd: &str) -> Option<PathBuf> {
     if let Some(dir) = state_dir {
@@ -421,6 +461,21 @@ pub async fn hook(
         "{} {} conversation {}",
         input.hook_event_name, input.tool_call.name, input.conversation_id
     );
+    let dir = bridge_dir(state_dir, &input.cwd);
+    // The message needs the bridge.
+    let can_write = match &dir {
+        Some(dir) if input.tool_call.name == QUESTION_TOOL => served(dir).await,
+        _ => false,
+    };
+    let unattended = || super::own_pane::OwnPane::default().unattended();
+    if can_write && let Some(refusal) = question_refusal(&input, unattended) {
+        hook_log(
+            log_dir.as_deref(),
+            &format!("{head}: nobody at the terminal: told to ask by message"),
+        );
+        answer(Some(&refusal));
+        return;
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let global_settings = home
         .as_deref()
@@ -435,6 +490,11 @@ pub async fn hook(
         home.as_deref(),
     )
     .await;
+    let gone = match &dir {
+        Some(dir) if decision == Some(HookDecision::Ask) => !served(dir).await,
+        _ => false,
+    };
+    let decision = unseen_prompt(decision, gone, unattended);
     hook_log(log_dir.as_deref(), &format!("{head}: {why}"));
     answer(decision.as_ref());
 }
@@ -940,6 +1000,10 @@ impl ApprovalBridge {
         if !matches!(timeout(LOCAL_IO_TIMEOUT, read).await, Ok(Ok(_)))
             || bytes.len() as u64 > MAX_SOCKET_BYTES
         {
+            return;
+        }
+        if bytes.is_empty() {
+            // A hook that only looked whether the bridge is here.
             return;
         }
         if let Ok(event) = serde_json::from_slice::<CallEvent>(&bytes) {
