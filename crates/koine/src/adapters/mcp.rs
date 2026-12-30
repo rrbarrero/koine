@@ -455,18 +455,6 @@ impl McpServer {
         self.initialized.subscribe()
     }
 
-    /// Names of the tools this server exposes.
-    pub fn tool_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .tool_router
-            .map
-            .keys()
-            .map(ToString::to_string)
-            .collect();
-        names.sort();
-        names
-    }
-
     #[tool(
         description = "List agents of this namespace: alias, id, namespace, kind, host, working directory, description, whether they are online, the bridge version, whether they publish a signing key and the working groups they are in. alias_conflict names the other agents sharing an alias; address those by id. Pass online_only=true to list only connected agents, and group to list only that group's members."
     )]
@@ -1006,16 +994,6 @@ impl McpServer {
             }
         }
     }
-
-    fn instructions(&self) -> String {
-        let tools = self.tool_names().join(", ");
-        format!(
-            "{}\nTools: {tools}.\n\n{}{}",
-            self.service.common_instructions(),
-            self.service.target().instructions(),
-            self.service.wait_instructions()
-        )
-    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -1029,7 +1007,7 @@ impl ServerHandler for McpServer {
         }
         ServerConfig::new(caps)
             .with_server_info(Implementation::new("koine", crate::config::VERSION))
-            .with_instructions(self.instructions())
+            .with_instructions(self.service.instructions())
     }
 
     async fn on_initialized(&self, _context: NotificationContext<RoleServer>) {

@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Bridge: an agent's instructions stay within 4000 characters. Claude Code
+  drops what goes past 4096, so long group descriptions left the agent
+  without the last part: how its messages arrive and how to wait for them.
+  A description that does not fit is now left out whole, and the agent is
+  told to read it with `list_groups`.
+
 ## [0.31.0] - 2026-12-30
 
 ### Added

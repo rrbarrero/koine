@@ -864,3 +864,91 @@ async fn the_server_knows_when_the_client_is_initialized() {
         .expect("initialized")
         .unwrap();
 }
+
+/// The longest instructions a bridge can give, for each client.
+async fn longest(target: Arc<dyn TargetAdapter>, descriptions: &[String]) -> String {
+    let id = "m".repeat(64);
+    let bus = Arc::new(FakeBus::new(&id, vec![card(&id)]));
+    let list: Vec<Value> = descriptions
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let members: Vec<String> = (0..20).map(|m| format!("agent-{m}")).collect();
+            let mut members: Vec<Value> = members.into_iter().map(Value::from).collect();
+            members.push(id.clone().into());
+            json!({"name": format!("grupo-{i}"), "alias": "Coordinación", "description": d, "members": members})
+        })
+        .collect();
+    *bus.groups.lock().unwrap() = serde_json::from_value(json!({ "groups": list })).unwrap();
+    let inbox = Inbox::new(target.clone(), None, None);
+    let svc = BridgeService::new(bus, inbox, target, None, None, None)
+        .with_wait_command(true)
+        .with_tasks(Some(Arc::new(FakeTasks::default())));
+    svc.load_my_groups(Duration::ZERO).await;
+    svc.instructions()
+}
+
+#[tokio::test]
+async fn the_instructions_fit_in_every_client_and_never_cut_a_description() {
+    use crate::adapters::targets as t;
+    let targets: Vec<Arc<dyn TargetAdapter>> = vec![
+        Arc::new(t::claude::ClaudeTarget::new()),
+        Arc::new(t::generic::GenericTarget),
+        Arc::new(t::antigravity::AntigravityTarget),
+    ];
+    // As the panel allows: 4 KiB each, in Spanish.
+    let long = "Revisión — cada entrega la mira otro agente. ".repeat(80);
+    let long: String = long.chars().take(3800).collect();
+    let short = "Publica los viernes, con aviso antes.".to_owned();
+    for target in targets {
+        let wait = target.uses_wait_command();
+        for descriptions in [
+            vec![],
+            vec![long.clone(), long.clone()],
+            vec![long.clone(), short.clone()],
+            vec![short.clone(); 60],
+        ] {
+            let text = longest(target.clone(), &descriptions).await;
+            let units = crate::app::instructions::units(&text);
+            assert!(units <= crate::app::instructions::BUDGET, "{units}: {text}");
+            assert_eq!(text.contains("koine wait --agent"), wait, "{text}");
+            assert!(text.contains(target.instructions()), "{text}");
+            assert!(text.ends_with(crate::app::service::TASKS), "{text}");
+            assert!(
+                !text.contains("Revisión — cada") || text.contains(long.trim_end()),
+                "cut: {text}"
+            );
+            assert_eq!(
+                text.contains(&short),
+                descriptions.len() < 60 && descriptions.contains(&short),
+                "{text}"
+            );
+            // Claude Code kept only 2048 before 2.1.296: how to answer
+            // and receive still arrives there.
+            let head = text.find("\n\nYou are in").unwrap_or(text.len());
+            if wait && descriptions.len() == 2 {
+                let head = crate::app::instructions::units(&text[..head]);
+                assert!(head <= 2048, "{head}");
+            }
+        }
+    }
+}
+
+/// Claude Code keeps 4096 UTF-16 units of a description it loads upfront,
+/// and 2048 before 2.1.296.
+#[tokio::test]
+async fn no_tool_description_gets_near_the_length_clients_cut() {
+    let mut c = Setup {
+        tasks: Some(Arc::new(FakeTasks::default())),
+        ..Setup::new(Arc::new(claude::ClaudeTarget::new()))
+    }
+    .start()
+    .await;
+    let tools = c.request("tools/list", json!({})).await;
+    let tools = tools["result"]["tools"].as_array().unwrap().clone();
+    assert!(tools.len() > 20, "{}", tools.len());
+    for tool in tools {
+        let units = crate::app::instructions::units(tool["description"].as_str().unwrap());
+        assert!(units <= 1500, "{}: {units}", tool["name"]);
+    }
+}
