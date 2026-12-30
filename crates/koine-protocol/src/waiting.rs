@@ -30,6 +30,9 @@ pub enum WaitKind {
     Terminal,
     /// It has not read its messages for a while.
     Unread,
+    /// Its session is open but koine is not connected in it: it can neither
+    /// ask nor hear. koined notices this one by itself.
+    Stopped,
     /// From a newer bridge.
     #[serde(other)]
     Unknown,

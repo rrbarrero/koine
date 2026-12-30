@@ -295,6 +295,9 @@ pub struct Launcher {
     terminal: TerminalAccess,
     terminals: Option<Arc<dyn Terminals>>,
     conversations: Option<Arc<dyn Conversations>>,
+    /// Where the sessions are marked, also when their terminals are off: an
+    /// earlier launcher may have allowed them.
+    marks: Option<Arc<dyn Terminals>>,
 }
 
 impl Launcher {
@@ -311,6 +314,7 @@ impl Launcher {
             terminal: TerminalAccess::Off,
             terminals: None,
             conversations: None,
+            marks: None,
         }
     }
 
@@ -320,8 +324,16 @@ impl Launcher {
         self
     }
 
-    /// Lets the panel see (`View`) or also type into (`Control`) the
-    /// sessions' terminals through `terminals`.
+    /// Marks the sessions in `marks` as ones whose prompts the panel may
+    /// answer, or not.
+    #[must_use]
+    pub fn with_marks(mut self, marks: Arc<dyn Terminals>) -> Self {
+        self.marks = Some(marks);
+        self
+    }
+
+    /// Lets the panel use the sessions' terminals as `access` says.
+    #[must_use]
     pub fn with_terminal(mut self, access: TerminalAccess, terminals: Arc<dyn Terminals>) -> Self {
         self.terminal = access;
         self.terminals = Some(terminals);
@@ -494,12 +506,12 @@ impl Launcher {
     }
 
     /// Says on each of its sessions whether the panel may answer their
-    /// prompts: while the launcher runs and lets the panel type.
-    pub fn let_answer(&self, running: bool) {
-        let Some(terminals) = &self.terminals else {
+    /// prompts: if the launcher lets the panel type.
+    pub fn let_answer(&self) {
+        let Some(terminals) = &self.marks else {
             return;
         };
-        let allowed = running && self.terminal_access().can_type();
+        let allowed = self.terminal_access().can_type();
         for session in self.sessions.list().unwrap_or_default() {
             if let Err(e) = terminals.let_answer(&session.name, allowed) {
                 tracing::debug!(session = %session.name, "could not mark it: {e:#}");
@@ -604,7 +616,7 @@ impl Launcher {
         self.sessions
             .start(&name, &wanted, &argv)
             .map_err(|e| format!("could not open {}: {e:#}", client.name))?;
-        self.let_answer(true);
+        self.let_answer();
         tracing::info!(session = %name, project = %wanted.display(), "opened a session");
         Ok(format!(
             "Opened {} in {} (tmux session {name}). Its agent appears in the panel once it connects.",
@@ -731,9 +743,17 @@ mod tests {
         fits: bool,
         attached: bool,
         history: String,
+        /// What each session was last marked with.
+        answers: Mutex<Vec<(String, bool)>>,
     }
 
     impl Terminals for FakeTerminals {
+        fn let_answer(&self, name: &str, allowed: bool) -> anyhow::Result<()> {
+            let mut answers = self.answers.lock().unwrap();
+            answers.retain(|(n, _)| n != name);
+            answers.push((name.into(), allowed));
+            Ok(())
+        }
         fn capture(&self, name: &str) -> anyhow::Result<Capture> {
             Ok(Capture {
                 cols: 80,
@@ -922,6 +942,41 @@ mod tests {
             .type_into(&name, &[Input::Text("2".into())])
             .unwrap_err();
         assert!(err.contains("--terminal"), "{err}");
+    }
+
+    #[test]
+    fn prompts_are_answered_only_while_the_launcher_lets_the_panel_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let marks = Arc::new(FakeTerminals::default());
+        // The same open session, seen by one launcher after another.
+        let sessions = Arc::new(FakeSessions::default());
+        let start_with = |access: Option<TerminalAccess>| {
+            let launcher = Launcher::new(
+                sessions.clone(),
+                Arc::new(Fixed(vec![dir.path().canonicalize().unwrap()])),
+                vec![Client {
+                    name: "antigravity".into(),
+                    argv: vec!["agy".into()],
+                }],
+            )
+            .with_marks(marks.clone());
+            match access {
+                Some(access) => launcher.with_terminal(access, marks.clone()),
+                None => launcher,
+            }
+        };
+        let first = start_with(Some(TerminalAccess::Control));
+        first.handle(&start("antigravity", dir.path())).unwrap();
+        let mark = || marks.answers.lock().unwrap().last().unwrap().1;
+        assert!(mark(), "from the moment it opens");
+        for (access, allowed) in [
+            (Some(TerminalAccess::View), false),
+            (Some(TerminalAccess::Control), true),
+            (None, false),
+        ] {
+            start_with(access).let_answer();
+            assert_eq!(mark(), allowed, "{access:?}");
+        }
     }
 
     #[test]

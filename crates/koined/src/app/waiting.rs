@@ -8,13 +8,16 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Duration, Utc};
 use koine_protocol::confirmation::cover;
 use koine_protocol::waiting::{FORGET_SECS, MAX_WAITS, Wait, WaitKind, WaitReport};
-use koine_protocol::{AgentIdentity, MessageId};
+use koine_protocol::{AgentCard, AgentIdentity, MessageId};
 use serde::Serialize;
 use tokio::sync::broadcast;
 
 use super::live::LiveCards;
 use crate::ports::Clock;
 
+/// How long an agent may be away from its open session: a restart or a lost
+/// connection comes back before.
+const AWAY: Duration = Duration::seconds(120);
 /// Longest tool name.
 const MAX_TOOL: usize = 128;
 
@@ -46,11 +49,25 @@ struct Heard {
     at: DateTime<Utc>,
 }
 
+/// An agent away from its session, which is still open.
+struct Away {
+    id: MessageId,
+    since: DateTime<Utc>,
+    announced: bool,
+}
+
 #[derive(Default)]
 struct State {
+    away: HashMap<AgentIdentity, Away>,
+    /// Whether koined looked at the sessions since it started.
+    looked: bool,
     heard: HashMap<AgentIdentity, Heard>,
     /// What was last shown, to say when it changes.
     shown: Vec<Waiter>,
+}
+
+fn new_id() -> MessageId {
+    MessageId::parse(uuid::Uuid::new_v4().simple().to_string()).expect("a UUID")
 }
 
 /// The agents that may be stuck.
@@ -131,7 +148,45 @@ impl Waiting {
         state
             .heard
             .retain(|_, h| now - h.at < Duration::seconds(FORGET_SECS));
+        self.look_for_away(&mut state, now);
         self.show(&mut state);
+    }
+
+    /// The agents whose client a launcher has open while their bridge is
+    /// gone: it died, or the client never started it, as when it waits for
+    /// somebody to trust its folder.
+    fn look_for_away(&self, state: &mut State, now: DateTime<Utc>) {
+        let cards = self.live.snapshot();
+        let mut away: HashMap<(&str, &str, &str), &AgentCard> = HashMap::new();
+        for launcher in cards.iter().filter(|c| c.online) {
+            for s in launcher.launcher.iter().flat_map(|l| &l.sessions) {
+                let of = |c: &&AgentCard| {
+                    c.launcher.is_none()
+                        && c.namespace == launcher.namespace
+                        && c.host == launcher.host
+                        && c.kind.as_str() == s.client
+                        && c.cwd == s.project
+                };
+                if cards.iter().filter(of).any(|c| c.online) {
+                    continue;
+                }
+                // Of several that were there, the last.
+                if let Some(card) = cards.iter().filter(of).max_by_key(|c| c.since) {
+                    away.insert((&launcher.host, &s.client, &s.project), card);
+                }
+            }
+        }
+        let away: HashSet<AgentIdentity> = away.values().map(|c| c.identity()).collect();
+        state.away.retain(|agent, _| away.contains(agent));
+        let first = !std::mem::replace(&mut state.looked, true);
+        for agent in away {
+            state.away.entry(agent).or_insert_with(|| Away {
+                id: new_id(),
+                since: now,
+                // Told before koined restarted, most likely.
+                announced: first,
+            });
+        }
     }
 
     fn show(&self, state: &mut State) {
@@ -167,6 +222,18 @@ impl Waiting {
                 })
             })
             .collect();
+        let gone = state.away.iter().filter(|(_, a)| now - a.since >= AWAY);
+        all.extend(gone.map(|(agent, a)| Waiter {
+            agent: agent.clone(),
+            id: a.id.clone(),
+            kind: WaitKind::Stopped,
+            since: a.since,
+            tool: None,
+            command: None,
+            count: 0,
+            approved: false,
+            quiet: false,
+        }));
         all.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
         all
     }
@@ -192,6 +259,12 @@ impl Waiting {
             if !wait.announced && now.contains(&wait.id) {
                 wait.announced = true;
                 new.push(wait.id.clone());
+            }
+        }
+        for away in state.away.values_mut() {
+            if !away.announced && now.contains(&away.id) {
+                away.announced = true;
+                new.push(away.id.clone());
             }
         }
         (now, new)
@@ -328,6 +401,42 @@ mod tests {
         wait.quiet = false;
         b.say(&[wait]);
         assert_eq!(b.news(), ["w1"]);
+    }
+
+    #[test]
+    fn an_open_session_without_koine_is_told_once() {
+        let b = bench();
+        let launcher = |online: bool| {
+            let card = serde_json::from_value(serde_json::json!({
+                "id": "h-launcher", "namespace": "ns", "kind": "launcher", "host": "h",
+                "cwd": "", "online": online, "since": "2026-01-01T00:00:00Z",
+                "launcher": {"terminal": "control", "sessions": [{
+                    "name": "koine-antigravity-w-0a1b2c", "client": "antigravity",
+                    "project": "/w", "started_at": "2026-01-01T00:00:00Z"
+                }]}
+            }));
+            b.live.apply(CardChange::Updated(Box::new(card.unwrap())));
+        };
+        launcher(true);
+        let after = |seconds: i64| {
+            b.clock.advance(Duration::seconds(seconds));
+            b.waiting.sweep();
+            b.waiting.list()
+        };
+        assert!(after(0).is_empty(), "koine is there");
+        b.online(false);
+        assert!(after(0).is_empty() && after(119).is_empty(), "a restart");
+        let list = after(1);
+        assert_eq!((list.len(), list[0].kind), (1, WaitKind::Stopped));
+        assert_eq!(b.news().len(), 1);
+        assert!(after(600).len() == 1 && b.news().is_empty(), "told once");
+        // With its session closed, or koine back, it is over.
+        launcher(false);
+        assert!(after(30).is_empty());
+        launcher(true);
+        assert_eq!(after(0).len() + after(120).len(), 1);
+        b.online(true);
+        assert!(after(30).is_empty());
     }
 
     #[test]

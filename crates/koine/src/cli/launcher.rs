@@ -65,7 +65,8 @@ pub async fn run(args: &LauncherArgs, journal: &Journal) -> anyhow::Result<()> {
         roots,
     ));
     let mut launcher = Launcher::new(tmux.clone(), projects, clients)
-        .with_conversations(Arc::new(OpencodeConversations::from_env()));
+        .with_conversations(Arc::new(OpencodeConversations::from_env()))
+        .with_marks(tmux.clone());
     if args.terminal != crate::config::TerminalArg::Off {
         tracing::warn!(terminal = ?args.terminal, "the panel may use the sessions' terminals");
         launcher = launcher.with_terminal(args.terminal.into(), tmux);
@@ -197,7 +198,7 @@ pub async fn serve(
     let mut watching: HashMap<String, Watched> = HashMap::new();
     // No fit outlives the launcher that made it.
     restore_fitted(&launcher).await;
-    let_answer(&launcher, true).await;
+    let_answer(&launcher).await;
     tokio::pin!(stop);
     loop {
         tokio::select! {
@@ -254,13 +255,14 @@ pub async fn serve(
         }
     }
     restore_fitted(&launcher).await;
-    let_answer(&launcher, false).await;
+    // The mark stays: a prompt open now can still be answered while the
+    // launcher restarts. One that lets nobody type takes it back.
     Ok(())
 }
 
-async fn let_answer(launcher: &Arc<Launcher>, running: bool) {
+async fn let_answer(launcher: &Arc<Launcher>) {
     let worker = launcher.clone();
-    let _ = tokio::task::spawn_blocking(move || worker.let_answer(running)).await;
+    let _ = tokio::task::spawn_blocking(move || worker.let_answer()).await;
 }
 
 /// Gives back their own size to the launcher's fitted sessions.

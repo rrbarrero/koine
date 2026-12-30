@@ -7440,6 +7440,7 @@ function waitText(w) {
   const client = clientNames.get(card?.kind) || "Its client";
   const where = card?.host ? `its terminal on ${hostName(card.host)}` : "its terminal";
   const ago = fmtDurationShort(Date.now() - Date.parse(w.since));
+  if (w.kind === "stopped") return `koine stopped in its session${card?.host ? ` on ${hostName(card.host)}` : ""} ${ago} ago. Until the session is closed and started again, it can neither ask you anything nor read messages.`;
   if (w.quiet) return `Busy with this for ${ago}.`;
   if (w.kind === "unread") return `It has not read ${w.count === 1 ? "a message" : `${w.count} messages`} for ${ago}. It may be waiting for an answer in ${where}.`;
   if (w.approved) return `You approved this ${ago} ago, but ${client} may be asking again in ${where}.`;
@@ -7448,6 +7449,16 @@ function waitText(w) {
 
 // Opens its terminal if its launcher shows it; null when there is none.
 function waitTerminal(id) {
+  // Its agent is offline, but the launcher still has the session open.
+  const card = state.cards.get(id);
+  if (card && !card.online) {
+    for (const launcher of state.launchers) {
+      if (launcher.host !== card.host || (launcher.terminal !== "view" && launcher.terminal !== "control")) continue;
+      const session = launcher.sessions.find((s) => s.client === card.kind && s.project === card.cwd);
+      if (session) return () => { approvalsDialog.close(); openTerminal(launcher, session); };
+    }
+    return null;
+  }
   for (const entry of state.entries) {
     const row = entry.all.find((r) => r.id === id);
     if (row && agentTerminals(row, entry).length) return () => { approvalsDialog.close(); openAgentTerminal(row, entry); };
