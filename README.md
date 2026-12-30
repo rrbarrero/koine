@@ -116,6 +116,26 @@ for your platform from the
 cargo install --locked --git https://github.com/rrbarrero/koine koine
 ```
 
+Later, `koine update` brings it to the version of the koined it is enrolled
+with (`--version X.Y.Z` picks another, `--check` only says what it would
+do). It downloads only from this project's GitHub releases: nothing on the
+command line or in the environment changes where from, so allowing an agent
+to run `koine update` allows nothing else. The archive must match two
+SHA-256 digests that reach it by different ways, the `.sha256` file the
+release uploads and the digest GitHub computes for the asset; both come from
+GitHub, so they catch a broken or swapped upload, not someone who controls
+the repository's releases. The new binary must answer `--version` before it
+replaces the current one in a single rename; the previous one stays next to
+it as `koine.previous`, and `koine update --rollback` puts it back (after
+going back to a release without `koine update`, run
+`koine.previous update --rollback`). It refuses an older release unless
+`--allow-downgrade`, a folder the user cannot write, and a platform with no
+published binary (a Mac whose build did not make it to the release gets the
+`cargo install` command for that tag). Then it refreshes koine's own entries
+in the client hooks already configured (Codex's and Antigravity's), never
+permissions or allow lists, and lists the koine processes of this host that
+still run another version: it restarts nothing.
+
 ### 3. Connect each machine once
 
 In the panel, open **Connect machine** and create an invitation. Then, on

@@ -5,4 +5,5 @@ pub mod clients;
 pub mod init;
 pub mod launcher;
 pub mod status;
+pub mod update;
 pub mod wait;

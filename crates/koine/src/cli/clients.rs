@@ -612,6 +612,40 @@ pub fn install_antigravity_statusline(
     Ok(Some(file))
 }
 
+/// Brings koine's own hooks up to date in the clients where some koine hook
+/// is already installed, through the same installers `koine configure`
+/// uses: they add koine's missing entries and raise its timeouts, and never
+/// touch other entries, permissions or allow lists. Returns the files
+/// changed.
+pub fn refresh_hooks(home: &Path, codex_home: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut changed = Vec::new();
+    let antigravity = read_json(&home.join(".gemini/config/hooks.json"))?;
+    if antigravity.get(ANTIGRAVITY_HOOK).is_some() {
+        changed.extend(install_antigravity_hook(home)?);
+    }
+    if antigravity.get(ANTIGRAVITY_APPROVALS_HOOK).is_some() {
+        changed.extend(install_antigravity_approvals_hook(home)?);
+    }
+    let codex = read_json(&codex_home.join("hooks.json"))?;
+    let has_koine = |handlers: &Value| {
+        handlers.as_array().into_iter().flatten().any(|group| {
+            group["hooks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|hook| hook["type"] == "command" && hook["command"] == "koine hook codex")
+        })
+    };
+    if codex["hooks"]
+        .as_object()
+        .is_some_and(|events| events.values().any(has_koine))
+    {
+        changed.extend(install_codex_approvals_hook(codex_home)?);
+    }
+    changed.dedup();
+    Ok(changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

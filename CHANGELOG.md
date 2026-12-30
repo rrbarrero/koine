@@ -87,6 +87,13 @@ uses [semantic versioning](https://semver.org/).
 
 - A request its bridge sends twice no longer goes back to waiting in the
   record of confirmations.
+- `koine update [--version X.Y.Z] [--check] [--allow-downgrade]`: replaces
+  the binary with a published release (by default the enrolled koined's
+  version), checked against the release's `.sha256` file and GitHub's asset
+  digest, after the new binary answers `--version`; keeps the previous one
+  for `--rollback`; refreshes koine's own client hooks and lists the
+  processes still on another version. Downloads only from this project's
+  GitHub releases, so an allow rule for it allows nothing else.
 
 ## [0.33.0] - 2026-12-30
 

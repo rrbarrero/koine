@@ -57,6 +57,34 @@ pub enum Command {
     /// Open and close client sessions (in tmux) that the operator asks for
     /// from the panel.
     Launcher(LauncherArgs),
+    /// Replace this binary with a published release (by default the
+    /// enrolled koined's version) from the project's GitHub releases, then
+    /// refresh koine's own client hooks. Restarts nothing.
+    Update(UpdateArgs),
+}
+
+/// Options of `koine update`. None of them changes where it downloads
+/// from.
+#[derive(Debug, clap::Args)]
+pub struct UpdateArgs {
+    /// Release to install, `X.Y.Z`; by default the enrolled koined's.
+    #[arg(long, value_name = "X.Y.Z")]
+    pub version: Option<String>,
+    /// Download and check the release, and say what would change, without
+    /// changing anything.
+    #[arg(long)]
+    pub check: bool,
+    /// Allow installing an older release than this one.
+    #[arg(long)]
+    pub allow_downgrade: bool,
+    /// Put the previous binary back (kept next to this one by the last
+    /// update); a second rollback undoes the first.
+    #[arg(long, conflicts_with_all = ["version", "check", "allow_downgrade", "hooks"])]
+    pub rollback: bool,
+    /// Only refresh koine's own entries in the client hooks already
+    /// configured here (the new binary runs this after an update).
+    #[arg(long, conflicts_with_all = ["version", "check", "allow_downgrade"])]
+    pub hooks: bool,
 }
 
 /// Options of `koine statusline`.

@@ -191,6 +191,7 @@ async fn async_main(command: Command) -> anyhow::Result<()> {
             let result = launcher::run(&args, &journal).await;
             finish(&journal, result)
         }
+        Command::Update(args) => koine::cli::update::run(&args, &mut std::io::stdout()).await,
         Command::Status(args) => {
             let dirs = ProfileDir::from_env()?;
             let only = args.profile.as_deref().map(str::parse).transpose()?;
