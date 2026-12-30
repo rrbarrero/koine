@@ -22,6 +22,14 @@ uses [semantic versioning](https://semver.org/).
   `id` so a request the browser repeats types once, and a repeat with other
   keys is refused. Audit: `terminal_fitted`, `terminal_fit_ended`,
   `terminal_history_viewed` (line counts, never text).
+- Panel: on a phone the terminal fits the session to the screen (columns
+  by text size, rows with the keyboard closed; rotation and zoom refit, the
+  keyboard does not) and says so; **History** shows the last 500–2000
+  lines, still and never cached; line breaks go as Control-J where the
+  launcher types it, so several lines work in Codex and OpenCode;
+  **PgUp**/**PgDn** for clients on the alternate screen; every typing
+  request carries an id. With older launchers or koined it behaves as
+  before.
 - Launcher: Codex starts with `--no-alt-screen`, so its conversation stays
   in the session's history; `--codex-alt-screen` turns it off.
 

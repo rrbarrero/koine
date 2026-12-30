@@ -5376,19 +5376,25 @@ const TYPED_CHARS = 4096;
 const TYPED_PIECES = 64;
 
 // Clients where `\` and Enter write a line break. The others would send the
-// message at the Enter, so theirs go as spaces.
+// message at the Enter, so theirs go as spaces, unless the launcher types
+// Control-J for them (`newline`).
 const lineBreakClients = new Set(["claude"]);
+
+// Whether the launcher writes line breaks with Control-J in `client`'s
+// sessions: it announces the key and the clients where it was measured.
+const typesNewline = (launcher, client) =>
+  Boolean(launcher?.features?.includes("newline") && launcher.newline_clients?.includes(client));
 
 // What goes for `text`: tabs would complete something and other control
 // characters are refused.
 const cleanText = (text) => text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "").replace(/\n+$/, "");
-const joinsLines = (text, client) => !lineBreakClients.has(client) && cleanText(text).includes("\n");
+const joinsLines = (text, client, newline = false) => !newline && !lineBreakClients.has(client) && cleanText(text).includes("\n");
 
 // The requests that write `text`, each a list of pieces, without the last
 // Enter.
-function textBatches(text, client) {
+function textBatches(text, client, newline = false) {
   let clean = cleanText(text);
-  if (joinsLines(text, client)) clean = clean.replace(/ *\n+ */g, " ");
+  if (joinsLines(text, client, newline)) clean = clean.replace(/ *\n+ */g, " ");
   const batches = [[]];
   let chars = 0;
   // `pieces` stay together: a `\` never waits for its Enter.
@@ -5399,7 +5405,7 @@ function textBatches(text, client) {
     chars += n;
   };
   clean.split("\n").forEach((line, i) => {
-    if (i) put({ text: "\\" }, { key: "enter" });
+    if (i) { if (newline) put({ key: "newline" }); else put({ text: "\\" }, { key: "enter" }); }
     const all = [...line];
     for (let at = 0; at < all.length; at += TYPED_CHARS) put({ text: all.slice(at, at + TYPED_CHARS).join("") });
   });
@@ -5433,6 +5439,35 @@ function takeTyped(keys) {
   if (keys.length && alone(keys[0])) return keys.splice(0, 1);
   const stop = keys.findIndex(alone);
   return keys.splice(0, Math.min(stop < 0 ? keys.length : stop, TYPED_PIECES));
+}
+
+// An id for each typing request: the browser may send a request again by
+// itself when its connection drops, and koined types an id only once.
+const requestId = () => (crypto.randomUUID ? crypto.randomUUID()
+  : [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""));
+
+// The size a phone asks its session to take: as many columns as fit its
+// width at `font` px, and as many rows as its height, with the on-screen
+// keyboard closed (koine_protocol::launch::FIT_*).
+const FIT = { cols: [40, 500], rows: [12, 200], font: 12, line: 1.25 };
+function fitSize(width, height, font, advance) {
+  const clamp = (n, [lo, hi]) => Math.max(lo, Math.min(hi, n));
+  return {
+    cols: clamp(Math.floor(width / (font * advance)), FIT.cols),
+    rows: clamp(Math.floor(height / (font * FIT.line)), FIT.rows),
+  };
+}
+// Whether a new size is worth a refit: a rotation or a zoom, not a few
+// pixels.
+const newSize = (old, size) => !old || old.cols !== size.cols || Math.abs(old.rows - size.rows) > 2;
+
+// What the status line adds about the session's size.
+function sizeNote(seen, asked) {
+  if (!seen) return "";
+  if (seen.attached) return asked ? "kept at the size of someone attached" : "";
+  if (!seen.fitted) return "";
+  if (!asked) return "fitted to a phone";
+  return seen.cols < asked.cols || seen.rows < asked.rows ? "fitted to a smaller screen" : "fitted here";
 }
 
 // The font size that shows `cols` columns in `width` px; `advance` is a
@@ -5600,6 +5635,7 @@ function showTerminal(id, name) {
   terminal = {
     id, name, startedAt: null, client: "", access: null, link: "connecting", seen: null, at: 0, frames: 0,
     feed: null, retry: null, tries: 0, keys: [], sending: null, job: false, closed: false, follow: true, notice: null,
+    features: [], newline: false, asked: null, askedWidth: 0, history: null, historyLines: 0, pausedAt: 0,
   };
   $("terminal-screen").replaceChildren();
   $("terminal-screen").scrollTo(0, 0);
@@ -5625,6 +5661,8 @@ function dropTerminal() {
   t.closed = true;
   clearTimeout(t.retry);
   disarmCtrlC();
+  clearTimeout(t.refit);
+  closeHistory(t);
   if (!t.job) endFeed(t);
 }
 
@@ -5655,7 +5693,11 @@ function describeTerminal() {
   const { launcher, session } = findSession(state.launchers, terminal.id, terminal.name);
   if (session && !terminal.startedAt) terminal.startedAt = session.started_at;
   if (session) terminal.client = session.client;
-  if (launcher) terminal.access = launcher.terminal;
+  if (launcher) {
+    terminal.access = launcher.terminal;
+    terminal.features = launcher.features || [];
+    terminal.newline = terminal.access === "control" && typesNewline(launcher, terminal.client);
+  }
   const client = clientNames.get(terminal.client) || terminal.client;
   terminal.title = session
     ? `${projectName(session.project)} · ${client}`
@@ -5663,7 +5705,50 @@ function describeTerminal() {
   terminal.where = launcher ? hostName(launcher.host) : terminal.where || terminal.id;
   $("terminal-title").textContent = terminal.title;
   $("terminal-controls").hidden = terminal.access !== "control";
+  showTerminalTools();
   hintTerminal();
+}
+
+// The tools the launcher offers for what the screen shows now: its history
+// on the normal screen, Page Up/Down on the alternate one.
+function showTerminalTools() {
+  const t = terminal;
+  const alternate = Boolean(t?.seen?.alternate);
+  $("terminal-history-open").hidden = !t?.features.includes("history") || !t.seen || alternate;
+  $("terminal-pages").hidden = t?.access !== "control" || !t.features.includes("page_keys") || !alternate;
+}
+
+// Whether this screen asks its session to fit it: a phone, on a launcher
+// that lets it type and fits sessions.
+const asksFit = (t) => coarsePointer.matches && t.access === "control" && t.features.includes("fit");
+
+// The size to ask for now. The rows are measured with the keyboard closed
+// and kept while it opens, so it never resizes the session.
+function measureFit(t) {
+  if (!asksFit(t)) return null;
+  const screen = $("terminal-screen");
+  const style = getComputedStyle(screen);
+  const width = screen.clientWidth - parseFloat(style.paddingLeft) * 2;
+  const keyboard = $("terminal-controls").dataset.keyboard === "true";
+  const height = keyboard && t.asked ? t.asked.rows * (terminalZoomNow || FIT.font) * FIT.line : screen.clientHeight - parseFloat(style.paddingTop) * 2;
+  if (width <= 0 || height <= 0) return t.asked;
+  return fitSize(width, height, terminalZoomNow || FIT.font, terminalAdvance());
+}
+
+// After a rotation or a zoom change, once things settle: a new size reopens
+// the feed with it.
+function refitSoon() {
+  const t = terminal;
+  if (!t || !asksFit(t)) return;
+  clearTimeout(t.refit);
+  t.refit = setTimeout(() => {
+    if (t !== terminal) return;
+    const size = measureFit(t);
+    t.askedWidth = window.innerWidth;
+    if (!size || !newSize(t.asked, size)) return;
+    t.asked = size;
+    if (t.feed) connectTerminal(t, false);
+  }, 400);
 }
 
 const terminalClock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -5676,7 +5761,7 @@ function setLink(link, why = "") {
   const list = () => { terminalDialog.close(); openSessions(); };
   const text = {
     connecting: "Connecting…",
-    live: terminal.access === "control" ? "Live" : "Live · view only",
+    live: [terminal.access === "control" ? "Live" : "Live · view only", sizeNote(terminal.seen, terminal.asked)].filter(Boolean).join(" · "),
     old: "Not live",
     ended: "Ended",
     off: "Terminal off",
@@ -5736,13 +5821,18 @@ async function connectTerminal(t, reload) {
     return;
   }
   if (at === "off") { setLink("off"); return; }
-  const feed = new EventSource(`${terminalUrl(t)}/screen`);
+  if (!t.asked && asksFit(t)) { t.asked = measureFit(t); t.askedWidth = window.innerWidth; }
+  if (!asksFit(t)) t.asked = null;
+  const size = t.asked ? `?cols=${t.asked.cols}&rows=${t.asked.rows}` : "";
+  const feed = new EventSource(`${terminalUrl(t)}/screen${size}`);
   t.feed = feed;
   t.at ||= 0;
   watchSilence(t);
   feed.addEventListener("screen", (ev) => {
     if (t.feed !== feed) return;
     const s = JSON.parse(ev.data);
+    const note = sizeNote(t.seen, t.asked);
+    const alternate = t.seen?.alternate;
     t.seen = s;
     t.at = Date.now();
     t.frames++;
@@ -5750,7 +5840,8 @@ async function connectTerminal(t, reload) {
     t.shown = screenText(s.content);
     watchSilence(t);
     if (t !== terminal) return;
-    if (t.link !== "live") setLink("live");
+    if (t.link !== "live" || sizeNote(s, t.asked) !== note) setLink("live");
+    if (alternate !== s.alternate) showTerminalTools();
     drawScreen();
   });
   feed.addEventListener("closed", () => { if (t.feed === feed) lostTerminal(t, "The launcher stopped sending it."); });
@@ -5795,8 +5886,30 @@ function resumeTerminal() {
   if (terminal.at) setLink("old", "Reconnecting.");
   connectTerminal(terminal, true);
 }
+// A phone that fits its session lets it go while the page is hidden: with
+// no feed, koined stops asking and the launcher gives the session back its
+// size after 30 s. On return it says so and fits it again.
+const FIT_LEASE = 30000;
+function pauseFit() {
+  const t = terminal;
+  if (!t?.asked || !t.feed) return;
+  clearTimeout(t.retry);
+  endFeed(t);
+  t.pausedAt = Date.now();
+}
+function resumeFit() {
+  const t = terminal;
+  if (!t?.pausedAt) return false;
+  const away = Date.now() - t.pausedAt;
+  t.pausedAt = 0;
+  if (away > FIT_LEASE && t.seen?.fitted) tellTerminal(t, "The session went back to its own size while this page was hidden. Fitting it to this screen again.");
+  t.tries = 0;
+  connectTerminal(t, true);
+  return true;
+}
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) hiddenAt = Date.now();
+  if (document.hidden) { hiddenAt = Date.now(); pauseFit(); }
+  else if (resumeFit()) { /* reconnected */ }
   else if (Date.now() - hiddenAt > 3000) resumeTerminal();
 });
 window.addEventListener("pageshow", (ev) => { if (ev.persisted) resumeTerminal(); });
@@ -5814,6 +5927,7 @@ function setTerminalZoom(size) {
   } catch { /* it still holds for this page */ }
   terminalZoomNow = size;
   drawScreen();
+  refitSoon();
 }
 let terminalZoomNow = terminalZoom();
 
@@ -5884,7 +5998,11 @@ const zoomBy = (step) => setTerminalZoom(Math.max(FONT.least, Math.min(FONT.most
 $("terminal-smaller").addEventListener("click", () => zoomBy(-1));
 $("terminal-larger").addEventListener("click", () => zoomBy(1));
 $("terminal-fit").addEventListener("click", () => setTerminalZoom(null));
-new ResizeObserver(() => drawScreen()).observe($("terminal-screen"));
+new ResizeObserver(() => {
+  drawScreen();
+  // A rotation changes the width; the keyboard only the height.
+  if (terminal?.asked && Math.abs(window.innerWidth - terminal.askedWidth) > 40) refitSoon();
+}).observe($("terminal-screen"));
 
 // On phones the terminal takes the space the keyboard leaves.
 function fitTerminal() {
@@ -5903,6 +6021,10 @@ phoneWidth.addEventListener("change", fitTerminal);
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// One typing request, with its own id: a copy the browser sends again by
+// itself types nothing.
+const typeKeys = (t, input) => api("POST", `${terminalUrl(t)}/keys`, { id: requestId(), input });
+
 // Direct typing goes out in order, one request at a time.
 function queueTyped(piece) {
   const t = terminal;
@@ -5918,7 +6040,7 @@ async function sendTyped(t) {
   while (t.keys.length) {
     const input = takeTyped(t.keys);
     try {
-      await api("POST", `${terminalUrl(t)}/keys`, { input });
+      await typeKeys(t, input);
     } catch (e) {
       // What was behind it would land out of place.
       t.keys = [];
@@ -5955,7 +6077,7 @@ async function sendTerminalText(enter) {
   const box = $("terminal-text");
   const text = box.value;
   if (!terminalCanType() || t.job || !cleanText(text)) return;
-  if (joinsLines(text, t.client)) {
+  if (joinsLines(text, t.client, t.newline)) {
     const client = clientNames.get(t.client) || t.client;
     if (!await ask("Send it as one line?", `${client} would send the message at the first line break, so each one goes as a space. That breaks code and commands of several lines.`, "Send as one line", false)) return;
     if (t !== terminal || !terminalCanType() || t.job) return;
@@ -5979,11 +6101,11 @@ async function sendTerminalText(enter) {
   };
   await t.sending;
   const before = t.shown || "";
-  const batches = textBatches(text, t.client);
+  const batches = textBatches(text, t.client, t.newline);
   let written = 0;
   try {
     for (const input of batches) {
-      await api("POST", `${terminalUrl(t)}/keys`, { input });
+      await typeKeys(t, input);
       written++;
     }
   } catch (e) {
@@ -6009,7 +6131,7 @@ async function sendTerminalText(enter) {
     return;
   }
   try {
-    await api("POST", `${terminalUrl(t)}/keys`, { input: [{ key: "enter" }] });
+    await typeKeys(t, [{ key: "enter" }]);
     release(false);
   } catch (e) {
     release(false);
@@ -6033,7 +6155,7 @@ function sizeTerminalText() {
 }
 
 function hintTerminal() {
-  const joins = joinsLines($("terminal-text").value, terminal?.client);
+  const joins = joinsLines($("terminal-text").value, terminal?.client, terminal?.newline);
   $("terminal-hint").dataset.warn = String(joins);
   const text = joins
     ? `Line breaks will go as spaces: ${clientNames.get(terminal.client) || terminal.client} would send the message at the first one.`
@@ -6058,6 +6180,8 @@ $("terminal-screen").addEventListener("keydown", (ev) => {
   if (terminal?.access !== "control" || ev.metaKey || ev.altKey || (ev.key === "Tab" && ev.shiftKey)) return;
   let piece = null;
   if (ev.ctrlKey) piece = ev.key.toLowerCase() === "c" && !String(getSelection()) ? { key: "ctrl_c" } : null;
+  else if (ev.key === "Enter" && ev.shiftKey) piece = terminal.newline ? { key: "newline" } : null;
+  else if (terminal.features.includes("page_keys") && (ev.key === "PageUp" || ev.key === "PageDown")) piece = { key: ev.key === "PageUp" ? "page_up" : "page_down" };
   else if (terminalKeys[ev.key]) piece = { key: terminalKeys[ev.key] };
   else if (ev.key.length === 1) piece = { text: ev.key };
   if (!piece) return;
@@ -6087,7 +6211,7 @@ function pressCtrlC() {
   ctrlCButton.setAttribute("aria-label", "Press again to send Control C");
   ctrlCTimer = setTimeout(disarmCtrlC, 3000);
 }
-for (const b of document.querySelectorAll("#terminal-keys [data-key]")) {
+for (const b of document.querySelectorAll("#terminal-keys [data-key], #terminal-pages [data-key]")) {
   b.addEventListener("click", () => {
     if (b.getAttribute("aria-disabled") === "true") return;
     if (b === ctrlCButton) { pressCtrlC(); return; }
@@ -6098,6 +6222,65 @@ for (const b of document.querySelectorAll("#terminal-keys [data-key]")) {
 // A key pressed with the finger or the mouse leaves the focus, and the
 // phone's keyboard, where they were.
 $("terminal-controls").addEventListener("mousedown", (ev) => { if (ev.target.closest("button")) ev.preventDefault(); });
+
+// ---------- terminal: history ----------
+
+// The session's earlier lines, read once and shown still, apart from the
+// live screen. They may hold what was on screen, secrets included: they live
+// only in this page while the history is open, never in a cache.
+const HISTORY = { first: 500, most: 2000 };
+
+async function openHistory(lines = HISTORY.first) {
+  const t = terminal;
+  if (!t) return;
+  t.historyLines = lines;
+  $("terminal-history-bar").hidden = false;
+  $("terminal-history-more").hidden = true;
+  $("terminal-history-status").textContent = "Reading the history…";
+  if (!t.history) { $("terminal-screen").hidden = true; $("terminal-history").hidden = false; $("terminal-history").replaceChildren(); }
+  try {
+    const h = await api("GET", `${terminalUrl(t)}/history?lines=${lines}`);
+    if (t !== terminal || !t.historyLines) return;
+    const view = $("terminal-history");
+    const fromBottom = view.scrollHeight - view.scrollTop;
+    t.history = h;
+    view.replaceChildren(...historyNodes(h.content));
+    view.scrollTop = t.history && lines > HISTORY.first ? view.scrollHeight - fromBottom : view.scrollHeight;
+    const more = h.lines >= lines && lines < HISTORY.most && !h.truncated;
+    $("terminal-history-more").hidden = !more;
+    $("terminal-history-status").textContent = h.alternate
+      ? "This client draws on the alternate screen, so the session keeps no history of it."
+      : `${h.lines} earlier ${h.lines === 1 ? "line" : "lines"}, as of ${terminalClock(Date.parse(h.at))}${h.truncated ? " (older ones left out)" : ""}. It does not update.`;
+  } catch (e) {
+    if (t !== terminal || !t.historyLines) return;
+    $("terminal-history-status").textContent = `Could not read the history: ${e.message}`;
+  }
+}
+
+function historyNodes(content) {
+  const st = { fg: null, bg: null };
+  const nodes = [];
+  for (const line of content.replace(/\n$/, "").split("\n")) {
+    for (const run of sgrRuns(line, st)) nodes.push(styledSpan(run.text, run.st));
+    nodes.push("\n");
+  }
+  return nodes;
+}
+
+// Back to the live screen; the history leaves the page.
+function closeHistory(t = terminal) {
+  if (!t) return;
+  t.history = null;
+  t.historyLines = 0;
+  $("terminal-history").replaceChildren();
+  $("terminal-history").hidden = true;
+  $("terminal-history-bar").hidden = true;
+  $("terminal-screen").hidden = false;
+}
+
+$("terminal-history-open").addEventListener("click", () => { if (terminal?.historyLines) closeHistory(); else openHistory(); });
+$("terminal-history-more").addEventListener("click", () => { if (terminal) openHistory(Math.min(HISTORY.most, terminal.historyLines * 2)); });
+$("terminal-history-live").addEventListener("click", () => { closeHistory(); drawScreen(); });
 
 // ---------- proposal texts ----------
 

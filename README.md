@@ -738,11 +738,39 @@ With `--terminal control` you can also type into it:
   shows it, because Codex takes an Enter that comes with the text for a line
   break. If the screen does not show it clearly, the panel says so, leaves
   the text written and offers **Press Enter**; it never writes it twice on
-  its own. **No Enter** only writes. Line breaks reach Claude Code as such;
-  the other clients would send the message at the first one, so the panel
-  warns that they go as spaces and asks before sending;
-- the keys below it. Ctrl-C asks for a second press;
-- on a computer, the screen itself: click it and type.
+  its own. **No Enter** only writes. A launcher of this version types line
+  breaks as Control-J, which writes one without sending in Claude Code,
+  Codex and OpenCode, so several lines work in all three. With an older
+  launcher, line breaks reach Claude Code as `\` and Enter; the other
+  clients would send the message at the first one, so the panel warns that
+  they go as spaces and asks before sending;
+- the keys below it. Ctrl-C asks for a second press. For a client on the
+  alternate screen (OpenCode), **PgUp** and **PgDn** scroll its own view
+  back and forth, for everyone who sees it, since tmux keeps no history of
+  it;
+- on a computer, the screen itself: click it and type (Shift+Enter: a line
+  break, PageUp/PageDown as above).
+
+Each typing request carries an id. Browsers send a request again by
+themselves when its connection drops, and koined types an id only once.
+
+**History** (the clock in the title bar, also with `view`) shows the
+session's last 500 lines and its screen, as they are when you open it, and
+**Earlier** brings up to 2000. It does not update, nothing in the session
+changes, and it leaves the page when you go back to the live screen or close
+the terminal; it is never cached. A client on the alternate screen has no
+history in tmux: OpenCode always, and Codex if the launcher starts it with
+`--codex-alt-screen`.
+
+On a phone, with `control`, the session takes the phone's size while you
+watch it: as many columns as fit at your text size (**A−**, **A+**) and as
+many rows as fit with the keyboard closed. Opening the keyboard never
+resizes it; rotating the phone or changing the text size does. With two
+phones, the smaller wins. The session gets its own size back 30 seconds
+after the last phone stops watching (also when the page is hidden, the phone
+locks or the launcher restarts), and at once when someone attaches to it on
+the host; it is never resized while someone is attached. The status line
+says when it is fitted, and to whose size. A computer never resizes it.
 
 The text takes the width there is, down to 9 px; below that the screen
 scrolls sideways after the cursor. **A−**, **A+** and **Fit** change the size,
@@ -762,8 +790,8 @@ command signed by the operator, and the launcher types only into its own
 `koine-` sessions, text without control characters and a fixed set of
 named keys. The audit trail records when someone starts and stops
 watching, and for each batch how many characters were typed and which
-named keys, never the text. Not in this version: scrolling back, the mouse,
-pasting files and resizing (the screen keeps the session's size).
+named keys, never the text; for history, how many lines; for fitting, each
+new size and when it ends. Not in this version: the mouse and pasting files.
 
 ### Client quota in the panel
 
