@@ -453,13 +453,22 @@ async fn bridge(
         approvals.push("opencode".to_owned());
     }
     let (os, arch) = koine_protocol::card::local_platform();
-    let watches = match (&api_url, &token) {
+    let mut watches = match (&api_url, &token) {
         (Some(_), Some(_)) if built.target.supports_direct_push() => {
             vec![koine_protocol::waiting::WATCH_UNDELIVERED.to_owned()]
         }
         (Some(_), Some(_)) => vec![koine_protocol::waiting::WATCH_UNREAD.to_owned()],
         _ => Vec::new(),
     };
+    // Only with a way to hear of the client's calls.
+    let hears_calls = opencode_approvals.is_some()
+        || (approvals.iter().any(|a| a == "antigravity")
+            && std::env::var_os("HOME").is_some_and(|home| {
+                koine::cli::clients::antigravity_tells_calls(Path::new(&home))
+            }));
+    if !watches.is_empty() && hears_calls {
+        watches.push(koine_protocol::waiting::WATCH_TERMINAL.to_owned());
+    }
     let card = AgentCard {
         id: agent_id.clone(),
         alias: Some(alias),
@@ -483,6 +492,8 @@ async fn bridge(
         quota_pause: None,
         watches,
     };
+    let waits = koine::app::waiting::Waits::default();
+    let calls = koine::app::calls::Calls::new(waits.clone());
     let (bus, bus_rx) = MqttBus::connect_with_cards(&conn, card, BusOptions::default(), known)?;
     let mqtt_bus = bus.clone();
     let bus: Arc<dyn BusPort> = bus;
@@ -503,8 +514,10 @@ async fn bridge(
             bus.clone(),
         )?
         .with_telemetry(telemetry.clone(), args.target.as_str());
-        Some(koine::adapters::approvals::ApprovalBridge::serve(
-            client, socket,
+        Some(koine::adapters::approvals::ApprovalBridge::serve_with(
+            client,
+            socket,
+            Some(calls.clone()),
         )?)
     } else {
         None
@@ -626,7 +639,6 @@ async fn bridge(
     tokio::spawn(intake.run(bus.clone(), bus_rx, inbox_tx));
     tokio::spawn(inbox.clone().run(inbox_rx));
 
-    let waits = koine::app::waiting::Waits::default();
     if let (Some(api), Some(token)) = (&api_url, &token) {
         let api = tls::http_client(&tls_config, Duration::from_secs(10)).and_then(|http| {
             koine::adapters::waiting_http::HttpWaiting::new(http, api, token.clone())
@@ -636,6 +648,13 @@ async fn bridge(
                 tokio::spawn(koine::app::waiting::watch_unread(
                     inbox.clone(),
                     waits.clone(),
+                    calls.clone(),
+                    koine::app::waiting::UNREAD_AFTER,
+                ));
+                #[cfg(unix)]
+                tokio::spawn(koine::app::calls::watch_calls(
+                    calls.clone(),
+                    Arc::new(koine::adapters::processes::ClientProcesses),
                 ));
                 tokio::spawn(koine::app::waiting::tell(waits, Arc::new(api)));
             }
@@ -673,6 +692,7 @@ async fn bridge(
                     Arc::new(inbox.clone()),
                     oc::Settings::new(cwd.clone()),
                 )
+                .with_calls(calls.clone())
                 .spawn(),
             )
         }

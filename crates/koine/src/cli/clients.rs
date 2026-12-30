@@ -397,7 +397,39 @@ fn raise_timeout(handlers: &mut Value, command: &str, timeout: u64) -> bool {
     changed
 }
 
-/// Adds one global `PreToolUse` hook running `koine hook antigravity`. It
+const ANTIGRAVITY_HOOK_COMMAND: &str = "koine hook antigravity";
+/// Seconds for the hooks that only tell the bridge something.
+const TELL_HOOK_TIMEOUT: u64 = 10;
+
+/// The events that say when a call ends, so that the bridge notices the
+/// ones that wait in the terminal. `Stop` takes its handlers with no
+/// matcher.
+fn call_end_hooks() -> [(&'static str, Value); 2] {
+    let handler = json!({
+        "type": "command",
+        "command": ANTIGRAVITY_HOOK_COMMAND,
+        "timeout": TELL_HOOK_TIMEOUT,
+    });
+    [
+        (
+            "PostToolUse",
+            json!([{ "matcher": ".*", "hooks": [handler] }]),
+        ),
+        ("Stop", json!([handler])),
+    ]
+}
+
+/// Whether the hooks that say when a call ends are installed in `home`.
+pub fn antigravity_tells_calls(home: &Path) -> bool {
+    read_json(&home.join(".gemini/config/hooks.json")).is_ok_and(|root| {
+        call_end_hooks()
+            .iter()
+            .all(|(event, _)| !root[ANTIGRAVITY_APPROVALS_HOOK][*event].is_null())
+    })
+}
+
+/// Adds one global hook running `koine hook antigravity`: `PreToolUse` for
+/// approvals, `PostToolUse` and `Stop` to know when a call ends. It
 /// finds the socket of each project's bridge on its own, so no project needs
 /// its own `hooks.json`. Returns `Ok(None)` if already installed.
 pub fn install_antigravity_approvals_hook(home: &Path) -> anyhow::Result<Option<PathBuf>> {
@@ -405,11 +437,19 @@ pub fn install_antigravity_approvals_hook(home: &Path) -> anyhow::Result<Option<
     let mut root = read_json(&file)?;
     if let Some(existing) = root.get_mut(ANTIGRAVITY_APPROVALS_HOOK) {
         // Installed by an older koine with a shorter timeout: raise it.
-        if !raise_timeout(
+        let mut changed = raise_timeout(
             &mut existing["PreToolUse"],
-            "koine hook antigravity",
+            ANTIGRAVITY_HOOK_COMMAND,
             APPROVALS_HOOK_TIMEOUT,
-        ) {
+        );
+        // Or from before it told when calls end.
+        for (event, hooks) in call_end_hooks() {
+            if existing[event].is_null() {
+                existing[event] = hooks;
+                changed = true;
+            }
+        }
+        if !changed {
             return Ok(None);
         }
         let mut text = pretty(&root).into_bytes();
@@ -417,18 +457,18 @@ pub fn install_antigravity_approvals_hook(home: &Path) -> anyhow::Result<Option<
         write_private(&file, &text)?;
         return Ok(Some(file));
     }
-    insert_json(
-        &file,
-        &[ANTIGRAVITY_APPROVALS_HOOK],
-        json!({ "PreToolUse": [ {
-            "matcher": ".*",
-            "hooks": [ {
-                "type": "command",
-                "command": "koine hook antigravity",
-                "timeout": APPROVALS_HOOK_TIMEOUT,
-            } ],
-        } ] }),
-    )?;
+    let mut hooks = json!({ "PreToolUse": [ {
+        "matcher": ".*",
+        "hooks": [ {
+            "type": "command",
+            "command": ANTIGRAVITY_HOOK_COMMAND,
+            "timeout": APPROVALS_HOOK_TIMEOUT,
+        } ],
+    } ] });
+    for (event, end) in call_end_hooks() {
+        hooks[event] = end;
+    }
+    insert_json(&file, &[ANTIGRAVITY_APPROVALS_HOOK], hooks)?;
     Ok(Some(file))
 }
 
@@ -647,6 +687,11 @@ mod tests {
             handler["timeout"].as_u64().unwrap() > koine_protocol::approval::MAX_WAIT_SECONDS,
             "longer than the hook's longest wait"
         );
+        let ends = &hooks[ANTIGRAVITY_APPROVALS_HOOK];
+        assert_eq!(ends["PostToolUse"][0]["matcher"], ".*");
+        let stop = &ends["Stop"][0];
+        assert_eq!(stop["command"], "koine hook antigravity", "no matcher");
+        assert!(antigravity_tells_calls(home.path()));
         assert!(
             install_antigravity_approvals_hook(home.path())
                 .unwrap()
@@ -866,6 +911,7 @@ mod codex_upgrade_tests {
             "other": {"PreToolUse": [{"hooks": [{"type": "command", "command": "true", "timeout": 5}]}]}
         });
         std::fs::write(&file, earlier.to_string()).unwrap();
+        assert!(!antigravity_tells_calls(home.path()));
         assert_eq!(
             install_antigravity_approvals_hook(home.path()).unwrap(),
             Some(file.clone())
@@ -878,6 +924,7 @@ mod codex_upgrade_tests {
         );
         assert_eq!(hooks[1]["timeout"], APPROVALS_HOOK_TIMEOUT);
         assert_eq!(actual["other"], earlier["other"]);
+        assert!(antigravity_tells_calls(home.path()), "added");
         assert!(
             install_antigravity_approvals_hook(home.path())
                 .unwrap()

@@ -1275,7 +1275,7 @@ function renderAgentRow(row, entry, showNamespace) {
     pendingItems.length ? approvalRowButton(id, pendingItems) : null,
     agent && !agent.enabled ? el("span", { class: "flag", "data-tone": "danger", text: "Disabled" }) : null,
     unansweredOf(id).length && !selecting ? unansweredFlag(id, displayName) : null,
-    waitsOf(id).length && !selecting ? waitingFlag(row, entry, displayName) : null,
+    waitsOf(id).some((w) => !w.quiet) && !selecting ? waitingFlag(row, entry, displayName) : null,
     state.unseen.has(id) && !selecting ? (() => {
       const b = button("Confirmations do not reach you", () => openApprovals(id));
       b.classList.add("unseen-flag");
@@ -4665,7 +4665,7 @@ function renderApprovalBanner(now = Date.now()) {
     badgeEl.hidden = true;
   }
   if (!count) {
-    const waits = state.waiting.filter((w) => !state.hiddenWaits.has(w.id));
+    const waits = state.waiting.filter((w) => !w.quiet && !state.hiddenWaits.has(w.id));
     banner.hidden = !waits.length;
     banner.replaceChildren(...(waits.length ? [waitBanner(waits)] : []));
     if (waits.length) document.title = `(${waits.length}) koine`;
@@ -7426,19 +7426,24 @@ async function loadWaiting() {
     state.waiting = [];
   }
   notifyNewWaits();
-  state.seenWaits = new Set(state.waiting.map((w) => w.id));
+  state.seenWaits = new Set(state.waiting.filter((w) => !w.quiet).map((w) => w.id));
   renderAgents();
   renderApprovalBanner();
   if (chatIsOpen()) renderChatHeader();
   if (approvalsDialog.open) renderPendingApprovals(false);
 }
 
+// Where to go and what for, in words that need no explanation. Always "may":
+// koine sees that nothing moves, not the screen.
 function waitText(w) {
-  const at = new Date(w.since);
-  const since = at.toDateString() === new Date().toDateString()
-    ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : fmtTime(w.since);
-  if (w.kind === "unread") return `${plural(w.count, "message")} unread since ${since}. It may be waiting for you in its terminal.`;
-  return `It may be waiting for you in its terminal since ${since}.`;
+  const card = state.cards.get(w.agent);
+  const client = clientNames.get(card?.kind) || "Its client";
+  const where = card?.host ? `its terminal on ${hostName(card.host)}` : "its terminal";
+  const ago = fmtDurationShort(Date.now() - Date.parse(w.since));
+  if (w.quiet) return `Busy with this for ${ago}.`;
+  if (w.kind === "unread") return `It has not read ${w.count === 1 ? "a message" : `${w.count} messages`} for ${ago}. It may be waiting for an answer in ${where}.`;
+  if (w.approved) return `You approved this ${ago} ago, but ${client} may be asking again in ${where}.`;
+  return `${client} may be waiting for your answer in ${where}, for ${ago}.`;
 }
 
 // Opens its terminal if its launcher shows it; null when there is none.
@@ -7453,22 +7458,27 @@ function waitTerminal(id) {
 function waitAction(id) {
   const open = waitTerminal(id);
   return open ? button("Open its terminal", open, "primary")
-    : el("p", { class: "w-full text-xs", text: `Its terminal does not open from here: look at it on ${hostName(state.cards.get(id)?.host || "") || "its machine"}.` });
+    : el("p", { class: "w-full text-xs", text: "Answer it there: its terminal cannot be opened from here, as it can in sessions started from koine. Until then it may not read what you write to it." });
+}
+
+function waitCommand(w) {
+  return w.command ? el("p", { class: "font-mono text-xs wrap-anywhere" }, shownText(w.command))
+    : w.tool && w.tool !== "ask_question" ? el("p", { class: "font-mono text-xs", text: w.tool }) : null;
 }
 
 function waitNotice(w) {
+  // Probably a long command: said, with nothing to do about it.
+  if (w.quiet) return el("div", { class: "px-3 py-2 text-muted-foreground text-xs" }, el("p", { text: waitText(w) }), waitCommand(w));
   return el("div", { class: "unseen", role: "status" },
-    el("div", { class: "min-w-0 grow basis-60" },
-      el("p", { text: waitText(w) }),
-      w.command ? el("p", { class: "font-mono text-xs wrap-anywhere" }, shownText(w.command)) : w.tool ? el("p", { class: "font-mono text-xs", text: w.tool }) : null),
+    el("div", { class: "min-w-0 grow basis-60" }, el("p", { text: waitText(w) }), waitCommand(w)),
     waitAction(w.agent));
 }
 
 function waitingFlag(row, entry, displayName) {
   const terminal = agentTerminals(row, entry).length;
-  const b = button("May be waiting for you", () => terminal ? openAgentTerminal(row, entry) : openChat(row.id));
+  const b = button("May need you", () => terminal ? openAgentTerminal(row, entry) : openChat(row.id));
   b.classList.add("unseen-flag");
-  b.setAttribute("aria-label", `${displayName} may be waiting for you: open its ${terminal ? "terminal" : "conversation"}`);
+  b.setAttribute("aria-label", `${displayName} may need you: open its ${terminal ? "terminal" : "conversation"}`);
   return b;
 }
 
@@ -7480,9 +7490,10 @@ function waitBanner(waits) {
       el("span", { class: "approval-pulse", "aria-hidden": "true" }),
       el("div", { class: "grid min-w-0 flex-1 gap-0.5" },
         el("div", { class: "flex flex-wrap items-center gap-x-2 gap-y-1" },
-          el("strong", { class: "text-sm font-semibold", text: `${peerDisplayName(w.agent)} may be stuck` }),
+          el("strong", { class: "text-sm font-semibold", text: `${peerDisplayName(w.agent)} may need you` }),
           waits.length > 1 ? el("span", { class: "approval-count-pill tabular-nums", text: `1 of ${waits.length}` }) : null),
-        el("p", { class: "text-xs", text: waitText(w) }))),
+        el("p", { class: "text-xs", text: waitText(w) }),
+        w.command ? el("p", { class: "approval-banner-cmd font-mono text-xs" }, shownText(w.command)) : null)),
     el("div", { class: "approval-banner-actions" },
       notifyOffered()
         ? el("button", { type: "button", class: "btn approval-notify-btn", "data-variant": "ghost", "data-size": "sm",
@@ -7490,17 +7501,17 @@ function waitBanner(waits) {
         : null,
       button("Hide", () => { state.hiddenWaits.add(w.id); renderApprovalBanner(); }, "ghost"),
       el("button", { type: "button", class: "btn approval-review-btn",
-        onclick: () => { if (open) open(); else openChat(w.agent); }, text: open ? "Open its terminal" : "Open its chat" })));
+        onclick: () => { if (open) open(); else openChat(w.agent); }, text: open ? "Open its terminal" : "What to do" })));
 }
 
 function notifyNewWaits() {
   if (!state.seenWaits || document.hasFocus()) return;
   if (!("Notification" in window) || Notification.permission !== "granted" || !approvalNotifyEnabled()) return;
   for (const w of state.waiting) {
-    if (state.seenWaits.has(w.id)) continue;
+    if (w.quiet || state.seenWaits.has(w.id)) continue;
     try {
       // Without the command: a notification may show on a locked screen.
-      const n = new Notification(`${peerDisplayName(w.agent)} may be stuck`, { body: waitText(w), tag: w.id });
+      const n = new Notification(`${peerDisplayName(w.agent)} may need you`, { body: waitText(w), tag: w.id });
       n.onclick = () => { window.focus(); openChat(w.agent); n.close(); };
     } catch { /* ignore notification errors */ }
   }
@@ -7509,9 +7520,12 @@ function notifyNewWaits() {
 // What koine would notice if this agent got stuck, for its details.
 function watchText(card) {
   const watches = card.watches || [];
-  if (watches.includes("unread")) return "Tells you if messages stay unread";
-  if (watches.includes("undelivered")) return "Tells you only of messages it could not deliver: this client does not say what it read";
-  return "Does not tell you: its bridge is older";
+  if (!watches.length) return "Does not tell you: its bridge is older";
+  const messages = watches.includes("unread") ? "messages that stay unread" : "messages it could not deliver (this client does not say what it read)";
+  if (watches.includes("terminal")) return `Tells you of questions in its terminal, and of ${messages}`;
+  const missing = card.kind === "antigravity" ? ". For the questions in its terminal, run on its machine: koine configure antigravity --approvals-hook, and start its session again"
+    : ", not of questions in its terminal";
+  return `Tells you only of ${messages}${missing}`;
 }
 
 // ---------- group tasks ----------
@@ -7804,6 +7818,7 @@ setInterval(() => {
   if (!state.csrf || document.hidden) return;
   if ($("quota-dialog").open) renderQuotaDialog();
   if (chatIsOpen()) renderChatHeader();
+  if (state.waiting.length) renderApprovalBanner();
 }, 60000);
 setInterval(() => {
   if (state.csrf && !document.hidden && (!$("view-agents").hidden || chatIsOpen() || sessionsDialog.open || terminal?.link === "live")) loadLaunchers();

@@ -18,6 +18,9 @@ pub const WATCH_UNREAD: &str = "unread";
 /// not say what it read.
 pub const WATCH_UNDELIVERED: &str = "undelivered";
 
+/// On a card: commands and questions that wait in the client's terminal.
+pub const WATCH_TERMINAL: &str = "terminal";
+
 /// What the bridge noticed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +53,13 @@ pub struct Wait {
     /// Messages not read.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub count: u32,
+    /// The operator approved this call in the panel, and its client asks
+    /// again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approved: bool,
+    /// Likely a long command: shown in the panel, not notified.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// koined already knew of it: after a restart of koined, it is not
     /// news.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

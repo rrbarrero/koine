@@ -15,6 +15,8 @@ pub mod mcp;
 pub mod mqtt;
 pub mod opencode_approvals;
 pub mod opencode_conversations;
+#[cfg(unix)]
+pub mod processes;
 pub mod profiles;
 pub mod quota;
 pub mod quota_reserve;

@@ -6,6 +6,21 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- koined, the panel and the notifications tell you when an agent may be
+  stuck: it has left messages unread for 10 minutes (30 if it keeps calling
+  koine's tools). The notice says since when and opens the agent's terminal
+  if its launcher shows it. Needs bridges of this version; an agent's info
+  says what its bridge can notice.
+- Antigravity and OpenCode: the same when they wait for an answer in their
+  terminal, after 20 seconds. A command that is running does not notify,
+  however long it takes. **Antigravity needs its hook again**: run `koine
+  configure antigravity --approvals-hook` on each machine and start its
+  sessions again.
+- API: `GET /api/v1/admin/waiting`, the `waiting` event and the `waiting`
+  and `waiting_resolved` notifications.
+
 ## [0.33.2] - 2026-12-31
 
 ### Changed
@@ -46,13 +61,6 @@ uses [semantic versioning](https://semver.org/).
   to try again** and **Dismiss**. Asking again sends the agent a message and
   approves nothing: its new request is answered as any other. Your devices
   get one notification for each.
-- koined, the panel and the notifications tell you when an agent may be
-  stuck: it has left messages unread for 10 minutes (30 if it keeps calling
-  koine's tools). The notice says since when and opens the agent's terminal
-  if its launcher shows it. Needs bridges of this version; an agent's info
-  says what its bridge can notice.
-- API: `GET /api/v1/admin/waiting`, the `waiting` event and the `waiting`
-  and `waiting_resolved` notifications.
 
 ### Changed
 

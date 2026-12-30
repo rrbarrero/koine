@@ -391,6 +391,8 @@ async fn a_wait_is_announced_once_and_taken_back_when_it_ends() {
         tool: None,
         command: None,
         count: 2,
+        approved: false,
+        quiet: false,
         announced: false,
     }]);
     feed.waits();

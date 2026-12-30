@@ -35,6 +35,10 @@ pub struct Waiter {
     pub command: Option<String>,
     /// Messages not read, if that is it.
     pub count: u32,
+    /// The operator approved it, and its client asks again.
+    pub approved: bool,
+    /// Likely a long command: not notified.
+    pub quiet: bool,
 }
 
 struct Heard {
@@ -158,6 +162,8 @@ impl Waiting {
                     tool: w.tool.clone(),
                     command: w.command.clone(),
                     count: w.count,
+                    approved: w.approved,
+                    quiet: w.quiet,
                 })
             })
             .collect();
@@ -175,7 +181,12 @@ impl Waiting {
     /// comes back.
     pub fn announce(&self) -> (HashSet<MessageId>, Vec<MessageId>) {
         let mut state = self.state.lock().expect("waiting");
-        let now: HashSet<MessageId> = self.current(&state).into_iter().map(|w| w.id).collect();
+        let now: HashSet<MessageId> = self
+            .current(&state)
+            .into_iter()
+            .filter(|w| !w.quiet)
+            .map(|w| w.id)
+            .collect();
         let mut new = Vec::new();
         for wait in state.heard.values_mut().flat_map(|h| &mut h.waits) {
             if !wait.announced && now.contains(&wait.id) {
@@ -233,6 +244,8 @@ mod tests {
                 tool: Some("run_command".into()),
                 command: Some("deploy --password hunter2".into()),
                 count: 0,
+                approved: false,
+                quiet: false,
                 announced: false,
             }
         }
@@ -302,6 +315,19 @@ mod tests {
         again.say(&[told]);
         assert!(again.news().is_empty());
         assert_eq!(again.waiting.list().len(), 1);
+    }
+
+    #[test]
+    fn a_quiet_wait_is_shown_and_notified_only_when_it_stops_being_quiet() {
+        let b = bench();
+        let mut wait = b.wait("w1");
+        wait.quiet = true;
+        b.say(&[wait.clone()]);
+        assert!(b.news().is_empty());
+        assert_eq!(b.waiting.list().len(), 1);
+        wait.quiet = false;
+        b.say(&[wait]);
+        assert_eq!(b.news(), ["w1"]);
     }
 
     #[test]

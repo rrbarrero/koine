@@ -13,17 +13,19 @@ use koine_protocol::waiting::{REPEAT_SECS, Wait, WaitKind, WaitReport};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::calls::Calls;
 use super::inbox::Inbox;
 use crate::ports::TaskApiError;
 
 /// How long messages wait to be read before it is worth telling.
-const UNREAD_AFTER: Duration = Duration::from_secs(10 * 60);
-/// The same for an agent that keeps calling tools: it is busy, not stuck.
-const UNREAD_AFTER_BUSY: Duration = Duration::from_secs(30 * 60);
+pub const UNREAD_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Times longer for an agent that keeps calling tools: it is busy, not
+/// stuck.
+const BUSY_TIMES: u32 = 3;
 /// A call this recent means it is busy.
 const BUSY_WITHIN: Duration = Duration::from_secs(5 * 60);
 /// Longer than this between two looks, the machine slept.
-const SLEPT: Duration = Duration::from_secs(60);
+pub(super) const SLEPT: Duration = Duration::from_secs(60);
 /// How often the inbox is looked at.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// After a report that failed.
@@ -49,6 +51,25 @@ impl Default for Waits {
 }
 
 impl Waits {
+    /// Sets the calls that wait in the client.
+    pub(super) fn set_calls(&self, calls: Vec<Wait>) {
+        self.0.send_if_modified(|all| {
+            let mine = |w: &&Wait| w.kind == WaitKind::Terminal;
+            if all.iter().filter(mine).eq(calls.iter()) {
+                return false;
+            }
+            all.retain(|w| w.kind != WaitKind::Terminal);
+            all.extend(calls);
+            true
+        });
+    }
+
+    /// All of them.
+    #[cfg(test)]
+    pub(super) fn now(&self) -> Vec<Wait> {
+        self.0.borrow().clone()
+    }
+
     /// Sets the wait for unread messages, or that there is none.
     fn set_unread(&self, wait: Option<Wait>) {
         self.0.send_if_modified(|all| {
@@ -64,14 +85,23 @@ impl Waits {
 
 /// When each unread message was first seen here. The sender's time does not
 /// count: after a restart, old messages arrive again.
-#[derive(Default)]
 struct UnreadWatch {
+    after: Duration,
     seen: HashMap<String, Instant>,
     wait: Option<Wait>,
     last: Option<DateTime<Utc>>,
 }
 
 impl UnreadWatch {
+    fn new(after: Duration) -> Self {
+        Self {
+            after,
+            seen: HashMap::new(),
+            wait: None,
+            last: None,
+        }
+    }
+
     /// The wait, given the messages the agent could have read by now and
     /// whether it is busy. `at` stands still while the machine sleeps and
     /// `now` does not: after a sleep, what was not late yet counts again.
@@ -91,9 +121,9 @@ impl UnreadWatch {
         }
         // One already told does not end because the agent moves a little.
         let after = if busy && self.wait.is_none() {
-            UNREAD_AFTER_BUSY
+            self.after * BUSY_TIMES
         } else {
-            UNREAD_AFTER
+            self.after
         };
         self.seen.retain(|id, _| unread.contains(id));
         for id in unread {
@@ -117,6 +147,8 @@ impl UnreadWatch {
             tool: None,
             command: None,
             count,
+            approved: false,
+            quiet: false,
             announced: false,
         });
         wait.count = count;
@@ -124,15 +156,18 @@ impl UnreadWatch {
     }
 }
 
-/// Follows the inbox until the bridge ends.
-pub async fn watch_unread(inbox: Inbox, waits: Waits) {
-    let mut watch = UnreadWatch::default();
+/// Follows the inbox until the bridge ends: messages are late `after` that
+/// long, [`UNREAD_AFTER`] in a bridge.
+pub async fn watch_unread(inbox: Inbox, waits: Waits, calls: Calls, after: Duration) {
+    let mut watch = UnreadWatch::new(after);
     let mut tick = tokio::time::interval(LOOK_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
         let unread = inbox.left_unread(Utc::now()).await;
-        let busy = inbox.called_within(BUSY_WITHIN);
+        // One still open is no sign of work: it may be the prompt.
+        let busy = !calls.any_open()
+            && (inbox.called_within(BUSY_WITHIN) || calls.keep_ending(BUSY_WITHIN));
         waits.set_unread(watch.look(&unread, busy, Instant::now(), Utc::now()));
     }
 }
@@ -154,8 +189,10 @@ pub async fn tell(waits: Waits, api: Arc<dyn WaitingApi>) {
             let report = WaitReport { waits: now };
             match api.report(&report).await {
                 Ok(()) => {
-                    known = report.waits.into_iter().map(|w| w.id).collect();
-                    told_none = known.is_empty();
+                    told_none = report.waits.is_empty();
+                    // A quiet one is still news the day it is not.
+                    let told = report.waits.into_iter().filter(|w| !w.quiet);
+                    known = told.map(|w| w.id).collect();
                     again = (!told_none).then(|| Duration::from_secs(REPEAT_SECS));
                 }
                 Err(TaskApiError::Unsupported) => again = Some(RETRY_OLD),
@@ -200,7 +237,7 @@ mod tests {
     impl Clock {
         fn new() -> Self {
             Self {
-                watch: UnreadWatch::default(),
+                watch: UnreadWatch::new(UNREAD_AFTER),
                 at: Instant::now(),
                 now: Utc::now(),
             }
@@ -286,6 +323,8 @@ mod tests {
             tool: None,
             command: None,
             count: 1,
+            approved: false,
+            quiet: false,
             announced: false,
         }
     }

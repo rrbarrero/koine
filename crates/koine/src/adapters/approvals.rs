@@ -27,6 +27,7 @@ use tokio::time::timeout;
 use super::approval_client::{ApprovalClient, NOT_RUN, Review, Submission};
 use super::quota_reserve::active_mark;
 use super::secrets::Secret;
+use crate::app::calls::{Call, Calls, Nature};
 use crate::app::reserve::tool_refusal;
 use crate::config::Target;
 use crate::ports::BusPort;
@@ -74,8 +75,137 @@ struct HookInput {
 
 #[derive(Deserialize)]
 struct ToolCall {
+    #[serde(default)]
+    id: String,
     name: String,
     args: serde_json::Value,
+}
+
+/// A `PostToolUse` or `Stop` payload, as far as it matters here.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HookEvent {
+    hook_event_name: String,
+    conversation_id: String,
+    cwd: String,
+    #[serde(default)]
+    tool_call: Option<EndedCall>,
+}
+
+#[derive(Deserialize)]
+struct EndedCall {
+    #[serde(default)]
+    id: String,
+}
+
+/// What a hook tells the bridge of the client's calls, with no answer.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "calls", rename_all = "snake_case")]
+enum CallEvent {
+    /// A call is about to run or to be asked in the client.
+    Opened { call: Call },
+    /// The model goes on in a conversation with a call not worth following.
+    Turn { conversation: String },
+    /// A call ended.
+    Closed { id: String },
+    /// The model stopped.
+    Stopped { conversation: String },
+}
+
+/// The question tool: it always waits for somebody.
+const QUESTION_TOOL: &str = "ask_question";
+
+/// What the bridge hears of `input` if the client goes on with it. Nothing
+/// of koine's own tools: they wait on purpose.
+fn call_event(input: &HookInput) -> Option<CallEvent> {
+    let tool = &input.tool_call.name;
+    if tool.starts_with(OWN_TOOLS_PREFIX) {
+        return None;
+    }
+    let conversation = input.conversation_id.clone();
+    let followed = tool == QUESTION_TOOL || DEFAULT_TOOLS.contains(&tool.as_str());
+    if !followed || input.tool_call.id.is_empty() {
+        return Some(CallEvent::Turn { conversation });
+    }
+    let nature = match tool.as_str() {
+        QUESTION_TOOL => Nature::Asks,
+        "run_command" | "send_command_input" | "notebook_execution" => Nature::Command,
+        _ => Nature::Short,
+    };
+    let command = input.tool_call.args.get("CommandLine");
+    Some(CallEvent::Opened {
+        call: Call {
+            id: input.tool_call.id.clone(),
+            conversation,
+            tool: tool.clone(),
+            command: command
+                .and_then(|v| v.as_str())
+                .map(koine_protocol::confirmation::cover),
+            nature,
+            approved: false,
+        },
+    })
+}
+
+/// `event`, now that the hook answers `decision`; `None` if the call does
+/// not go on.
+fn after(event: CallEvent, decision: Option<&HookDecision>) -> Option<CallEvent> {
+    let CallEvent::Opened { mut call } = event else {
+        return Some(event);
+    };
+    match decision {
+        Some(HookDecision::Deny { .. }) => return None,
+        Some(HookDecision::Ask) => call.nature = Nature::Asks,
+        Some(HookDecision::AutoApprove) => call.approved = true,
+        None => {}
+    }
+    Some(CallEvent::Opened { call })
+}
+
+/// The socket's directory for the project of `cwd`.
+fn bridge_dir(state_dir: Option<&Path>, cwd: &str) -> Option<PathBuf> {
+    if let Some(dir) = state_dir {
+        return Some(dir.to_owned());
+    }
+    let state = crate::adapters::quota::default_state_dir()?;
+    let root = crate::adapters::profiles::project_root(Path::new(cwd)).ok()?;
+    Some(project_dir(&state, &root))
+}
+
+/// Tells the bridge of `dir`, if there is one, holding the client up for a
+/// moment at most.
+async fn tell_calls(dir: &Path, event: &CallEvent) {
+    if is_absent(&dir.join(SOCKET)) {
+        return;
+    }
+    let send = async {
+        check_directory(dir)?;
+        let mut stream = UnixStream::connect(dir.join(SOCKET)).await?;
+        stream.write_all(&serde_json::to_vec(event)?).await?;
+        stream.shutdown().await?;
+        anyhow::Ok(())
+    };
+    let _ = timeout(Duration::from_millis(300), send).await;
+}
+
+/// Handles a `PostToolUse` or a `Stop`. `false` for any other payload.
+async fn told_event(bytes: &[u8], state_dir: Option<&Path>) -> bool {
+    let Ok(input) = serde_json::from_slice::<HookEvent>(bytes) else {
+        return false;
+    };
+    let event = match input.hook_event_name.as_str() {
+        "PostToolUse" => CallEvent::Closed {
+            id: input.tool_call.map(|c| c.id).unwrap_or_default(),
+        },
+        "Stop" => CallEvent::Stopped {
+            conversation: input.conversation_id,
+        },
+        _ => return false,
+    };
+    if let Some(dir) = bridge_dir(state_dir, &input.cwd) {
+        tell_calls(&dir, &event).await;
+    }
+    true
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -247,10 +377,15 @@ pub async fn hook(
         .lock()
         .take(MAX_HOOK_BYTES)
         .read_to_end(&mut bytes);
+    if told_event(&bytes, state_dir).await {
+        // Nothing to change: the output stays and the stop goes on.
+        let _ = io::stdout().lock().write_all(b"{}\n");
+        return;
+    }
     let log_dir = state_dir
         .map(Path::to_owned)
         .or_else(crate::adapters::quota::default_state_dir);
-    let input = match serde_json::from_slice::<HookInput>(&bytes) {
+    let input: HookInput = match serde_json::from_slice::<HookInput>(&bytes) {
         Ok(input) => input,
         Err(e) => {
             hook_log(
@@ -354,8 +489,40 @@ async fn run_hook(
     .0
 }
 
-/// The hook's answer, and why it gave that one (for its log).
+/// The hook's answer, and why it gave that one (for its log). The bridge
+/// hears of the call before the client goes on with it.
 async fn traced_hook(
+    input: HookInput,
+    state_dir: Option<&Path>,
+    tools: &[String],
+    exclude: &[String],
+    wait_seconds: u64,
+    global_settings: Option<&Path>,
+    home: Option<&Path>,
+) -> (Option<HookDecision>, String) {
+    let dir = bridge_dir(state_dir, &input.cwd);
+    let event = (input.hook_event_name == "PreToolUse")
+        .then(|| call_event(&input))
+        .flatten();
+    let answer = decide(
+        input,
+        state_dir,
+        tools,
+        exclude,
+        wait_seconds,
+        global_settings,
+        home,
+    )
+    .await;
+    if let Some(dir) = dir
+        && let Some(event) = event.and_then(|e| after(e, answer.0.as_ref()))
+    {
+        tell_calls(&dir, &event).await;
+    }
+    answer
+}
+
+async fn decide(
     input: HookInput,
     state_dir: Option<&Path>,
     tools: &[String],
@@ -666,6 +833,7 @@ impl Drop for ApprovalSocket {
 /// Serves Antigravity hooks with the bridge's approval client.
 pub struct ApprovalBridge {
     client: ApprovalClient,
+    calls: Option<Calls>,
 }
 
 /// Keeps the private approval socket alive for the lifetime of the bridge.
@@ -693,7 +861,16 @@ impl ApprovalBridge {
 
     /// Serves the prepared socket with the bridge's approval client.
     pub fn serve(client: ApprovalClient, socket: ApprovalSocket) -> anyhow::Result<ApprovalServer> {
-        let bridge = Arc::new(Self { client });
+        Self::serve_with(client, socket, None)
+    }
+
+    /// [`Self::serve`], and tells `calls` of the client's.
+    pub fn serve_with(
+        client: ApprovalClient,
+        socket: ApprovalSocket,
+        calls: Option<Calls>,
+    ) -> anyhow::Result<ApprovalServer> {
+        let bridge = Arc::new(Self { client, calls });
         Ok(ApprovalServer(tokio::spawn(bridge.run(socket))))
     }
 
@@ -732,6 +909,20 @@ impl ApprovalBridge {
         if !matches!(timeout(LOCAL_IO_TIMEOUT, read).await, Ok(Ok(_)))
             || bytes.len() as u64 > MAX_SOCKET_BYTES
         {
+            return;
+        }
+        if let Ok(event) = serde_json::from_slice::<CallEvent>(&bytes) {
+            if let Some(calls) = &self.calls {
+                match event {
+                    CallEvent::Opened { call } => {
+                        calls.turn(&call.conversation);
+                        calls.open(call);
+                    }
+                    CallEvent::Turn { conversation } => calls.turn(&conversation),
+                    CallEvent::Closed { id } => calls.close(&id),
+                    CallEvent::Stopped { conversation } => calls.stopped(&conversation),
+                }
+            }
             return;
         }
         let Ok(request) = serde_json::from_slice::<LocalRequest>(&bytes) else {

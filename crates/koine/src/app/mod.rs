@@ -1,5 +1,6 @@
 //! Application core: use cases over the ports.
 
+pub mod calls;
 pub mod guard;
 pub mod inbox;
 pub mod instructions;

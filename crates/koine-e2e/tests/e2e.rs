@@ -2034,6 +2034,132 @@ async fn an_unanswered_request_is_not_run_and_can_be_tried_again() {
     agent.bus.shutdown().await;
 }
 
+/// An agent with a question in its terminal, and then with a message it
+/// does not read: the operator hears of both, and that they ended.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires make dev-up"]
+async fn the_operator_hears_of_an_agent_that_may_be_stuck() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    use koine::adapters::approval_client::ApprovalClient;
+    use koine::adapters::approvals::{ApprovalBridge, ApprovalSocket};
+    use koine::adapters::processes::ClientProcesses;
+    use koine::adapters::waiting_http::HttpWaiting;
+    use koine::app::calls::{Calls, watch_calls};
+    use koine::app::waiting::{Waits, tell, watch_unread};
+    use koine::config::Target;
+    use tokio::io::AsyncWriteExt;
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let agent = agent(&admin, &ns, "stuck").await;
+    let me = agent.identity.to_string();
+    let http = || http_client(&tls(), Duration::from_secs(3)).unwrap();
+    let token = || Secret::new(agent.token.clone());
+
+    // What a bridge starts.
+    let inbox = Inbox::new(Arc::new(GenericTarget), None, None);
+    let (tx, rx) = mpsc::channel(16);
+    let intake = Intake::new(
+        agent.identity.agent_id().clone(),
+        vec![],
+        VerifyMode::Strict,
+    );
+    let waits = Waits::default();
+    let calls = Calls::new(waits.clone());
+    let koined = HttpWaiting::new(http(), API, token()).unwrap();
+    let late = Duration::from_secs(3);
+    let tasks = [
+        tokio::spawn(intake.run(agent.bus.clone(), agent.rx, tx)),
+        tokio::spawn(inbox.clone().run(rx)),
+        tokio::spawn(watch_unread(
+            inbox.clone(),
+            waits.clone(),
+            calls.clone(),
+            late,
+        )),
+        tokio::spawn(watch_calls(calls.clone(), Arc::new(ClientProcesses))),
+        tokio::spawn(tell(waits, Arc::new(koined))),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let client =
+        ApprovalClient::new(http(), API, token(), agent.key.clone(), agent.bus.clone()).unwrap();
+    let socket = ApprovalSocket::prepare(Target::Antigravity, Some(dir.path()), dir.path())
+        .unwrap()
+        .unwrap();
+    let _bridge = ApprovalBridge::serve_with(client, socket, Some(calls)).unwrap();
+
+    let waiting = async |some: bool| {
+        for _ in 0..200 {
+            let all = admin.get("/api/v1/admin/waiting").await;
+            let mine = all["waiting"].as_array().unwrap().iter();
+            let mine: Vec<Value> = mine
+                .filter(|w| w["agent"] == me.as_str())
+                .cloned()
+                .collect();
+            if mine.is_empty() != some {
+                return mine;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        panic!("40 s without a change; some: {some}");
+    };
+    let hook = async |event: &str| {
+        let mut child = tokio::process::Command::new(common::koine_bin())
+            .args(["hook", "antigravity", "--timeout", "5", "--state-dir"])
+            .arg(dir.path())
+            .env("HOME", home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let input = json!({
+            "hookEventName": event, "conversationId": "c", "cwd": "/workspace",
+            "toolCall": {"id": "q1", "name": "ask_question", "args": {"questions": []}},
+        });
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).await.unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().await.unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    assert_eq!(hook("PreToolUse").await, json!({"decision": "allow"}));
+    let question = waiting(true).await;
+    assert_eq!(question[0]["kind"], "terminal", "{question:?}");
+    assert_eq!(question[0]["tool"], "ask_question");
+    assert_eq!(hook("PostToolUse").await, json!({}));
+    waiting(false).await;
+
+    let sent = admin
+        .http
+        .post(format!("{API}/api/v1/admin/conversations/{me}"))
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .header("content-type", "multipart/form-data; boundary=koine-test")
+        .body("--koine-test\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nare you there?\r\n--koine-test--\r\n")
+        .send()
+        .await
+        .unwrap();
+    assert!(sent.status().is_success(), "{}", sent.status());
+    let unread = waiting(true).await;
+    assert_eq!(
+        (&unread[0]["kind"], &unread[0]["count"]),
+        (&json!("unread"), &json!(1))
+    );
+    assert_eq!(inbox.take_pending(None).await.len(), 1);
+    waiting(false).await;
+    for task in tasks {
+        task.abort();
+    }
+    agent.bus.shutdown().await;
+}
+
 /// A private `opencode serve` with its own home, killed on drop.
 struct OpencodeServer {
     url: String,

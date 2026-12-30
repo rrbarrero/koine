@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::approval_client::{ApprovalClient, Decision, NOT_RUN, Review, Submission, Submitted};
 use super::targets::opencode_v2::Service;
+use crate::app::calls::{Call, Calls, Nature};
 
 /// Permission actions sent to the panel in the pilot: shell commands
 /// (`shell` since OpenCode 2.4, `bash` before).
@@ -494,6 +495,8 @@ pub struct OpencodeApprovals {
     roots: Roots,
     /// Requests being handled, cancelled when OpenCode reports them settled.
     open: Mutex<HashMap<String, CancellationToken>>,
+    /// Told of what only OpenCode's terminal asks.
+    calls: Option<Calls>,
     /// Those nobody answered in time and OpenCode still asks about, by id.
     late: Mutex<HashMap<String, Late>>,
 }
@@ -541,6 +544,33 @@ impl OpencodeApprovals {
             roots: Roots::default(),
             open: Mutex::default(),
             late: Mutex::default(),
+            calls: None,
+        }
+    }
+
+    /// Tells `calls` of the requests that only the terminal asks.
+    #[must_use]
+    pub fn with_calls(mut self, calls: Calls) -> Self {
+        self.calls = Some(calls);
+        self
+    }
+
+    fn asks_in_terminal(&self, asked: &Asked) {
+        if let Some(calls) = &self.calls {
+            calls.open(Call {
+                id: asked.id.clone(),
+                conversation: asked.session.clone(),
+                tool: asked.action.clone(),
+                command: Some(asked.summary().0),
+                nature: Nature::Asks,
+                approved: false,
+            });
+        }
+    }
+
+    fn no_longer_asks(&self, request: &str) {
+        if let Some(calls) = &self.calls {
+            calls.close(request);
         }
     }
 
@@ -607,6 +637,7 @@ impl OpencodeApprovals {
                 if let Ended::Late(submitted) = ended
                     && !token.is_cancelled()
                 {
+                    self.asks_in_terminal(&asked);
                     let late = Late { asked, submitted };
                     self.late
                         .lock()
@@ -620,6 +651,7 @@ impl OpencodeApprovals {
     }
 
     fn settled(self: Arc<Self>, request: &str) {
+        self.no_longer_asks(request);
         let token = self.open.lock().expect("open requests").remove(request);
         if let Some(token) = token {
             token.cancel();
@@ -694,6 +726,7 @@ impl OpencodeApprovals {
             }
         };
         for late in &taken {
+            self.no_longer_asks(&late.asked.id);
             self.client.unanswered(&late.submitted, did);
         }
     }
@@ -735,11 +768,20 @@ impl OpencodeApprovals {
         };
         if !self.settings.actions.contains(&asked.action) {
             self.client.left(&review, Left::NotReviewed);
+            self.asks_in_terminal(asked);
             return Ok(Ended::Done);
         }
-        let Submission::Sent(submitted) = self.client.submit(review).await? else {
+        let submitted = match self.client.submit(review).await {
+            Ok(Submission::Sent(submitted)) => submitted,
             // Its own prompt is already in the terminal.
-            return Ok(Ended::Done);
+            Ok(_) => {
+                self.asks_in_terminal(asked);
+                return Ok(Ended::Done);
+            }
+            Err(e) => {
+                self.asks_in_terminal(asked);
+                return Err(e);
+            }
         };
         tokio::select! {
             () = settled.cancelled() => {
@@ -752,7 +794,10 @@ impl OpencodeApprovals {
                     Ok(Err(_)) if chrono::Utc::now() + chrono::Duration::seconds(2) >= expires_at => {
                         return Ok(Ended::Late(submitted));
                     }
-                    Ok(Err(e)) => return Err(e),
+                    Ok(Err(e)) => {
+                        self.asks_in_terminal(asked);
+                        return Err(e);
+                    }
                     Err(_) => return Ok(Ended::Late(submitted)),
                 };
                 if !self.api.reply(asked, &reply_body(&decision)).await? {

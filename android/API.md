@@ -199,17 +199,19 @@ Propuesta abierta: `{id, agent, reason, items:[…], created_at, expires_at, out
 
 ### 6.2 Agentes que pueden estar atascados
 
-`GET /api/v1/admin/waiting` → `{waiting:[{agent, id, kind, since, tool, command, count}]}`, el más antiguo primero. Un koined anterior responde 404: no muestres nada.
+`GET /api/v1/admin/waiting` → `{waiting:[{agent, id, kind, since, tool, command, count, approved, quiet}]}`, el más antiguo primero. Un koined anterior responde 404: no muestres nada.
 
 - `kind: "unread"`: `count` mensajes sin leer desde `since`. `tool` y `command` son `null`.
-- `kind: "terminal"`: una llamada a `tool` ni termina ni pide permiso al panel. `command` lleva tapadas las claves de formas conocidas; puede ser `null`. Ningún bridge lo envía todavía.
+- `kind: "terminal"`: una llamada a `tool` ni termina ni pide permiso al panel. `command` lleva tapadas las claves de formas conocidas; puede ser `null`.
+- `quiet: true`: seguramente es un comando largo. Muéstralo solo en su chat y en Aprobaciones, sin aviso ni marca en la fila: "ocupado desde…, puede que tarde o que te esté esperando". koined no manda notificación de estos; si deja de serlo, la manda entonces con el mismo `id`.
+- `approved: true`: lo aprobaste en el panel y su cliente vuelve a preguntar en su terminal. Dilo.
 - Otro `kind`: "puede estar esperándote", sin más detalle.
 - Es una sospecha: di siempre "puede". Una tarea larga se ve igual.
 - Muéstralo en la fila del agente, en su chat y en Aprobaciones, con un botón para abrir su terminal si su lanzador la enseña.
 - No se responde desde aquí: no hay nada que aprobar.
 - La lista se vacía sola cuando el agente lee, termina o se desconecta. No la guardes en el dispositivo ni pongas `command` en la notificación.
 - Las versiones de la app anteriores a este contrato ignoran estos dos tipos de aviso (`FcmPayloadParser` devuelve `null`) y no muestran nada.
-- La tarjeta del agente trae `watches`: `"unread"` (detecta los mensajes sin leer), `"undelivered"` (solo los que no pudo entregar). Sin el campo, su bridge es anterior y no avisa: dilo en la ficha del agente.
+- La tarjeta del agente trae `watches`: `"unread"` (detecta los mensajes sin leer), `"undelivered"` (solo los que no pudo entregar), `"terminal"` (también lo que pregunta en su terminal). Sin el campo, su bridge es anterior y no avisa: dilo en la ficha del agente.
 
 ### 6.3 Aprobaciones que nadie contestó
 

@@ -352,7 +352,18 @@ quota pause and the time a machine sleeps do not count. It is a guess: the
 agent may be asking something only its terminal shows, or be in a long turn.
 Antigravity and Codex read their messages with `inbox`, so this works there.
 Claude Code and OpenCode do not say what they read, so only messages that
-could not be delivered count. The agent's info says which applies. koine never
+could not be delivered count.
+
+It also says when a client **waits for an answer in its terminal**, after 20
+seconds. OpenCode tells koine of its prompts. For Antigravity koine follows
+each call with its hooks: a question, an edit or a prompt koine asked for is
+told at once. A command is told only if Antigravity has no process of it
+running, which koine reads with `ps` (numbers, ages and names); while one
+runs, only the panel mentions it, after 10 minutes. If that cannot be read,
+the panel shows it after 20 seconds and your devices hear of it after 10
+minutes. The hook of an earlier koine does not say when a call ends: run
+`koine configure antigravity --approvals-hook` again and start the session
+again. Codex and Claude Code are not covered here. The agent's info says which applies. koine never
 answers the client's prompt.
 
 **Star message**, in the **⋯** menu of any message, sent or received, keeps it

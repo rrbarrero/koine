@@ -1438,3 +1438,80 @@ async fn what_cannot_go_to_the_panel_is_asked_in_the_client() {
         traced_hook(call, Some(dir.path()), &[], &[], 2, None, Some(home.path())).await;
     assert_eq!(decision, Some(HookDecision::Ask), "{why}");
 }
+
+#[tokio::test]
+async fn the_bridge_hears_when_calls_begin_and_end() {
+    use crate::app::waiting::Waits;
+
+    let dir = directory();
+    let (api, _, server) = recording(false).await;
+    let client = ApprovalClient::new(
+        crate::testing::http(),
+        &api,
+        Secret::new("test-token".into()),
+        SigningKey::from_bytes(&[3; 32]),
+        Arc::new(crate::testing::FakeBus::new("me", Vec::new())),
+    )
+    .unwrap();
+    let calls = Calls::new(Waits::default());
+    let socket = ApprovalSocket::bind(dir.path()).unwrap();
+    let _bridge = ApprovalBridge::serve_with(client, socket, Some(calls.clone())).unwrap();
+    let until = async |open: bool| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while calls.any_open() != open {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("open: {open}"));
+    };
+    let home = tempfile::tempdir().unwrap();
+    let begin = async |tool: &str, id: &str| {
+        let mut call =
+            policy_tests::hook_input(tool, home.path(), &[], json!({"CommandLine": "ls"}));
+        call.tool_call.id = id.into();
+        traced_hook(call, Some(dir.path()), &[], &[], 5, None, Some(home.path())).await
+    };
+    let end = async |event: &str| {
+        // The rest of what Antigravity 1.6.6 sends does not matter.
+        let payload = json!({
+            "hookEventName": event, "conversationId": "c", "cwd": "/w", "stepIdx": 3,
+            "toolCall": {"id": "t1", "name": "run_command", "args": {}}, "result": "secret",
+        });
+        assert!(told_event(payload.to_string().as_bytes(), Some(dir.path())).await);
+    };
+    assert_eq!(begin("run_command", "t1").await.0, None, "not managed");
+    until(true).await;
+    end("PostToolUse").await;
+    until(false).await;
+
+    begin("mcp_koine_wait_message", "t2").await;
+    begin("view_file", "t3").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!calls.any_open(), "neither waits for somebody");
+    server.abort();
+}
+
+#[test]
+fn a_call_is_followed_as_what_the_hook_answered() {
+    let mut call = input("run_command");
+    call.tool_call.id = "t1".into();
+    let event = || call_event(&call).unwrap();
+    let nature = |decision: Option<HookDecision>| match after(event(), decision.as_ref()) {
+        Some(CallEvent::Opened { call }) => Some((call.nature, call.approved)),
+        _ => None,
+    };
+    assert_eq!(nature(None), Some((Nature::Command, false)));
+    assert_eq!(nature(Some(HookDecision::Ask)), Some((Nature::Asks, false)));
+    let approved = nature(Some(HookDecision::AutoApprove));
+    assert_eq!(approved, Some((Nature::Command, true)));
+    let reason = "no".into();
+    assert_eq!(nature(Some(HookDecision::Deny { reason })), None);
+    // Without an id there is no way to know when it ends.
+    let mut nameless = input("run_command");
+    nameless.tool_call.id.clear();
+    assert!(matches!(
+        call_event(&nameless),
+        Some(CallEvent::Turn { .. })
+    ));
+}
