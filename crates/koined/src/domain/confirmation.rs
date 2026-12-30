@@ -102,6 +102,20 @@ pub struct Confirmation {
     /// The later request for the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub again: Option<String>,
+    /// The operator asked an agent to make it stop asking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<FixAsked>,
+}
+
+/// Who was asked to fix a confirmation, by whom and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixAsked {
+    /// `<namespace>:<agent>` asked.
+    pub to: String,
+    /// When.
+    pub at: DateTime<Utc>,
+    /// Administrator who asked.
+    pub by: String,
 }
 
 impl Confirmation {
@@ -291,6 +305,7 @@ mod tests {
             not_run: false,
             retried_at: None,
             again: None,
+            asked: None,
         }
     }
 

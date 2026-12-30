@@ -35,6 +35,7 @@ pub fn routes() -> Router<Arc<PublicState>> {
             post(hide),
         )
         .route("/api/v1/admin/confirmations/unanswered", get(unanswered))
+        .route("/api/v1/admin/confirmations/fix", post(fix))
         .route(
             "/api/v1/admin/confirmations/unanswered/{id}/retry",
             post(retry),
@@ -216,6 +217,60 @@ async fn retry(
             state.confirmations.not_asked(&entry);
             operator_error(&e)
         }
+    }
+}
+
+/// `POST /api/v1/admin/confirmations/fix` body.
+#[derive(Debug, Deserialize)]
+pub struct FixRequest {
+    /// Agent asked to fix them.
+    to: AgentIdentity,
+    /// The message, as the operator left it.
+    text: String,
+    /// The confirmations it is about.
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+/// Sends `text` to `to` as the operator's message and records on each of
+/// `ids` who was asked to fix it, so the list says so.
+async fn fix(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    input: Result<Json<FixRequest>, JsonRejection>,
+) -> Response {
+    let admin = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    let Json(input) = match input {
+        Ok(i) => i,
+        Err(e) => return error(e.status(), e.body_text()),
+    };
+    if input.text.trim().is_empty() || input.ids.len() > 200 {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "a message and at most 200 requests",
+        );
+    }
+    let sent = state
+        .operator
+        .send(
+            &admin.username,
+            &input.to.to_string(),
+            input.text,
+            Vec::new(),
+        )
+        .await;
+    if let Err(e) = sent {
+        return operator_error(&e);
+    }
+    match state
+        .confirmations
+        .asked_to_fix(&input.ids, &input.to, &admin.username)
+    {
+        Ok(_) => no_store(StatusCode::NO_CONTENT),
+        Err(e) => failed(&e),
     }
 }
 

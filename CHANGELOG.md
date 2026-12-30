@@ -9,14 +9,21 @@ uses [semantic versioning](https://semver.org/).
 ### Changed
 
 - Panel: **Requests** (its own place in the navigation) replaces the
-  Confirmations section of Activity. One row per request, newest first:
-  who, where, when, how it ended in plain words, the whole command and one
-  sentence on why it asked; the same command in a row is one row with how
-  many times. **Copy** the command, **Ask an agent to fix it** with a ready,
-  editable message (also for several marked at once, or copied as a
-  message). Filters: period, agent, search. Groups, totals and suggested
-  rules are gone. `GET /api/v1/admin/confirmations` without a group lists
-  every request, newest first, and takes `q` to search the commands.
+  Confirmations section of Activity. One row per command of each agent, with
+  every identical request of the period counted on the newest ("6 times
+  today, last at 23:20"), ordered by **Newest** or **Most repeated**: who,
+  where, when, how it ended in plain words, the whole command and one
+  sentence on why it asked. A waiting request has **Approve** and **Deny**;
+  unanswered ones sit in the list with their buttons and a filter; **Copy**
+  the command; **Ask an agent to fix it** with a ready, editable message
+  (also for several marked at once, or copied as a message), after which
+  the row says who was asked and when. Filters: period, agent, search.
+  Groups, totals and suggested rules are gone.
+- koined: `GET /api/v1/admin/confirmations` without a group lists every
+  request, newest first, and takes `q`; `POST
+  /api/v1/admin/confirmations/fix` sends the operator's message and records
+  who was asked to fix those requests (an optional field of the record, so
+  0.33.1 still reads it).
 
 ## [0.33.1] - 2026-12-30
 

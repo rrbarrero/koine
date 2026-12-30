@@ -185,6 +185,7 @@ impl Confirmations {
             not_run: false,
             retried_at: None,
             again: None,
+            asked: None,
         };
         // A request sent twice is one, however it stands by now.
         if matches!(self.store.confirmation(&entry.id), Ok(Some(_))) {
@@ -303,6 +304,7 @@ impl Confirmations {
             not_run: false,
             retried_at: None,
             again: None,
+            asked: None,
         })?;
         self.changed();
         Ok(())
@@ -344,6 +346,7 @@ impl Confirmations {
             not_run: false,
             retried_at: None,
             again: None,
+            asked: None,
         };
         match self.save(entry) {
             Ok(()) => self.changed(),
@@ -492,6 +495,33 @@ impl Confirmations {
         Ok(
             json!({ "keep": self.keep, "days_kept": self.days, "total": total, "confirmations": all }),
         )
+    }
+
+    /// Records that `by` asked `to` to fix the confirmations `ids`; ids
+    /// it does not know are left out. Returns how many it marked.
+    pub fn asked_to_fix(
+        &self,
+        ids: &[String],
+        to: &AgentIdentity,
+        by: &str,
+    ) -> Result<usize, StoreError> {
+        let mut marked = 0;
+        for id in ids {
+            let Some(mut c) = self.store.confirmation(id)? else {
+                continue;
+            };
+            c.asked = Some(crate::domain::confirmation::FixAsked {
+                to: to.to_string(),
+                at: self.clock.now(),
+                by: by.to_owned(),
+            });
+            self.store.save_confirmation(&c)?;
+            marked += 1;
+        }
+        if marked > 0 {
+            self.changed();
+        }
+        Ok(marked)
     }
 
     /// Drops what is older than the days kept.
@@ -744,6 +774,21 @@ mod tests {
             record.list(&Filter::default(), "kubectl").unwrap()["total"],
             0
         );
+        let lamp = AgentIdentity::parse("team:lamp").unwrap();
+        let ids = ["r0".to_owned(), "r1".to_owned(), "nope".to_owned()];
+        assert_eq!(
+            record.asked_to_fix(&ids, &lamp, "admin").unwrap(),
+            2,
+            "an unknown id is left out"
+        );
+        let listed = record.list(&Filter::default(), "").unwrap();
+        let asked: Vec<_> = listed["confirmations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["asked"]["to"].as_str())
+            .collect();
+        assert_eq!(asked, [None, Some("team:lamp"), Some("team:lamp")]);
     }
 
     #[test]

@@ -431,12 +431,16 @@
           <p class="text-muted-foreground text-sm">What agents asked you to confirm, newest first. Mark the ones that keep coming back and ask an agent to make them stop.</p>
         </header>
         <div id="confirm-unseen" class="grid gap-2 empty:hidden"></div>
-        <div id="confirm-unanswered" class="grid gap-2 empty:hidden" role="group" aria-label="Nobody answered in time"></div>
         <div class="confirm-filters">
+          <div id="confirm-order" class="segmented" role="group" aria-label="Order">
+            <button type="button" data-order="newest" aria-pressed="true">Newest</button>
+            <button type="button" data-order="repeated" aria-pressed="false">Most repeated</button>
+          </div>
           <select id="confirm-window" class="select w-auto" aria-label="Period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
           <select id="confirm-agent" class="select w-auto max-w-full" aria-label="Agent"><option value="">All agents</option></select>
           <input id="confirm-search" class="input min-w-0 flex-1 basis-full sm:basis-48" type="search" placeholder="Search the commands" aria-label="Search the commands" autocomplete="off" spellcheck="false">
         </div>
+        <button id="confirm-unanswered-filter" type="button" class="confirm-filter-line" aria-pressed="false" hidden></button>
         <ul id="confirm-list" class="grid gap-2" aria-label="Requests to confirm"></ul>
         <div id="confirm-marked" class="confirm-marked" role="group" aria-label="Marked requests" hidden>
           <span id="confirm-marked-count" class="font-medium" role="status"></span>

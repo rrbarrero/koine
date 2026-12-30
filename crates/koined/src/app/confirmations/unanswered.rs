@@ -281,6 +281,7 @@ mod tests {
             not_run: true,
             retried_at: None,
             again: None,
+            asked: None,
         };
         let text = retry_text(&c);
         let starts: Vec<&str> = text.lines().map(|l| l.split(' ').next().unwrap()).collect();

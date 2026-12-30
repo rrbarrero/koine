@@ -324,13 +324,32 @@
     @apply accent-primary size-5 cursor-pointer;
   }
   .confirm-row-end {
-    @apply flex flex-wrap items-center justify-between gap-x-3 gap-y-2;
+    @apply flex flex-wrap items-center gap-2;
+  }
+  /* Who, when and where in one line; where gives way first. */
+  .confirm-head {
+    @apply flex min-w-0 items-baseline gap-x-2;
   }
   .confirm-where {
-    @apply text-muted-foreground min-w-0 basis-full text-xs wrap-anywhere sm:flex-1 sm:basis-auto;
+    @apply text-muted-foreground min-w-0 truncate text-xs;
+  }
+  .confirm-waiting {
+    @apply border-primary/60;
+  }
+  .confirm-copy {
+    @apply px-2.5;
+  }
+  .confirm-asked {
+    @apply text-sm text-emerald-800 dark:text-emerald-300;
+  }
+  .confirm-link {
+    @apply text-primary font-medium underline underline-offset-2;
+  }
+  .confirm-filter-line {
+    @apply justify-self-start rounded-lg bg-amber-100 px-3 py-1.5 text-sm font-medium text-amber-950 dark:bg-amber-950 dark:text-amber-100;
   }
   .confirm-command {
-    @apply bg-muted m-0 max-h-80 overflow-y-auto rounded-md px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap;
+    @apply bg-muted m-0 max-h-80 overflow-y-auto rounded-md px-2.5 py-1.5 font-mono text-xs leading-normal whitespace-pre-wrap;
     overflow-wrap: anywhere;
   }
   .confirm-mark {

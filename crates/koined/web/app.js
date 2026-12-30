@@ -363,11 +363,12 @@ function startFeed() {
   feed.addEventListener("starred", (ev) => onStarred(JSON.parse(ev.data)));
   feed.addEventListener("tasks", () => loadTasks());
   feed.addEventListener("proposals", () => loadProposals());
-  feed.addEventListener("confirmations", () => { loadUnseen(); loadUnanswered(); });
+  feed.addEventListener("confirmations", () => { loadUnseen(); loadUnanswered(); refreshRequestsSoon(); });
   feed.addEventListener("approvals", (ev) => {
     // Newer than any read still in flight.
     state.approvalsRead++;
     setApprovals(JSON.parse(ev.data));
+    refreshRequestsSoon();
   });
   feed.addEventListener("error", async () => {
     setFeedState("reconnecting…", false);
@@ -6664,10 +6665,9 @@ $("role-form").addEventListener("submit", async (ev) => {
 
 // ---------- confirmations ----------
 
-// Every request an agent made to confirm something, newest first, with the
-// whole command: to find the one that keeps coming back, read it, and hand
-// it to an agent to make it stop asking. Nothing here changes a client's
-// permissions.
+// Every request an agent made to confirm something, with the whole command:
+// to find the one that keeps coming back, read it, and hand it to an agent
+// to make it stop asking. Nothing here changes a client's permissions.
 
 // ----- rules: what the screen says, apart from the page -----
 
@@ -6722,32 +6722,37 @@ function howItEnded(c) {
   }[c.outcome] || "How it ended is not known";
 }
 
-// Requests in a row with the same command from the same agent are one row:
-// a later different request from that agent ends the run.
-function runsOf(list) {
-  const rows = [];
-  const lastOf = new Map();
+// One row per command of each agent: every time it asked for exactly the
+// same in the period, wherever it came, counted on the newest.
+function rowsOf(list) {
+  const rows = new Map();
   for (const c of list) {
-    const key = `${c.agent}\u0000${c.tool}\u0000${c.command}`;
-    const open = lastOf.get(c.agent);
-    if (open && open.key === key && c.command) open.row.times.push(c);
-    else {
-      const row = { first: c, times: [c] };
-      rows.push(row);
-      lastOf.set(c.agent, { key, row });
-    }
+    const key = c.command ? `${c.agent}\u0000${c.tool}\u0000${c.command}` : c.id;
+    const row = rows.get(key);
+    if (row) row.times.push(c);
+    else rows.set(key, { first: c, times: [c] });
   }
-  return rows;
+  for (const row of rows.values()) {
+    row.times.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    row.first = row.times[0];
+  }
+  return [...rows.values()];
+}
+
+// Newest first, or the most repeated first (then the newest).
+function sortRows(rows, order) {
+  const newest = (a, b) => Date.parse(b.first.at) - Date.parse(a.first.at);
+  return [...rows].sort(order === "repeated" ? (a, b) => b.times.length - a.times.length || newest(a, b) : newest);
 }
 
 const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const whenShort = (iso, now = Date.now()) => (sameDay(iso, now) ? clock(iso) : fmtTime(iso));
 
-// "6 times today", "6 times since Mon 09:12".
+// "6 times today, last at 23:20", "6 times since Mon 09:12, last at …".
 function timesText(times, now = Date.now()) {
   const oldest = times.at(-1).at;
-  return `${times.length} times ${sameDay(oldest, now) ? "today" : `since ${fmtTime(oldest)}`}`;
+  return `${times.length} times ${sameDay(oldest, now) ? "today" : `since ${fmtTime(oldest)}`}, last at ${whenShort(times[0].at, now)}`;
 }
 
 // What a copy of the command leaves out, said plainly.
@@ -6757,6 +6762,9 @@ function commandMarks(command) {
     [...command].length >= MAX_COMMAND && `Cut at ${MAX_COMMAND} characters: the rest was not kept.`,
   ].filter(Boolean);
 }
+
+// The newest time someone was asked to fix any of these.
+const askedOf = (row) => row.times.map((t) => t.asked).filter(Boolean).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0] || null;
 
 // The message that asks an agent to fix one request or several.
 function fixMessage(rows, now = Date.now()) {
@@ -6768,7 +6776,7 @@ function fixMessage(rows, now = Date.now()) {
     for (const mark of commandMarks(c.command || "")) parts.push(mark);
     parts.push(
       `Asked by ${agentLabel(c.agent)} (${clientNames.get(c.client) || c.client || "client not known"})${c.host ? ` on ${hostName(c.host)}` : ""}${c.cwd ? `, in ${c.cwd}` : ""}.`,
-      times.length === 1 ? `Once, at ${whenShort(c.at, now)}.` : `${timesText(times, now)}, last at ${whenShort(c.at, now)}.`,
+      times.length === 1 ? `Once, at ${whenShort(c.at, now)}.` : `${timesText(times, now)}.`,
       `Why it asked: ${whyItAsked(c)}`,
       "",
     );
@@ -6780,8 +6788,11 @@ function fixMessage(rows, now = Date.now()) {
 // ----- the page -----
 
 let confirmationsLoad = 0;
+let confirmAll = null;
 let confirmRows = [];
 const confirmMarked = new Set();
+let confirmOrder = "newest";
+let confirmOnlyUnanswered = false;
 
 function confirmationsQuery() {
   const q = new URLSearchParams({ days: $("confirm-window").value });
@@ -6804,23 +6815,49 @@ async function loadConfirmations() {
     return;
   }
   if (request !== confirmationsLoad) return;
-  renderConfirmations(all);
+  confirmAll = all;
+  renderConfirmations();
 }
 
-function renderConfirmations(all) {
+// Once things settle: a feed event may come with each answer.
+let confirmRefresh = null;
+function refreshRequestsSoon() {
+  if ($("view-confirmations").hidden) return;
+  clearTimeout(confirmRefresh);
+  confirmRefresh = setTimeout(loadConfirmations, 300);
+}
+
+const unansweredIds = () => new Set(state.unanswered.map((u) => u.id));
+
+function renderConfirmations() {
+  const all = confirmAll;
+  if (!all) return;
   const list = all.confirmations || [];
+  // Those nobody answered are in the list too, even if older than the period.
+  const ids = new Set(list.map((c) => c.id));
+  const search = $("confirm-search").value.trim().toLowerCase();
+  const extra = state.unanswered.filter((u) => !ids.has(u.id) && (!$("confirm-agent").value || u.agent === $("confirm-agent").value)
+    && (!search || (u.command || "").toLowerCase().includes(search)))
+    .map((u) => ({ ...u, outcome: "expired" }));
   const agents = [...new Set(list.map((c) => c.agent))].sort((a, b) => agentLabel(a).localeCompare(agentLabel(b)));
   const select = $("confirm-agent");
   const chosen = select.value;
   const names = chosen && !agents.includes(chosen) ? [...agents, chosen] : agents;
   select.replaceChildren(el("option", { value: "", text: "All agents" }), ...names.map((a) => el("option", { value: a, text: agentLabel(a) })));
   select.value = chosen;
-  confirmRows = runsOf(list);
-  const ids = new Set(confirmRows.map((r) => r.first.id));
-  for (const id of [...confirmMarked]) if (!ids.has(id)) confirmMarked.delete(id);
-  $("confirm-list").replaceChildren(...confirmRows.map(confirmRow));
+  const nobody = unansweredIds();
+  let rows = sortRows(rowsOf([...list, ...extra]), confirmOrder);
+  const unansweredRows = rows.filter((r) => nobody.has(r.first.id));
+  $("confirm-unanswered-filter").hidden = unansweredRows.length === 0 && !confirmOnlyUnanswered;
+  $("confirm-unanswered-filter").textContent = confirmOnlyUnanswered ? "Show all" : `${unansweredRows.length} nobody answered`;
+  $("confirm-unanswered-filter").setAttribute("aria-pressed", String(confirmOnlyUnanswered));
+  if (confirmOnlyUnanswered) rows = unansweredRows;
+  confirmRows = rows;
+  const shown = new Set(rows.map((r) => r.first.id));
+  for (const id of [...confirmMarked]) if (!shown.has(id)) confirmMarked.delete(id);
+  $("confirm-list").replaceChildren(...rows.map(confirmRow));
   const searching = $("confirm-search").value.trim();
-  $("confirm-none").hidden = list.length > 0 || all.keep === "off";
+  $("confirm-none").hidden = rows.length > 0 || all.keep === "off";
   $("confirm-none").textContent = searching ? "No request in this time has that in its command." : "Nobody asked you to confirm anything in this time.";
   $("confirm-off").hidden = all.keep !== "off";
   $("confirm-more").textContent = all.total > list.length ? `The newest ${list.length} of ${all.total}. Choose an agent or search to see the others.` : "";
@@ -6846,57 +6883,90 @@ async function copyCommand(c) {
   flash(marks.length ? `Copied. ${marks.join(" ")}` : "Copied.");
 }
 
-// One request (or a run of the same one), as the list and the unanswered
-// notices show it.
-function requestRow(row, { actions = [], markable = false, ended = howItEnded(row.first) } = {}) {
-  const c = row.first;
-  const who = `${agentLabel(c.agent)}${c.host ? ` on ${hostName(c.host)}` : ""}`;
-  const times = row.times.length > 1 ? (() => {
-    const list = el("ul", { class: "confirm-times", hidden: true }, row.times.map((t) => el("li", { text: `${fmtTime(t.at)} · ${howItEnded(t)}` })));
-    const toggle = el("button", { type: "button", class: "confirm-repeat", "aria-expanded": "false", text: timesText(row.times) });
-    toggle.addEventListener("click", () => {
-      list.hidden = !list.hidden;
-      toggle.setAttribute("aria-expanded", String(!list.hidden));
-    });
-    return [toggle, list];
-  })() : [];
-  const box = markable ? el("input", { type: "checkbox", class: "confirm-check", "aria-label": `Mark the request of ${who} at ${whenShort(c.at)}` }) : null;
-  if (box) {
-    box.checked = confirmMarked.has(c.id);
-    box.addEventListener("change", () => {
-      if (box.checked) confirmMarked.add(c.id); else confirmMarked.delete(c.id);
-      renderMarked();
-    });
-  }
-  return el("li", { class: "confirm-row", "data-id": c.id },
-    box ? el("label", { class: "confirm-check-box", title: "Mark it" }, box) : null,
-    el("div", { class: "grid min-w-0 flex-1 gap-1.5" },
-      el("div", { class: "flex min-w-0 flex-wrap items-baseline gap-x-2" },
-        el("strong", { class: "truncate", text: who }),
-        el("span", { class: "text-muted-foreground text-xs tabular-nums", text: whenShort(c.at) }),
-        el("span", { class: "text-sm", "data-outcome": c.outcome, text: ended })),
-      commandBlock(c),
-      el("p", { class: "text-sm", text: whyItAsked(c) }),
-      ...times,
-      el("div", { class: "confirm-row-end" },
-        el("span", { class: "confirm-where", text: [c.cwd, clientNames.get(c.client) || c.client].filter(Boolean).join(" · ") }),
-        el("span", { class: "flex flex-wrap gap-2" }, ...actions))));
-}
-
+const COPY_ICON = '<svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 function copyButton(c) {
-  const b = button("Copy", () => copyCommand(c));
-  b.setAttribute("aria-label", "Copy the command");
+  const b = el("button", { type: "button", class: "btn confirm-copy", "data-variant": "outline", "data-size": "sm", title: "Copy the command", "aria-label": "Copy the command", onclick: () => copyCommand(c) });
+  b.innerHTML = COPY_ICON;
   return b;
 }
 
-function confirmRow(row) {
-  return requestRow(row, {
-    markable: true,
-    actions: [
-      copyButton(row.first),
-      button("Ask an agent to fix it", () => openFix([row])),
-    ],
+// Approve and Deny, as in Tool approvals, while it waits.
+function decideButtons(c) {
+  const request = state.approvals.find((r) => r.id === c.id);
+  if (!request) return [];
+  const decide = async (approved, ev) => {
+    for (const b of ev.currentTarget.parentElement.querySelectorAll("button")) b.disabled = true;
+    try {
+      await api("POST", `/api/v1/admin/approvals/${encodeURIComponent(c.id)}`, { approved, reason: null });
+      flash(approved ? "Approved." : "Denied.");
+      await loadApprovals();
+    } catch (e) {
+      if (e.status !== 401) flash(`Not done: ${e.message}`, true);
+      if (e.status === 409) await loadApprovals();
+    }
+    loadConfirmations();
+  };
+  const ms = Math.max(0, approvalExpiresMs(request) - Date.now());
+  return [
+    el("button", { type: "button", class: "btn", "data-size": "sm", text: "Approve", onclick: (ev) => decide(true, ev) }),
+    el("button", { type: "button", class: "btn", "data-variant": "destructive", "data-size": "sm", text: "Deny", onclick: (ev) => decide(false, ev) }),
+    el("span", { class: "text-muted-foreground text-xs tabular-nums", "data-approval-expires": request.expires_at, "data-approval-format": "left", text: `${fmtApprovalCountdown(ms)} left` }),
+  ];
+}
+
+function unansweredButtons(u) {
+  return [
+    u.again ? button("See the new request", () => openApprovals(u.agent), "primary")
+      : button("Ask it to try again", (ev) => retryUnanswered(u, ev.currentTarget), "primary"),
+    button("Dismiss", () => dismissUnanswered(u), "ghost"),
+  ];
+}
+
+function timesToggle(row) {
+  if (row.times.length < 2) return [];
+  const list = el("ul", { class: "confirm-times", hidden: true }, row.times.map((t) => el("li", { text: `${fmtTime(t.at)} · ${howItEnded(t)}` })));
+  const toggle = el("button", { type: "button", class: "confirm-repeat", "aria-expanded": "false", text: timesText(row.times) });
+  toggle.addEventListener("click", () => {
+    list.hidden = !list.hidden;
+    toggle.setAttribute("aria-expanded", String(!list.hidden));
   });
+  return [toggle, list];
+}
+
+function confirmRow(row) {
+  const c = row.first;
+  const who = `${agentLabel(c.agent)}${c.host ? ` on ${hostName(c.host)}` : ""}`;
+  const unanswered = state.unanswered.find((u) => u.id === c.id);
+  const ended = unanswered ? `Nobody answered in time. ${unansweredText(unanswered)}` : howItEnded(c);
+  const asked = askedOf(row);
+  const box = el("input", { type: "checkbox", class: "confirm-check", "aria-label": `Mark the request of ${who} at ${whenShort(c.at)}` });
+  box.checked = confirmMarked.has(c.id);
+  box.addEventListener("change", () => {
+    if (box.checked) confirmMarked.add(c.id); else confirmMarked.delete(c.id);
+    renderMarked();
+  });
+  const [repeat, timesList] = timesToggle(row);
+  return el("li", { class: `confirm-row${unanswered ? " confirm-unanswered" : ""}${c.outcome === "waiting" ? " confirm-waiting" : ""}`, "data-id": c.id },
+    el("label", { class: "confirm-check-box", title: "Mark it" }, box),
+    el("div", { class: "grid min-w-0 flex-1 gap-1" },
+      el("div", { class: "confirm-head" },
+        el("strong", { class: "shrink-0", text: who }),
+        el("span", { class: "text-muted-foreground shrink-0 text-xs tabular-nums", text: whenShort(c.at) }),
+        el("span", { class: "confirm-where", title: [c.cwd, clientNames.get(c.client) || c.client].filter(Boolean).join(" · "),
+          text: [c.cwd, clientNames.get(c.client) || c.client].filter(Boolean).join(" · ") })),
+      el("p", { class: "text-sm", "data-outcome": c.outcome, text: ended }),
+      commandBlock(c),
+      el("p", { class: "text-muted-foreground text-sm", text: whyItAsked(c) }),
+      asked ? el("p", { class: "confirm-asked" },
+        `You asked ${agentLabel(asked.to)} to fix this at ${whenShort(asked.at)}. `,
+        el("button", { type: "button", class: "confirm-link", text: "Open the chat", onclick: () => { showView("chats"); openChat(asked.to); } })) : null,
+      el("div", { class: "confirm-row-end" },
+        ...(c.outcome === "waiting" ? decideButtons(c) : []),
+        ...(unanswered ? unansweredButtons(unanswered) : []),
+        copyButton(c),
+        button(asked ? "Ask again" : "Ask an agent to fix it", () => openFix([row])),
+        repeat || null),
+      timesList || null));
 }
 
 const markedRows = () => confirmRows.filter((r) => confirmMarked.has(r.first.id));
@@ -6914,6 +6984,17 @@ $("confirm-clear-marked").addEventListener("click", () => {
   for (const b of document.querySelectorAll("#confirm-list .confirm-check")) b.checked = false;
   renderMarked();
 });
+for (const b of document.querySelectorAll("#confirm-order [data-order]")) {
+  b.addEventListener("click", () => {
+    confirmOrder = b.dataset.order;
+    for (const other of document.querySelectorAll("#confirm-order [data-order]")) other.setAttribute("aria-pressed", String(other === b));
+    renderConfirmations();
+  });
+}
+$("confirm-unanswered-filter").addEventListener("click", () => {
+  confirmOnlyUnanswered = !confirmOnlyUnanswered;
+  renderConfirmations();
+});
 
 let searchTimer = null;
 $("confirm-agent").addEventListener("change", loadConfirmations);
@@ -6930,7 +7011,7 @@ let fixRows = [];
 // Agents to choose: the ones that asked first, then the others.
 function fixAgents(rows) {
   const asked = [...new Set(rows.map((r) => r.first.agent))];
-  const others = [...state.cards.keys()].filter((id) => !asked.includes(id) && !id.endsWith("-launcher")
+  const others = [...state.cards.keys()].filter((id) => !asked.includes(id)
     && !["operator", "launcher"].includes(state.cards.get(id)?.kind)).sort((a, b) => agentLabel(a).localeCompare(agentLabel(b)));
   return [...asked, ...others];
 }
@@ -6963,12 +7044,10 @@ $("confirm-fix-form").addEventListener("submit", async (ev) => {
   const to = $("confirm-fix-agent").value;
   const text = $("confirm-fix-text").value;
   if (!text.trim()) return;
-  const form = new FormData();
-  form.append("text", text);
   $("confirm-fix-send").disabled = true;
   $("confirm-fix-error").textContent = "";
   try {
-    await api("POST", `/api/v1/admin/conversations/${encodeURIComponent(to)}`, form);
+    await api("POST", "/api/v1/admin/confirmations/fix", { to, text, ids: fixRows.flatMap((r) => r.times.map((t) => t.id)) });
   } catch (e) {
     if (e.status !== 401) $("confirm-fix-error").textContent = `Not sent: ${e.message}`;
     return;
@@ -6977,16 +7056,12 @@ $("confirm-fix-form").addEventListener("submit", async (ev) => {
   }
   $("confirm-fix-dialog").close();
   confirmMarked.clear();
-  renderConfirmationsMarks();
+  renderMarked();
+  loadConfirmations();
   showView("chats");
   openChat(to);
   flash(`Sent to ${agentLabel(to)}. Its answer comes in this chat.`);
 });
-
-function renderConfirmationsMarks() {
-  for (const b of document.querySelectorAll("#confirm-list .confirm-check")) b.checked = false;
-  renderMarked();
-}
 
 // ----- the ones that do not arrive -----
 
@@ -7006,9 +7081,10 @@ function unseenNotice(id, named = false) {
   const since = new Date(u.first).toDateString() === new Date().toDateString()
     ? new Date(u.first).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : fmtTime(u.first);
   return el("div", { class: "unseen", role: "status" },
-    el("p", { class: "min-w-0 grow basis-60", text: `${named ? `${peerDisplayName(id)}: ` : ""}${u.count} ${u.count === 1 ? "request" : "requests"} since ${since} did not reach you.` }),
-    button("Manage all its conversations", () => manageAll(id), "primary"),
-    button("It is fine like this", () => hideUnseen(id), "ghost"));
+    el("p", { class: "min-w-0 grow basis-60", text: `${u.count} ${u.count === 1 ? "request" : "requests"}${named ? ` of ${peerDisplayName(id)}` : ""} since ${since} did not reach you.` }),
+    el("span", { class: "flex shrink-0 gap-2" },
+      button("Send them to me", () => manageAll(id), "primary"),
+      button("Leave it", () => hideUnseen(id), "ghost")));
 }
 
 async function manageAll(id) {
@@ -7052,7 +7128,7 @@ async function loadUnanswered() {
   if (request !== unansweredLoad) return;
   state.unanswered = list;
   renderAgents();
-  $("confirm-unanswered").replaceChildren(...list.map((c) => unansweredNotice(c, true)));
+  renderConfirmations();
   if (approvalsDialog.open) renderPendingApprovals(false);
 }
 
@@ -7071,16 +7147,14 @@ function unansweredText(c) {
   return c.retried_at ? `${what} Asked to try again ${fmtAge(Date.now() - Date.parse(c.retried_at))}; the same request has not come yet.` : what;
 }
 
-// Looks like a row of the list, with what can still be done about it.
-function unansweredNotice(c, named = false) {
-  const retry = c.again ? button("See the new request", () => openApprovals(c.agent), "primary")
-    : button("Ask it to try again", (ev) => retryUnanswered(c, ev.currentTarget), "primary");
-  const row = requestRow({ first: { ...c, outcome: "expired" }, times: [c] }, {
-    ended: `Nobody answered in time. ${unansweredText(c)}`,
-    actions: [c.again && !named ? null : retry, button("Dismiss", () => dismissUnanswered(c), "ghost")].filter(Boolean),
-  });
-  row.classList.add("confirm-unanswered");
-  return el("ul", { class: "grid" }, row);
+// In Tool approvals: what nobody answered for that agent, with what can
+// still be done about it.
+function unansweredNotice(c) {
+  return el("div", { class: "unseen", role: "status" },
+    el("div", { class: "min-w-0 grow basis-60" },
+      el("p", { text: `Nobody answered in time (${fmtTime(c.at)}). ${unansweredText(c)}` }),
+      el("pre", { class: "confirm-command" }, c.command ? shownText(c.command) : c.tool)),
+    ...unansweredButtons(c));
 }
 
 // It approves nothing: the agent asks again and that request is answered as

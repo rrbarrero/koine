@@ -1141,27 +1141,35 @@ newest first (at most 1,000; `before=<id>` pages back).
 koined records each confirmation agents ask for, so that you can make them
 ask less: agent, client, host, directory, tool, command, why it was asked,
 how it ended, who answered and how long it waited. **Requests** in the
-navigation lists them, newest first, one row each: who asked and on which
-machine, when, how it ended in plain words ("You approved it in 4 s",
-"Nobody answered", "It did not go through you: Antigravity decided"), the
-whole command as it was kept, and one sentence on why it asked ("These are
-several commands in one line; your rules look at one at a time"), or that
-koine does not know. The same command from the same agent in a row is one
-row: "6 times today" opens the times.
+navigation lists them, one row per command of each agent: who asked, on
+which machine and in which folder, when, how it ended in plain words ("You
+approved it in 4 s", "Nobody answered", "It did not go through you:
+Antigravity decided"), the whole command as it was kept, and one sentence on
+why it asked ("These are several commands in one line; your rules look at
+one at a time"), or that koine does not know. Every time the same agent
+asked for exactly the same command in the period counts on its newest row:
+"6 times today, last at 23:20" opens the times. **Newest** and **Most
+repeated** order them; the second says what to fix first.
 
-- **Copy** copies the command exactly, and says so when part of it was
-  covered or cut.
+- A request still waiting has **Approve** and **Deny**, with its time left,
+  as in Tool approvals.
+- Those nobody answered in time are in the list too, with an amber edge and
+  **Ask it to try again**; "2 nobody answered" at the top shows only them.
+- **Copy** (an icon) copies the command exactly, and says so when part of
+  it was covered or cut.
 - **Ask an agent to fix it** opens a message, ready and editable, to the
   agent that asked (or another): the command, who asked, where, how many
   times, why, and the request to find a way that does not ask each time,
   giving the exact rule if one is needed but never adding it. It goes as
-  your message in that agent's chat.
+  your message in that agent's chat, and the row then says "You asked lamp
+  to fix this at 23:31", with a link to the chat.
 - Mark several to send them in one message, or **Copy as message** to paste
   it elsewhere. Filters: period, agent and a search over the commands.
 
 koine never changes a client's permissions. When an agent's confirmations do
-not reach you because nobody manages its conversations, a line says so, with
-**Manage all its conversations**.
+not reach you because nobody manages its conversations, one line says so:
+"3 requests of reef since 22:01 did not reach you", with **Send them to me**
+(manage all its conversations from the panel) and **Leave it**.
 
 Why a command was asked for depends on what each client lets the bridge
 know: Antigravity's rules, Codex's sandbox and network requests, and for
