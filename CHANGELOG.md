@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-30
+
 ### Added
 
 - Roles. **Role**, in an agent's **⋯** menu, says what it does. The agent
