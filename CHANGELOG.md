@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.33.2] - 2026-12-31
+
 ### Changed
 
 - Panel: **Requests** (its own place in the navigation) replaces the
