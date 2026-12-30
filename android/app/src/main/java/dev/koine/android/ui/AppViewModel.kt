@@ -40,6 +40,7 @@ import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.ProposalChange
 import dev.koine.android.data.model.ProposalsOverview
+import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.data.proposals.ProposalLogic
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.SseEvent
@@ -130,6 +131,9 @@ data class AppUiState(
     val proposalActionErrorMessage: String? = null,
     val savingRoleAgentIds: Set<String> = emptySet(),
     val roleSaveErrorMessage: String? = null,
+    // Waiting-agent alerts (in-memory only, never persisted)
+    val waitingAlerts: List<WaitingAlert> = emptyList(),
+    val waitingSupported: Boolean = false,
     val drafts: Map<String, String> = emptyMap(),
     val pendingAttachments: Map<String, List<PendingAttachment>> = emptyMap(),
     val failedMessages: Map<String, List<FailedOutgoingMessage>> = emptyMap(),
@@ -217,6 +221,7 @@ class AppViewModel internal constructor(
     private val inFlightSends = mutableListOf<InFlightSend>()
     private val favoriteMutex = kotlinx.coroutines.sync.Mutex()
     private val proposalsLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val waitingLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     init {
         if (autoRestoreSession) {
@@ -268,6 +273,7 @@ class AppViewModel internal constructor(
 
     fun signInWithAnotherAccount() {
         proposalsLoadSeq.incrementAndGet()
+        waitingLoadSeq.incrementAndGet()
         ReadAloud.stop()
         notifications?.clear()
         httpClient.clearLocalSession()
@@ -443,6 +449,7 @@ class AppViewModel internal constructor(
     fun refreshApprovals() {
         viewModelScope.launch {
             fetchApprovalsInternal(showLoadingIfEmpty = true)
+            loadWaitingInternal()
         }
     }
 
@@ -1385,6 +1392,43 @@ class AppViewModel internal constructor(
         }
     }
 
+    fun refreshWaiting() {
+        viewModelScope.launch {
+            loadWaitingInternal()
+        }
+    }
+
+    private suspend fun loadWaitingInternal() {
+        val seq = waitingLoadSeq.incrementAndGet()
+        when (val res = httpClient.fetchWaiting()) {
+            is ApiResult.Success -> {
+                if (waitingLoadSeq.get() != seq) return
+                _uiState.update {
+                    it.copy(
+                        waitingAlerts = res.value.waiting,
+                        waitingSupported = true,
+                    )
+                }
+            }
+            is ApiResult.Failure -> {
+                if (waitingLoadSeq.get() != seq) return
+                when (res.error) {
+                    is ApiError.Unauthorized -> handleSessionExpired()
+                    // Older koined: hide silently, no error and no empty section.
+                    is ApiError.NotFound -> {
+                        _uiState.update {
+                            it.copy(
+                                waitingAlerts = emptyList(),
+                                waitingSupported = false,
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
     fun approveProposal(
         proposal: Proposal,
         editedChanges: List<ProposalChange>?,
@@ -2275,6 +2319,7 @@ class AppViewModel internal constructor(
             fetchConversationsAndGroups(showLoadingIfEmpty = true)
             refreshAdminAgents()
             loadProposalsInternal(showLoading = false)
+            loadWaitingInternal()
             pendingDeepLinkChat?.let { target ->
                 pendingDeepLinkChat = null
                 openChat(target)
@@ -2344,6 +2389,7 @@ class AppViewModel internal constructor(
                 viewModelScope.launch {
                     fetchConversationsAndGroups(showLoadingIfEmpty = false)
                     loadProposalsInternal(showLoading = false)
+                    loadWaitingInternal()
                     val cur = _uiState.value
                     val open = cur.openChat
                     if (open != null) {
@@ -2412,6 +2458,9 @@ class AppViewModel internal constructor(
             }
             SseEvent.ProposalsChanged -> {
                 viewModelScope.launch { loadProposalsInternal(showLoading = false) }
+            }
+            SseEvent.WaitingChanged -> {
+                viewModelScope.launch { loadWaitingInternal() }
             }
             is SseEvent.Message -> {
                 val pending = pendingSessionOpen
@@ -2705,6 +2754,7 @@ class AppViewModel internal constructor(
 
     private fun handleSessionExpired() {
         proposalsLoadSeq.incrementAndGet()
+        waitingLoadSeq.incrementAndGet()
         stopLiveLoops()
         val inFlightDrafts = cancelAndResetChatSync(preserveInFlightDrafts = true)
         httpClient.clearLocalSession()

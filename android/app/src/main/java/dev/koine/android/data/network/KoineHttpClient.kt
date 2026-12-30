@@ -37,6 +37,7 @@ import dev.koine.android.data.model.SetRoleRequest
 import dev.koine.android.data.model.StarredListResponse
 import dev.koine.android.data.model.StartSessionRequest
 import dev.koine.android.data.model.TotpRequest
+import dev.koine.android.data.model.WaitingListResponse
 import dev.koine.android.data.storage.SessionStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -106,6 +107,7 @@ interface KoineApi {
     ): ApiResult<Unit>
     suspend fun rejectProposal(id: String, reason: String = ""): ApiResult<Unit>
     suspend fun setAgentRole(agentId: String, role: String, notify: Boolean): ApiResult<Unit>
+    suspend fun fetchWaiting(): ApiResult<WaitingListResponse>
     suspend fun downloadAttachment(key: String, destFile: File): ApiResult<File>
     suspend fun fetchAdminAgents(): ApiResult<List<AdminAgentRecord>>
     suspend fun createDevice(name: String): ApiResult<CreateDeviceResponse>
@@ -645,6 +647,18 @@ class KoineHttpClient(
                 .header(CSRF_HEADER, session.csrf)
                 .put(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
+        }
+    }
+
+    override suspend fun fetchWaiting(): ApiResult<WaitingListResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/waiting")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<WaitingListResponse>(rawBody)
         }
     }
 

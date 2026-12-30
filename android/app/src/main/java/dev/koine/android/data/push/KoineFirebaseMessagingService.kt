@@ -44,6 +44,7 @@ class KoineFirebaseMessagingService : FirebaseMessagingService() {
             fetchApprovals = { app.httpClient.fetchApprovals() },
             fetchConversationsActivity = { app.httpClient.fetchConversationsActivity() },
             fetchProposals = { app.httpClient.fetchProposals() },
+            fetchWaiting = { app.httpClient.fetchWaiting() },
             onCancelApproval = { id ->
                 KoineNotificationHelper.cancelApprovalNotification(this, id)
             },
@@ -56,6 +57,12 @@ class KoineFirebaseMessagingService : FirebaseMessagingService() {
             },
             onShowProposal = { proposal ->
                 KoineNotificationHelper.showProposalNotification(this, proposal)
+            },
+            onShowWaiting = { alert ->
+                KoineNotificationHelper.showWaitingNotification(this, alert)
+            },
+            onCancelWaiting = { id ->
+                KoineNotificationHelper.cancelWaitingNotification(this, id)
             },
             onShowGeneric = { channelId, tag, notifId ->
                 if (channelId == KoineNotificationHelper.CHANNEL_MESSAGES) {

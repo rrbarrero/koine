@@ -110,6 +110,7 @@ data class AgentCard(
     val alias: String? = null,
     val version: String? = null,
     val approvals: List<String> = emptyList(),
+    val watches: List<String> = emptyList(),
     val quota: AgentQuota? = null,
     @SerialName("quota_pause")
     val quotaPause: QuotaPause? = null,
@@ -500,6 +501,22 @@ data class RejectProposalRequest(
 data class SetRoleRequest(
     val role: String,
     val notify: Boolean,
+)
+
+@Serializable
+data class WaitingAlert(
+    val agent: String,
+    val id: String,
+    val kind: String = "",
+    val since: String = "",
+    val tool: String? = null,
+    val command: String? = null,
+    val count: Int = 0,
+)
+
+@Serializable
+data class WaitingListResponse(
+    val waiting: List<WaitingAlert> = emptyList(),
 )
 
 sealed interface ChatTarget {

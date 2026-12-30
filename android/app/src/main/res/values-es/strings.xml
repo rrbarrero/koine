@@ -493,4 +493,22 @@
     <string name="notif_proposal_body_many">%1$d cambios propuestos pendientes de decisión.</string>
     <string name="notif_public_proposal_title">Nueva propuesta en Koine</string>
     <string name="notif_public_proposal_body">Desbloquea para revisarla en Koine.</string>
+
+    <!-- Avisos de agentes que pueden estar esperando -->
+    <string name="notif_channel_waiting">Agentes esperando</string>
+    <string name="notif_channel_waiting_desc">Avisos prioritarios cuando un agente puede estar atascado esperándote.</string>
+    <string name="notif_waiting_title">%1$s puede estar esperando</string>
+    <string name="notif_public_waiting_title">Un agente puede estar esperando</string>
+    <string name="notif_public_waiting_body">Desbloquea para comprobarlo en Koine.</string>
+    <string name="waiting_section_title">Pueden estar esperando (%1$d)</string>
+    <string name="waiting_badge_label">Puede estar esperando</string>
+    <string name="waiting_badge_cd">%1$s puede estar esperándote. Abrir chat.</string>
+    <string name="waiting_reason_unread_one">1 mensaje sin leer desde %1$s. Puede estar esperándote en su terminal.</string>
+    <string name="waiting_reason_unread_many">%1$d mensajes sin leer desde %2$s. Puede estar esperándote en su terminal.</string>
+    <string name="waiting_reason_terminal">Puede estar esperándote en su terminal desde %1$s.</string>
+    <string name="waiting_reason_generic">Puede estar esperándote desde %1$s.</string>
+    <string name="waiting_check_machine">La app no tiene terminal: míralo en %1$s.</string>
+    <string name="waiting_check_machine_unknown">La app no tiene terminal: míralo en su máquina.</string>
+    <string name="waiting_open_chat">Abrir chat</string>
+    <string name="waiting_watch_older_bridge">Bridge anterior: no avisa si se queda atascado.</string>
 </resources>

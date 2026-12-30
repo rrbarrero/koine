@@ -5,11 +5,13 @@ sealed interface KoinePushEvent {
     data class ApprovalResolved(val id: String) : KoinePushEvent
     data class Message(val id: String) : KoinePushEvent
     data class Proposal(val id: String) : KoinePushEvent
+    data class Waiting(val id: String) : KoinePushEvent
+    data class WaitingResolved(val id: String) : KoinePushEvent
 }
 
 /**
  * Parses FCM data-only payloads per API contract:
- * `{"v":"1","type":"approval"|"approval_resolved"|"message"|"proposal","id":"..."}`
+ * `{"v":"1","type":"approval"|"approval_resolved"|"message"|"proposal"|"waiting"|"waiting_resolved","id":"..."}`
  * Unknown versions and unknown types are safely ignored.
  */
 object FcmPayloadParser {
@@ -21,6 +23,8 @@ object FcmPayloadParser {
             "approval_resolved" -> KoinePushEvent.ApprovalResolved(id)
             "message" -> KoinePushEvent.Message(id)
             "proposal" -> KoinePushEvent.Proposal(id)
+            "waiting" -> KoinePushEvent.Waiting(id)
+            "waiting_resolved" -> KoinePushEvent.WaitingResolved(id)
             else -> null
         }
     }

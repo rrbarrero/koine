@@ -35,6 +35,7 @@ sealed interface SseEvent {
     data class Favorites(val items: List<FavoriteItem>) : SseEvent
     data class StarredChanged(val change: StarChangeEvent) : SseEvent
     data object ProposalsChanged : SseEvent
+    data object WaitingChanged : SseEvent
     data class Message(val message: ChatMessage) : SseEvent
     data class Disconnected(val statusCode: Int?, val reason: String?) : SseEvent
 }
@@ -64,6 +65,7 @@ object SseEventParser {
                 SseEvent.StarredChanged(KoineJson.decodeFromString<StarChangeEvent>(data))
             }.getOrNull()
             "proposals" -> SseEvent.ProposalsChanged
+            "waiting" -> SseEvent.WaitingChanged
             "message" -> runCatching {
                 SseEvent.Message(KoineJson.decodeFromString<ChatMessage>(data))
             }.getOrNull()

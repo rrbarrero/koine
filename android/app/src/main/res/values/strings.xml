@@ -493,4 +493,22 @@
     <string name="notif_proposal_body_many">%1$d proposed changes waiting for your decision.</string>
     <string name="notif_public_proposal_title">New proposal in Koine</string>
     <string name="notif_public_proposal_body">Unlock to review in Koine.</string>
+
+    <!-- Waiting-agent alerts -->
+    <string name="notif_channel_waiting">Agents waiting</string>
+    <string name="notif_channel_waiting_desc">High-priority alerts when an agent may be stuck waiting for you.</string>
+    <string name="notif_waiting_title">%1$s may be waiting</string>
+    <string name="notif_public_waiting_title">An agent may be waiting</string>
+    <string name="notif_public_waiting_body">Unlock to check in Koine.</string>
+    <string name="waiting_section_title">May be waiting (%1$d)</string>
+    <string name="waiting_badge_label">May be waiting</string>
+    <string name="waiting_badge_cd">%1$s may be waiting for you. Open chat.</string>
+    <string name="waiting_reason_unread_one">1 unread message since %1$s. It may be waiting for you in its terminal.</string>
+    <string name="waiting_reason_unread_many">%1$d unread messages since %2$s. It may be waiting for you in its terminal.</string>
+    <string name="waiting_reason_terminal">May be waiting for you in its terminal since %1$s.</string>
+    <string name="waiting_reason_generic">May be waiting for you since %1$s.</string>
+    <string name="waiting_check_machine">No terminal in the mobile app — check it on %1$s.</string>
+    <string name="waiting_check_machine_unknown">No terminal in the mobile app — check it on its machine.</string>
+    <string name="waiting_open_chat">Open chat</string>
+    <string name="waiting_watch_older_bridge">Older bridge: does not alert if it gets stuck.</string>
 </resources>

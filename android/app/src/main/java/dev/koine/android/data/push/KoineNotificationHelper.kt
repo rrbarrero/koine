@@ -16,12 +16,15 @@ import dev.koine.android.MainActivity
 import dev.koine.android.R
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.Proposal
+import dev.koine.android.data.model.WaitingAlert
+import dev.koine.android.data.waiting.WaitingLogic
 
 object KoineNotificationHelper {
 
     const val CHANNEL_APPROVALS = "koine_approvals"
     const val CHANNEL_MESSAGES = "koine_messages"
     const val CHANNEL_PROPOSALS = "koine_proposals"
+    const val CHANNEL_WAITING = "koine_waiting"
     const val EXTRA_OPEN_TAB = "koine_open_tab"
     const val EXTRA_CHAT_TYPE = "koine_chat_type"
     const val EXTRA_CHAT_ID = "koine_chat_id"
@@ -59,9 +62,19 @@ object KoineNotificationHelper {
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
+        val waiting = NotificationChannel(
+            CHANNEL_WAITING,
+            context.getString(R.string.notif_channel_waiting),
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = context.getString(R.string.notif_channel_waiting_desc)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+
         manager.createNotificationChannel(approvals)
         manager.createNotificationChannel(messages)
         manager.createNotificationChannel(proposals)
+        manager.createNotificationChannel(waiting)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -216,6 +229,74 @@ object KoineNotificationHelper {
 
     fun proposalTag(proposalId: String): String = "proposal:$proposalId"
 
+    fun waitingTag(waitingId: String): String = "waiting:$waitingId"
+
+    /**
+     * Shows one high-priority notification per waiting alert.
+     * Contract 6.2:
+     * - Lockscreen publicVersion NEVER includes agent name, tool, or command.
+     * - Notification NEVER includes `command`.
+     * - Tapping opens the agent's chat.
+     */
+    fun showWaitingNotification(context: Context, alert: WaitingAlert) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val openIntent = PendingIntent.getActivity(
+            context,
+            waitingTag(alert.id).hashCode(),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_CHAT_TYPE, "agent")
+                putExtra(EXTRA_CHAT_ID, alert.agent)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val publicNotification = NotificationCompat.Builder(context, CHANNEL_WAITING)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.notif_public_waiting_title))
+            .setContentText(context.getString(R.string.notif_public_waiting_body))
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val agentName = alert.agent.substringAfter(':', alert.agent)
+        val since = WaitingLogic.formatSince(alert.since)
+        val body = when (alert.kind) {
+            "unread" -> {
+                val count = alert.count.coerceAtLeast(1)
+                if (count == 1) {
+                    context.getString(R.string.waiting_reason_unread_one, since)
+                } else {
+                    context.getString(R.string.waiting_reason_unread_many, count, since)
+                }
+            }
+            "terminal" -> context.getString(R.string.waiting_reason_terminal, since)
+            else -> context.getString(R.string.waiting_reason_generic, since)
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_WAITING)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.notif_waiting_title, agentName))
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .build()
+
+        NotificationManagerCompat.from(context)
+            .notify(waitingTag(alert.id), alert.id.hashCode(), notification)
+    }
+
+    fun cancelWaitingNotification(context: Context, waitingId: String) {
+        NotificationManagerCompat.from(context)
+            .cancel(waitingTag(waitingId), waitingId.hashCode())
+    }
+
     /**
      * Shows one notification per proposal. Lockscreen publicVersion NEVER includes
      * proposal text, reason, or agent name; tapping opens the Proposals list.
@@ -273,46 +354,41 @@ object KoineNotificationHelper {
             notifId,
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                if (channelId == CHANNEL_PROPOSALS) {
-                    putExtra(EXTRA_OPEN_TAB, "proposals")
+                when (channelId) {
+                    CHANNEL_PROPOSALS -> putExtra(EXTRA_OPEN_TAB, "proposals")
+                    CHANNEL_WAITING -> putExtra(EXTRA_OPEN_TAB, "approvals")
                 }
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val genericTitle = when (channelId) {
+            CHANNEL_PROPOSALS -> context.getString(R.string.notif_public_proposal_title)
+            CHANNEL_WAITING -> context.getString(R.string.notif_public_waiting_title)
+            else -> context.getString(R.string.app_name)
+        }
+        val genericBody = when (channelId) {
+            CHANNEL_PROPOSALS -> context.getString(R.string.notif_public_proposal_body)
+            CHANNEL_WAITING -> context.getString(R.string.notif_public_waiting_body)
+            else -> context.getString(R.string.notif_generic_body)
+        }
+
         val publicNotification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(
-                if (channelId == CHANNEL_PROPOSALS) {
-                    context.getString(R.string.notif_public_proposal_title)
-                } else {
-                    context.getString(R.string.app_name)
-                },
-            )
-            .setContentText(
-                if (channelId == CHANNEL_PROPOSALS) {
-                    context.getString(R.string.notif_public_proposal_body)
-                } else {
-                    context.getString(R.string.notif_generic_body)
-                },
-            )
+            .setContentTitle(genericTitle)
+            .setContentText(genericBody)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
 
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(
-                if (channelId == CHANNEL_PROPOSALS) {
-                    context.getString(R.string.notif_public_proposal_title)
+            .setContentTitle(genericTitle)
+            .setContentText(genericBody)
+            .setPriority(
+                if (channelId == CHANNEL_WAITING || channelId == CHANNEL_APPROVALS) {
+                    NotificationCompat.PRIORITY_HIGH
                 } else {
-                    context.getString(R.string.app_name)
-                },
-            )
-            .setContentText(
-                if (channelId == CHANNEL_PROPOSALS) {
-                    context.getString(R.string.notif_public_proposal_body)
-                } else {
-                    context.getString(R.string.notif_generic_body)
+                    NotificationCompat.PRIORITY_DEFAULT
                 },
             )
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

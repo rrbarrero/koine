@@ -16,9 +16,10 @@ object OfflineVisibilityLogic {
         pendingApprovalsCount: Int,
         showOfflineAgents: Boolean,
         hasSearchQuery: Boolean,
+        hasWaitingAlert: Boolean = false,
     ): Boolean {
         if (showOfflineAgents || hasSearchQuery) return true
-        return online || pendingApprovalsCount > 0
+        return online || pendingApprovalsCount > 0 || hasWaitingAlert
     }
 
     /**

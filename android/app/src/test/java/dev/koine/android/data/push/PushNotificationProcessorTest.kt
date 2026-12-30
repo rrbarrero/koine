@@ -9,6 +9,8 @@ import dev.koine.android.data.model.ConversationsActivityResponse
 import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.ProposalItem
 import dev.koine.android.data.model.ProposalsOverview
+import dev.koine.android.data.model.WaitingAlert
+import dev.koine.android.data.model.WaitingListResponse
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -230,5 +232,66 @@ class PushNotificationProcessorTest {
         assertEquals(1, generics.size)
         assertEquals(KoineNotificationHelper.CHANNEL_PROPOSALS, generics[0].first)
         assertEquals("proposal:pr-200", generics[0].second)
+    }
+
+    @Test
+    fun waitingFetchSuccessShowsWhenPresentStaysSilentWhenResolvedAndCancelsOnResolvedEvent() = runBlocking {
+        val alert = WaitingAlert(
+            agent = "team:m-ann",
+            id = "w-42",
+            kind = "unread",
+            since = "2026-12-30T08:00:00Z",
+            count = 2,
+        )
+        val shown = mutableListOf<WaitingAlert>()
+        val cancelled = mutableListOf<String>()
+        val generics = mutableListOf<Triple<String, String?, Int>>()
+        val processor = PushNotificationProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchApprovals = { ApiResult.Success(emptyList()) },
+            fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
+            fetchWaiting = { ApiResult.Success(WaitingListResponse(listOf(alert))) },
+            onCancelApproval = {},
+            onShowApproval = {},
+            onConversations = {},
+            onShowWaiting = { shown += it },
+            onCancelWaiting = { cancelled += it },
+            onShowGeneric = { ch, tag, id -> generics += Triple(ch, tag, id) },
+        )
+
+        processor.handleEvent(KoinePushEvent.Waiting("w-42"))
+        assertEquals(listOf("w-42"), shown.map { it.id })
+        assertTrue(generics.isEmpty())
+
+        // Already resolved (not in waiting list) -> stay silent
+        processor.handleEvent(KoinePushEvent.Waiting("w-gone"))
+        assertEquals(1, shown.size)
+        assertTrue(generics.isEmpty())
+
+        // waiting_resolved cancels notification
+        processor.handleEvent(KoinePushEvent.WaitingResolved("w-42"))
+        assertEquals(listOf("w-42"), cancelled)
+    }
+
+    @Test
+    fun waitingFetchFailureShowsGenericHighPriorityNotification() = runBlocking {
+        val generics = mutableListOf<Triple<String, String?, Int>>()
+        val processor = PushNotificationProcessor(
+            getCurrentSession = { session },
+            restoreSession = { ApiResult.Success(session) },
+            fetchApprovals = { ApiResult.Success(emptyList()) },
+            fetchConversationsActivity = { ApiResult.Success(ConversationsActivityResponse()) },
+            fetchWaiting = { ApiResult.Failure(ApiError.Network("offline")) },
+            onCancelApproval = {},
+            onShowApproval = {},
+            onConversations = {},
+            onShowGeneric = { ch, tag, id -> generics += Triple(ch, tag, id) },
+        )
+
+        processor.handleEvent(KoinePushEvent.Waiting("w-99"))
+        assertEquals(1, generics.size)
+        assertEquals(KoineNotificationHelper.CHANNEL_WAITING, generics[0].first)
+        assertEquals("waiting:w-99", generics[0].second)
     }
 }
