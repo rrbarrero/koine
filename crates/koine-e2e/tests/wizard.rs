@@ -25,7 +25,8 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
-const API: &str = "https://localhost:18443";
+// API, from where the stack is (build.rs).
+include!(concat!(env!("OUT_DIR"), "/stack.rs"));
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

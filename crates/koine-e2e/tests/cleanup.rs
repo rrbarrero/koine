@@ -17,7 +17,8 @@ use std::time::Duration;
 use koine::adapters::tls::{client_config, http_client, install_crypto_provider};
 use serde_json::Value;
 
-const API: &str = "https://localhost:18443";
+// API, from where the stack is (build.rs).
+include!(concat!(env!("OUT_DIR"), "/stack.rs"));
 
 /// Whether `name` is a namespace an E2E suite created.
 fn created_by_a_suite(name: &str) -> bool {

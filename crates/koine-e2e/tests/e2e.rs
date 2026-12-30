@@ -37,12 +37,10 @@ use rumqttc::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-/// Everything goes through Traefik, as in production.
-const API: &str = "https://localhost:18443";
-const BROKER: &str = "wss://localhost:18443/mqtt";
-const BROKER_PORT: u16 = 18443;
-/// Container of koined in the dev stack (its metrics are internal only).
-const KOINED_CONTAINER: &str = "koine-dev-koined-1";
+// Everything goes through Traefik, as in production.
+// API, BROKER, BROKER_PORT, PROJECT and KOINED_CONTAINER, from where the
+// stack is (build.rs).
+include!(concat!(env!("OUT_DIR"), "/stack.rs"));
 
 /// koined's Prometheus metrics, read from inside its container.
 fn metrics() -> String {
@@ -750,7 +748,7 @@ async fn janitor_forgets_cards_of_agents_that_left_and_keeps_live_ones() {
 /// `docker inspect` of one container of the dev stack.
 fn inspect(service: &str) -> Value {
     let out = std::process::Command::new("docker")
-        .args(["inspect", &format!("koine-dev-{service}-1")])
+        .args(["inspect", &format!("{PROJECT}-{service}-1")])
         .output()
         .expect("docker available");
     assert!(
@@ -1669,7 +1667,7 @@ async fn zz_edge_limit_blocks_before_the_broker_and_koined() {
     // Per client id: those blocked by Traefik never reached Mosquitto (so
     // never reached koined's hook); those that passed did.
     let out = std::process::Command::new("docker")
-        .args(["logs", "koine-dev-mosquitto-1"])
+        .args(["logs", &format!("{PROJECT}-mosquitto-1")])
         .output()
         .unwrap();
     let logs =

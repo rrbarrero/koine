@@ -15,6 +15,12 @@ make dev-down   # stop the dev stack
 make css        # rebuild the admin panel's stylesheet
 ```
 
+A second stack can run beside the first one: `KOINE_E2E_PROJECT` (compose
+project, default `koine-dev`), `KOINE_E2E_PORT` (default 18443) and
+`KOINE_E2E_SUBNET` (three octets, default `10.247.30`) move it, for
+`make dev-up`, `make test-e2e` and `make dev-down` alike; the e2e suites read
+the same variables when they are built. `scripts/koine-check` uses them.
+
 The admin panel (`crates/koined/web/`) is plain HTML and JavaScript styled
 with Tailwind and [Basecoat](https://basecoatui.com) (shadcn/ui components
 without React). `make css` builds `app.css` from `web/src/app.css` with the
