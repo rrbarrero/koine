@@ -264,6 +264,138 @@ class Android070StarredTest {
     }
 
     @Test
+    fun highlightedMessageJumpsOnceAndAppendingNewMessageScrollsDown() {
+        val target = ChatTarget.Agent("default:mac-claude")
+        val initial = (0 until 30).map { i ->
+            ChatMessage(
+                id = "m$i",
+                peer = target.identity,
+                direction = "received",
+                from = target.identity,
+                text = "Live message number $i with enough text to occupy vertical space in the list",
+                at = now.minusSeconds((30 - i) * 60L).toString(),
+                starredAt = if (i == 0) now.toString() else null,
+            )
+        }
+        var messagesState by mutableStateOf(initial)
+
+        composeRule.setContent {
+            KoineTheme(darkTheme = false) {
+                ChatThreadScreen(
+                    target = target,
+                    title = "reef",
+                    subtitle = "Online",
+                    isOnline = true,
+                    group = null,
+                    cards = sampleCards,
+                    messages = messagesState,
+                    failedMessages = emptyList(),
+                    attachmentsEnabled = false,
+                    draftText = "",
+                    pendingAttachments = emptyList(),
+                    isLoading = false,
+                    isSending = false,
+                    errorMessage = null,
+                    onBack = {},
+                    onRefresh = {},
+                    onDraftChange = {},
+                    onPickAttachment = {},
+                    onRemoveAttachment = {},
+                    onSend = {},
+                    onRetryFailed = {},
+                    onDiscardFailed = {},
+                    onDownloadAttachment = {},
+                    highlightedMessageKey = StarredLogic.messageKey(initial[0]),
+                )
+            }
+        }
+
+        // Initial jump lands on the highlighted starred message (m0)
+        composeRule.onNodeWithText("Live message number 0", substring = true).assertIsDisplayed()
+
+        // A new message arrives: must scroll down to it instead of jumping back to m0
+        messagesState = messagesState + ChatMessage(
+            id = "m30",
+            peer = target.identity,
+            direction = "received",
+            from = target.identity,
+            text = "Brand new arriving message 30",
+            at = now.toString(),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Brand new arriving message 30").assertIsDisplayed()
+    }
+
+    @Test
+    fun prependingOlderMessagesInHistoryViewKeepsReadingPosition() {
+        val target = ChatTarget.Agent("default:mac-claude")
+        val initial = (0 until 25).map { i ->
+            ChatMessage(
+                id = "h$i",
+                peer = target.identity,
+                direction = "received",
+                from = target.identity,
+                text = "History item $i with enough text to occupy vertical space",
+                at = now.minusSeconds((100 - i) * 60L).toString(),
+                starredAt = if (i == 20) now.toString() else null,
+            )
+        }
+        var messagesState by mutableStateOf(initial)
+
+        composeRule.setContent {
+            KoineTheme(darkTheme = false) {
+                ChatThreadScreen(
+                    target = target,
+                    title = "reef",
+                    subtitle = "Online",
+                    isOnline = true,
+                    group = null,
+                    cards = sampleCards,
+                    messages = messagesState,
+                    failedMessages = emptyList(),
+                    attachmentsEnabled = false,
+                    draftText = "",
+                    pendingAttachments = emptyList(),
+                    isLoading = false,
+                    isSending = false,
+                    errorMessage = null,
+                    onBack = {},
+                    onRefresh = {},
+                    onDraftChange = {},
+                    onPickAttachment = {},
+                    onRemoveAttachment = {},
+                    onSend = {},
+                    onRetryFailed = {},
+                    onDiscardFailed = {},
+                    onDownloadAttachment = {},
+                    isHistoryView = true,
+                    moreBefore = true,
+                    moreAfter = true,
+                    highlightedMessageKey = StarredLogic.messageKey(initial[20]),
+                )
+            }
+        }
+
+        // Initial jump lands on h20
+        composeRule.onNodeWithText("History item 20", substring = true).assertIsDisplayed()
+
+        // Prepend 10 older messages: h20 must remain visible in place
+        val older = (0 until 10).map { i ->
+            ChatMessage(
+                id = "old$i",
+                peer = target.identity,
+                direction = "received",
+                from = target.identity,
+                text = "Older prepended item $i with enough text to occupy vertical space",
+                at = now.minusSeconds((200 - i) * 60L).toString(),
+            )
+        }
+        messagesState = older + messagesState
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("History item 20", substring = true).assertIsDisplayed()
+    }
+
+    @Test
     fun capture01StarredListLight() {
         renderStarredList(darkTheme = false, filename = "070_01_starred_list_light.png")
     }

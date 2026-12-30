@@ -1544,9 +1544,14 @@ class AppViewModel internal constructor(
     }
 
     fun refreshOpenChat() {
-        val target = _uiState.value.openChat ?: return
-        viewModelScope.launch {
-            loadOpenChatThread(target, markRead = true)
+        val state = _uiState.value
+        val target = state.openChat ?: return
+        if (state.threadIsHistoryView) {
+            returnToLatestMessages()
+        } else {
+            viewModelScope.launch {
+                loadOpenChatThread(target, markRead = true)
+            }
         }
     }
 
@@ -1812,17 +1817,29 @@ class AppViewModel internal constructor(
                             filesCount = sentMsg.attachments.size,
                             incrementUnread = false,
                         )
+                        var exitHistoryView = false
                         _uiState.update { state ->
-                            val updated = if (state.openChat == target) {
-                                ChatLogic.mergeMessage(state.threadMessages, sentMsg, isGroup = false)
+                            if (state.openChat == target && state.threadIsHistoryView) {
+                                exitHistoryView = true
+                                state.copy(
+                                    agentSummaries = chatSync.agentSummaries,
+                                    isSendingMessage = false,
+                                )
                             } else {
-                                state.threadMessages
+                                val updated = if (state.openChat == target) {
+                                    ChatLogic.mergeMessage(state.threadMessages, sentMsg, isGroup = false)
+                                } else {
+                                    state.threadMessages
+                                }
+                                state.copy(
+                                    threadMessages = updated,
+                                    agentSummaries = chatSync.agentSummaries,
+                                    isSendingMessage = false,
+                                )
                             }
-                            state.copy(
-                                threadMessages = updated,
-                                agentSummaries = chatSync.agentSummaries,
-                                isSendingMessage = false,
-                            )
+                        }
+                        if (exitHistoryView) {
+                            returnToLatestMessages()
                         }
                     }
                     is ApiResult.Failure -> {
@@ -1859,17 +1876,29 @@ class AppViewModel internal constructor(
                             filesCount = attachments.size,
                             incrementUnread = false,
                         )
+                        var exitHistoryView = false
                         _uiState.update { state ->
-                            val updated = if (state.openChat == target && mergedSent != null) {
-                                ChatLogic.mergeMessage(state.threadMessages, mergedSent, isGroup = true)
+                            if (state.openChat == target && state.threadIsHistoryView) {
+                                exitHistoryView = true
+                                state.copy(
+                                    groupSummaries = chatSync.groupSummaries,
+                                    isSendingMessage = false,
+                                )
                             } else {
-                                state.threadMessages
+                                val updated = if (state.openChat == target && mergedSent != null) {
+                                    ChatLogic.mergeMessage(state.threadMessages, mergedSent, isGroup = true)
+                                } else {
+                                    state.threadMessages
+                                }
+                                state.copy(
+                                    threadMessages = updated,
+                                    groupSummaries = chatSync.groupSummaries,
+                                    isSendingMessage = false,
+                                )
                             }
-                            state.copy(
-                                threadMessages = updated,
-                                groupSummaries = chatSync.groupSummaries,
-                                isSendingMessage = false,
-                            )
+                        }
+                        if (exitHistoryView) {
+                            returnToLatestMessages()
                         }
                     }
                     is ApiResult.Failure -> {
@@ -1991,14 +2020,23 @@ class AppViewModel internal constructor(
         approvalRefreshJob = null
     }
 
-    private fun handleSseEvent(event: SseEvent) {
+    internal fun handleSseEvent(event: SseEvent) {
         when (event) {
             SseEvent.Connected -> {
                 _uiState.update { it.copy(connectionIndicator = ConnectionIndicator.Live) }
                 // Contract section 3: on every reconnect reload GET /conversations and the open chat.
+                // In history view, keep the historical window intact and only resync stars.
                 viewModelScope.launch {
                     fetchConversationsAndGroups(showLoadingIfEmpty = false)
-                    _uiState.value.openChat?.let { loadOpenChatThread(it, markRead = false) }
+                    val cur = _uiState.value
+                    val open = cur.openChat
+                    if (open != null) {
+                        if (cur.threadIsHistoryView) {
+                            syncOpenChatStars()
+                        } else {
+                            loadOpenChatThread(open, markRead = false)
+                        }
+                    }
                 }
             }
             is SseEvent.Disconnected -> {
@@ -2226,12 +2264,14 @@ class AppViewModel internal constructor(
         }
         when (result) {
             is ApiResult.Success -> {
-                if (_uiState.value.openChat == target) {
+                val curState = _uiState.value
+                if (curState.openChat == target && !curState.threadIsHistoryView) {
                     val isGroup = target is ChatTarget.Group
                     val deduped = result.value.messages.fold(emptyList<ChatMessage>()) { acc, m ->
                         ChatLogic.mergeMessage(acc, m, isGroup = isGroup)
                     }
                     _uiState.update {
+                        if (it.openChat != target || it.threadIsHistoryView) return@update it
                         it.copy(
                             threadMessages = deduped,
                             threadAttachmentsEnabled = result.value.attachments,

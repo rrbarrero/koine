@@ -147,6 +147,9 @@ fun ChatThreadScreen(
     )
     val coroutineScope = rememberCoroutineScope()
     var hasScrolledInitially by remember(target.key) { mutableStateOf(false) }
+    var jumpedToHighlightKey by remember(target.key, highlightedMessageKey) { mutableStateOf<String?>(null) }
+    var prevMessages by remember(target.key) { mutableStateOf(messages) }
+    var prevHadMoreBefore by remember(target.key) { mutableStateOf(isHistoryView && moreBefore) }
 
     val showScrollToBottom by remember {
         derivedStateOf {
@@ -155,16 +158,34 @@ fun ChatThreadScreen(
         }
     }
 
-    LaunchedEffect(totalItems, highlightedMessageKey, isHistoryView) {
-        if (highlightedMessageKey != null) {
+    LaunchedEffect(messages, failedMessages.size, highlightedMessageKey, isHistoryView, moreBefore) {
+        val curHasMoreBefore = isHistoryView && moreBefore
+        if (highlightedMessageKey != null && jumpedToHighlightKey != highlightedMessageKey) {
             val matchIdx = messages.indexOfFirst { StarredLogic.messageKey(it) == highlightedMessageKey }
             if (matchIdx >= 0) {
-                val offset = if (isHistoryView && moreBefore) 1 else 0
+                val offset = if (curHasMoreBefore) 1 else 0
                 listState.scrollToItem(matchIdx + offset)
+                jumpedToHighlightKey = highlightedMessageKey
                 hasScrolledInitially = true
+                prevMessages = messages
+                prevHadMoreBefore = curHasMoreBefore
                 return@LaunchedEffect
             }
         }
+        if (isHistoryView && prevMessages.isNotEmpty() && messages.size > prevMessages.size) {
+            val oldFirstKey = StarredLogic.messageKey(prevMessages.first())
+            val newIdxOfOldFirst = messages.indexOfFirst { StarredLogic.messageKey(it) == oldFirstKey }
+            if (newIdxOfOldFirst > 0) {
+                val headerDelta = (if (curHasMoreBefore) 1 else 0) - (if (prevHadMoreBefore) 1 else 0)
+                val shifted = (listState.firstVisibleItemIndex + newIdxOfOldFirst + headerDelta).coerceAtLeast(0)
+                listState.scrollToItem(shifted, listState.firstVisibleItemScrollOffset)
+                prevMessages = messages
+                prevHadMoreBefore = curHasMoreBefore
+                return@LaunchedEffect
+            }
+        }
+        prevMessages = messages
+        prevHadMoreBefore = curHasMoreBefore
         if (totalItems > 0 && !isHistoryView) {
             if (!hasScrolledInitially) {
                 listState.scrollToItem(totalItems - 1, scrollOffset = 10_000)
