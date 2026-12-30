@@ -201,7 +201,7 @@ Propuesta abierta: `{id, agent, reason, items:[…], created_at, expires_at, out
 `GET /api/v1/admin/confirmations/unanswered` → `{total, unanswered:[{id, agent, at, expired_at, client, host, cwd, tool, command, group, not_run, retried_at, again}]}`, la más reciente primero, 200 como máximo. Un koined anterior responde 404: oculta la lista.
 
 - `command` lleva tapadas las claves de formas conocidas; vacío si no se guarda: muestra `group`. No lo guardes en el dispositivo ni lo pongas en la notificación.
-- `not_run: true`: no se ejecutó. En falso no se sabe: el cliente pudo preguntar en su terminal o decidir por sus reglas. No digas "no se ejecutó" en ese caso.
+- `not_run: true`: no se ejecutó. En falso no se sabe: su bridge es anterior a 0.33.1, o aún no lo ha dicho, y el cliente pudo preguntar en su terminal o decidir por sus reglas. No digas "no se ejecutó" en ese caso.
 - `retried_at`: cuándo se pidió al agente que lo intente otra vez; `null` si no se ha pedido.
 - `again`: `id` de la petición nueva, que está esperando respuesta en `GET /approvals`. En ese caso lleva a ella y no ofrezcas reintentar.
 - `POST /api/v1/admin/confirmations/unanswered/{id}/retry` (CSRF) → 204: el agente recibe un mensaje. **No aprueba nada**: si aún lo necesita, llegará una petición nueva. 409: desconectado, ya pedido hace menos de un minuto o ya hay petición nueva; muestra el texto de `error`. 404: ya no está en la lista.

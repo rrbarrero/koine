@@ -15,7 +15,7 @@ use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
 use koine_protocol::SigningKey;
 use koine_protocol::approval::{MAX_CWD, MAX_IDENTIFIER, MAX_SUMMARY, MAX_WAIT_SECONDS};
-use koine_protocol::confirmation::{Left, Why};
+use koine_protocol::confirmation::{Left, Unanswered, Why};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -24,7 +24,7 @@ use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
-use super::approval_client::{ApprovalClient, Review};
+use super::approval_client::{ApprovalClient, NOT_RUN, Review, Submission};
 use super::quota_reserve::active_mark;
 use super::secrets::Secret;
 use crate::app::reserve::tool_refusal;
@@ -38,6 +38,12 @@ const MAX_HOOK_BYTES: u64 = 1024 * 1024;
 const MAX_SOCKET_BYTES: u64 = 64 * 1024;
 const LOCAL_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_WAITING: usize = 32;
+/// The bridge answers when the operator's time is over; the hook waits
+/// this much more for that answer.
+const HOOK_EXTRA: Duration = Duration::from_secs(5);
+/// A bridge that closes without an answer after this long was waiting for
+/// the panel: it stopped, or is from before it said so.
+const WAS_WAITING: Duration = Duration::from_secs(10);
 
 /// Commands, edits and input to running commands: in the Antigravity IDE
 /// and App (`write_to_file`, `replace_file_content`…) and in the CLI
@@ -218,7 +224,13 @@ impl LocalRequest {
 #[serde(tag = "decision", rename_all = "snake_case")]
 enum HookDecision {
     AutoApprove,
-    Deny { reason: String },
+    Deny {
+        reason: String,
+    },
+    /// It was for the panel and nobody could be asked there: a person
+    /// answers in the client, whatever its own mode would do.
+    #[serde(rename = "force_ask")]
+    Ask,
 }
 
 /// Reads one PreToolUse payload. `allow` delegates to Antigravity's policy.
@@ -424,43 +436,67 @@ async fn traced_hook(
         }
     };
     let why = policy.why(&input);
+    let socket = dir.join(SOCKET);
     let Some(mut req) = LocalRequest::from_hook(input, tools, exclude, wait_seconds) else {
+        let served = !is_absent(&socket);
         return (
-            None,
-            "the request is empty or too long: left to Antigravity".into(),
+            served.then_some(HookDecision::Ask),
+            "the request cannot go to the panel: asked in the terminal if there is a bridge".into(),
         );
     };
     req.why = why;
     let wait = req.wait_seconds;
-    let socket = dir.join(SOCKET);
-    match timeout(Duration::from_secs(wait), exchange(&dir, req)).await {
+    let begun = std::time::Instant::now();
+    match timeout(Duration::from_secs(wait) + HOOK_EXTRA, exchange(&dir, req)).await {
         Ok(Ok(Some(decision))) => {
             let why = match &decision {
                 HookDecision::AutoApprove => "approved in the panel".to_owned(),
+                HookDecision::Deny { reason } if reason == NOT_RUN => {
+                    "nobody answered in time: not run".to_owned()
+                }
                 HookDecision::Deny { .. } => "denied in the panel".to_owned(),
+                HookDecision::Ask => {
+                    "it could not go to the panel (see the bridge's log): asked in the terminal"
+                        .to_owned()
+                }
             };
             (Some(decision), why)
         }
+        Ok(Ok(None)) if begun.elapsed() >= WAS_WAITING => (
+            Some(HookDecision::Ask),
+            "the bridge stopped waiting for the panel: asked in the terminal".into(),
+        ),
         Ok(Ok(None)) => (
             None,
-            "the bridge gave no decision (see its log): left to Antigravity".into(),
+            "the panel does not manage it (see the bridge's log): left to Antigravity".into(),
         ),
-        Ok(Err(e)) => (
+        // No bridge was started here: koine takes no part.
+        Ok(Err(e)) if is_absent(&socket) => (
             None,
             format!("{}: {e:#}: left to Antigravity", socket.display()),
         ),
+        Ok(Err(e)) => (
+            Some(HookDecision::Ask),
+            format!("{}: {e:#}: asked in the terminal", socket.display()),
+        ),
         Err(_) => (
-            None,
-            format!("no decision within {wait} s: left to Antigravity"),
+            Some(HookDecision::Ask),
+            format!("no answer within {wait} s: asked in the terminal"),
         ),
     }
 }
 
-/// One request to the bridge, waiting at most its `wait_seconds`; `Err`
+/// Whether no bridge serves `socket`: one that died leaves it behind.
+fn is_absent(socket: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(socket), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// One request to the bridge, waiting a little over its `wait_seconds`; `Err`
 /// says why the bridge could not be asked.
 async fn ask_socket(state_dir: &Path, req: LocalRequest) -> Result<Option<HookDecision>, String> {
     let wait = req.wait_seconds;
-    match timeout(Duration::from_secs(wait), exchange(state_dir, req)).await {
+    let limit = Duration::from_secs(wait) + HOOK_EXTRA;
+    match timeout(limit, exchange(state_dir, req)).await {
         Ok(Ok(decision)) => Ok(decision),
         Ok(Err(e)) => Err(format!(
             "bridge not reachable at {}: {e:#}",
@@ -667,7 +703,7 @@ impl ApprovalBridge {
         loop {
             tokio::select! {
                 accepted = socket.listener.accept() => match accepted {
-                    Ok((stream, _)) => {
+                    Ok((mut stream, _)) => {
                         if let Ok(permit) = capacity.clone().try_acquire_owned() {
                             let client = self.clone();
                             let scope = socket.codex.clone();
@@ -675,6 +711,8 @@ impl ApprovalBridge {
                                 let _permit = permit;
                                 client.handle(stream, scope.as_ref()).await;
                             });
+                        } else {
+                            tasks.spawn(async move { write_answer(&mut stream, &HookDecision::Ask).await });
                         }
                     }
                     Err(e) => {
@@ -705,21 +743,17 @@ impl ApprovalBridge {
             self.client.left(&request.review(Utc::now()), left);
             return;
         }
-        if request.valid() && request.truncated {
-            self.client.left(&request.review(Utc::now()), Left::TooLong);
-        }
-        if !request.valid() || request.truncated {
-            tracing::info!(
-                "approval request for {} dropped: invalid or truncated",
-                request.tool
-            );
+        if !request.valid() {
+            tracing::info!("approval request for {} dropped: invalid", request.tool);
+            write_answer(&mut stream, &HookDecision::Ask).await;
             return;
         }
         let (tool, conversation) = (request.tool.clone(), request.conversation.clone());
         tracing::info!("approval request for {tool} in conversation {conversation}");
         let wait = Duration::from_secs(request.wait_seconds);
         let expires_at = Utc::now() + chrono::Duration::seconds(request.wait_seconds as i64);
-        let result = timeout(wait, async {
+        // `review` ends in time by itself.
+        let result = timeout(wait + HOOK_EXTRA / 2, async {
             match (scope, request.codex.as_ref()) {
                 (Some(scope), Some(context)) => {
                     if request.tool != "Bash" {
@@ -738,47 +772,78 @@ impl ApprovalBridge {
             self.review(request, expires_at).await
         })
         .await;
-        match result {
+        let answer = match result {
             Ok(Ok(Some(answer))) => {
-                let verdict = match answer {
-                    HookDecision::AutoApprove => "approved",
-                    HookDecision::Deny { .. } => "denied",
+                let verdict = match &answer {
+                    HookDecision::AutoApprove => "approved in the panel",
+                    HookDecision::Deny { reason } if reason == NOT_RUN => {
+                        "nobody answered in time, not run"
+                    }
+                    HookDecision::Deny { .. } => "denied in the panel",
+                    HookDecision::Ask => "not sent to the panel, asked in the client",
                 };
-                tracing::info!("approval request for {tool}: {verdict} in the panel");
-                if let Ok(bytes) = serde_json::to_vec(&answer) {
-                    let _ = timeout(LOCAL_IO_TIMEOUT, stream.write_all(&bytes)).await;
-                }
+                tracing::info!("approval request for {tool}: {verdict}");
+                answer
             }
             Ok(Ok(None)) => {
                 tracing::info!("approval request for {tool}: left to the client");
+                return;
             }
             Ok(Err(e)) => {
                 tracing::warn!(
-                    "approval request for {tool}: panel unavailable, left to the client: {e:#}"
+                    "approval request for {tool}: panel unavailable, asked in the client: {e:#}"
                 );
+                HookDecision::Ask
             }
-            Err(_) => tracing::info!("approval request for {tool}: no decision in time"),
-        }
+            Err(_) => {
+                tracing::warn!("approval request for {tool}: took too long, asked in the client");
+                HookDecision::Ask
+            }
+        };
+        write_answer(&mut stream, &answer).await;
     }
 
+    /// The operator's answer to `request`; `None` when the panel does not
+    /// manage it.
     async fn review(
         &self,
         request: LocalRequest,
         expires_at: DateTime<Utc>,
     ) -> anyhow::Result<Option<HookDecision>> {
-        let Some(submitted) = self.client.submit(request.review(expires_at)).await? else {
-            return Ok(None);
+        let submitted = match self.client.submit(request.review(expires_at)).await? {
+            Submission::Sent(submitted) => submitted,
+            Submission::Unmanaged => return Ok(None),
+            Submission::NotSent => return Ok(Some(HookDecision::Ask)),
         };
-        let decision = self.client.decision(&submitted).await?;
-        Ok(Some(if decision.approved {
-            HookDecision::AutoApprove
-        } else {
-            HookDecision::Deny {
-                reason: decision
-                    .reason
-                    .unwrap_or_else(|| "Denied by the Koine operator".into()),
+        let left = (expires_at - Utc::now()).to_std().unwrap_or_default();
+        match timeout(left, self.client.decision(&submitted)).await {
+            Ok(Ok(decision)) => Ok(Some(if decision.approved {
+                HookDecision::AutoApprove
+            } else {
+                HookDecision::Deny {
+                    reason: decision
+                        .reason
+                        .unwrap_or_else(|| "Denied by the Koine operator".into()),
+                }
+            })),
+            // koined forgets a request at about the same moment.
+            Ok(Err(e)) if Utc::now() + chrono::Duration::seconds(2) < expires_at => {
+                self.client.unanswered(&submitted, Unanswered::LeftToClient);
+                Err(e)
             }
-        }))
+            Ok(Err(_)) | Err(_) => {
+                self.client.unanswered(&submitted, Unanswered::NotRun);
+                Ok(Some(HookDecision::Deny {
+                    reason: NOT_RUN.into(),
+                }))
+            }
+        }
+    }
+}
+
+async fn write_answer(stream: &mut UnixStream, answer: &HookDecision) {
+    if let Ok(bytes) = serde_json::to_vec(answer) {
+        let _ = timeout(LOCAL_IO_TIMEOUT, stream.write_all(&bytes)).await;
     }
 }
 

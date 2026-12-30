@@ -14,6 +14,17 @@ uses [semantic versioning](https://semver.org/).
   approves nothing: its new request is answered as any other. Your devices
   get one notification for each.
 
+### Changed
+
+- **A request nobody answers in time is never run.** Before, koine handed it
+  back to the client: Codex and OpenCode asked in their terminal, but
+  Antigravity, which now starts in `auto` mode, could run it by itself. The
+  agent is told that it was not run and to go on with something else.
+- Antigravity: a managed call that cannot go to the panel is asked in the
+  terminal, whatever Antigravity's mode.
+- A bridge goes on waiting for a decision while koined is away, as in an
+  update.
+
 ### Fixed
 
 - A request its bridge sends twice no longer goes back to waiting in the

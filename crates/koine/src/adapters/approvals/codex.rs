@@ -244,12 +244,16 @@ impl HookInput {
     }
 }
 
-fn response(decision: HookDecision) -> Value {
+/// Codex's own prompt has no answer: it shows when the hook gives none.
+fn response(decision: HookDecision) -> Option<Value> {
     let decision = match decision {
         HookDecision::AutoApprove => json!({"behavior": "allow"}),
         HookDecision::Deny { reason } => json!({"behavior": "deny", "message": reason}),
+        HookDecision::Ask => return None,
     };
-    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
+    Some(
+        json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}),
+    )
 }
 
 /// koine's own MCP tools, as Codex names them: never refused for quota.
@@ -350,11 +354,15 @@ async fn traced_hook(
     }
     match ask_socket(&dir, request).await {
         Ok(Some(decision)) => {
-            let verdict = match decision {
+            let verdict = match &decision {
                 HookDecision::AutoApprove => "approved in the panel",
+                HookDecision::Deny { reason } if reason == NOT_RUN => {
+                    "nobody answered in time: not run"
+                }
                 HookDecision::Deny { .. } => "denied in the panel",
+                HookDecision::Ask => "it could not go to the panel (see the bridge's log): left to Codex",
             };
-            (Some(response(decision)), verdict.into())
+            (response(decision), verdict.into())
         }
         Ok(None) => (
             None,

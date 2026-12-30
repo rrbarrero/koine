@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use koine_protocol::approval::{
     ApprovalDecision, ApprovalManagement, ApprovalMessage, ApprovalRequest, SignedApproval,
 };
-use koine_protocol::confirmation::{self, ConfirmationReport, Left, Why};
+use koine_protocol::confirmation::{self, ConfirmationReport, Left, Unanswered, Why};
 use koine_protocol::{AgentId, MessageId, OPERATOR_ID, PublicKey, SigningKey};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
@@ -23,6 +23,22 @@ use koine_protocol::telemetry::{ApprovalOutcome, Event, field};
 const MANAGEMENT_TTL: Duration = Duration::from_secs(5);
 const DECISION_INTERVAL: Duration = Duration::from_secs(1);
 const KEY_WAIT: Duration = Duration::from_secs(2);
+
+/// What the agent reads when nobody answered in time.
+pub const NOT_RUN: &str = "Nobody answered this permission request in time, so it was NOT run. \
+Treat it as pending: tell whoever gave you this task what is left to do, and go on with \
+something that does not need it. The operator may ask you to try again later.";
+
+/// What became of a review.
+pub enum Submission {
+    /// koined keeps it for the operator.
+    Sent(Box<Submitted>),
+    /// The panel does not manage it: the client decides, as without koine.
+    Unmanaged,
+    /// It was for the panel and could not go there: a person has to be
+    /// asked in the client.
+    NotSent,
+}
 
 /// What the agent asks the operator to review.
 pub struct Review {
@@ -49,6 +65,7 @@ pub struct Submitted {
     pub id: MessageId,
     operator: PublicKey,
     report: Report,
+    told: ConfirmationReport,
 }
 
 /// Reports how one approval ended, once.
@@ -162,26 +179,29 @@ impl ApprovalClient {
         {
             return Ok(policy.manages(conversation));
         }
-        let policy: ApprovalManagement = self
-            .request(reqwest::Method::GET, Some("management"))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let fetched = async {
+            self.request(reqwest::Method::GET, Some("management"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<ApprovalManagement>()
+                .await
+        };
+        let policy = match fetched.await {
+            Ok(policy) => policy,
+            // koined is away: as it was the last time.
+            Err(e) => match cache.as_ref() {
+                Some((_, policy)) => return Ok(policy.manages(conversation)),
+                None => return Err(e.into()),
+            },
+        };
         let managed = policy.manages(conversation);
         *cache = Some((Instant::now(), policy));
         Ok(managed)
     }
 
-    /// Signs and sends `review`. `None` when it stays with the client: not
-    /// managed, truncated, no operator key yet, or not kept by koined.
-    pub async fn submit(&self, review: Review) -> anyhow::Result<Option<Submitted>> {
-        if review.truncated {
-            tracing::info!("approval for {} not sent: truncated", review.tool);
-            self.left(&review, Left::TooLong);
-            return Ok(None);
-        }
+    /// Signs and sends `review`, if the panel manages it and it fits.
+    pub async fn submit(&self, review: Review) -> anyhow::Result<Submission> {
         if !self.manages(&review.conversation).await? {
             tracing::info!(
                 "approval for {} not sent: the panel does not manage conversation {}",
@@ -189,9 +209,17 @@ impl ApprovalClient {
                 review.conversation
             );
             self.left(&review, Left::NotManaged);
-            return Ok(None);
+            return Ok(Submission::Unmanaged);
         }
-        self.send(review).await
+        if review.truncated {
+            tracing::info!("approval for {} not sent: truncated", review.tool);
+            self.left(&review, Left::TooLong);
+            return Ok(Submission::NotSent);
+        }
+        Ok(match self.send(review).await? {
+            Some(submitted) => Submission::Sent(Box::new(submitted)),
+            None => Submission::NotSent,
+        })
     }
 
     /// Signs and sends `review` whatever management says. `None` when it
@@ -246,12 +274,21 @@ impl ApprovalClient {
             done: std::sync::atomic::AtomicBool::new(false),
         };
         report.record(ApprovalOutcome::Requested);
-        self.tell(more);
+        self.tell(more.clone());
         Ok(Some(Submitted {
             id,
             operator: key,
             report,
+            told: more,
         }))
+    }
+
+    /// Records what the client did once nobody answered `submitted`.
+    pub fn unanswered(&self, submitted: &Submitted, did: Unanswered) {
+        self.tell(ConfirmationReport {
+            unanswered: Some(did),
+            ..submitted.told.clone()
+        });
     }
 
     /// Records a confirmation that stays in the client.
@@ -324,14 +361,21 @@ impl ApprovalClient {
     }
 
     /// Waits for the operator's decision on `submitted`, verified against the
-    /// operator's key, this request and this agent. Callers bound the wait.
+    /// operator's key, this request and this agent. Goes on asking while
+    /// koined is away, as in an update. Callers bound the wait.
     pub async fn decision(&self, submitted: &Submitted) -> anyhow::Result<Decision> {
         loop {
             let response = self
                 .request(reqwest::Method::GET, Some(submitted.id.as_str()))
                 .send()
-                .await?
-                .error_for_status()?;
+                .await;
+            let response = match response {
+                Ok(r) if !r.status().is_server_error() => r.error_for_status()?,
+                _ => {
+                    sleep(DECISION_INTERVAL).await;
+                    continue;
+                }
+            };
             if response.status() == reqwest::StatusCode::NO_CONTENT {
                 sleep(DECISION_INTERVAL).await;
                 continue;

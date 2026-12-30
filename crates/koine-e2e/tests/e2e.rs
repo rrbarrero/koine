@@ -1902,6 +1902,137 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
     agent.bus.shutdown().await;
 }
 
+/// Nobody answers: it is not run, the operator lists it and asks the agent
+/// to try again, and the answer to the new request closes both.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires make dev-up"]
+async fn an_unanswered_request_is_not_run_and_can_be_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    use koine::adapters::approval_client::ApprovalClient;
+    use koine::adapters::approvals::{ApprovalBridge, ApprovalSocket};
+    use koine::config::Target;
+    use tokio::io::AsyncWriteExt;
+
+    let admin = Admin::login().await;
+    let ns = admin.namespace().await;
+    let mut agent = agent(&admin, &ns, "unanswered").await;
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let client = ApprovalClient::new(
+        http_client(&tls(), Duration::from_secs(3)).unwrap(),
+        API,
+        Secret::new(agent.token.clone()),
+        agent.key.clone(),
+        agent.bus.clone(),
+    )
+    .unwrap()
+    .with_telemetry(koine::app::telemetry::Telemetry::disabled(), "antigravity");
+    let socket = ApprovalSocket::prepare(Target::Antigravity, Some(dir.path()), dir.path())
+        .unwrap()
+        .unwrap();
+    let _bridge = ApprovalBridge::serve(client, socket).unwrap();
+    let r = admin
+        .http
+        .put(format!(
+            "{API}/api/v1/admin/approval-management/{}",
+            agent.identity
+        ))
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .json(&json!({"conversation": null, "managed": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    wait_for_card(&agent.bus, &AgentId::operator()).await;
+
+    let invoke = |seconds: &'static str| {
+        let mut child = tokio::process::Command::new(common::koine_bin())
+            .args(["hook", "antigravity", "--timeout", seconds, "--state-dir"])
+            .arg(dir.path())
+            .env("HOME", home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let input = json!({
+            "hookEventName": "PreToolUse", "conversationId": "c", "cwd": "/workspace",
+            "toolCall": {"id": "probe", "name": "run_command", "args": {"CommandLine": "make deploy"}},
+        })
+        .to_string();
+        async move {
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.as_bytes()).await.unwrap();
+            drop(stdin);
+            let output = child.wait_with_output().await.unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        }
+    };
+    let me = agent.identity.to_string();
+    let mine = async |path: &str, key: &str| -> Vec<Value> {
+        let body = admin.get(path).await;
+        let list = if key.is_empty() { &body } else { &body[key] };
+        let all = list.as_array().unwrap().iter();
+        all.filter(|v| v["agent"] == me.as_str()).cloned().collect()
+    };
+    const LIST: &str = "/api/v1/admin/confirmations/unanswered";
+
+    let answer = invoke("3").await;
+    assert_eq!(answer["decision"], "deny", "{answer}");
+    assert!(answer["reason"].as_str().unwrap().contains("NOT run"));
+    // The bridge tells how it ended right after answering.
+    let mut list = Vec::new();
+    for _ in 0..100 {
+        list = mine(LIST, "unanswered").await;
+        if list.first().is_some_and(|c| c["not_run"] == true) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(
+        (&list[0]["not_run"], &list[0]["command"]),
+        (&json!(true), &json!("make deploy"))
+    );
+
+    let first = list[0]["id"].as_str().unwrap().to_owned();
+    admin
+        .post(&format!("{LIST}/{first}/retry"), Value::Null)
+        .await;
+    let message = receives(&mut agent.rx, Duration::from_secs(5))
+        .await
+        .expect("the agent is asked to try again");
+    assert!(message.from.is_operator());
+    assert!(message.text.contains("make deploy") && message.text.contains("approves nothing"));
+
+    // It does; the new request is the old one's.
+    let hook = tokio::spawn(invoke("20"));
+    let mut new = String::new();
+    for _ in 0..100 {
+        if let Some(request) = mine("/api/v1/admin/approvals", "").await.first() {
+            new = request["id"].as_str().unwrap().to_owned();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_ne!(new, "", "the new request reached the panel");
+    assert_eq!(mine(LIST, "unanswered").await[0]["again"], new.as_str());
+    admin
+        .post(
+            &format!("/api/v1/admin/approvals/{new}"),
+            json!({"approved": true}),
+        )
+        .await;
+    assert_eq!(hook.await.unwrap(), json!({"decision": "auto_approve"}));
+    assert!(mine(LIST, "unanswered").await.is_empty(), "both are closed");
+    agent.bus.shutdown().await;
+}
+
 /// A private `opencode serve` with its own home, killed on drop.
 struct OpencodeServer {
     url: String,

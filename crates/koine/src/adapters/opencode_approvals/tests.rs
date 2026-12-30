@@ -211,6 +211,9 @@ struct FakeOpencode {
 
 impl FakeOpencode {
     fn send(&self, event: &Value) {
+        if event["type"] == "permission.asked" {
+            self.pending.lock().unwrap().push(event["data"].clone());
+        }
         let sender = self.events.lock().unwrap();
         sender
             .as_ref()
@@ -306,6 +309,11 @@ fn opencode_router(fake: Arc<FakeOpencode>) -> Router {
                 |State(fake): State<Arc<FakeOpencode>>,
                  Path((session, request)): Path<(String, String)>,
                  Json(body): Json<Value>| async move {
+                    // A rejection takes the session's other requests too.
+                    let all = body["decision"] == "reject";
+                    fake.pending.lock().unwrap().retain(|p| {
+                        p["id"] != request.as_str() && !(all && p["sessionID"] == session.as_str())
+                    });
                     fake.replies.lock().unwrap().push((session, request, body));
                     StatusCode::NO_CONTENT
                 },
@@ -623,15 +631,68 @@ async fn requests_pending_before_the_stream_opened_are_reviewed_once() {
 }
 
 #[tokio::test]
-async fn without_a_decision_in_time_opencode_keeps_asking() {
+async fn without_a_decision_in_time_it_is_rejected_saying_so() {
     let h = harness(Some("ses_a"), Vec::new(), Duration::from_millis(300)).await;
     h.opencode
         .send(&measured_asked("per_11", "ses_a", "git push"));
-    h.until(|h| !h.submitted().is_empty()).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    h.until(|h| !h.opencode.replies().is_empty()).await;
     h.decide(true, None);
     quiet().await;
+    let replies = h.opencode.replies();
+    assert_eq!(replies.len(), 1, "a late approval changes nothing");
+    assert_eq!(replies[0].1, "per_11");
+    assert_eq!(replies[0].2["decision"], "reject");
+    let message = replies[0].2["message"].as_str().unwrap();
+    assert!(message.contains("NOT run") && !message.contains("rejected with it"));
+}
+
+#[tokio::test]
+async fn a_late_request_waits_for_the_others_of_its_session() {
+    let h = harness(Some("ses_a"), Vec::new(), Duration::from_millis(900)).await;
+    h.opencode.send(&measured_asked("per_1", "ses_a", "make a"));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    h.opencode.send(&measured_asked("per_2", "ses_a", "make b"));
+    // Another session's is not held back, nor holds back.
+    h.opencode
+        .send(&measured_asked("per_3", "ses_a_child", "make c"));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(h.opencode.replies().is_empty(), "per_2 may be answered yet");
+    h.until(|h| h.opencode.replies().len() == 2).await;
+    quiet().await;
+    let mut replies = h.opencode.replies();
+    replies.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(replies.len(), 2, "one rejection for each session");
+    assert_eq!(
+        (replies[0].0.as_str(), replies[1].0.as_str()),
+        ("ses_a", "ses_a_child")
+    );
+    let message = |i: usize| replies[i].2["message"].as_str().unwrap();
+    assert!(message(0).contains("Another request of this session"));
+    assert!(!message(1).contains("Another request"));
+}
+
+#[tokio::test]
+async fn a_late_request_stays_while_the_terminal_asks_about_another() {
+    let h = harness(Some("ses_a"), Vec::new(), Duration::from_millis(300)).await;
+    // An action the panel does not review has no time limit.
+    let mut edit = measured_asked("per_1", "ses_a", "src/main.rs");
+    edit["data"]["action"] = json!("edit");
+    h.opencode.send(&edit);
+    h.opencode.send(&measured_asked("per_2", "ses_a", "make a"));
+    tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(h.opencode.replies().is_empty());
+    // Answered in the terminal.
+    h.opencode
+        .pending
+        .lock()
+        .unwrap()
+        .retain(|p| p["id"] != "per_1");
+    h.opencode.send(&json!({
+        "type": "permission.replied", "location": {"directory": "/w"},
+        "data": {"sessionID": "ses_a", "requestID": "per_1", "reply": "once"}
+    }));
+    h.until(|h| !h.opencode.replies().is_empty()).await;
+    assert_eq!(h.opencode.replies()[0].1, "per_2");
 }
 
 #[test]

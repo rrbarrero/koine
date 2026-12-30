@@ -591,7 +591,9 @@ copies of it; if it fails, koined starts anyway, logs it and tries again on
 the next start. Outside Docker, `SQLITE_TMPDIR` chooses where one of those
 copies goes. Backups made before keep what they had.
 
-A request that nobody answers in time stays listed in **Tool approvals** and
+A request that nobody answers in time is **not run**, in any client: the agent
+is told so, to leave it as pending and go on with something else. It stays
+listed in **Tool approvals** and
 in **Activity** until you dismiss it or the record of confirmations forgets
 it. **Ask it to try again** sends the agent a message, signed as `operator`,
 with the covered command and when it asked. It approves nothing: if the agent
@@ -602,10 +604,25 @@ secrets are covered, if you asked for that one and no other looks like it.
 With `KOINED_CONFIRMATIONS=groups` the message says only what similar
 commands have in common, and with `off` there is no list.
 
-An unmanaged tool call, truncated arguments or directory, timeout, error,
-or unavailable bridge produces
-`{"decision":"allow"}`, which leaves the decision to Antigravity. Each
-call leaves one line in `<state>/logs/hooks/antigravity.log` saying how
+A managed call that cannot go to the panel (arguments or directory too long,
+koined out of reach, a bridge that stopped) gets
+`{"decision":"force_ask"}`: Antigravity asks in its terminal, whatever its
+mode. An unmanaged one, one of a tool the panel does not review, one
+Antigravity's settings already decide, or any in a project without a bridge
+gets `{"decision":"allow"}`, which leaves the decision to Antigravity. If
+koine is installed but its bridge was not started in a project, koine takes no
+part there.
+
+**Leaving it to Antigravity does not always mean a prompt.** Its documentation
+says that it starts in `auto` mode where it can, and there it runs by itself
+what it judges safe. Measured with Antigravity 1.6.6 and neither `agentMode`
+nor `toolPermission` set: harmless commands ran without asking after `allow`,
+in the sandbox and outside it, and only `force_ask` made it ask. Its
+screen did not say which mode it was in. In a session with
+`"agentMode": ""` and `"toolPermission": "request-review"` it asked for each
+command in the sandbox; outside it, that was not measured.
+
+Each hook call leaves one line in `<state>/logs/hooks/antigravity.log` saying how
 it ended. In the interactive
 terminal, `request-review` shows the normal local prompt. In headless mode,
 Antigravity CLI 1.5.25 was observed executing a test command under
@@ -635,10 +652,12 @@ the local service's event stream (`/api/event`) with the credentials in
   request answered in OpenCode within 1.5 seconds (auto-accept) never reaches
   the panel. One answered later is withdrawn from the panel
   (`DELETE /api/v1/approvals/{id}`).
-- OpenCode never approves on its own. With no decision within 300 seconds, an
-  error, an unmanaged session or a truncated command, the bridge does not
-  answer and OpenCode keeps asking. Denying in OpenCode also rejects the
-  session's other pending requests.
+- OpenCode never approves on its own. With an error, an unmanaged session or a
+  truncated command, the bridge does not answer and OpenCode keeps asking.
+- With no decision within 300 seconds the bridge rejects the request and tells
+  the agent it was not run. As a rejection takes the session's other pending
+  requests with it, it waits until OpenCode asks about no other of that
+  session, here or in its terminal.
 - The service's permission API is marked experimental. The bridge checks its
   OpenAPI document for every operation it uses and stays out otherwise.
   Measured with OpenCode 2.2.1 and 2.4.1. `--no-approvals` turns it off.
@@ -661,7 +680,8 @@ timeout: run the command again to raise it, then trust the hook again in
 native approval policy and sandbox enabled. Enable dashboard management for
 the agent or the individual conversation when you want to review requests
 remotely. Each decision applies to one request. When there is no verified
-decision, including on timeout, Codex continues its native approval flow.
+decision, Codex continues its native approval flow. A request nobody answers
+in time is denied, and the agent is told it was not run.
 Network-access prompts arrive marked `[network access to <target>]`; a
 command Codex wants to run outside its sandbox shows the agent's reason
 below it. Patches, MCP tools and commands that look like they carry a

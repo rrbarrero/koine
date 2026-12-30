@@ -4,9 +4,9 @@
 //! ask > allow, saved approvals and plugins) resolved to "ask", and waits
 //! until someone replies; it never approves by itself. The bridge follows
 //! the service's event stream, sends each request of its own session to the
-//! panel and answers with the operator's verified decision. Anything else
-//! (no decision in time, an error, a request of another session) leaves the
-//! native prompt in charge.
+//! panel and answers with the operator's verified decision. One that nobody
+//! answers in time is rejected, saying so. Anything else (an error, a request
+//! of another session) leaves the native prompt in charge.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -17,12 +17,12 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use koine_protocol::approval::{MAX_CWD, MAX_IDENTIFIER, MAX_SUMMARY};
-use koine_protocol::confirmation::{Left, Why};
+use koine_protocol::confirmation::{Left, Unanswered, Why};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::approval_client::{ApprovalClient, Decision, Review};
+use super::approval_client::{ApprovalClient, Decision, NOT_RUN, Review, Submission, Submitted};
 use super::targets::opencode_v2::Service;
 
 /// Permission actions sent to the panel in the pilot: shell commands
@@ -37,7 +37,7 @@ pub const REQUIRED_OPERATIONS: &[&str] = &[
     "session.list",
     "session.permission.reply",
 ];
-/// How long the panel has before the native prompt is the only one left.
+/// How long the panel has before the request is given up.
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(300);
 /// A request settled this fast (auto-accept, a quick answer in the TUI)
 /// never reaches the panel.
@@ -494,6 +494,35 @@ pub struct OpencodeApprovals {
     roots: Roots,
     /// Requests being handled, cancelled when OpenCode reports them settled.
     open: Mutex<HashMap<String, CancellationToken>>,
+    /// Those nobody answered in time and OpenCode still asks about, by id.
+    late: Mutex<HashMap<String, Late>>,
+}
+
+/// A request nobody answered in time.
+struct Late {
+    asked: Asked,
+    submitted: Box<Submitted>,
+}
+
+/// How handling a request ended.
+enum Ended {
+    /// Answered, or left to OpenCode's own prompt.
+    Done,
+    /// Nobody answered in time.
+    Late(Box<Submitted>),
+}
+
+/// The rejection of a session's late requests: OpenCode rejects with one
+/// every other request of the session.
+fn late_body(others: usize) -> Value {
+    let also = match others {
+        0 => String::new(),
+        1 => " Another request of this session, also unanswered, was rejected with it.".into(),
+        n => {
+            format!(" {n} other requests of this session, also unanswered, were rejected with it.")
+        }
+    };
+    json!({ "decision": "reject", "message": format!("{NOT_RUN}{also}") })
 }
 
 impl OpencodeApprovals {
@@ -511,6 +540,7 @@ impl OpencodeApprovals {
             settings,
             roots: Roots::default(),
             open: Mutex::default(),
+            late: Mutex::default(),
         }
     }
 
@@ -543,7 +573,7 @@ impl OpencodeApprovals {
             for event in decoder.feed(&chunk?) {
                 match parse_event(&event.data) {
                     Some(Permission::Asked(asked)) => self.clone().asked(asked),
-                    Some(Permission::Replied { request }) => self.settled(&request),
+                    Some(Permission::Replied { request }) => self.clone().settled(&request),
                     None => {}
                 }
             }
@@ -555,29 +585,122 @@ impl OpencodeApprovals {
         let token = CancellationToken::new();
         {
             let mut open = self.open.lock().expect("open requests");
-            if open.contains_key(&asked.id) {
+            if open.contains_key(&asked.id)
+                || self
+                    .late
+                    .lock()
+                    .expect("late requests")
+                    .contains_key(&asked.id)
+            {
                 return;
             }
             open.insert(asked.id.clone(), token.clone());
         }
         tokio::spawn(async move {
-            let id = asked.id.clone();
-            if let Err(e) = self.handle(asked, &token).await {
+            let (id, session) = (asked.id.clone(), asked.session.clone());
+            let ended = self.handle(&asked, &token).await.unwrap_or_else(|e| {
                 tracing::debug!("remote tool approval unavailable: {e:#}");
+                Ended::Done
+            });
+            {
+                let mut open = self.open.lock().expect("open requests");
+                if let Ended::Late(submitted) = ended
+                    && !token.is_cancelled()
+                {
+                    let late = Late { asked, submitted };
+                    self.late
+                        .lock()
+                        .expect("late requests")
+                        .insert(id.clone(), late);
+                }
+                open.remove(&id);
             }
-            self.open.lock().expect("open requests").remove(&id);
+            self.give_up(&session).await;
         });
     }
 
-    fn settled(&self, request: &str) {
-        if let Some(token) = self.open.lock().expect("open requests").remove(request) {
+    fn settled(self: Arc<Self>, request: &str) {
+        let token = self.open.lock().expect("open requests").remove(request);
+        if let Some(token) = token {
             token.cancel();
+        }
+        let late = self.late.lock().expect("late requests").remove(request);
+        if let Some(late) = &late {
+            // Somebody answered in OpenCode after all.
+            self.client
+                .unanswered(&late.submitted, Unanswered::LeftToClient);
+        }
+        // What another request of the session was waiting for.
+        let session = self
+            .late
+            .lock()
+            .expect("late requests")
+            .values()
+            .map(|l| l.asked.session.clone())
+            .collect::<HashSet<_>>();
+        for session in session {
+            let watcher = self.clone();
+            tokio::spawn(async move { watcher.give_up(&session).await });
         }
     }
 
-    async fn handle(&self, asked: Asked, settled: &CancellationToken) -> anyhow::Result<()> {
+    /// Rejects the late requests of `session`, once OpenCode asks about no
+    /// other: a rejection takes them all, and one of them may still be
+    /// answered here or in the terminal.
+    async fn give_up(&self, session: &str) {
+        let of_session = |late: &HashMap<String, Late>| -> Vec<Asked> {
+            late.values()
+                .filter(|l| l.asked.session == session)
+                .map(|l| l.asked.clone())
+                .collect()
+        };
+        let late = of_session(&self.late.lock().expect("late requests"));
+        let Some(first) = late.first() else {
+            return;
+        };
+        let directory = first.directory.as_deref().unwrap_or(&self.settings.cwd);
+        let pending = match self.api.pending(directory).await {
+            Ok(pending) => pending,
+            Err(e) => {
+                tracing::debug!("late OpenCode requests stay in its terminal: {e:#}");
+                return;
+            }
+        };
+        let others = pending
+            .iter()
+            .filter(|p| p.session == session)
+            .any(|p| !late.iter().any(|l| l.id == p.id));
+        if others {
+            return;
+        }
+        // Taken out first: their events are ours from here on.
+        let taken: Vec<Late> = {
+            let mut all = self.late.lock().expect("late requests");
+            late.iter().filter_map(|l| all.remove(&l.id)).collect()
+        };
+        let Some(first) = taken.first() else {
+            return;
+        };
+        let did = match self
+            .api
+            .reply(&first.asked, &late_body(taken.len() - 1))
+            .await
+        {
+            Ok(true) => Unanswered::NotRun,
+            Ok(false) => Unanswered::LeftToClient,
+            Err(e) => {
+                tracing::debug!("could not reject a late OpenCode request: {e:#}");
+                Unanswered::LeftToClient
+            }
+        };
+        for late in &taken {
+            self.client.unanswered(&late.submitted, did);
+        }
+    }
+
+    async fn handle(&self, asked: &Asked, settled: &CancellationToken) -> anyhow::Result<Ended> {
         tokio::select! {
-            () = settled.cancelled() => return Ok(()),
+            () = settled.cancelled() => return Ok(Ended::Done),
             () = tokio::time::sleep(self.settings.grace) => {}
         }
         let root = self.roots.of(self.api.sessions(), &asked.session).await?;
@@ -594,41 +717,50 @@ impl OpencodeApprovals {
             bound.as_deref(),
             sole.as_deref(),
         ) {
-            return Ok(());
+            return Ok(Ended::Done);
         }
         let cwd = directory.unwrap_or(&self.settings.cwd);
         let (summary, cut) = asked.summary();
+        let expires_at = chrono::Utc::now()
+            + chrono::Duration::from_std(self.settings.wait).expect("bounded wait");
         let review = Review {
             conversation: root,
             tool: asked.action.clone(),
             summary,
             truncated: cut || cwd.len() > MAX_CWD,
             cwd: cwd[..cwd.floor_char_boundary(MAX_CWD)].to_owned(),
-            expires_at: chrono::Utc::now()
-                + chrono::Duration::from_std(self.settings.wait).expect("bounded wait"),
+            expires_at,
             // OpenCode publishes only what its own rules ended in asking.
             why: Why::ClientSettings,
         };
         if !self.settings.actions.contains(&asked.action) {
             self.client.left(&review, Left::NotReviewed);
-            return Ok(());
+            return Ok(Ended::Done);
         }
-        let Some(submitted) = self.client.submit(review).await? else {
-            return Ok(());
+        let Submission::Sent(submitted) = self.client.submit(review).await? else {
+            // Its own prompt is already in the terminal.
+            return Ok(Ended::Done);
         };
         tokio::select! {
             () = settled.cancelled() => {
                 self.client.cancel(&submitted).await?;
             }
             decision = tokio::time::timeout(self.settings.wait, self.client.decision(&submitted)) => {
-                // No decision in time or none verified: OpenCode keeps asking.
-                let decision = decision.context("no decision in time")??;
-                if !self.api.reply(&asked, &reply_body(&decision)).await? {
+                let decision = match decision {
+                    Ok(Ok(decision)) => decision,
+                    // koined forgets a request at about the same moment.
+                    Ok(Err(_)) if chrono::Utc::now() + chrono::Duration::seconds(2) >= expires_at => {
+                        return Ok(Ended::Late(submitted));
+                    }
+                    Ok(Err(e)) => return Err(e),
+                    Err(_) => return Ok(Ended::Late(submitted)),
+                };
+                if !self.api.reply(asked, &reply_body(&decision)).await? {
                     tracing::debug!(request = %asked.id, "OpenCode request already settled");
                 }
             }
         }
-        Ok(())
+        Ok(Ended::Done)
     }
 }
 

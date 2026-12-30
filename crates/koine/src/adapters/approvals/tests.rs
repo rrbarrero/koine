@@ -60,7 +60,7 @@ async fn absent_socket_and_unmanaged_scope_are_silent() {
 }
 
 #[tokio::test]
-async fn bridge_timeout_leaves_the_native_policy_in_control() {
+async fn a_bridge_that_never_answers_ends_the_wait() {
     let dir = directory();
     let _local = ApprovalSocket::bind(dir.path()).unwrap();
     let request = LocalRequest::from_hook(input("run_command"), &[], &[], 1).unwrap();
@@ -71,7 +71,7 @@ async fn bridge_timeout_leaves_the_native_policy_in_control() {
 }
 
 #[tokio::test]
-async fn truncated_hooks_stay_local_and_eligible_hooks_share_a_management_lookup() {
+async fn unmanaged_hooks_stay_local_and_share_a_management_lookup() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::{Json, Router, routing::get};
@@ -114,7 +114,6 @@ async fn truncated_hooks_stay_local_and_eligible_hooks_share_a_management_lookup
         assert!(req.truncated);
         assert_eq!(ask_socket(dir.path(), req).await, Ok(None));
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let eligible = || LocalRequest::from_hook(input("run_command"), &[], &[], 2).unwrap();
     let (a, b) = tokio::join!(
@@ -1108,6 +1107,10 @@ fn the_hook_always_answers_with_a_decision() {
         answer_line(Some(&HookDecision::AutoApprove)),
         "{\"decision\":\"auto_approve\"}\n"
     );
+    assert_eq!(
+        answer_line(Some(&HookDecision::Ask)),
+        "{\"decision\":\"force_ask\"}\n"
+    );
     let deny = HookDecision::Deny {
         reason: "no".into(),
     };
@@ -1175,20 +1178,18 @@ async fn what_stays_in_the_client_is_reported_covered_and_with_its_reasons() {
     let unmanaged = ask("API_KEY=hunter2 make check && ls", None);
     assert_eq!(ask_socket(dir.path(), unmanaged).await, Ok(None));
     tell_left(dir.path(), ask("ls", Some(Left::Secret))).await;
-    let long = ask(&"x ".repeat(MAX_SUMMARY), None);
-    assert_eq!(ask_socket(dir.path(), long).await, Ok(None));
 
     let got = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let got = seen.lock().unwrap().clone();
-            if got.len() == 3 {
+            if got.len() == 2 {
                 return got;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("three reports");
+    .expect("two reports");
     server.abort();
     let of = |left: &str| got.iter().find(|r| r["left"] == left).expect(left);
     let first = of("not_managed");
@@ -1199,7 +1200,6 @@ async fn what_stays_in_the_client_is_reported_covered_and_with_its_reasons() {
     assert_eq!(first["cwd"], "~/work");
     assert_eq!(first["client"], "antigravity");
     assert_eq!(of("secret")["command"], "ls");
-    assert!(of("too_long")["command"].as_str().unwrap().len() < 600);
 }
 
 #[test]
@@ -1324,4 +1324,117 @@ async fn the_record_never_holds_up_nor_changes_an_answer() {
         }
         server.abort();
     }
+}
+
+/// A koined that manages everything and keeps requests nobody answers, and
+/// a bridge of `client` for it. The reports it gets.
+async fn unanswered_bridge(
+    dir: &Path,
+    operator: bool,
+) -> (
+    ApprovalServer,
+    Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    JoinHandle<()>,
+) {
+    use axum::{Json, Router, http::StatusCode, routing::get, routing::post};
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reports = seen.clone();
+    let router = Router::new()
+        .route(
+            "/api/v1/approvals/management",
+            get(|| async {
+                Json(ApprovalManagement {
+                    managed: true,
+                    ..ApprovalManagement::default()
+                })
+            }),
+        )
+        .route("/api/v1/approvals", post(|| async { StatusCode::ACCEPTED }))
+        .route(
+            "/api/v1/approvals/{id}",
+            get(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/api/v1/confirmations",
+            post(move |Json(report): Json<serde_json::Value>| async move {
+                reports.lock().unwrap().push(report);
+                StatusCode::NO_CONTENT
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let http = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut card = crate::testing::card(koine_protocol::OPERATOR_ID);
+    card.public_key = Some(SigningKey::from_bytes(&[9; 32]).public_key());
+    let cards = if operator { vec![card] } else { Vec::new() };
+    let client = ApprovalClient::new(
+        crate::testing::http(),
+        &api,
+        Secret::new("test-token".into()),
+        SigningKey::from_bytes(&[3; 32]),
+        Arc::new(crate::testing::FakeBus::new("me", cards)),
+    )
+    .unwrap()
+    .with_telemetry(crate::app::telemetry::Telemetry::disabled(), "antigravity");
+    let bridge = ApprovalBridge::serve(client, ApprovalSocket::bind(dir).unwrap()).unwrap();
+    (bridge, seen, http)
+}
+
+#[tokio::test]
+async fn a_request_nobody_answers_is_denied_as_not_run() {
+    let dir = directory();
+    let (_bridge, seen, http) = unanswered_bridge(dir.path(), true).await;
+    let request = LocalRequest::from_hook(input("run_command"), &[], &[], 1).unwrap();
+    let denied = Ok(Some(HookDecision::Deny {
+        reason: NOT_RUN.into(),
+    }));
+    assert_eq!(ask_socket(dir.path(), request).await, denied);
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let last = seen.lock().unwrap().last().cloned();
+            if let Some(last) = last.filter(|r| r["unanswered"].is_string()) {
+                return last;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("koined hears of it");
+    assert_eq!(told["unanswered"], "not_run");
+    assert!(told["request"].is_string());
+    http.abort();
+}
+
+#[tokio::test]
+async fn what_cannot_go_to_the_panel_is_asked_in_the_client() {
+    let dir = directory();
+    let (bridge, _, http) = unanswered_bridge(dir.path(), false).await;
+    let mut long = input("run_command");
+    long.tool_call.args = json!({"CommandLine": "x".repeat(MAX_SUMMARY + 1)});
+    for payload in [long, input("run_command")] {
+        // Too long, and no operator to ask.
+        let request = LocalRequest::from_hook(payload, &[], &[], 5).unwrap();
+        assert_eq!(
+            ask_socket(dir.path(), request).await,
+            Ok(Some(HookDecision::Ask))
+        );
+    }
+    http.abort();
+    drop(bridge);
+
+    // A bridge that died leaves its socket behind.
+    let home = tempfile::tempdir().unwrap();
+    let path = dir.path().join(SOCKET);
+    let _ = std::fs::remove_file(&path);
+    drop(UnixListener::bind(&path).unwrap());
+    std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    let call = policy_tests::hook_input(
+        "run_command",
+        home.path(),
+        &[],
+        json!({"CommandLine": "touch a && rm a", "BypassSandbox": true}),
+    );
+    let (decision, why) =
+        traced_hook(call, Some(dir.path()), &[], &[], 2, None, Some(home.path())).await;
+    assert_eq!(decision, Some(HookDecision::Ask), "{why}");
 }
