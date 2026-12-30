@@ -1637,3 +1637,70 @@ async fn a_prompt_in_its_terminal_goes_to_the_operator_and_the_answer_is_typed()
         http.abort();
     }
 }
+
+#[tokio::test]
+async fn what_was_approved_in_the_panel_is_not_asked_twice() {
+    use crate::app::waiting::Waits;
+
+    // No operator to ask: a second request could not be sent.
+    let dir = directory();
+    let (api, _, http) = recording(true).await;
+    let client = ApprovalClient::new(
+        crate::testing::http(),
+        &api,
+        Secret::new("test-token".into()),
+        SigningKey::from_bytes(&[3; 32]),
+        Arc::new(crate::testing::FakeBus::new("me", Vec::new())),
+    )
+    .unwrap();
+    let calls = Calls::new(Waits::default());
+    let pane = Arc::new(FakePane::default());
+    let finder: Arc<dyn FindPane> = Arc::new(FakeFinder(pane.clone()));
+    let socket = ApprovalSocket::bind(dir.path()).unwrap();
+    let _bridge =
+        ApprovalBridge::serve_with(client, socket, Some(calls.clone()), Some(finder)).unwrap();
+    let open = |id: &str, command: &str, approved: bool| {
+        calls.open(Call {
+            id: id.into(),
+            conversation: "c".into(),
+            tool: "run_command".into(),
+            command: None,
+            nature: Nature::Command,
+            approved,
+            exact: Some(command.into()),
+            cwd: "/w".into(),
+        });
+    };
+    // Approved, but another command; and this one, but not approved.
+    open("t0", "ls -la /etc", true);
+    open("t1", "ls -la", false);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(pane.0.lock().unwrap().1, None);
+    calls.close("t0");
+    calls.close("t1");
+
+    let pane = Arc::new(FakePane::default());
+    let dir = directory();
+    let client = ApprovalClient::new(
+        crate::testing::http(),
+        &api,
+        Secret::new("test-token".into()),
+        SigningKey::from_bytes(&[3; 32]),
+        Arc::new(crate::testing::FakeBus::new("me", Vec::new())),
+    )
+    .unwrap();
+    let finder: Arc<dyn FindPane> = Arc::new(FakeFinder(pane.clone()));
+    let socket = ApprovalSocket::bind(dir.path()).unwrap();
+    let _again =
+        ApprovalBridge::serve_with(client, socket, Some(calls.clone()), Some(finder)).unwrap();
+    open("t2", "ls -la", true);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pane.0.lock().unwrap().1.is_none() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("answered");
+    assert_eq!(pane.0.lock().unwrap().1, Some(true));
+    http.abort();
+}

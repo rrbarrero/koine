@@ -1044,7 +1044,13 @@ impl ApprovalBridge {
                 continue;
             };
             calls.asked(&call.id, true);
-            if let Err(e) = self.ask_prompt(call, &calls, &panes).await {
+            // They approved this very call: they are not asked twice.
+            let done = if call.approved {
+                type_answer(&panes, call, true).await
+            } else {
+                self.ask_prompt(call, &calls, &panes).await
+            };
+            if let Err(e) = done {
                 tracing::warn!("a prompt of {} stays in its terminal: {e:#}", call.tool);
                 calls.asked(&call.id, false);
                 // Not again at once: the alert tells of it meanwhile.
@@ -1097,10 +1103,7 @@ impl ApprovalBridge {
                 _ => None,
             },
         };
-        let answered = match find(panes).await {
-            Some(pane) => prompt::answer(&*pane, &command, approve == Some(true)).await,
-            None => Err(anyhow::anyhow!("the panel may no longer type here")),
-        };
+        let answered = type_answer(panes, call, approve == Some(true)).await;
         if approve.is_none() {
             let did = match &answered {
                 Ok(()) => Unanswered::NotRun,
@@ -1155,6 +1158,13 @@ async fn find(panes: &Arc<dyn FindPane>) -> Option<Box<dyn prompt::Pane>> {
         .await
         .ok()
         .flatten()
+}
+
+/// Types the answer to the prompt of `call`, if it is still the one there.
+async fn type_answer(panes: &Arc<dyn FindPane>, call: &Call, approve: bool) -> anyhow::Result<()> {
+    let command = call.exact.as_deref().context("no command")?;
+    let pane = (find(panes).await).context("the panel may no longer type here")?;
+    prompt::answer(&*pane, command, approve).await
 }
 
 /// The prompt on the client's pane, if the panel may type there.
