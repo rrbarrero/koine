@@ -6724,9 +6724,10 @@ const fmtWait = (secs) => (secs < 60 ? `${secs} s` : secs < 3600 ? `${Math.round
 function howItEnded(c) {
   const client = clientNames.get(c.client) || c.client || "Its client";
   const took = c.ended_at ? ` in ${fmtWait(secondsBetween(c.at, c.ended_at))}` : "";
+  const said = c.reason ? `: “${c.reason}”` : "";
   return {
-    approved: `You approved it${took}`,
-    denied: `You denied it${took}`,
+    approved: `You approved it${took}${said}`,
+    denied: `You denied it${took}${said}`,
     expired: c.not_run ? "Nobody answered, so it did not run" : "Nobody answered",
     waiting: "It is waiting for you",
     in_client: c.left === "by_choice" ? `${client} decided, as you chose` : `It did not go through you: ${client} decided`,
@@ -7113,9 +7114,10 @@ function commandFence(c) {
 function outcomeForAgent(c) {
   const client = clientNames.get(c.client) || c.client || "its client";
   const took = c.ended_at ? ` after ${fmtWait(secondsBetween(c.at, c.ended_at))}` : "";
+  const said = c.reason ? `, saying: "${c.reason}"` : "";
   return {
-    approved: `approved by the operator${took}`,
-    denied: `denied by the operator${took}`,
+    approved: `approved by the operator${took}${said}`,
+    denied: `denied by the operator${took}${said}`,
     expired: c.not_run ? "nobody answered in time, so it did not run" : "nobody answered in time",
     waiting: "still waiting for the operator",
     in_client: c.left === "by_choice" ? `${client} decided, as the operator chose` : `${client} decided it without the operator`,
@@ -7171,6 +7173,10 @@ function requestsLog(rows, scope, now = Date.now()) {
     for (const mark of commandMarks(c)) out.push(`Note: ${mark}`);
     out.push(...logFacts(c),
       `- Outcomes: ${outcomeCount(row.times)}`,
+      ...(() => {
+        const reasons = [...new Set(row.times.map((t) => t.reason).filter(Boolean))];
+        return reasons.length ? [`- What the operator said when answering: ${reasons.map((r) => `"${r}"`).join("; ")}`] : [];
+      })(),
       `- Where a rule would go: ${ruleHint(c)} The operator adds rules; never add one yourself.`,
       `- Times (UTC): ${row.times.map((t) => isoMinute(t.at).slice(11, 16)).join(", ")}${sameDay(row.times.at(-1).at, row.times[0].at) ? ` on ${isoMinute(c.at).slice(0, 10)}` : ""}`,
       ...(asked ? [`- Already asked to fix: ${agentLabel(asked.to)} at ${isoMinute(asked.at)}`] : []), "");

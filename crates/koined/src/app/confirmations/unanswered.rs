@@ -318,6 +318,7 @@ mod tests {
             prompt: false,
             again: None,
             asked: None,
+            reason: None,
             cut: false,
         };
         let text = retry_text(&c);

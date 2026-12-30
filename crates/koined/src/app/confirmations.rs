@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
-use koine_protocol::approval::{ApprovalRequest, MAX_IDENTIFIER, MAX_SUMMARY, PUSH_TOOL};
+use koine_protocol::approval::{
+    ApprovalRequest, MAX_IDENTIFIER, MAX_REASON, MAX_SUMMARY, PUSH_TOOL,
+};
 use koine_protocol::confirmation::{
     ConfirmationReport, Form, Left, MAX_COMMAND, MAX_GROUP, Shape, Unanswered, Why, cover,
     cover_path, cover_whole, shape,
@@ -192,6 +194,7 @@ impl Confirmations {
             prompt: false,
             again: None,
             asked: None,
+            reason: None,
             cut: was_cut || request.truncated,
         };
         // A request sent twice is one, however it stands by now.
@@ -204,7 +207,7 @@ impl Confirmations {
         }
     }
 
-    fn end(&self, id: &MessageId, outcome: Outcome, by: Option<&str>) {
+    fn end(&self, id: &MessageId, outcome: Outcome, by: Option<&str>, reason: Option<&str>) {
         if self.off() {
             return;
         }
@@ -217,6 +220,11 @@ impl Confirmations {
             }
             c.outcome = outcome;
             c.decided_by = by.map(str::to_owned);
+            // Covered as a command is: it may quote one.
+            c.reason = reason
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(|r| cover_whole(r, MAX_REASON).0);
             c.ended_at = Some(self.clock.now());
             self.store.save_confirmation(&c)
         });
@@ -225,19 +233,19 @@ impl Confirmations {
         }
     }
 
-    /// Administrator `by` answered the request `id`.
-    pub fn decided(&self, id: &MessageId, approved: bool, by: &str) {
+    /// Administrator `by` answered the request `id`, saying `reason`.
+    pub fn decided(&self, id: &MessageId, approved: bool, by: &str, reason: Option<&str>) {
         let outcome = if approved {
             Outcome::Approved
         } else {
             Outcome::Denied
         };
-        self.end(id, outcome, Some(by));
+        self.end(id, outcome, Some(by), reason);
     }
 
     /// The client settled the request `id` by itself.
     pub fn withdrawn(&self, id: &MessageId) {
-        self.end(id, Outcome::InClient, None);
+        self.end(id, Outcome::InClient, None, None);
     }
 
     /// What the bridge of `agent` tells: more about a request, or a
@@ -324,6 +332,7 @@ impl Confirmations {
             prompt: false,
             again: None,
             asked: None,
+            reason: None,
         })?;
         self.changed();
         Ok(())
@@ -374,6 +383,7 @@ impl Confirmations {
             prompt: false,
             again: None,
             asked: None,
+            reason: None,
             cut: false,
         };
         match self.save(entry) {
@@ -568,6 +578,7 @@ impl Confirmations {
                             "id": t.id, "at": t.at, "outcome": t.outcome, "ended_at": t.ended_at,
                             "not_run": t.not_run, "decided_by": t.decided_by, "left": t.left,
                             "cwd": t.cwd, "host": t.host, "asked": t.asked, "cut": t.cut,
+                            "reason": t.reason,
                             "expires_at": t.expires_at,
                         })
                     })
@@ -877,6 +888,25 @@ mod tests {
             .map(|c| c["asked"]["to"].as_str())
             .collect();
         assert_eq!(asked, [None, Some("team:lamp"), Some("team:lamp")]);
+        let id = MessageId::parse("r2").unwrap();
+        record.decided(
+            &id,
+            false,
+            "admin",
+            Some("  not on prod: it prints TOKEN=hunter2  "),
+        );
+        let listed = record.list(&Filter::default(), "").unwrap();
+        assert_eq!(
+            listed["confirmations"][0]["reason"], "not on prod: it prints TOKEN=[hidden]",
+            "covered and trimmed"
+        );
+        let id = MessageId::parse("r1").unwrap();
+        record.decided(&id, true, "admin", Some("   "));
+        let listed = record.list(&Filter::default(), "").unwrap();
+        assert!(
+            listed["confirmations"][1].get("reason").is_none(),
+            "an empty reason is none"
+        );
     }
 
     #[test]
@@ -938,7 +968,7 @@ mod tests {
         let id = MessageId::parse("r").unwrap();
         // None of these can fail or panic: their callers go on.
         record.requested(&request("r", "ls"));
-        record.decided(&id, true, "admin");
+        record.decided(&id, true, "admin", None);
         record.withdrawn(&id);
         record.nothing_followed(&agent(), DateTime::UNIX_EPOCH);
         record.management_changed(&agent(), None);

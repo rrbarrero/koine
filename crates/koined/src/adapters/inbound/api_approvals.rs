@@ -155,7 +155,9 @@ pub async fn decide(
         .decide_approval(&actor, &id, input.approved, input.reason.clone())
     {
         Ok(true) => {
-            state.confirmations.decided(&id, input.approved, &actor);
+            state
+                .confirmations
+                .decided(&id, input.approved, &actor, input.reason.as_deref());
             // A prompt in a terminal hears only the No.
             let reason = input
                 .reason

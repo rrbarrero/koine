@@ -55,6 +55,10 @@ uses [semantic versioning](https://semver.org/).
   are no longer cut at the newest 500 requests. Past 2,000 distinct
   commands the screen and the log say how many commands and requests were
   left out.
+- The record keeps what the operator says when approving or denying a
+  request, with the same shapes of secrets covered as a command: the row
+  shows it ("You denied it in 20 s: “not on the live database”") and the log
+  an agent gets says it, so whoever fixes knows why.
 
 ## [0.33.2] - 2026-12-31
 

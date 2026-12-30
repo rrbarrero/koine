@@ -112,6 +112,9 @@ pub struct Confirmation {
     /// the bridge before it arrived.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// What the operator said when answering it, secrets covered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// The operator asked an agent to make it stop asking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<FixAsked>,
@@ -318,6 +321,7 @@ mod tests {
             prompt: false,
             again: None,
             asked: None,
+            reason: None,
             cut: false,
         }
     }

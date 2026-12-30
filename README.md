@@ -1264,7 +1264,7 @@ newest first (at most 1,000; `before=<id>` pages back).
 
 koined records each confirmation agents ask for, so that you can make them
 ask less: agent, client, host, directory, tool, command, why it was asked,
-how it ended, who answered and how long it waited. **Requests** in the
+how it ended, who answered, what they said and how long it waited. **Requests** in the
 navigation lists them, one row per command of each agent: who asked, on
 which machine and in which folder, when, how it ended in plain words ("You
 approved it in 4 s", "Nobody answered", "It did not go through you:

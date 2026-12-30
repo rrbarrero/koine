@@ -350,7 +350,7 @@ async fn an_approval_nobody_answers_is_announced_once_more() {
     s.operator
         .decide_approval("admin", &decided, false, None)
         .unwrap();
-    record.decided(&decided, false, "admin");
+    record.decided(&decided, false, "admin", None);
     feed.approvals();
     assert_eq!(
         drain(&mut rx),
