@@ -240,11 +240,11 @@ class Android080ProposalsReviewFixesTest {
                         if (attempt == 1) {
                             // Network error: keep dialog open and show error inside dialog
                             actionError = context.getString(R.string.proposals_error_network_uncertain)
-                            onDone(false)
+                            onDone(ProposalActionOutcome.InlineError)
                         } else {
                             // 409 Conflict: close dialog and show error on list
                             actionError = context.getString(R.string.proposals_error_conflict)
-                            onDone(true)
+                            onDone(ProposalActionOutcome.ConflictOrNotFound)
                         }
                     },
                     onBack = {},
@@ -289,7 +289,7 @@ class Android080ProposalsReviewFixesTest {
                     onDismissActionError = {},
                     onApprove = { proposal, _, onDone ->
                         submittedVersion = proposal.version
-                        onDone(true)
+                        onDone(ProposalActionOutcome.Success)
                     },
                     onReject = { _, _, _ -> },
                     onBack = {},
@@ -334,5 +334,78 @@ class Android080ProposalsReviewFixesTest {
         composeRule.onNodeWithTag("proposal_edit_approve_btn").performClick()
         composeRule.waitForIdle()
         assertEquals("v2-fresh", submittedVersion)
+    }
+
+    @Test
+    fun approveEditedConflictKeepsEditOpenWithTextAndOffersRebaseOrShowsGone() {
+        var overview by mutableStateOf(sampleOverview())
+        var actionError by mutableStateOf<String?>(null)
+        var attempt = 0
+
+        composeRule.setContent {
+            KoineTheme {
+                ProposalsScreen(
+                    overview = overview,
+                    cards = emptyMap(),
+                    groups = emptyList(),
+                    isLoading = false,
+                    loadErrorMessage = null,
+                    actionErrorMessage = actionError,
+                    decidingIds = emptySet(),
+                    onRefresh = {},
+                    onDismissActionError = { actionError = null },
+                    onApprove = { _, _, onDone ->
+                        attempt++
+                        actionError = context.getString(R.string.proposals_error_conflict)
+                        onDone(ProposalActionOutcome.ConflictOrNotFound)
+                        if (attempt == 1) {
+                            // Simulate reload arriving with newer server version
+                            overview = overview.copy(
+                                open = overview.open.map { p ->
+                                    if (p.id == "pr-edit-1") {
+                                        p.copy(
+                                            version = "v2-after-409",
+                                            items = listOf(
+                                                p.items.first().copy(now = ProposalSnapshot(role = "Updated on server")),
+                                            ),
+                                        )
+                                    } else {
+                                        p
+                                    }
+                                },
+                            )
+                        } else {
+                            // Simulate reload where proposal was already decided
+                            overview = overview.copy(open = overview.open.filterNot { it.id == "pr-edit-1" })
+                        }
+                    },
+                    onReject = { _, _, _ -> },
+                    onBack = {},
+                )
+            }
+        }
+
+        // Open Edit and type custom text
+        composeRule.onNodeWithTag("proposal_edit_pr-edit-1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("proposal_edit_text_0").performTextReplacement("Carefully edited text")
+        composeRule.waitForIdle()
+
+        // 409 on Approve my version -> edit screen MUST stay open with typed text & offer Review against current
+        composeRule.onNodeWithTag("proposal_edit_approve_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("proposal_edit_text_0").assertIsDisplayed()
+        composeRule.onNodeWithText("Carefully edited text").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.proposals_edit_review_current)).assertIsDisplayed()
+        composeRule.onNodeWithTag("proposal_edit_approve_btn").assertIsNotEnabled()
+
+        // Rebase onto v2-after-409 and submit again -> 409 because already decided -> stays open showing gone warning
+        composeRule.onNodeWithText(context.getString(R.string.proposals_edit_review_current)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("proposal_edit_approve_btn").assertIsEnabled()
+        composeRule.onNodeWithTag("proposal_edit_approve_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Carefully edited text").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.proposals_edit_gone)).assertIsDisplayed()
     }
 }

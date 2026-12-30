@@ -62,6 +62,7 @@ import dev.koine.android.data.model.ProposalsOverview
 import dev.koine.android.data.proposals.ProposalEditDraft
 import dev.koine.android.data.proposals.ProposalEditLogic
 import dev.koine.android.data.proposals.ProposalLogic
+import dev.koine.android.ui.ProposalActionOutcome
 import dev.koine.android.ui.theme.KoineTheme
 
 private val NullableProposalSaver: Saver<Proposal?, String> = Saver(
@@ -95,8 +96,8 @@ fun ProposalsScreen(
     decidingIds: Set<String>,
     onRefresh: () -> Unit,
     onDismissActionError: () -> Unit,
-    onApprove: (proposal: Proposal, changes: List<ProposalChange>?, onDone: (shouldCloseDialog: Boolean) -> Unit) -> Unit,
-    onReject: (proposal: Proposal, reason: String, onDone: (shouldCloseDialog: Boolean) -> Unit) -> Unit,
+    onApprove: (proposal: Proposal, changes: List<ProposalChange>?, onDone: (ProposalActionOutcome) -> Unit) -> Unit,
+    onReject: (proposal: Proposal, reason: String, onDone: (ProposalActionOutcome) -> Unit) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -133,8 +134,10 @@ fun ProposalsScreen(
             onApproveEdited = {
                 val changes = activeDraft.toApprovedChanges() ?: return@ProposalEditScreen
                 val baseProposal = activeEditProposal.copy(version = activeDraft.baseVersion)
-                onApprove(baseProposal, changes) { shouldClose ->
-                    if (shouldClose) {
+                onApprove(baseProposal, changes) { outcome ->
+                    // Keep ProposalEditScreen open on 409/404/network/400 so typed edits
+                    // are never lost; the reload surfaces Review-against-current or gone.
+                    if (outcome == ProposalActionOutcome.Success) {
                         editingProposal = null
                         editingDraft = null
                     }
@@ -321,8 +324,8 @@ fun ProposalsScreen(
                 onDismissActionError()
             },
             onConfirm = {
-                onApprove(toDelete, null) { shouldClose ->
-                    if (shouldClose) {
+                onApprove(toDelete, null) { outcome ->
+                    if (outcome != ProposalActionOutcome.InlineError) {
                         deletingProposal = null
                     }
                 }
@@ -340,8 +343,8 @@ fun ProposalsScreen(
                 onDismissActionError()
             },
             onConfirm = { reason ->
-                onReject(toReject, reason) { shouldClose ->
-                    if (shouldClose) {
+                onReject(toReject, reason) { outcome ->
+                    if (outcome != ProposalActionOutcome.InlineError) {
                         rejectingProposal = null
                     }
                 }
