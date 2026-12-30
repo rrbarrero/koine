@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-30
+
 ### Added
 
 - Approvals nobody answered in time are not lost: **Tool approvals** and
