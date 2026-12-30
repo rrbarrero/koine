@@ -58,6 +58,7 @@ import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.RoleRecord
+import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.ui.agents.AgentsScreen
 import dev.koine.android.ui.approvals.ApprovalsScreen
 import dev.koine.android.ui.chats.ChatsListScreen
@@ -95,6 +96,8 @@ fun MainShell(
     rolesByAgent: Map<String, RoleRecord> = emptyMap(),
     savingRoleAgentIds: Set<String> = emptySet(),
     roleSaveErrorMessage: String? = null,
+    waitingAlerts: List<WaitingAlert> = emptyList(),
+    waitingSupported: Boolean = false,
     onSelectTab: (MainTab) -> Unit,
     onRefreshApprovals: () -> Unit,
     onApprove: (ApprovalItem) -> Unit,
@@ -273,7 +276,7 @@ fun MainShell(
                         unselectedTextColor = colors.mutedForeground,
                     )
 
-                    val pendingCount = approvals.size
+                    val pendingCount = approvals.size + waitingAlerts.size
                     val badgeCd = if (pendingCount > 0) {
                         stringResource(R.string.nav_approvals_badge_cd, pendingCount)
                     } else {
@@ -358,6 +361,8 @@ fun MainShell(
                     onApprove = onApprove,
                     onDeny = onDeny,
                     onDismissError = onDismissError,
+                    waitingAlerts = waitingAlerts,
+                    onOpenChat = onOpenChat,
                 )
                 MainTab.Chats -> ChatsListScreen(
                     agentSummaries = agentSummaries,
@@ -383,6 +388,8 @@ fun MainShell(
                     adminAgents = adminAgents,
                     hostLabels = hostLabels,
                     approvals = approvals,
+                    waitingAlerts = waitingAlerts,
+                    waitingSupported = waitingSupported,
                     onRefresh = onRefreshAgents,
                     onOpenChat = onOpenChat,
                     onOpenApprovals = { onSelectTab(MainTab.Approvals) },

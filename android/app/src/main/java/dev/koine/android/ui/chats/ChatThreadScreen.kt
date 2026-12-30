@@ -89,7 +89,10 @@ import dev.koine.android.data.model.FailedOutgoingMessage
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.MessageAttachment
 import dev.koine.android.data.model.PendingAttachment
+import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.data.starred.StarredLogic
+import dev.koine.android.data.waiting.WaitingLogic
+import dev.koine.android.ui.components.ChatWaitingAlertsBar
 import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.theme.KoineTheme
 import dev.koine.android.ui.speech.ReadAloudButton
@@ -138,6 +141,8 @@ fun ChatThreadScreen(
     onLoadOlderContext: () -> Unit = {},
     onLoadNewerContext: () -> Unit = {},
     onReturnToLatest: () -> Unit = {},
+    waitingAlerts: List<WaitingAlert> = emptyList(),
+    hostLabels: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
@@ -351,6 +356,21 @@ fun ChatThreadScreen(
                         imageVector = Icons.Outlined.Refresh,
                         contentDescription = stringResource(R.string.chats_refresh_cd),
                         tint = colors.mutedForeground,
+                    )
+                }
+            }
+
+            if (group == null && target is ChatTarget.Agent) {
+                val agentWaits = remember(waitingAlerts, target.identity) {
+                    WaitingLogic.waitsForAgent(waitingAlerts, target.identity)
+                }
+                if (agentWaits.isNotEmpty()) {
+                    val machineLabel = remember(target.identity, cards, hostLabels) {
+                        WaitingLogic.resolveMachineLabel(target.identity, cards, hostLabels)
+                    }
+                    ChatWaitingAlertsBar(
+                        alerts = agentWaits,
+                        machineLabel = machineLabel,
                     )
                 }
             }

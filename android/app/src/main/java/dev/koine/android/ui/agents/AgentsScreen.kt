@@ -67,11 +67,15 @@ import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.QuotaPause
 import dev.koine.android.data.model.RoleRecord
+import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.data.quota.QuotaLogic
 import dev.koine.android.data.quota.QuotaStateInfo
 import dev.koine.android.data.quota.TightestQuotaResult
 import dev.koine.android.data.settings.OfflineVisibilityLogic
+import dev.koine.android.data.waiting.WaitingLogic
+import dev.koine.android.data.waiting.WatchCapability
 import dev.koine.android.ui.components.ClientIcon
+import dev.koine.android.ui.components.WaitingAlertCard
 import dev.koine.android.ui.proposals.ProposalPlainText
 import dev.koine.android.ui.proposals.RoleEditorDialog
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
@@ -88,6 +92,8 @@ data class AgentDirectoryEntry(
     val online: Boolean,
     val enabled: Boolean,
     val pendingApprovalsCount: Int,
+    val waitingAlerts: List<WaitingAlert> = emptyList(),
+    val watchCapability: WatchCapability? = null,
     val quotaState: QuotaStateInfo? = null,
     val tightestQuota: TightestQuotaResult? = null,
     val quotaPause: QuotaPause? = null,
@@ -100,6 +106,8 @@ fun AgentsScreen(
     adminAgents: List<AdminAgentRecord>,
     hostLabels: Map<String, String>,
     approvals: List<ApprovalItem>,
+    waitingAlerts: List<WaitingAlert> = emptyList(),
+    waitingSupported: Boolean = false,
     onRefresh: () -> Unit,
     onOpenChat: (ChatTarget.Agent) -> Unit,
     onOpenApprovals: () -> Unit,
@@ -124,8 +132,8 @@ fun AgentsScreen(
     var selectedRoleAgentId by remember { mutableStateOf<String?>(null) }
     val unassignedLabel = stringResource(R.string.agents_unassigned_machine)
 
-    val entries = remember(cards, adminAgents, hostLabels, approvals, unassignedLabel, nowMs) {
-        buildAgentEntries(cards, adminAgents, hostLabels, approvals, unassignedLabel, nowMs)
+    val entries = remember(cards, adminAgents, hostLabels, approvals, waitingAlerts, unassignedLabel, nowMs) {
+        buildAgentEntries(cards, adminAgents, hostLabels, approvals, unassignedLabel, nowMs, waitingAlerts)
     }
 
     val filtered = remember(entries, query, showOfflineAgents) {
@@ -137,6 +145,7 @@ fun AgentsScreen(
                 pendingApprovalsCount = e.pendingApprovalsCount,
                 showOfflineAgents = showOfflineAgents,
                 hasSearchQuery = searching,
+                hasWaitingAlert = e.waitingAlerts.isNotEmpty(),
             ) &&
                 (
                     !searching ||
@@ -378,6 +387,7 @@ fun AgentsScreen(
                         entry = entry,
                         nowMs = nowMs,
                         proposalsSupported = proposalsSupported,
+                        waitingSupported = waitingSupported,
                         roleRecord = rolesByAgent[entry.identity],
                         onOpenChat = { onOpenChat(ChatTarget.Agent(entry.identity)) },
                         onOpenRole = {
@@ -524,6 +534,7 @@ private fun AgentDirectoryCard(
     entry: AgentDirectoryEntry,
     nowMs: Long,
     proposalsSupported: Boolean,
+    waitingSupported: Boolean,
     roleRecord: RoleRecord?,
     onOpenChat: () -> Unit,
     onOpenRole: () -> Unit,
@@ -549,7 +560,7 @@ private fun AgentDirectoryCard(
             width = 1.dp,
             color = when {
                 entry.quotaPause != null -> colors.dangerBorder
-                entry.pendingApprovalsCount > 0 -> colors.amberBorder
+                entry.pendingApprovalsCount > 0 || entry.waitingAlerts.isNotEmpty() -> colors.amberBorder
                 else -> colors.border
             },
         ),
@@ -727,6 +738,27 @@ private fun AgentDirectoryCard(
                 )
             }
 
+            if (entry.waitingAlerts.isNotEmpty()) {
+                val machine = entry.machineLabel.takeIf { entry.machineKey.isNotBlank() }
+                entry.waitingAlerts.forEach { alert ->
+                    WaitingAlertCard(
+                        alert = alert,
+                        agentDisplayName = entry.displayName,
+                        machineLabel = machine,
+                        onOpenChat = onOpenChat,
+                        nowMs = nowMs,
+                    )
+                }
+            }
+
+            if (waitingSupported && entry.online && entry.watchCapability == WatchCapability.OlderBridge) {
+                Text(
+                    text = stringResource(R.string.waiting_watch_older_bridge),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.mutedForeground,
+                )
+            }
+
             if (entry.pendingApprovalsCount > 0) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -767,10 +799,12 @@ internal fun buildAgentEntries(
     approvals: List<ApprovalItem>,
     unassignedLabel: String,
     nowMs: Long = System.currentTimeMillis(),
+    waitingAlerts: List<WaitingAlert> = emptyList(),
 ): List<AgentDirectoryEntry> {
     val approvalsByAgent = approvals.groupingBy { it.agent }.eachCount()
+    val waitingByAgent = waitingAlerts.groupBy { it.agent }
     val adminById = adminAgents.associateBy { it.id }
-    val allIds = (cards.keys + adminById.keys).distinct()
+    val allIds = (cards.keys + adminById.keys + waitingByAgent.keys).distinct()
 
     return allIds.mapNotNull { identity ->
         val card = cards[identity]
@@ -800,13 +834,15 @@ internal fun buildAgentEntries(
             online = card?.online == true,
             enabled = admin?.enabled ?: true,
             pendingApprovalsCount = approvalsByAgent[identity] ?: 0,
+            waitingAlerts = waitingByAgent[identity].orEmpty(),
+            watchCapability = if (card != null) WaitingLogic.watchCapability(card) else null,
             quotaState = quotaState,
             tightestQuota = tightest,
             quotaPause = QuotaLogic.activeQuotaPause(card),
             quotaOverrideUntil = QuotaLogic.activeQuotaOverrideUntil(admin, nowMs),
         )
     }.sortedWith(
-        compareByDescending<AgentDirectoryEntry> { it.pendingApprovalsCount > 0 }
+        compareByDescending<AgentDirectoryEntry> { it.pendingApprovalsCount > 0 || it.waitingAlerts.isNotEmpty() }
             .thenByDescending { it.online }
             .thenBy { it.displayName.lowercase() },
     )

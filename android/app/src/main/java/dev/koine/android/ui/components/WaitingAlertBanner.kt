@@ -1,0 +1,196 @@
+package dev.koine.android.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.HourglassTop
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import dev.koine.android.R
+import dev.koine.android.data.model.WaitingAlert
+import dev.koine.android.data.waiting.WaitingLogic
+import dev.koine.android.ui.proposals.ProposalPlainText
+import dev.koine.android.ui.theme.KoineCodeSmallStyle
+import dev.koine.android.ui.theme.KoineTheme
+
+@Composable
+fun waitingReasonText(
+    alert: WaitingAlert,
+    nowMs: Long = System.currentTimeMillis(),
+): String {
+    val since = WaitingLogic.formatSince(alert.since, nowMs = nowMs)
+    return when (alert.kind) {
+        "unread" -> {
+            val count = alert.count.coerceAtLeast(1)
+            if (count == 1) {
+                stringResource(R.string.waiting_reason_unread_one, since)
+            } else {
+                stringResource(R.string.waiting_reason_unread_many, count, since)
+            }
+        }
+        "terminal" -> stringResource(R.string.waiting_reason_terminal, since)
+        else -> stringResource(R.string.waiting_reason_generic, since)
+    }
+}
+
+@Composable
+fun WaitingAlertCard(
+    alert: WaitingAlert,
+    agentDisplayName: String?,
+    machineLabel: String?,
+    onOpenChat: (() -> Unit)? = null,
+    nowMs: Long = System.currentTimeMillis(),
+    modifier: Modifier = Modifier,
+) {
+    val colors = KoineTheme.colors
+    val reason = waitingReasonText(alert, nowMs)
+    val machineHint = if (!machineLabel.isNullOrBlank()) {
+        stringResource(R.string.waiting_check_machine, machineLabel)
+    } else {
+        stringResource(R.string.waiting_check_machine_unknown)
+    }
+    val cdText = if (!agentDisplayName.isNullOrBlank() && onOpenChat != null) {
+        stringResource(R.string.waiting_badge_cd, agentDisplayName)
+    } else {
+        null
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("waiting_alert_${alert.id}")
+            .clip(RoundedCornerShape(14.dp))
+            .then(if (onOpenChat != null) Modifier.clickable(onClick = onOpenChat) else Modifier)
+            .then(if (cdText != null) Modifier.semantics { contentDescription = cdText } else Modifier),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.amberSoft,
+        border = BorderStroke(1.dp, colors.amberBorder),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.HourglassTop,
+                        contentDescription = null,
+                        tint = colors.amberInk,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (!agentDisplayName.isNullOrBlank()) {
+                            "$agentDisplayName · ${stringResource(R.string.waiting_badge_label)}"
+                        } else {
+                            stringResource(R.string.waiting_badge_label)
+                        },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.amberInk,
+                    )
+                }
+                if (onOpenChat != null) {
+                    OutlinedButton(
+                        onClick = onOpenChat,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.amberBorder),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("waiting_open_chat_${alert.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = null,
+                            tint = colors.amberInk,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.waiting_open_chat),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.amberInk,
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.amberInk,
+            )
+
+            val detail = alert.command?.takeIf { it.isNotBlank() } ?: alert.tool?.takeIf { it.isNotBlank() }
+            if (detail != null) {
+                ProposalPlainText(
+                    text = detail,
+                    style = KoineCodeSmallStyle,
+                )
+            }
+
+            Text(
+                text = machineHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.amberInk.copy(alpha = 0.85f),
+            )
+        }
+    }
+}
+
+@Composable
+fun ChatWaitingAlertsBar(
+    alerts: List<WaitingAlert>,
+    machineLabel: String?,
+    nowMs: Long = System.currentTimeMillis(),
+    modifier: Modifier = Modifier,
+) {
+    if (alerts.isEmpty()) return
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        alerts.forEach { alert ->
+            WaitingAlertCard(
+                alert = alert,
+                agentDisplayName = null,
+                machineLabel = machineLabel,
+                onOpenChat = null,
+                nowMs = nowMs,
+            )
+        }
+    }
+}

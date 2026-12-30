@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +74,10 @@ import androidx.compose.ui.unit.dp
 import dev.koine.android.R
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.model.WaitingAlert
+import dev.koine.android.data.waiting.WaitingLogic
+import dev.koine.android.ui.components.WaitingAlertCard
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
 import dev.koine.android.ui.theme.KoineCodeStyle
 import dev.koine.android.ui.theme.KoineTheme
@@ -100,6 +105,9 @@ fun ApprovalsScreen(
     onApprove: (ApprovalItem) -> Unit,
     onDeny: (ApprovalItem, String?) -> Unit,
     onDismissError: () -> Unit,
+    waitingAlerts: List<WaitingAlert> = emptyList(),
+    onOpenChat: (ChatTarget.Agent) -> Unit = {},
+    extraSections: (LazyListScope.() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
@@ -236,15 +244,25 @@ fun ApprovalsScreen(
             }
         }
 
-        if (isLoading && approvals.isEmpty()) {
+        if (waitingAlerts.isNotEmpty()) {
+            waitingAlertsSection(
+                waitingAlerts = waitingAlerts,
+                cards = cards,
+                hostLabels = hostLabels,
+                nowMs = nowEpochMs,
+                onOpenChat = onOpenChat,
+            )
+        }
+
+        if (isLoading && approvals.isEmpty() && waitingAlerts.isEmpty()) {
             items(2, key = { "skeleton_$it" }) {
                 ApprovalSkeletonCard()
             }
-        } else if (displayItems.isEmpty()) {
+        } else if (displayItems.isEmpty() && waitingAlerts.isEmpty()) {
             item(key = "empty_state") {
                 ApprovalsEmptyState()
             }
-        } else {
+        } else if (displayItems.isNotEmpty()) {
             items(displayItems, key = { it.approval.id }) { item ->
                 ApprovalCard(
                     display = item,
@@ -255,6 +273,8 @@ fun ApprovalsScreen(
                 )
             }
         }
+
+        extraSections?.invoke(this)
 
         item(key = "bottom_spacer") {
             Spacer(Modifier.height(12.dp))
@@ -843,6 +863,38 @@ private fun ApprovalSkeletonCard() {
                 )
             }
         }
+    }
+}
+
+private fun LazyListScope.waitingAlertsSection(
+    waitingAlerts: List<WaitingAlert>,
+    cards: Map<String, AgentCard>,
+    hostLabels: Map<String, String>,
+    nowMs: Long,
+    onOpenChat: (ChatTarget.Agent) -> Unit,
+) {
+    item(key = "waiting_section_header") {
+        val colors = KoineTheme.colors
+        Text(
+            text = stringResource(R.string.waiting_section_title, waitingAlerts.size),
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.amberInk,
+            modifier = Modifier
+                .padding(start = 4.dp)
+                .testTag("approvals_waiting_header"),
+        )
+    }
+    items(waitingAlerts, key = { "waiting_${it.id}" }) { alert ->
+        val card = cards[alert.agent]
+        val agentName = card?.displayName ?: alert.agent.substringAfter(':', alert.agent)
+        val machineLabel = WaitingLogic.resolveMachineLabel(alert.agent, cards, hostLabels)
+        WaitingAlertCard(
+            alert = alert,
+            agentDisplayName = agentName,
+            machineLabel = machineLabel,
+            onOpenChat = { onOpenChat(ChatTarget.Agent(alert.agent)) },
+            nowMs = nowMs,
+        )
     }
 }
 

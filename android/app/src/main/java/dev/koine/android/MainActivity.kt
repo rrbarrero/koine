@@ -396,6 +396,8 @@ class MainActivity : FragmentActivity() {
                                     onLoadOlderContext = { viewModel.loadMoreThreadContext(before = true) },
                                     onLoadNewerContext = { viewModel.loadMoreThreadContext(before = false) },
                                     onReturnToLatest = viewModel::returnToLatestMessages,
+                                    waitingAlerts = state.waitingAlerts,
+                                    hostLabels = state.hostLabels,
                                 )
 
                                 if (state.showGroupDetailSheet && group != null) {
@@ -437,6 +439,8 @@ class MainActivity : FragmentActivity() {
                                     rolesByAgent = state.proposalsOverview?.roles?.associateBy { it.agent }.orEmpty(),
                                     savingRoleAgentIds = state.savingRoleAgentIds,
                                     roleSaveErrorMessage = state.roleSaveErrorMessage,
+                                    waitingAlerts = state.waitingAlerts,
+                                    waitingSupported = state.waitingSupported,
                                     onSelectTab = viewModel::selectTab,
                                     onRefreshApprovals = viewModel::refreshApprovals,
                                     onApprove = viewModel::approve,
