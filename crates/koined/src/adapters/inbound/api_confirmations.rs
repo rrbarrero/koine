@@ -93,6 +93,9 @@ pub struct Asked {
     tool: String,
     #[serde(default)]
     group: String,
+    /// Text the command must hold, for the list of all of them.
+    #[serde(default)]
+    q: String,
 }
 
 impl Asked {
@@ -138,7 +141,13 @@ async fn list(
         Ok(q) => q,
         Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
     };
-    match state.confirmations.of_group(&q.filter(), &q.tool, &q.group) {
+    // Without a group: every request, newest first.
+    let listed = if q.tool.is_empty() && q.group.is_empty() {
+        state.confirmations.list(&q.filter(), &q.q)
+    } else {
+        state.confirmations.of_group(&q.filter(), &q.tool, &q.group)
+    };
+    match listed {
         Ok(v) => no_store(Json(v)),
         Err(e) => failed(&e),
     }

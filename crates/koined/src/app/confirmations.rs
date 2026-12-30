@@ -27,6 +27,8 @@ const MAX_ROWS: u32 = 20_000;
 const MAX_GROUPS: usize = 100;
 /// Confirmations of a group listed.
 const MAX_LISTED: usize = 200;
+/// Most confirmations [`Confirmations::list`] returns.
+const MAX_ALL: usize = 500;
 /// How long after a bridge asks what is managed its request arrives, if it
 /// is going to.
 pub const FOLLOWS: std::time::Duration = std::time::Duration::from_secs(10);
@@ -476,6 +478,22 @@ impl Confirmations {
         Ok(json!({ "total": total, "confirmations": all }))
     }
 
+    /// Every confirmation in `filter`, newest first, whose command holds
+    /// `search` (any case), at most [`MAX_ALL`]; `total` counts them all.
+    pub fn list(&self, filter: &Filter, search: &str) -> Result<Value, StoreError> {
+        let mut all = self.read(filter)?;
+        let search = search.trim().to_lowercase();
+        if !search.is_empty() {
+            all.retain(|c| c.command.to_lowercase().contains(&search));
+        }
+        all.sort_by_key(|c| std::cmp::Reverse(c.at));
+        let total = all.len();
+        all.truncate(MAX_ALL);
+        Ok(
+            json!({ "keep": self.keep, "days_kept": self.days, "total": total, "confirmations": all }),
+        )
+    }
+
     /// Drops what is older than the days kept.
     pub fn prune(&self) -> Result<(), StoreError> {
         let before = self.clock.now() - Duration::days(self.days);
@@ -667,6 +685,65 @@ mod tests {
         ) -> Result<Vec<crate::ports::UnseenConfirmations>, StoreError> {
             Err(StoreError::Backend("disk full".into()))
         }
+    }
+
+    #[test]
+    fn the_list_has_every_request_newest_first_and_searches_the_command() {
+        use crate::adapters::outbound::sqlite::SqliteStore;
+        use crate::ports::Store;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteStore::open(&dir.path().join("k.db")).unwrap());
+        let clock = Arc::new(crate::testing::FakeClock::new());
+        let now = clock.now();
+        store
+            .create_namespace(agent().namespace(), "", now)
+            .unwrap();
+        store
+            .insert_agent(&crate::domain::agent::Agent {
+                identity: agent(),
+                token_id: "t".into(),
+                token_hash: "h".into(),
+                generation: 1,
+                public_key: None,
+                enabled: true,
+                created_at: now,
+                machine: None,
+            })
+            .unwrap();
+        let record = Confirmations::new(store, clock.clone(), Arc::default(), Keep::Full, 30);
+        for (i, command) in [
+            "cargo test -p koined",
+            "docker compose up -d",
+            "cd x && Cargo Build",
+        ]
+        .iter()
+        .enumerate()
+        {
+            record.requested(&request(&format!("r{i}"), command));
+            clock.advance(Duration::seconds(10));
+        }
+        let all = record.list(&Filter::default(), "").unwrap();
+        assert_eq!(all["total"], 3);
+        let commands: Vec<&str> = all["confirmations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["command"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "cd x && Cargo Build",
+                "docker compose up -d",
+                "cargo test -p koined"
+            ]
+        );
+        let found = record.list(&Filter::default(), "  CARGO ").unwrap();
+        assert_eq!(found["total"], 2, "any case, around spaces");
+        assert_eq!(
+            record.list(&Filter::default(), "kubectl").unwrap()["total"],
+            0
+        );
     }
 
     #[test]

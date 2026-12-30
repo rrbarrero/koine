@@ -78,6 +78,7 @@
       <button type="button" role="tab" data-view="agents" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 5h16v11H4z"/><path d="M8 20h8"/><path d="M12 16v4"/></svg><span class="rail-label">Agents</span></button>
       <button type="button" role="tab" data-view="groups" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span class="rail-label">Groups</span><span id="nav-proposals-badge" class="nav-approval-badge tabular-nums" title="Proposals to decide" hidden></span></button>
       <button type="button" role="tab" data-view="tasks" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span class="rail-label">Tasks</span><span id="nav-review-badge" class="nav-approval-badge tabular-nums" title="Tasks to review" hidden></span></button>
+      <button type="button" role="tab" data-view="confirmations" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span class="rail-label">Requests</span></button>
       <button type="button" role="tab" data-view="activity" aria-selected="false" class="rail-tab"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="rail-label">Activity</span></button>
     </div>
     <div class="rail-end">
@@ -424,6 +425,30 @@
       </section>
     </section>
 
+    <section id="view-confirmations" class="grid max-w-5xl gap-3" aria-labelledby="confirmations-heading" hidden>
+        <header class="grid gap-1">
+          <h1 id="confirmations-heading" class="page-title">Requests to confirm</h1>
+          <p class="text-muted-foreground text-sm">What agents asked you to confirm, newest first. Mark the ones that keep coming back and ask an agent to make them stop.</p>
+        </header>
+        <div id="confirm-unseen" class="grid gap-2 empty:hidden"></div>
+        <div id="confirm-unanswered" class="grid gap-2 empty:hidden" role="group" aria-label="Nobody answered in time"></div>
+        <div class="confirm-filters">
+          <select id="confirm-window" class="select w-auto" aria-label="Period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
+          <select id="confirm-agent" class="select w-auto max-w-full" aria-label="Agent"><option value="">All agents</option></select>
+          <input id="confirm-search" class="input min-w-0 flex-1 basis-full sm:basis-48" type="search" placeholder="Search the commands" aria-label="Search the commands" autocomplete="off" spellcheck="false">
+        </div>
+        <ul id="confirm-list" class="grid gap-2" aria-label="Requests to confirm"></ul>
+        <div id="confirm-marked" class="confirm-marked" role="group" aria-label="Marked requests" hidden>
+          <span id="confirm-marked-count" class="font-medium" role="status"></span>
+          <button id="confirm-fix-marked" type="button" class="btn" data-variant="primary" data-size="sm">Ask an agent to fix them</button>
+          <button id="confirm-copy-marked" type="button" class="btn" data-variant="outline" data-size="sm">Copy as message</button>
+          <button id="confirm-clear-marked" type="button" class="btn" data-variant="ghost" data-size="sm">Unmark</button>
+        </div>
+        <p id="confirm-more" class="text-muted-foreground text-xs empty:hidden"></p>
+        <p id="confirm-none" class="text-muted-foreground text-sm" hidden>Nobody asked you to confirm anything in this time.</p>
+        <p id="confirm-off" class="text-muted-foreground text-sm" hidden>koined does not keep them: recording is off (KOINED_CONFIRMATIONS).</p>
+    </section>
+
     <section id="view-activity" class="grid gap-5" aria-labelledby="activity-heading" hidden>
       <header class="activity-intro">
         <div class="grid max-w-2xl gap-1">
@@ -453,24 +478,6 @@
           <table class="table activity-table"><thead><tr><th>Group</th><th>Agents</th><th>Sent</th><th>Received</th><th>Delivered</th><th>Failed deliveries</th><th>Turns refused</th><th>Quota pauses</th><th>Lost events</th></tr></thead><tbody id="activity-groups"></tbody></table>
         </div>
         <p id="activity-no-groups" class="text-muted-foreground text-sm" hidden>No working groups yet.</p>
-      </section>
-      <section id="confirmations" class="grid gap-3" aria-labelledby="confirmations-heading" hidden>
-        <div class="grid gap-1">
-          <h2 id="confirmations-heading" class="section-title">Confirmations</h2>
-          <p class="text-muted-foreground text-sm">What agents asked you to confirm, with similar commands together. Always approved does not mean safe.</p>
-        </div>
-        <div id="confirm-unseen" class="grid gap-2 empty:hidden"></div>
-        <div id="confirm-unanswered" class="grid gap-2 empty:hidden" role="group" aria-label="Nobody answered in time"></div>
-        <div class="flex flex-wrap items-center gap-2">
-          <select id="confirm-agent" class="select w-auto max-w-full" aria-label="Agent"><option value="">All agents</option></select>
-          <select id="confirm-client" class="select w-auto" aria-label="Client"><option value="">All clients</option></select>
-          <p id="confirm-total" class="text-muted-foreground text-xs" role="status"></p>
-        </div>
-        <ul id="confirm-agents" class="flex flex-wrap gap-2 empty:hidden" aria-label="Who asks most"></ul>
-        <p id="confirm-forms" class="text-muted-foreground text-xs empty:hidden"></p>
-        <div id="confirm-groups" class="grid gap-2"></div>
-        <p id="confirm-more" class="text-muted-foreground text-xs empty:hidden"></p>
-        <p id="confirm-none" class="text-muted-foreground text-sm" hidden>Nobody asked for anything in this time.</p>
       </section>
       <section class="grid gap-2" aria-labelledby="usage-quota-heading">
         <h2 id="usage-quota-heading" class="section-title">Quota spent per turn</h2>
@@ -638,6 +645,31 @@
       <footer class="flex justify-end gap-2">
         <button class="btn" data-variant="outline" type="button" data-close-dialog>Cancel</button>
         <button id="task-note-ok" class="btn" type="submit" value="ok">Save</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="confirm-fix-dialog" class="dialog" aria-labelledby="confirm-fix-heading">
+  <div class="w-[min(40rem,calc(100vw-2rem))] max-w-none!">
+    <form id="confirm-fix-form" class="grid gap-4">
+      <header>
+        <h2 id="confirm-fix-heading">Ask an agent to fix it</h2>
+        <p>It goes as your message, and you can change it first.</p>
+      </header>
+      <section class="grid gap-1.5">
+        <label class="label" for="confirm-fix-agent">Send to</label>
+        <select id="confirm-fix-agent" class="select w-full"></select>
+      </section>
+      <section class="grid gap-1.5">
+        <label class="label" for="confirm-fix-text">Message</label>
+        <textarea id="confirm-fix-text" class="textarea confirm-fix-text" spellcheck="false"></textarea>
+        <p id="confirm-fix-error" class="text-destructive text-sm empty:hidden" role="alert"></p>
+      </section>
+      <footer class="flex flex-wrap justify-end gap-2">
+        <button type="button" class="btn" data-variant="ghost" data-close-dialog>Cancel</button>
+        <button id="confirm-fix-copy" type="button" class="btn" data-variant="outline">Copy as message</button>
+        <button id="confirm-fix-send" type="submit" class="btn">Send</button>
       </footer>
     </form>
   </div>

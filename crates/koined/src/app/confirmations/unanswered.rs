@@ -69,6 +69,7 @@ impl Confirmations {
                     "client": c.client, "host": c.host, "cwd": c.cwd, "tool": c.tool,
                     "command": c.command, "group": c.shape.group, "not_run": c.not_run,
                     "retried_at": c.retried_at, "again": c.again,
+                    "why": c.why, "shape": c.shape,
                 })
             })
             .collect();

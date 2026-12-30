@@ -306,17 +306,53 @@
   .btn.unseen-flag {
     @apply border-amber-400 text-amber-800 dark:text-amber-300;
   }
-  .confirm-agent {
-    @apply bg-background flex flex-wrap items-baseline gap-x-2 rounded-lg border px-3 py-2 text-sm;
+  /* Requests to confirm: one row each, the whole command in view. */
+  .confirm-filters {
+    @apply flex flex-wrap items-center gap-2;
   }
-  .confirm-group {
-    @apply bg-background rounded-xl border;
+  .confirm-row {
+    @apply bg-background flex items-start gap-3 rounded-xl border p-3;
   }
-  .confirm-group > summary {
-    @apply focus-visible:outline-ring flex min-h-11 cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-2.5 hover:bg-muted/50 focus-visible:outline-2;
+  .confirm-unanswered {
+    @apply border-amber-300 dark:border-amber-500/40;
   }
-  .confirm-tip {
-    @apply bg-muted/50 grid gap-2 rounded-lg p-3 text-sm;
+  /* A whole corner to tap, not only the box. */
+  .confirm-check-box {
+    @apply -m-1.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-lg hover:bg-muted;
+  }
+  .confirm-check {
+    @apply accent-primary size-5 cursor-pointer;
+  }
+  .confirm-row-end {
+    @apply flex flex-wrap items-center justify-between gap-x-3 gap-y-2;
+  }
+  .confirm-where {
+    @apply text-muted-foreground min-w-0 basis-full text-xs wrap-anywhere sm:flex-1 sm:basis-auto;
+  }
+  .confirm-command {
+    @apply bg-muted m-0 max-h-80 overflow-y-auto rounded-md px-2.5 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .confirm-mark {
+    @apply text-xs text-amber-800 dark:text-amber-300;
+  }
+  .confirm-repeat {
+    @apply text-primary justify-self-start text-sm font-medium underline-offset-2 hover:underline;
+  }
+  .confirm-times {
+    @apply text-muted-foreground grid gap-0.5 text-xs tabular-nums;
+  }
+  /* Its own scroll, so Send stays in view on a phone. */
+  .confirm-fix-text {
+    @apply h-[38dvh] min-h-32 resize-y font-mono text-xs;
+    field-sizing: fixed;
+  }
+  .confirm-marked {
+    @apply bg-background sticky bottom-2 z-10 flex flex-wrap items-center gap-2 rounded-xl border p-2 shadow-lg;
+    /* Above the phone's bottom navigation. */
+    @media (width < 48rem) {
+      bottom: calc(4.75rem + env(safe-area-inset-bottom));
+    }
   }
   /* What agents propose. The texts always show whole. */
   .proposal {

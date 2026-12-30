@@ -6,6 +6,18 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Panel: **Requests** (its own place in the navigation) replaces the
+  Confirmations section of Activity. One row per request, newest first:
+  who, where, when, how it ended in plain words, the whole command and one
+  sentence on why it asked; the same command in a row is one row with how
+  many times. **Copy** the command, **Ask an agent to fix it** with a ready,
+  editable message (also for several marked at once, or copied as a
+  message). Filters: period, agent, search. Groups, totals and suggested
+  rules are gone. `GET /api/v1/admin/confirmations` without a group lists
+  every request, newest first, and takes `q` to search the commands.
+
 ## [0.33.1] - 2026-12-30
 
 ### Added
