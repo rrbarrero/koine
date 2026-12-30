@@ -30,6 +30,30 @@ pub struct SessionHint {
     session: Option<String>,
 }
 
+/// What to read of the record of requests to confirm.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ConfirmationLogArgs {
+    /// Only this agent's requests (its id, or `<namespace>:<agent>`).
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// From this moment, RFC 3339 (`2026-12-31T00:00:00Z`); by default the
+    /// last 24 hours.
+    #[serde(default)]
+    pub since: Option<String>,
+    /// Only commands holding this text (any case).
+    #[serde(default)]
+    pub text: Option<String>,
+    /// `newest` (default) or `repeated`: the most repeated commands first.
+    #[serde(default)]
+    pub order: Option<String>,
+    /// Page, from 1; each has up to 50 distinct commands.
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    hint: SessionHint,
+}
+
 /// A task, by id.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TaskArgs {
@@ -471,6 +495,10 @@ pub const TASK_TOOLS: [&str; 12] = [
     "submit_task",
 ];
 
+/// Tools that read from koined, offered only with koined, as the task tools
+/// are.
+pub const RECORD_TOOLS: [&str; 1] = ["confirmation_log"];
+
 /// Tools of roles and proposals, offered only with a koined that has them.
 pub const PROPOSAL_TOOLS: [&str; 2] = ["propose_changes", "my_proposals"];
 
@@ -487,7 +515,7 @@ fn filter_tools(
         }
     }
     if !tasks {
-        for name in TASK_TOOLS {
+        for name in TASK_TOOLS.iter().chain(RECORD_TOOLS.iter()) {
             router.remove_route(name);
         }
     }
@@ -1093,6 +1121,39 @@ impl McpServer {
             path.display(),
             att.sha256
         ))
+    }
+
+    #[tool(
+        description = "Read the record of requests to confirm (the permission prompts agents got), to find ways for them to ask less: each distinct command with how many times it was asked, when, the machine, folder, client and tool, why it asked and how it ended. Filters: agent, since (RFC 3339), text in the command, order (newest or repeated), page. Only if the operator let you: they do it by asking you to fix a request from the koine panel. Read only: it approves nothing and changes no rule; propose rules to the operator instead of adding them."
+    )]
+    async fn confirmation_log(
+        &self,
+        Parameters(args): Parameters<ConfirmationLogArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        self.observe_caller(&ctx, args.hint.session.as_deref(), false)
+            .await;
+        let mut body = json!({});
+        for (key, value) in [
+            ("agent", &args.agent),
+            ("since", &args.since),
+            ("text", &args.text),
+            ("order", &args.order),
+        ] {
+            if let Some(v) = value {
+                body[key] = json!(v);
+            }
+        }
+        if let Some(page) = args.page {
+            body["page"] = json!(page);
+        }
+        json_ok(
+            &self
+                .service
+                .task_post(&["confirmations", "log"], body)
+                .await
+                .map_err(mcp_error)?,
+        )
     }
 }
 

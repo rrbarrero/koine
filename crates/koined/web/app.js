@@ -6842,7 +6842,26 @@ function confirmationsQuery() {
   return q;
 }
 
+// Agents that may read the whole record (they got it by being asked to fix
+// requests), each with a way to take it back.
+async function loadReaders() {
+  let readers = [];
+  try {
+    readers = (await api("GET", "/api/v1/admin/confirmations/readers")).readers;
+  } catch { /* an older koined has none */ }
+  $("confirm-readers").replaceChildren(...readers.map((r) => el("p", { class: "confirm-reader" },
+    el("span", { class: "min-w-0 flex-1", text: `${agentLabel(r.agent)} can read the requests since ${dayAndTime(r.since)}.` }),
+    button("Remove", async () => {
+      try {
+        await api("DELETE", `/api/v1/admin/confirmations/readers/${encodeURIComponent(r.agent)}`);
+        flash(`${agentLabel(r.agent)} can no longer read the requests.`);
+      } catch (e) { if (e.status !== 401) flash(`Not done: ${e.message}`, true); }
+      loadReaders();
+    }, "ghost"))));
+}
+
 async function loadConfirmations() {
+  loadReaders();
   const request = ++confirmationsLoad;
   let all;
   try {

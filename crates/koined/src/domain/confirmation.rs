@@ -120,6 +120,18 @@ pub struct Confirmation {
     pub asked: Option<FixAsked>,
 }
 
+/// An agent the operator let read the whole record, since when and by
+/// whom: given by asking it to fix requests, taken back from the panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmationReader {
+    /// `<namespace>:<agent>`.
+    pub agent: String,
+    /// Since when it may read.
+    pub since: DateTime<Utc>,
+    /// Administrator who gave it.
+    pub by: String,
+}
+
 /// Who was asked to fix a confirmation, by whom and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FixAsked {

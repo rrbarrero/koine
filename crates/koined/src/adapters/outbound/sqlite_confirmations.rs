@@ -6,7 +6,7 @@ use koine_protocol::confirmation::Left;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::sqlite::{backend, parse_ts, ts};
-use crate::domain::confirmation::Confirmation;
+use crate::domain::confirmation::{Confirmation, ConfirmationReader};
 use crate::ports::{StoreError, UnseenConfirmations};
 
 /// Tables. `confirmation_quiet` says from when an agent's confirmations
@@ -27,6 +27,50 @@ CREATE TABLE confirmation_quiet (
     hidden      INTEGER NOT NULL
 );
 ";
+
+/// The agents the operator let read the whole record.
+pub(super) const READERS_MIGRATION: &str = r"
+CREATE TABLE confirmation_readers (
+    agent       TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+    since       TEXT NOT NULL,
+    granted_by  TEXT NOT NULL
+);
+";
+
+pub(super) fn grant_reader(c: &Connection, r: &ConfirmationReader) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO confirmation_readers (agent, since, granted_by)
+         SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?1)
+         ON CONFLICT(agent) DO NOTHING",
+        params![r.agent, ts(r.since), r.by],
+    )
+    .map_err(backend)?;
+    Ok(())
+}
+
+pub(super) fn remove_reader(c: &Connection, agent: &str) -> Result<bool, StoreError> {
+    Ok(
+        c.execute("DELETE FROM confirmation_readers WHERE agent = ?1", [agent])
+            .map_err(backend)?
+            > 0,
+    )
+}
+
+pub(super) fn readers(c: &Connection) -> Result<Vec<ConfirmationReader>, StoreError> {
+    let mut stmt = c
+        .prepare_cached("SELECT agent, since, granted_by FROM confirmation_readers ORDER BY since")
+        .map_err(backend)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(ConfirmationReader {
+                agent: r.get(0)?,
+                since: parse_ts(&r.get::<_, String>(1)?)?,
+                by: r.get(2)?,
+            })
+        })
+        .map_err(backend)?;
+    rows.collect::<Result<_, _>>().map_err(backend)
+}
 
 pub(super) fn save(c: &Connection, new: &Confirmation) -> Result<(), StoreError> {
     let doc = serde_json::to_string(new).map_err(backend)?;

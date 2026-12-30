@@ -229,13 +229,16 @@ async fn main() -> anyhow::Result<()> {
         live.clone(),
         operator.clone(),
     ));
-    let confirmations = Arc::new(Confirmations::new(
-        sqlite.clone(),
-        clock.clone(),
-        live.clone(),
-        cfg.confirmations,
-        cfg.confirmations_days,
-    ));
+    let confirmations = Arc::new(
+        Confirmations::new(
+            sqlite.clone(),
+            clock.clone(),
+            live.clone(),
+            cfg.confirmations,
+            cfg.confirmations_days,
+        )
+        .with_audit(store.clone()),
+    );
     let waiting = Arc::new(Waiting::new(live.clone(), clock.clone()));
     let push = push_sender(&cfg)?;
     if let Some(sender) = &push {

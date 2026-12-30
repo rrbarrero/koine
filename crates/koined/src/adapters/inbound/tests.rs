@@ -61,6 +61,7 @@ struct Api {
     groups: Arc<crate::app::groups::WorkingGroups>,
     telemetry: Arc<crate::app::telemetry::Telemetry>,
     task_notices: std::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<crate::app::tasks::Notice>>,
+    confirmations: Arc<crate::app::confirmations::Confirmations>,
 }
 
 fn cheap_pool() -> PoolConfig {
@@ -135,6 +136,16 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         crate::domain::task::TaskLimits::default(),
         task_tx,
     ));
+    let confirmations = Arc::new(
+        crate::app::confirmations::Confirmations::new(
+            Arc::new(ConfirmationsOf(world.store.clone())),
+            world.clock.clone(),
+            live.clone(),
+            crate::domain::confirmation::Keep::Full,
+            30,
+        )
+        .with_audit(world.store.clone()),
+    );
     let state = Arc::new(PublicState {
         enrollment: Enrollment::new(
             world.access.clone(),
@@ -181,13 +192,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
             world.clock.clone(),
         )),
         tasks,
-        confirmations: Arc::new(crate::app::confirmations::Confirmations::new(
-            Arc::new(ConfirmationsOf(world.store.clone())),
-            world.clock.clone(),
-            live.clone(),
-            crate::domain::confirmation::Keep::Full,
-            30,
-        )),
+        confirmations: confirmations.clone(),
         waiting: Arc::new(crate::app::waiting::Waiting::new(
             live.clone(),
             world.clock.clone(),
@@ -214,6 +219,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         groups,
         telemetry,
         task_notices: std::sync::Mutex::new(task_rx),
+        confirmations,
     }
 }
 
@@ -413,6 +419,21 @@ impl crate::ports::ConfirmationStore for ConfirmationsOf {
         hidden: bool,
     ) -> Result<(), crate::ports::StoreError> {
         (**self).quiet_confirmations(agent, since, hidden)
+    }
+    fn grant_reader(
+        &self,
+        reader: &crate::domain::confirmation::ConfirmationReader,
+    ) -> Result<(), crate::ports::StoreError> {
+        (**self).grant_reader(reader)
+    }
+    fn remove_reader(&self, agent: &str) -> Result<bool, crate::ports::StoreError> {
+        (**self).remove_reader(agent)
+    }
+    fn readers(
+        &self,
+    ) -> Result<Vec<crate::domain::confirmation::ConfirmationReader>, crate::ports::StoreError>
+    {
+        (**self).readers()
     }
     fn unseen_confirmations(
         &self,
@@ -4820,6 +4841,103 @@ async fn the_panel_fits_reads_history_and_types_once_per_request_only_where_the_
     let r = type_keys(json!({"input": [{"key": "newline"}]})).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert!(commands().is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_reads_the_record_only_while_the_operator_lets_it() {
+    let api = api();
+    let s = login(&api).await;
+    assert_eq!(
+        post(&api, &s, "/api/v1/admin/namespaces", json!({"name": "obs"}))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    let (_, _, machine) = enroll_machine(&api, &s, "obs", "host").await;
+    let enrolled = provision(&api, &machine, "host-codex", 21).await;
+    assert_eq!(enrolled.status, StatusCode::CREATED);
+    let bearer = format!("Bearer {}", enrolled.body["token"].as_str().unwrap());
+    let auth = [("authorization", bearer.as_str())];
+    let read = |body: Value| {
+        let public = api.public.clone();
+        async move {
+            call(
+                &public,
+                "POST",
+                "/api/v1/confirmations/log",
+                "198.51.100.2",
+                &auth,
+                body,
+            )
+            .await
+        }
+    };
+    let refused = read(json!({})).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(
+        refused.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("Only the operator can let you")
+    );
+    assert_eq!(
+        call(
+            &api.public,
+            "POST",
+            "/api/v1/confirmations/log",
+            "198.51.100.2",
+            &[],
+            json!({})
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let agent = koine_protocol::AgentIdentity::parse("obs:host-codex").unwrap();
+    api.confirmations.grant_reader(&agent, "admin").unwrap();
+    let listed = get(&api, &s, "/api/v1/admin/confirmations/readers").await;
+    assert_eq!(listed.body["readers"][0]["agent"], "obs:host-codex");
+    let page = read(json!({"order": "repeated", "text": "cargo"})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(page.headers["cache-control"], "no-store");
+    assert_eq!(page.body["requests"], 0);
+    assert_eq!(page.body["order"], "repeated");
+    assert_eq!(
+        read(json!({"since": "not a time"})).await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let removed = call(
+        &api.public,
+        "DELETE",
+        "/api/v1/admin/confirmations/readers/obs:host-codex",
+        "203.0.113.1",
+        &s.write(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        read(json!({})).await.status,
+        StatusCode::FORBIDDEN,
+        "taken back"
+    );
+    let audit = get(&api, &s, "/api/v1/admin/audit?limit=20").await;
+    let actions: Vec<&str> = audit
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    for action in [
+        "confirmation_reader_granted",
+        "confirmation_reader_removed",
+        "confirmation_log_read",
+    ] {
+        assert!(actions.contains(&action), "{actions:?}");
+    }
 }
 
 #[tokio::test]

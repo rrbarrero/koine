@@ -799,9 +799,18 @@ async fn task_tools_come_with_koined_and_go_to_it() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
-    for tool in super::TASK_TOOLS {
+    for tool in super::TASK_TOOLS.iter().chain(super::RECORD_TOOLS.iter()) {
         assert!(names.iter().any(|n| n == tool), "{tool}");
     }
+    c.ok("confirmation_log", json!({"order": "repeated", "page": 2}))
+        .await;
+    let (path, body) = fake.calls.lock().unwrap().remove(0);
+    assert_eq!(path, "confirmations/log");
+    assert_eq!(
+        body,
+        json!({"order": "repeated", "page": 2}),
+        "only what was given"
+    );
     c.ok("list_tasks", json!({})).await;
     c.ok("get_subtask", json!({"subtask_id": "tk-1-2"})).await;
     c.ok(

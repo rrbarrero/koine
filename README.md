@@ -1299,6 +1299,15 @@ repeated** order them; the second says what to fix first.
   in the message text, in parts, and the message says so. **Copy the list**
   copies the same text.
 
+Asking an agent to fix requests, or sending it the list, also lets it read
+the whole record while it works, with the bridge tool `confirmation_log`
+(filters: agent, since, text in the command, newest or most repeated, 50
+distinct commands a page). The screen says who may ("reef can read the
+requests since 00:05") with **Remove**. koined checks it on every call and
+audits each read, and refused ones, never what was read. The tool only
+reads: it approves nothing and changes no rule. Without access it says that
+only the operator can give it.
+
 The screen says in one line what is not in the record: what never reached
 you from agents on koine older than 0.33.0 (named), what Claude Code asks in
 its own terminal, and Antigravity calls its own rules seemed to allow.

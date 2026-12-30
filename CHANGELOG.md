@@ -46,6 +46,15 @@ uses [semantic versioning](https://semver.org/).
 - The e2e dev stack's project, port and subnet can move
   (`KOINE_E2E_PROJECT`, `KOINE_E2E_PORT`, `KOINE_E2E_SUBNET`); defaults
   unchanged.
+- Bridge tool `confirmation_log`: an agent reads the record of requests to
+  confirm, distinct commands with every time they were asked, filtered by
+  agent, since, text and order, 50 a page, through `POST
+  /api/v1/confirmations/log` with its token. Only while the operator lets
+  it: asking it to fix requests, or sending it the list, gives that access,
+  and **Remove** in Requests takes it back (`GET` and `DELETE
+  /api/v1/admin/confirmations/readers`). Every read and refusal is audited
+  (`confirmation_log_read`, `confirmation_reader_granted`,
+  `confirmation_reader_removed`). One new migration: `confirmation_readers`.
 
 ### Changed
 

@@ -36,6 +36,12 @@ pub fn routes() -> Router<Arc<PublicState>> {
         )
         .route("/api/v1/admin/confirmations/unanswered", get(unanswered))
         .route("/api/v1/admin/confirmations/fix", post(fix))
+        .route("/api/v1/admin/confirmations/readers", get(readers))
+        .route(
+            "/api/v1/admin/confirmations/readers/{agent}",
+            axum::routing::delete(remove_reader),
+        )
+        .route("/api/v1/confirmations/log", post(log))
         .route(
             "/api/v1/admin/confirmations/unanswered/{id}/retry",
             post(retry),
@@ -340,6 +346,11 @@ async fn fix(
             return operator_error(&e);
         }
     }
+    // Asking it to fix requests lets it read the whole record, as the panel
+    // says, until the operator takes it back.
+    if let Err(e) = state.confirmations.grant_reader(&input.to, &admin.username) {
+        return failed(&e);
+    }
     if input.ids.is_empty() {
         return no_store(StatusCode::NO_CONTENT);
     }
@@ -349,6 +360,58 @@ async fn fix(
     {
         Ok(_) => no_store(StatusCode::NO_CONTENT),
         Err(e) => failed(&e),
+    }
+}
+
+async fn readers(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    match state.confirmations.readers() {
+        Ok(v) => no_store(Json(serde_json::json!({ "readers": v }))),
+        Err(e) => failed(&e),
+    }
+}
+
+async fn remove_reader(
+    State(state): State<Arc<PublicState>>,
+    Path(agent): Path<AgentIdentity>,
+    headers: HeaderMap,
+) -> Response {
+    let admin = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    match state.confirmations.remove_reader(&agent, &admin.username) {
+        Ok(true) => no_store(StatusCode::NO_CONTENT),
+        Ok(false) => error(StatusCode::NOT_FOUND, "that agent may not read the record"),
+        Err(e) => failed(&e),
+    }
+}
+
+/// `POST /api/v1/confirmations/log`: an agent reads the record with its
+/// token, if the operator let it.
+async fn log(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    input: Result<Json<crate::app::confirmations::LogQuery>, JsonRejection>,
+) -> Response {
+    let Some(agent) = caller(&state, &headers) else {
+        return unauthorized();
+    };
+    let Json(query) = match input {
+        Ok(i) => i,
+        Err(e) => return error(e.status(), e.body_text()),
+    };
+    match state.confirmations.log(&agent, &query) {
+        Ok(v) => no_store(Json(v)),
+        Err(e @ crate::app::confirmations::LogError::NotAllowed(_)) => {
+            error(StatusCode::FORBIDDEN, e)
+        }
+        Err(e @ crate::app::confirmations::LogError::Invalid(_)) => {
+            error(StatusCode::BAD_REQUEST, e)
+        }
+        Err(crate::app::confirmations::LogError::Store(e)) => failed(&e),
     }
 }
 

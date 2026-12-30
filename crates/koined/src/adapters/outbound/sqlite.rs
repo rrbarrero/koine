@@ -44,7 +44,7 @@ use super::sqlite_proposals;
 use super::sqlite_reserves;
 use super::sqlite_tasks;
 use crate::domain::approval::ApprovalStatus;
-use crate::domain::confirmation::Confirmation;
+use crate::domain::confirmation::{Confirmation, ConfirmationReader};
 use crate::domain::proposal::{Before, Change, Proposal, Role, State};
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 
@@ -225,6 +225,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_proposals::MIGRATION,
     sqlite_confirmations::MIGRATION,
     sqlite_approvals::CLEARING_MIGRATION,
+    sqlite_confirmations::READERS_MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -670,6 +671,18 @@ impl ConfirmationStore for SqliteStore {
         since: DateTime<Utc>,
     ) -> Result<Vec<UnseenConfirmations>, StoreError> {
         self.with(|c| sqlite_confirmations::unseen(c, since))
+    }
+
+    fn grant_reader(&self, reader: &ConfirmationReader) -> Result<(), StoreError> {
+        self.with(|c| sqlite_confirmations::grant_reader(c, reader))
+    }
+
+    fn remove_reader(&self, agent: &str) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_confirmations::remove_reader(c, agent))
+    }
+
+    fn readers(&self) -> Result<Vec<ConfirmationReader>, StoreError> {
+        self.with(|c| sqlite_confirmations::readers(c))
     }
 }
 

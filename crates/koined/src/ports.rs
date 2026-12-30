@@ -15,7 +15,7 @@ use koine_protocol::{
 use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::AuditEvent;
-use crate::domain::confirmation::Confirmation;
+use crate::domain::confirmation::{Confirmation, ConfirmationReader};
 use crate::domain::device::Device;
 use crate::domain::favorite::Favorite;
 use crate::domain::host_label::HostLabel;
@@ -575,6 +575,21 @@ pub trait ConfirmationStore: Send + Sync {
         &self,
         since: DateTime<Utc>,
     ) -> Result<Vec<UnseenConfirmations>, StoreError>;
+    /// Lets `reader.agent` read the record; one already reading keeps its
+    /// first `since`.
+    fn grant_reader(&self, reader: &ConfirmationReader) -> Result<(), StoreError> {
+        let _ = reader;
+        Err(StoreError::Backend("readers are not kept here".into()))
+    }
+    /// Takes it back; whether it was there.
+    fn remove_reader(&self, agent: &str) -> Result<bool, StoreError> {
+        let _ = agent;
+        Err(StoreError::Backend("readers are not kept here".into()))
+    }
+    /// The agents that may read the record.
+    fn readers(&self) -> Result<Vec<ConfirmationReader>, StoreError> {
+        Err(StoreError::Backend("readers are not kept here".into()))
+    }
 }
 
 /// Storage of what agents propose and of their roles.

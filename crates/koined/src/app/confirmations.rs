@@ -71,6 +71,45 @@ pub struct Confirmations {
     heard: Mutex<HashMap<AgentIdentity, DateTime<Utc>>>,
     /// The unanswered ones last told of.
     shown: Mutex<Vec<String>>,
+    /// Where reading the record and who may read it are audited.
+    audit: Option<Arc<dyn crate::ports::Store>>,
+}
+
+/// How many distinct commands one page of [`Confirmations::log`] has.
+pub const LOG_PAGE: usize = 50;
+
+/// What an agent asks [`Confirmations::log`] for.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct LogQuery {
+    /// Only this agent's (`<namespace>:<agent>` or its id).
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// From this moment (RFC 3339); by default the last 24 hours.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+    /// Text the command must hold.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// `newest` (default) or `repeated`.
+    #[serde(default)]
+    pub order: Option<String>,
+    /// Page, from 1.
+    #[serde(default)]
+    pub page: Option<usize>,
+}
+
+/// Why the record was not read.
+#[derive(Debug, thiserror::Error)]
+pub enum LogError {
+    /// Nobody let this agent read it.
+    #[error("{0}")]
+    NotAllowed(String),
+    /// A value it sent.
+    #[error("{0}")]
+    Invalid(String),
+    /// Storage failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 /// The command of a request, and why it was asked as far as its text says:
@@ -110,6 +149,7 @@ impl Confirmations {
             keep,
             days: days.max(1),
             changes: broadcast::channel(16).0,
+            audit: None,
             heard: Mutex::default(),
             shown: Mutex::default(),
         }
@@ -592,6 +632,160 @@ impl Confirmations {
         }))
     }
 
+    /// Audits in `store`: who reads the record and who may.
+    #[must_use]
+    pub fn with_audit(mut self, store: Arc<dyn crate::ports::Store>) -> Self {
+        self.audit = Some(store);
+        self
+    }
+
+    fn audit(&self, action: crate::domain::audit::AuditAction, subject: String, by: &str) {
+        if let Some(store) = &self.audit {
+            crate::app::audit::record(
+                &**store,
+                &crate::domain::audit::AuditEvent::new(self.clock.now(), action, subject, by),
+            );
+        }
+    }
+
+    /// Lets `agent` read the whole record, as `by` asked it to fix requests.
+    /// Already reading, it keeps the first time.
+    pub fn grant_reader(&self, agent: &AgentIdentity, by: &str) -> Result<(), StoreError> {
+        let agent_text = agent.to_string();
+        if self.store.readers()?.iter().any(|r| r.agent == agent_text) {
+            return Ok(());
+        }
+        self.store
+            .grant_reader(&crate::domain::confirmation::ConfirmationReader {
+                agent: agent_text.clone(),
+                since: self.clock.now(),
+                by: by.to_owned(),
+            })?;
+        self.audit(
+            crate::domain::audit::AuditAction::ConfirmationReaderGranted,
+            agent_text,
+            by,
+        );
+        self.changed();
+        Ok(())
+    }
+
+    /// Takes back what `agent` may read; whether it could.
+    pub fn remove_reader(&self, agent: &AgentIdentity, by: &str) -> Result<bool, StoreError> {
+        let removed = self.store.remove_reader(&agent.to_string())?;
+        if removed {
+            self.audit(
+                crate::domain::audit::AuditAction::ConfirmationReaderRemoved,
+                agent.to_string(),
+                by,
+            );
+            self.changed();
+        }
+        Ok(removed)
+    }
+
+    /// The agents that may read the record.
+    pub fn readers(
+        &self,
+    ) -> Result<Vec<crate::domain::confirmation::ConfirmationReader>, StoreError> {
+        self.store.readers()
+    }
+
+    /// The record as `reader` may read it: distinct commands counted over
+    /// the period it asks for, [`LOG_PAGE`] to a page. Only for an agent the
+    /// operator let read it; each call is audited, never what it got.
+    pub fn log(&self, reader: &AgentIdentity, query: &LogQuery) -> Result<Value, LogError> {
+        let me = reader.to_string();
+        if !self.store.readers()?.iter().any(|r| r.agent == me) {
+            self.audit(
+                crate::domain::audit::AuditAction::ConfirmationLogRead,
+                format!("{me} refused: not allowed"),
+                &me,
+            );
+            return Err(LogError::NotAllowed(
+                "You may not read the record of requests to confirm. Only the operator can let you: \
+                 they do it from Requests in the koine panel, by asking you to fix a request."
+                    .into(),
+            ));
+        }
+        let now = self.clock.now();
+        let since = query.since.unwrap_or(now - Duration::days(1));
+        if since > now {
+            return Err(LogError::Invalid("since is in the future".into()));
+        }
+        let agent = query.agent.as_deref().map(|a| {
+            if a.contains(':') {
+                a.to_owned()
+            } else {
+                format!("{}:{a}", reader.namespace())
+            }
+        });
+        // Whole days back to `since`, then cut to the moment.
+        let days = ((now - since).num_seconds() + 86_399) / 86_400;
+        let filter = Filter {
+            days: Some(days.max(1)),
+            agent: agent.clone(),
+            client: None,
+        };
+        let mut all = self.grouped(&filter, query.text.as_deref().unwrap_or(""))?;
+        let rows = all["rows"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let mut rows: Vec<Value> = rows
+            .into_iter()
+            .filter_map(|mut r| {
+                let times: Vec<Value> = r["times"]
+                    .as_array()?
+                    .iter()
+                    .filter(|t| {
+                        t["at"]
+                            .as_str()
+                            .and_then(|at| at.parse::<DateTime<Utc>>().ok())
+                            .is_some_and(|at| at >= since)
+                    })
+                    .cloned()
+                    .collect();
+                if times.is_empty() {
+                    return None;
+                }
+                r["count"] = json!(times.len());
+                r["times"] = json!(times);
+                Some(r)
+            })
+            .collect();
+        let repeated = query.order.as_deref() == Some("repeated");
+        if repeated {
+            rows.sort_by_key(|r| std::cmp::Reverse(r["count"].as_u64().unwrap_or(0)));
+        }
+        let total_rows = rows.len();
+        let total: u64 = rows.iter().map(|r| r["count"].as_u64().unwrap_or(0)).sum();
+        let pages = total_rows.div_ceil(LOG_PAGE).max(1);
+        let page = query.page.unwrap_or(1).clamp(1, pages);
+        let rows: Vec<Value> = rows
+            .into_iter()
+            .skip((page - 1) * LOG_PAGE)
+            .take(LOG_PAGE)
+            .collect();
+        self.audit(
+            crate::domain::audit::AuditAction::ConfirmationLogRead,
+            format!(
+                "{me} since {} {}{}page {page}",
+                since.format("%Y-%m-%dT%H:%MZ"),
+                agent.map(|a| format!("of {a} ")).unwrap_or_default(),
+                if repeated { "most repeated " } else { "" }
+            ),
+            &me,
+        );
+        Ok(json!({
+            "since": since, "requests": total, "commands": total_rows, "page": page, "pages": pages,
+            "order": if repeated { "repeated" } else { "newest" },
+            "more_rows": all["more_rows"], "more_requests": all["more_requests"],
+            "note": "Each command is as koine kept it; [hidden] marks what looked like a secret, and cut: true a command that is not whole. Read only: nothing here approves anything.",
+            "rows": rows,
+        }))
+    }
+
     /// Records that `by` asked `to` to fix the confirmations `ids`; ids
     /// it does not know are left out. Returns how many it marked.
     pub fn asked_to_fix(
@@ -906,6 +1100,135 @@ mod tests {
         assert!(
             listed["confirmations"][1].get("reason").is_none(),
             "an empty reason is none"
+        );
+    }
+
+    #[test]
+    fn only_an_agent_the_operator_let_in_reads_the_log_and_each_read_is_audited() {
+        use crate::adapters::outbound::sqlite::SqliteStore;
+        use crate::ports::Store;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteStore::open(&dir.path().join("k.db")).unwrap());
+        let clock = Arc::new(crate::testing::FakeClock::new());
+        let now = clock.now();
+        store
+            .create_namespace(agent().namespace(), "", now)
+            .unwrap();
+        let reef = AgentIdentity::parse("team:reef").unwrap();
+        for who in [agent(), reef.clone()] {
+            store
+                .insert_agent(&crate::domain::agent::Agent {
+                    identity: who.clone(),
+                    token_id: format!("t-{who}"),
+                    token_hash: "h".into(),
+                    generation: 1,
+                    public_key: None,
+                    enabled: true,
+                    created_at: now,
+                    machine: None,
+                })
+                .unwrap();
+        }
+        let record =
+            Confirmations::new(store.clone(), clock.clone(), Arc::default(), Keep::Full, 30)
+                .with_audit(store.clone());
+        for i in 0..120 {
+            let command = if i % 4 == 0 {
+                "docker logs koined".to_owned()
+            } else {
+                format!("ls d{i}")
+            };
+            record.requested(&request(&format!("r{i}"), &command));
+            clock.advance(Duration::seconds(30));
+        }
+        let refused = record
+            .log(&reef, &LogQuery::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("Only the operator can let you"),
+            "{refused}"
+        );
+        record.grant_reader(&reef, "admin").unwrap();
+        record.grant_reader(&reef, "admin").unwrap();
+        assert_eq!(record.readers().unwrap().len(), 1, "once");
+        let page = record
+            .log(
+                &reef,
+                &LogQuery {
+                    order: Some("repeated".into()),
+                    ..LogQuery::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(page["requests"], 120);
+        assert_eq!(page["commands"], 91);
+        assert_eq!(page["pages"], 2);
+        assert_eq!(page["rows"][0]["count"], 30);
+        assert_eq!(page["rows"][0]["first"]["command"], "docker logs koined");
+        assert_eq!(page["rows"].as_array().unwrap().len(), LOG_PAGE);
+        let second = record
+            .log(
+                &reef,
+                &LogQuery {
+                    page: Some(2),
+                    ..LogQuery::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(second["rows"].as_array().unwrap().len(), 41);
+        let recent = record
+            .log(
+                &reef,
+                &LogQuery {
+                    since: Some(clock.now() - Duration::minutes(10)),
+                    ..LogQuery::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(recent["requests"], 20, "only from since");
+        let found = record
+            .log(
+                &reef,
+                &LogQuery {
+                    text: Some("DOCKER".into()),
+                    agent: Some("ann".into()),
+                    ..LogQuery::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(found["commands"], 1);
+        assert!(
+            record
+                .log(
+                    &reef,
+                    &LogQuery {
+                        since: Some(clock.now() + Duration::hours(1)),
+                        ..LogQuery::default()
+                    }
+                )
+                .is_err()
+        );
+        let audit = store.recent_events(100).unwrap();
+        let reads = audit
+            .iter()
+            .filter(|e| e.action == crate::domain::audit::AuditAction::ConfirmationLogRead)
+            .count();
+        assert_eq!(reads, 5, "each read, and the refused one");
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.subject == "team:reef refused: not allowed")
+        );
+        assert!(record.remove_reader(&reef, "admin").unwrap());
+        assert!(
+            record.log(&reef, &LogQuery::default()).is_err(),
+            "taken back"
+        );
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.action == crate::domain::audit::AuditAction::ConfirmationReaderGranted)
         );
     }
 

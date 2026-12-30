@@ -113,6 +113,14 @@ pub enum AuditAction {
     /// An administrator read a launcher session's history (subject:
     /// `<launcher> <session> <n> lines`; never the text).
     TerminalHistoryViewed,
+    /// An administrator let an agent read the record of confirmations
+    /// (subject: the agent).
+    ConfirmationReaderGranted,
+    /// An administrator took that back (subject: the agent).
+    ConfirmationReaderRemoved,
+    /// An agent read the record of confirmations (subject: `<agent>` and
+    /// what it asked for; never what it got).
+    ConfirmationLogRead,
     /// An administrator changed a client's quota reserve (subject: the client).
     QuotaReserveChanged,
     /// An administrator let an agent ignore the quota reserve for a while
@@ -181,7 +189,7 @@ pub enum AuditAction {
     RoleChanged,
 }
 
-const ACTIONS: [(AuditAction, &str); 71] = [
+const ACTIONS: [(AuditAction, &str); 74] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -237,6 +245,15 @@ const ACTIONS: [(AuditAction, &str); 71] = [
         AuditAction::TerminalHistoryViewed,
         "terminal_history_viewed",
     ),
+    (
+        AuditAction::ConfirmationReaderGranted,
+        "confirmation_reader_granted",
+    ),
+    (
+        AuditAction::ConfirmationReaderRemoved,
+        "confirmation_reader_removed",
+    ),
+    (AuditAction::ConfirmationLogRead, "confirmation_log_read"),
     (AuditAction::QuotaReserveChanged, "quota_reserve_changed"),
     (AuditAction::QuotaOverrideSet, "quota_override_set"),
     (AuditAction::QuotaOverrideCleared, "quota_override_cleared"),

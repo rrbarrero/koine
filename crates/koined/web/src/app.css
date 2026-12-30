@@ -377,6 +377,9 @@
   .confirm-link {
     @apply text-primary font-medium underline underline-offset-2;
   }
+  .confirm-reader {
+    @apply text-muted-foreground flex items-center gap-2 text-xs;
+  }
   .confirm-list-actions {
     @apply flex flex-wrap items-center gap-2;
   }
