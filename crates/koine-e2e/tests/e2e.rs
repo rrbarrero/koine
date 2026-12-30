@@ -2318,6 +2318,7 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
             projects: vec![project_path.display().to_string()],
             sessions: Vec::new(),
             terminal: Default::default(),
+            ..Default::default()
         }),
         quota: None,
         os: None,
@@ -2477,6 +2478,10 @@ impl koine::app::launcher::Terminals for EchoTerminals {
             cursor_x: 2,
             cursor_y: 1,
             content: format!("\u{1b}[1mRun ls?\u{1b}[0m 1 Yes 2 No\n> typed:{typed}"),
+            alternate: false,
+            history: 0,
+            attached: false,
+            fitted: false,
         })
     }
     fn send(&self, _name: &str, input: &[koine_protocol::launch::Input]) -> anyhow::Result<()> {
@@ -2540,6 +2545,7 @@ async fn the_panel_sees_and_types_into_a_launcher_sessions_terminal() {
             projects: vec![project_path.display().to_string()],
             sessions: Vec::new(),
             terminal: TerminalAccess::Control,
+            ..Default::default()
         }),
         quota: None,
         os: None,

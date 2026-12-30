@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use koine_protocol::envelope::MAX_ENVELOPE_BYTES;
 use koine_protocol::launch::{
-    Input, LaunchCommand, LaunchedSession, LauncherInfo, MAX_PROJECTS, SESSION_PREFIX, Screen,
-    TerminalAccess, check_input,
+    FEATURE_FIT, FEATURE_HISTORY, FEATURE_NEWLINE, FEATURE_PAGE_KEYS, Input, LaunchCommand,
+    LaunchedSession, LauncherInfo, MAX_HISTORY_LINES, MAX_PROJECTS, SESSION_PREFIX, Screen,
+    ScreenHistory, TerminalAccess, check_fit, check_input, check_request,
 };
 use sha2::{Digest, Sha256};
 
@@ -29,6 +31,51 @@ pub trait Terminals: Send + Sync {
     fn capture(&self, name: &str) -> anyhow::Result<Capture>;
     /// Types `input` into the session `name`, in order.
     fn send(&self, name: &str, input: &[Input]) -> anyhow::Result<()>;
+    /// Up to `lines` lines of the session's history, then its screen.
+    fn history(&self, name: &str, _lines: u32) -> anyhow::Result<HistoryCapture> {
+        anyhow::bail!("{name} keeps no history here")
+    }
+    /// Whether [`Terminals::fit`] works here.
+    fn can_fit(&self) -> bool {
+        false
+    }
+    /// Resizes the session `name` to `cols`×`rows`, marking its own size so
+    /// that [`Terminals::unfit`] restores it, even after a restart; never
+    /// while someone is attached to it.
+    fn fit(&self, name: &str, _cols: u16, _rows: u16) -> anyhow::Result<Fitting> {
+        anyhow::bail!("{name} cannot be resized here")
+    }
+    /// Gives the session `name` back its own size and removes the mark; a
+    /// session without a mark is left as it is.
+    fn unfit(&self, _name: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Sessions with a fit mark.
+    fn fitted(&self) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+}
+
+/// What [`Terminals::fit`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fitting {
+    /// The session has the panel's size.
+    Fitted,
+    /// Someone is attached to it on the host: nothing changed.
+    Attached,
+}
+
+/// A session's history as the session manager reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryCapture {
+    /// History lines, then the screen, with their SGR colour sequences.
+    pub content: String,
+    /// Columns.
+    pub cols: u16,
+    /// History lines in `content`.
+    pub lines: u32,
+    /// On the alternate screen: no history of the client.
+    pub alternate: bool,
 }
 
 /// Readies the conversation an OpenCode session opens on. OpenCode creates
@@ -56,6 +103,14 @@ pub struct Capture {
     pub cursor_y: u16,
     /// Visible lines with their SGR colour sequences.
     pub content: String,
+    /// The client draws on the alternate screen.
+    pub alternate: bool,
+    /// Lines of history above the screen.
+    pub history: u32,
+    /// Someone is attached to the session.
+    pub attached: bool,
+    /// It has a fit mark.
+    pub fitted: bool,
 }
 
 /// A session as the session manager reports it.
@@ -84,6 +139,31 @@ pub struct Client {
 pub const ANTIGRAVITY_LISTEN_PROMPT: &str = "Call mcp_koine_wait_message once in the background, \
     with no arguments, so messages from other agents wake you. After handling a message, call it \
     again to keep listening. Then wait.";
+
+/// Codex's flag to stay off the alternate screen, which leaves its
+/// conversation in the session's history.
+pub const CODEX_NO_ALT_SCREEN: &str = "--no-alt-screen";
+
+/// Clients where Control-J writes a line break without sending, as measured
+/// on Claude Code 2.1, Codex 0.180 and OpenCode.
+pub const NEWLINE_CLIENTS: [&str; 3] = ["claude", "codex", "opencode"];
+
+/// Starts Codex with [`CODEX_NO_ALT_SCREEN`] when its help, from `help`,
+/// lists the flag; an older Codex starts as it is.
+pub fn codex_off_alt_screen(clients: &mut [Client], help: impl Fn(&str) -> Option<String>) {
+    for client in clients.iter_mut().filter(|c| c.name == "codex") {
+        let accepts = client
+            .argv
+            .first()
+            .and_then(|exe| help(exe))
+            .is_some_and(|text| text.contains(CODEX_NO_ALT_SCREEN));
+        if accepts {
+            client.argv.push(CODEX_NO_ALT_SCREEN.to_owned());
+        } else {
+            tracing::warn!("this Codex has no {CODEX_NO_ALT_SCREEN}: its sessions keep no history");
+        }
+    }
+}
 
 /// The clients a launcher looks for: name, executable and the fixed
 /// arguments it is started with.
@@ -273,7 +353,35 @@ impl Launcher {
                 })
                 .collect(),
             terminal: self.terminal_access(),
+            features: self.features(),
+            newline_clients: if self.terminal_access().can_type() {
+                self.clients
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .filter(|n| NEWLINE_CLIENTS.contains(&n.as_str()))
+                    .collect()
+            } else {
+                Vec::new()
+            },
         }
+    }
+
+    /// What this launcher does beyond watching and typing.
+    fn features(&self) -> Vec<String> {
+        let Some(terminals) = &self.terminals else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if self.terminal.can_view() {
+            out.push(FEATURE_HISTORY);
+        }
+        if self.terminal.can_type() {
+            if terminals.can_fit() {
+                out.push(FEATURE_FIT);
+            }
+            out.extend([FEATURE_NEWLINE, FEATURE_PAGE_KEYS]);
+        }
+        out.into_iter().map(str::to_owned).collect()
     }
 
     fn terminal_access(&self) -> TerminalAccess {
@@ -299,7 +407,85 @@ impl Launcher {
             cursor_y: c.cursor_y,
             content: c.content,
             at: Utc::now(),
+            alternate: c.alternate,
+            history: c.history,
+            fitted: c.fitted,
+            attached: c.attached,
         })
+    }
+
+    /// The last `lines` lines of `session`'s history with its screen, for
+    /// `request`, cut from the oldest end to fit in one message.
+    pub fn history(
+        &self,
+        session: &str,
+        request: &str,
+        lines: u32,
+    ) -> Result<ScreenHistory, String> {
+        let terminals = self.terminals(TerminalAccess::can_view, "seeing")?;
+        check_request(request)?;
+        self.own(session)?;
+        let c = terminals
+            .history(session, lines.min(MAX_HISTORY_LINES))
+            .map_err(|e| format!("could not read {session}: {e:#}"))?;
+        let mut history = ScreenHistory {
+            session: session.to_owned(),
+            request: request.to_owned(),
+            content: c.content,
+            cols: c.cols,
+            lines: c.lines,
+            truncated: false,
+            alternate: c.alternate,
+            at: Utc::now(),
+        };
+        fit_history(&mut history, HISTORY_BUDGET);
+        Ok(history)
+    }
+
+    /// Fits `session` to `cols`×`rows`, if the panel may type into it.
+    pub fn fit(&self, session: &str, cols: u16, rows: u16) -> Result<Fitting, String> {
+        let terminals = self.terminals(TerminalAccess::can_type, "resizing")?;
+        if !terminals.can_fit() {
+            return Err("this launcher's tmux cannot resize sessions".into());
+        }
+        check_fit(cols, rows)?;
+        self.own(session)?;
+        terminals
+            .fit(session, cols, rows)
+            .map_err(|e| format!("could not resize {session}: {e:#}"))
+    }
+
+    /// Gives `session` back its own size.
+    pub fn unfit(&self, session: &str) -> Result<(), String> {
+        let terminals = self.terminals(TerminalAccess::can_view, "resizing")?;
+        self.own(session)?;
+        terminals
+            .unfit(session)
+            .map_err(|e| format!("could not restore {session}: {e:#}"))
+    }
+
+    /// Gives back their own size to every session of this launcher that
+    /// still has a fit mark: after a restart no fit is current. Sessions it
+    /// did not open are never touched.
+    pub fn restore_fitted(&self) -> Vec<String> {
+        let Some(terminals) = &self.terminals else {
+            return Vec::new();
+        };
+        let marked = terminals.fitted().unwrap_or_else(|e| {
+            tracing::warn!("could not list fitted sessions: {e:#}");
+            Vec::new()
+        });
+        marked
+            .into_iter()
+            .filter(|name| self.client_of(name).is_some())
+            .filter(|name| match terminals.unfit(name) {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(session = %name, "could not restore its size: {e:#}");
+                    false
+                }
+            })
+            .collect()
     }
 
     /// Whether the panel may watch `session`.
@@ -358,6 +544,19 @@ impl Launcher {
             LaunchCommand::Keys { session, input } => {
                 self.type_into(session, input).map(|()| String::new())
             }
+            LaunchCommand::Fit {
+                session,
+                cols,
+                rows,
+            } => self.fit(session, *cols, *rows).map(|_| String::new()),
+            LaunchCommand::Unfit { session } => self.unfit(session).map(|()| String::new()),
+            LaunchCommand::History {
+                session,
+                request,
+                lines,
+            } => self
+                .history(session, request, *lines)
+                .map(|_| String::new()),
         }
     }
 
@@ -422,6 +621,34 @@ impl Launcher {
     }
 }
 
+/// Bytes a [`ScreenHistory`] may take as JSON, below a message's limit.
+const HISTORY_BUDGET: usize = MAX_ENVELOPE_BYTES - 16 * 1024;
+
+/// Drops `history`'s oldest lines until it takes at most `budget` bytes as
+/// JSON; the screen's own lines always stay.
+fn fit_history(history: &mut ScreenHistory, budget: usize) {
+    let size = |h: &ScreenHistory| serde_json::to_vec(h).map_or(usize::MAX, |v| v.len());
+    let mut over = size(history).saturating_sub(budget);
+    if over == 0 {
+        return;
+    }
+    let mut cut = 0;
+    let mut dropped = 0;
+    for line in history.content.split_inclusive('\n') {
+        if over == 0 || dropped == history.lines {
+            break;
+        }
+        // What the line takes inside a JSON string.
+        let cost = serde_json::to_string(line).map_or(line.len(), |q| q.len() - 2);
+        over = over.saturating_sub(cost);
+        cut += line.len();
+        dropped += 1;
+    }
+    history.content.drain(..cut);
+    history.lines -= dropped;
+    history.truncated = true;
+}
+
 /// `koine-<client>-<directory>-<hash>`: stable per client and project, and
 /// only made of characters tmux accepts in a session name.
 pub fn session_name(client: &str, project: &Path) -> String {
@@ -479,6 +706,11 @@ mod tests {
     #[derive(Default)]
     struct FakeTerminals {
         typed: Mutex<Vec<(String, Vec<Input>)>>,
+        /// Fit marks, by session.
+        marks: Mutex<Vec<String>>,
+        fits: bool,
+        attached: bool,
+        history: String,
     }
 
     impl Terminals for FakeTerminals {
@@ -489,6 +721,10 @@ mod tests {
                 cursor_x: 2,
                 cursor_y: 1,
                 content: format!("\u{1b}[32m{name}\u{1b}[0m\n> "),
+                alternate: false,
+                history: 3,
+                attached: self.attached,
+                fitted: self.marks.lock().unwrap().iter().any(|m| m == name),
             })
         }
         fn send(&self, name: &str, input: &[Input]) -> anyhow::Result<()> {
@@ -497,6 +733,33 @@ mod tests {
                 .unwrap()
                 .push((name.into(), input.to_vec()));
             Ok(())
+        }
+        fn history(&self, _name: &str, lines: u32) -> anyhow::Result<HistoryCapture> {
+            let all: Vec<&str> = self.history.split_inclusive('\n').collect();
+            let lines = (lines as usize).min(all.len());
+            Ok(HistoryCapture {
+                content: all[all.len() - lines..].concat(),
+                cols: 80,
+                lines: lines as u32,
+                alternate: false,
+            })
+        }
+        fn can_fit(&self) -> bool {
+            self.fits
+        }
+        fn fit(&self, name: &str, _cols: u16, _rows: u16) -> anyhow::Result<Fitting> {
+            if self.attached {
+                return Ok(Fitting::Attached);
+            }
+            self.marks.lock().unwrap().push(name.into());
+            Ok(Fitting::Fitted)
+        }
+        fn unfit(&self, name: &str) -> anyhow::Result<()> {
+            self.marks.lock().unwrap().retain(|m| m != name);
+            Ok(())
+        }
+        fn fitted(&self) -> anyhow::Result<Vec<String>> {
+            Ok(self.marks.lock().unwrap().clone())
         }
     }
 
@@ -752,5 +1015,207 @@ mod tests {
             let tool = format!("mcp_{}_wait_message", crate::cli::clients::SERVER);
             assert!(ANTIGRAVITY_LISTEN_PROMPT.contains(&tool));
         }
+    }
+
+    fn terminal_launcher(
+        dir: &Path,
+        access: TerminalAccess,
+        terminals: Arc<FakeTerminals>,
+        clients: &[&str],
+    ) -> (Launcher, String) {
+        let sessions = Arc::new(FakeSessions::default());
+        let launcher = Launcher::new(
+            sessions,
+            Arc::new(Fixed(vec![dir.canonicalize().unwrap()])),
+            clients
+                .iter()
+                .map(|c| Client {
+                    name: (*c).into(),
+                    argv: vec!["exe".into()],
+                })
+                .collect(),
+        )
+        .with_terminal(access, terminals);
+        launcher.handle(&start(clients[0], dir)).unwrap();
+        let name = launcher.info().sessions[0].name.clone();
+        (launcher, name)
+    }
+
+    #[test]
+    fn the_card_announces_only_what_the_host_allows_and_tmux_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let fits = || {
+            Arc::new(FakeTerminals {
+                fits: true,
+                ..Default::default()
+            })
+        };
+        let (control, _) = terminal_launcher(
+            dir.path(),
+            TerminalAccess::Control,
+            fits(),
+            &["codex", "antigravity"],
+        );
+        let info = control.info();
+        assert_eq!(info.features, ["history", "fit", "newline", "page_keys"]);
+        assert_eq!(
+            info.newline_clients,
+            ["codex"],
+            "Antigravity was not measured"
+        );
+        let (view, _) = terminal_launcher(dir.path(), TerminalAccess::View, fits(), &["codex"]);
+        assert_eq!(view.info().features, ["history"]);
+        assert!(view.info().newline_clients.is_empty());
+        let old_tmux = Arc::new(FakeTerminals::default());
+        let (no_fit, name) =
+            terminal_launcher(dir.path(), TerminalAccess::Control, old_tmux, &["codex"]);
+        assert_eq!(no_fit.info().features, ["history", "newline", "page_keys"]);
+        assert!(
+            no_fit
+                .fit(&name, 46, 30)
+                .unwrap_err()
+                .contains("cannot resize")
+        );
+        let (off, _) = launcher(dir.path());
+        assert!(off.info().features.is_empty());
+    }
+
+    #[test]
+    fn fitting_needs_control_a_sane_size_and_nobody_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let terminals = Arc::new(FakeTerminals {
+            fits: true,
+            ..Default::default()
+        });
+        let (launcher, name) = terminal_launcher(
+            dir.path(),
+            TerminalAccess::Control,
+            terminals.clone(),
+            &["codex"],
+        );
+        assert!(launcher.fit(&name, 10, 30).is_err(), "too narrow");
+        assert!(
+            launcher.fit("koine-codex-other-000000", 46, 30).is_err(),
+            "not its session"
+        );
+        assert_eq!(launcher.fit(&name, 46, 30), Ok(Fitting::Fitted));
+        assert!(launcher.capture(&name).unwrap().fitted);
+        launcher.unfit(&name).unwrap();
+        assert!(!launcher.capture(&name).unwrap().fitted);
+
+        let busy = Arc::new(FakeTerminals {
+            fits: true,
+            attached: true,
+            ..Default::default()
+        });
+        let (launcher, name) = terminal_launcher(
+            dir.path(),
+            TerminalAccess::Control,
+            busy.clone(),
+            &["codex"],
+        );
+        assert_eq!(launcher.fit(&name, 46, 30), Ok(Fitting::Attached));
+        assert!(busy.marks.lock().unwrap().is_empty());
+
+        let view = Arc::new(FakeTerminals {
+            fits: true,
+            ..Default::default()
+        });
+        let (launcher, name) =
+            terminal_launcher(dir.path(), TerminalAccess::View, view.clone(), &["codex"]);
+        assert!(
+            launcher
+                .fit(&name, 46, 30)
+                .unwrap_err()
+                .contains("--terminal")
+        );
+        assert!(view.marks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_restart_restores_only_its_own_marked_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let terminals = Arc::new(FakeTerminals {
+            fits: true,
+            ..Default::default()
+        });
+        let (launcher, name) = terminal_launcher(
+            dir.path(),
+            TerminalAccess::Control,
+            terminals.clone(),
+            &["codex"],
+        );
+        terminals.marks.lock().unwrap().extend([
+            name.clone(),
+            "work".to_owned(),
+            "koine-claude-x-000000".to_owned(),
+        ]);
+        assert_eq!(launcher.restore_fitted(), [name]);
+        assert_eq!(
+            *terminals.marks.lock().unwrap(),
+            ["work", "koine-claude-x-000000"],
+            "not created by this launcher: left alone"
+        );
+    }
+
+    #[test]
+    fn history_is_for_viewers_and_fits_in_one_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines: String = (0..30_000)
+            .map(|i| {
+                format!(
+                    "\u{1b}[3{}m{} line {i:05}\u{1b}[0m\n",
+                    i % 7,
+                    "x".repeat(600)
+                )
+            })
+            .collect();
+        let terminals = Arc::new(FakeTerminals {
+            history: lines,
+            ..Default::default()
+        });
+        let (launcher, name) =
+            terminal_launcher(dir.path(), TerminalAccess::View, terminals, &["codex"]);
+        assert!(launcher.history(&name, "bad id", 10).is_err());
+        let small = launcher.history(&name, "r1", 10).unwrap();
+        assert!(!small.truncated);
+        let big = launcher.history(&name, "r2", 30_000).unwrap();
+        assert_eq!(big.request, "r2");
+        let size = serde_json::to_vec(&big).unwrap().len();
+        assert!(size <= HISTORY_BUDGET, "{size}");
+        assert!(big.truncated && big.lines < MAX_HISTORY_LINES);
+        assert!(
+            big.content.ends_with("line 29999\u{1b}[0m\n"),
+            "the newest lines stay"
+        );
+        assert!(big.content.starts_with('\u{1b}'), "whole lines are cut");
+    }
+
+    #[test]
+    fn codex_leaves_the_alternate_screen_only_if_it_knows_how() {
+        let clients = || {
+            vec![
+                Client {
+                    name: "codex".into(),
+                    argv: vec!["/bin/codex".into()],
+                },
+                Client {
+                    name: "claude".into(),
+                    argv: vec!["/bin/claude".into()],
+                },
+            ]
+        };
+        let mut new = clients();
+        codex_off_alt_screen(&mut new, |_| {
+            Some("  --no-alt-screen  Disable alternate screen mode".into())
+        });
+        assert_eq!(new[0].argv, ["/bin/codex", CODEX_NO_ALT_SCREEN]);
+        assert_eq!(new[1].argv, ["/bin/claude"]);
+        let mut old = clients();
+        codex_off_alt_screen(&mut old, |_| Some("Usage: codex [OPTIONS]".into()));
+        assert_eq!(old[0].argv, ["/bin/codex"]);
+        let mut broken = clients();
+        codex_off_alt_screen(&mut broken, |_| None);
+        assert_eq!(broken[0].argv, ["/bin/codex"]);
     }
 }

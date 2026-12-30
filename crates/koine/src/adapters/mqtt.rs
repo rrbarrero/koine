@@ -631,9 +631,23 @@ impl MqttBus {
         &self,
         screen: &koine_protocol::launch::Screen,
     ) -> anyhow::Result<()> {
-        let payload = serde_json::to_vec(screen)?;
+        self.publish_on_screen_topic(serde_json::to_vec(screen)?, &screen.session)
+            .await
+    }
+
+    /// Publishes a session's history, asked for by the operator, on this
+    /// launcher's screen topic.
+    pub async fn publish_screen_history(
+        &self,
+        history: &koine_protocol::launch::ScreenHistory,
+    ) -> anyhow::Result<()> {
+        self.publish_on_screen_topic(serde_json::to_vec(history)?, &history.session)
+            .await
+    }
+
+    async fn publish_on_screen_topic(&self, payload: Vec<u8>, session: &str) -> anyhow::Result<()> {
         if payload.len() > koine_protocol::envelope::MAX_ENVELOPE_BYTES {
-            bail!("the screen of {} is too large to publish", screen.session);
+            bail!("the screen of {session} is too large to publish");
         }
         self.client
             .publish(

@@ -48,6 +48,85 @@ pub enum LaunchCommand {
         /// What to type, in order.
         input: Vec<Input>,
     },
+    /// Resize a session to the panel's screen for [`WATCH_LEASE_SECS`],
+    /// unless someone is attached to it on the host; the panel sends it
+    /// again to keep it. Needs [`TerminalAccess::Control`] and
+    /// [`FEATURE_FIT`]; not answered.
+    Fit {
+        /// Session name, one of [`LauncherInfo::sessions`].
+        session: String,
+        /// Columns, from [`FIT_MIN_COLS`] to [`FIT_MAX_COLS`].
+        cols: u16,
+        /// Rows, from [`FIT_MIN_ROWS`] to [`FIT_MAX_ROWS`].
+        rows: u16,
+    },
+    /// Give a fitted session back its own size. Needs
+    /// [`TerminalAccess::Control`] and [`FEATURE_FIT`]; not answered.
+    Unfit {
+        /// Session name, one of [`LauncherInfo::sessions`].
+        session: String,
+    },
+    /// Publish the last lines of a session's history, with its screen, as a
+    /// [`ScreenHistory`] on the launcher's screen topic. Needs
+    /// [`TerminalAccess::View`] or more and [`FEATURE_HISTORY`].
+    History {
+        /// Session name, one of [`LauncherInfo::sessions`].
+        session: String,
+        /// Chosen by the operator; the answer carries it back.
+        request: String,
+        /// History lines wanted, at most [`MAX_HISTORY_LINES`].
+        lines: u32,
+    },
+}
+
+/// The launcher fits sessions to the panel's screen ([`LaunchCommand::Fit`]).
+pub const FEATURE_FIT: &str = "fit";
+/// The launcher sends a session's history ([`LaunchCommand::History`]).
+pub const FEATURE_HISTORY: &str = "history";
+/// The launcher types [`NamedKey::Newline`].
+pub const FEATURE_NEWLINE: &str = "newline";
+/// The launcher types [`NamedKey::PageUp`] and [`NamedKey::PageDown`].
+pub const FEATURE_PAGE_KEYS: &str = "page_keys";
+
+/// Fewest columns a session is fitted to.
+pub const FIT_MIN_COLS: u16 = 40;
+/// Most columns a session is fitted to.
+pub const FIT_MAX_COLS: u16 = 500;
+/// Fewest rows a session is fitted to.
+pub const FIT_MIN_ROWS: u16 = 12;
+/// Most rows a session is fitted to.
+pub const FIT_MAX_ROWS: u16 = 200;
+
+/// Most history lines one [`LaunchCommand::History`] asks for.
+pub const MAX_HISTORY_LINES: u32 = 2000;
+
+/// Longest [`LaunchCommand::History`] request id.
+pub const MAX_REQUEST_CHARS: usize = 64;
+
+/// Checks a [`LaunchCommand::Fit`] size.
+pub fn check_fit(cols: u16, rows: u16) -> Result<(), String> {
+    if !(FIT_MIN_COLS..=FIT_MAX_COLS).contains(&cols)
+        || !(FIT_MIN_ROWS..=FIT_MAX_ROWS).contains(&rows)
+    {
+        return Err(format!(
+            "a session fits from {FIT_MIN_COLS}x{FIT_MIN_ROWS} to {FIT_MAX_COLS}x{FIT_MAX_ROWS}"
+        ));
+    }
+    Ok(())
+}
+
+/// Checks a [`LaunchCommand::History`] request id: a few letters, digits
+/// and dashes.
+pub fn check_request(request: &str) -> Result<(), String> {
+    if request.is_empty()
+        || request.len() > MAX_REQUEST_CHARS
+        || !request
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err("a request id is 1 to 64 letters, digits or dashes".into());
+    }
+    Ok(())
 }
 
 /// How long a [`LaunchCommand::Watch`] lasts.
@@ -117,6 +196,14 @@ pub enum NamedKey {
     Right,
     /// Control-C.
     CtrlC,
+    /// Control-J: a line break that does not send, in the clients of
+    /// [`LauncherInfo::newline_clients`]. Needs [`FEATURE_NEWLINE`].
+    Newline,
+    /// Page up: the client scrolls its own view back, for everyone who
+    /// sees it. Needs [`FEATURE_PAGE_KEYS`].
+    PageUp,
+    /// Page down. Needs [`FEATURE_PAGE_KEYS`].
+    PageDown,
 }
 
 impl NamedKey {
@@ -132,8 +219,35 @@ impl NamedKey {
             Self::Left => "left",
             Self::Right => "right",
             Self::CtrlC => "ctrl_c",
+            Self::Newline => "newline",
+            Self::PageUp => "page_up",
+            Self::PageDown => "page_down",
         }
     }
+
+    /// The launcher feature this key needs, if it is not one every
+    /// launcher types.
+    pub fn feature(self) -> Option<&'static str> {
+        match self {
+            Self::Newline => Some(FEATURE_NEWLINE),
+            Self::PageUp | Self::PageDown => Some(FEATURE_PAGE_KEYS),
+            _ => None,
+        }
+    }
+}
+
+/// The features `input` needs from the launcher, beyond typing.
+pub fn needed_features(input: &[Input]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = input
+        .iter()
+        .filter_map(|p| match p {
+            Input::Key(k) => k.feature(),
+            Input::Text(_) => None,
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Checks what [`LaunchCommand::Keys`] types: something, within the
@@ -191,6 +305,47 @@ pub struct Screen {
     pub content: String,
     /// When it was captured.
     pub at: DateTime<Utc>,
+    /// The client draws on the alternate screen, so the session keeps no
+    /// history of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alternate: bool,
+    /// Lines of history above the screen.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub history: u32,
+    /// Fitted to the panel's screen ([`LaunchCommand::Fit`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fitted: bool,
+    /// Someone is attached to the session on the host, so it keeps their
+    /// size.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attached: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// The answer to a [`LaunchCommand::History`], published on the
+/// launcher's screen topic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenHistory {
+    /// Session name.
+    pub session: String,
+    /// The request's id.
+    pub request: String,
+    /// The history lines, then the screen, with their SGR colour sequences.
+    /// Empty on the alternate screen.
+    pub content: String,
+    /// Columns of the lines.
+    pub cols: u16,
+    /// History lines in `content`, above the screen's.
+    pub lines: u32,
+    /// Older lines were left out to keep it within a message.
+    pub truncated: bool,
+    /// The client draws on the alternate screen, so there is no history.
+    pub alternate: bool,
+    /// When it was captured.
+    pub at: DateTime<Utc>,
 }
 
 /// What a launcher offers, published on its card.
@@ -208,6 +363,23 @@ pub struct LauncherInfo {
     /// What the panel may do in those sessions' terminals.
     #[serde(default)]
     pub terminal: TerminalAccess,
+    /// What this launcher does beyond watching and typing: [`FEATURE_FIT`],
+    /// [`FEATURE_HISTORY`], [`FEATURE_NEWLINE`], [`FEATURE_PAGE_KEYS`]. An
+    /// older launcher announces none and refuses the commands and keys
+    /// they name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// Clients where [`NamedKey::Newline`] writes a line break without
+    /// sending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newline_clients: Vec<String>,
+}
+
+impl LauncherInfo {
+    /// Whether the launcher announces `feature`.
+    pub fn has(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
 }
 
 /// An open session.
@@ -287,5 +459,111 @@ mod tests {
             typed_chars(&[text("añ"), Input::Key(NamedKey::Tab), text("b")]),
             3
         );
+    }
+
+    #[test]
+    fn what_old_launchers_sign_and_show_stays_byte_for_byte() {
+        // An old launcher re-serialises the command to check its signature:
+        // a command without the new keys must look exactly as before.
+        let keys = LaunchCommand::Keys {
+            session: "koine-codex-x".into(),
+            input: vec![Input::Text("2".into()), Input::Key(NamedKey::Enter)],
+        };
+        assert_eq!(
+            serde_json::to_string(&keys).unwrap(),
+            r#"{"action":"keys","session":"koine-codex-x","input":[{"text":"2"},{"key":"enter"}]}"#
+        );
+        let info = LauncherInfo::default();
+        assert_eq!(
+            serde_json::to_string(&info).unwrap(),
+            r#"{"clients":[],"projects":[],"sessions":[],"terminal":"off"}"#
+        );
+        let old_screen = r#"{"session":"s","cols":80,"rows":24,"cursor_x":0,"cursor_y":0,"content":"x","at":"2026-12-30T08:00:00Z"}"#;
+        let screen: Screen = serde_json::from_str(old_screen).unwrap();
+        assert!(!screen.alternate && !screen.fitted && !screen.attached && screen.history == 0);
+        assert_eq!(serde_json::to_string(&screen).unwrap(), old_screen);
+    }
+
+    #[test]
+    fn new_commands_keys_and_features_read_back() {
+        for (json, command) in [
+            (
+                r#"{"action":"fit","session":"s","cols":46,"rows":30}"#,
+                LaunchCommand::Fit {
+                    session: "s".into(),
+                    cols: 46,
+                    rows: 30,
+                },
+            ),
+            (
+                r#"{"action":"unfit","session":"s"}"#,
+                LaunchCommand::Unfit {
+                    session: "s".into(),
+                },
+            ),
+            (
+                r#"{"action":"history","session":"s","request":"r-1","lines":200}"#,
+                LaunchCommand::History {
+                    session: "s".into(),
+                    request: "r-1".into(),
+                    lines: 200,
+                },
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<LaunchCommand>(json).unwrap(),
+                command
+            );
+            assert_eq!(serde_json::to_string(&command).unwrap(), json);
+        }
+        let input = [
+            Input::Key(NamedKey::Newline),
+            Input::Text("a".into()),
+            Input::Key(NamedKey::PageUp),
+            Input::Key(NamedKey::PageDown),
+            Input::Key(NamedKey::Enter),
+        ];
+        assert_eq!(
+            needed_features(&input),
+            [FEATURE_NEWLINE, FEATURE_PAGE_KEYS]
+        );
+        assert!(needed_features(&[Input::Key(NamedKey::Enter)]).is_empty());
+        let info: LauncherInfo =
+            serde_json::from_str(r#"{"features":["fit","later"],"newline_clients":["codex"]}"#)
+                .unwrap();
+        assert!(
+            info.has(FEATURE_FIT) && !info.has(FEATURE_HISTORY),
+            "unknown features are kept, not fatal"
+        );
+    }
+
+    #[test]
+    fn a_history_is_never_taken_for_a_screen_nor_the_other_way() {
+        let history = ScreenHistory {
+            session: "s".into(),
+            request: "r".into(),
+            content: "a\nb".into(),
+            cols: 80,
+            lines: 1,
+            truncated: false,
+            alternate: false,
+            at: DateTime::UNIX_EPOCH,
+        };
+        let json = serde_json::to_vec(&history).unwrap();
+        assert!(serde_json::from_slice::<Screen>(&json).is_err());
+        let screen = r#"{"session":"s","cols":80,"rows":24,"cursor_x":0,"cursor_y":0,"content":"x","at":"2026-12-30T08:00:00Z"}"#;
+        assert!(serde_json::from_str::<ScreenHistory>(screen).is_err());
+    }
+
+    #[test]
+    fn fit_sizes_and_request_ids_have_limits() {
+        assert!(check_fit(FIT_MIN_COLS, FIT_MIN_ROWS).is_ok());
+        assert!(check_fit(FIT_MAX_COLS, FIT_MAX_ROWS).is_ok());
+        assert!(check_fit(FIT_MIN_COLS - 1, 30).is_err());
+        assert!(check_fit(80, FIT_MAX_ROWS + 1).is_err());
+        assert!(check_request("0f8c-11").is_ok());
+        assert!(check_request("").is_err());
+        assert!(check_request("a b").is_err());
+        assert!(check_request(&"a".repeat(MAX_REQUEST_CHARS + 1)).is_err());
     }
 }

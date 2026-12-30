@@ -100,7 +100,11 @@ impl Operator {
                     format!("{to} {session}"),
                 )
             }
-            LaunchCommand::Watch { .. } | LaunchCommand::Keys { .. } => {
+            LaunchCommand::Watch { .. }
+            | LaunchCommand::Keys { .. }
+            | LaunchCommand::Fit { .. }
+            | LaunchCommand::Unfit { .. }
+            | LaunchCommand::History { .. } => {
                 return Err(OperatorError::Invalid(
                     "terminal commands are not sent as messages".into(),
                 ));

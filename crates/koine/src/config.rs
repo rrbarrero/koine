@@ -113,6 +113,12 @@ pub struct LauncherArgs {
     /// lets whoever holds the panel run anything as this user).
     #[arg(long, env = "KOINE_LAUNCHER_TERMINAL", value_enum, default_value_t = TerminalArg::Off)]
     pub terminal: TerminalArg,
+    /// Start Codex on the alternate screen, as it starts by default. Without
+    /// this the launcher starts it with `--no-alt-screen` (when the
+    /// installed Codex knows it), so its conversation stays in the session's
+    /// history for the panel and for whoever attaches.
+    #[arg(long, env = "KOINE_LAUNCHER_CODEX_ALT_SCREEN")]
+    pub codex_alt_screen: bool,
 }
 
 /// `koine launcher --terminal`.

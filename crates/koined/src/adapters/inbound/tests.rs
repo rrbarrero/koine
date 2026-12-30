@@ -4124,6 +4124,7 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
             started_at: chrono::DateTime::UNIX_EPOCH,
         }],
         terminal: Default::default(),
+        ..Default::default()
     };
     api.live.apply(CardChange::Updated(Box::new(card(
         "cachyos-launcher",
@@ -4286,6 +4287,7 @@ async fn the_panel_watches_and_types_into_a_terminal_only_as_the_host_allows() {
                 started_at: chrono::DateTime::UNIX_EPOCH,
             }],
             terminal,
+            ..Default::default()
         }),
         quota: None,
         os: None,
@@ -4338,6 +4340,10 @@ async fn the_panel_watches_and_types_into_a_terminal_only_as_the_host_allows() {
             cursor_y: 0,
             content: text.into(),
             at: chrono::DateTime::UNIX_EPOCH,
+            alternate: false,
+            history: 0,
+            fitted: false,
+            attached: false,
         })
         .unwrap()
     };

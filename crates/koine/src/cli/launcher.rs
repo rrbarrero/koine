@@ -24,7 +24,9 @@ use crate::adapters::profiles::ProfileDir;
 use crate::adapters::tls;
 use crate::adapters::tmux::Tmux;
 use crate::app::intake::{Intake, VerifyMode};
-use crate::app::launcher::{Launcher, ProjectFinder, installed_clients};
+use crate::app::launcher::{
+    Fitting, Launcher, ProjectFinder, codex_off_alt_screen, installed_clients,
+};
 use crate::config::{LauncherArgs, VERSION};
 use crate::ports::BusPort;
 
@@ -32,9 +34,12 @@ use crate::ports::BusPort;
 pub async fn run(args: &LauncherArgs, journal: &Journal) -> anyhow::Result<()> {
     tls::install_crypto_provider();
     let tmux = Arc::new(Tmux::new(args.tmux.clone()).context("koine launcher needs tmux")?);
-    let clients = installed_clients(std::env::var_os("PATH").as_deref());
+    let mut clients = installed_clients(std::env::var_os("PATH").as_deref());
     if clients.is_empty() {
         bail!("no client found on PATH (looked for codex, claude, agy and opencode)");
+    }
+    if !args.codex_alt_screen {
+        codex_off_alt_screen(&mut clients, help_of);
     }
     let roots = args
         .roots
@@ -127,6 +132,35 @@ pub async fn run(args: &LauncherArgs, journal: &Journal) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What `exe --help` prints, if it answers within a few seconds.
+fn help_of(exe: &str) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(exe)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
+    Some(out)
+}
+
 /// How often a watched session's screen is read; it is published only when
 /// it changed.
 const FRAME_EVERY: Duration = Duration::from_millis(250);
@@ -137,6 +171,8 @@ struct Watched {
     until: tokio::time::Instant,
     /// Digest of the last screen published; `None` sends the next one.
     last: Option<[u8; 32]>,
+    /// Until when it keeps the panel's size, unless the panel asks again.
+    fit_until: Option<tokio::time::Instant>,
 }
 
 /// Carries out the operator's commands from `rx` and keeps the card in
@@ -158,6 +194,8 @@ pub async fn serve(
     let mut frames = tokio::time::interval(FRAME_EVERY);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut watching: HashMap<String, Watched> = HashMap::new();
+    // No fit outlives the launcher that made it.
+    restore_fitted(&launcher).await;
     tokio::pin!(stop);
     loop {
         tokio::select! {
@@ -176,6 +214,10 @@ pub async fn serve(
                     tracing::warn!(from = %msg.envelope.from, "refused a command not signed by the operator");
                     continue;
                 }
+                if let LaunchCommand::Fit { .. } | LaunchCommand::Unfit { .. } | LaunchCommand::History { .. } = &command {
+                    terminal_command(&bus, &launcher, &mut watching, command).await?;
+                    continue;
+                }
                 // Terminal commands are not answered: the screen is the answer.
                 if let LaunchCommand::Watch { session } | LaunchCommand::Keys { session, .. } = &command {
                     let session = session.clone();
@@ -185,7 +227,7 @@ pub async fn serve(
                         Err(reason) => tracing::warn!(%session, "refused a terminal command: {reason}"),
                         Ok(_) => {
                             let lease = tokio::time::Instant::now() + Duration::from_secs(WATCH_LEASE_SECS);
-                            let watched = watching.entry(session).or_insert(Watched { until: lease, last: None });
+                            let watched = watching.entry(session).or_insert(Watched { until: lease, last: None, fit_until: None });
                             watched.last = None;
                             if matches!(msg.envelope.launch, Some(LaunchCommand::Watch { .. })) {
                                 watched.until = lease;
@@ -209,6 +251,92 @@ pub async fn serve(
             () = &mut stop => break,
         }
     }
+    restore_fitted(&launcher).await;
+    Ok(())
+}
+
+/// Gives back their own size to the launcher's fitted sessions.
+async fn restore_fitted(launcher: &Arc<Launcher>) {
+    let worker = launcher.clone();
+    if let Ok(restored) = tokio::task::spawn_blocking(move || worker.restore_fitted()).await {
+        for session in restored {
+            tracing::info!(%session, "gave the session back its own size");
+        }
+    }
+}
+
+/// Carries out a fit, an unfit or a history request. None is answered as a
+/// message: the screen, or the history on the screen topic, is the answer.
+async fn terminal_command(
+    bus: &MqttBus,
+    launcher: &Arc<Launcher>,
+    watching: &mut HashMap<String, Watched>,
+    command: LaunchCommand,
+) -> anyhow::Result<()> {
+    let worker = launcher.clone();
+    let lease = tokio::time::Instant::now() + Duration::from_secs(WATCH_LEASE_SECS);
+    match command {
+        LaunchCommand::Fit {
+            session,
+            cols,
+            rows,
+        } => {
+            let outcome = tokio::task::spawn_blocking({
+                let session = session.clone();
+                move || worker.fit(&session, cols, rows)
+            })
+            .await?;
+            match outcome {
+                Err(reason) => tracing::warn!(%session, "refused to fit a session: {reason}"),
+                Ok(fitting) => {
+                    let watched = watching.entry(session).or_insert(Watched {
+                        until: lease,
+                        last: None,
+                        fit_until: None,
+                    });
+                    watched.last = None;
+                    watched.fit_until = (fitting == Fitting::Fitted).then_some(lease);
+                }
+            }
+        }
+        LaunchCommand::Unfit { session } => {
+            let outcome = tokio::task::spawn_blocking({
+                let session = session.clone();
+                move || worker.unfit(&session)
+            })
+            .await?;
+            if let Err(reason) = outcome {
+                tracing::warn!(%session, "could not restore a session: {reason}");
+            }
+            if let Some(watched) = watching.get_mut(&session) {
+                watched.fit_until = None;
+                watched.last = None;
+            }
+        }
+        LaunchCommand::History {
+            session,
+            request,
+            lines,
+        } => {
+            let outcome = tokio::task::spawn_blocking({
+                let session = session.clone();
+                move || worker.history(&session, &request, lines)
+            })
+            .await?;
+            match outcome {
+                Err(reason) => tracing::warn!(%session, "refused a history request: {reason}"),
+                Ok(history) => {
+                    if let Err(e) = bus.publish_screen_history(&history).await {
+                        tracing::warn!(%session, "could not publish the history: {e:#}");
+                    }
+                }
+            }
+        }
+        LaunchCommand::Start { .. }
+        | LaunchCommand::Stop { .. }
+        | LaunchCommand::Watch { .. }
+        | LaunchCommand::Keys { .. } => {}
+    }
     Ok(())
 }
 
@@ -220,7 +348,20 @@ async fn publish_screens(
     watching: &mut HashMap<String, Watched>,
 ) {
     let now = tokio::time::Instant::now();
-    watching.retain(|_, w| w.until > now);
+    // A fit nobody renewed ends: the panel went away.
+    let ended: Vec<String> = watching
+        .iter()
+        .filter(|(_, w)| w.fit_until.is_some_and(|t| t <= now))
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in ended {
+        unfit(launcher, &name).await;
+        if let Some(w) = watching.get_mut(&name) {
+            w.fit_until = None;
+            w.last = None;
+        }
+    }
+    watching.retain(|_, w| w.until > now || w.fit_until.is_some());
     let names: Vec<String> = watching.keys().cloned().collect();
     let worker = launcher.clone();
     let Ok(screens) = tokio::task::spawn_blocking(move || {
@@ -249,6 +390,15 @@ async fn publish_screens(
         let Some(watched) = watching.get_mut(&name) else {
             continue;
         };
+        // Someone attached on the host: tmux's hook already gave them the
+        // session at their size; the mark and the hook go too.
+        if screen.attached && watched.fit_until.is_some() {
+            watched.fit_until = None;
+            unfit(launcher, &name).await;
+        }
+        if watched.until <= now {
+            continue;
+        }
         if watched.last == Some(digest) {
             continue;
         }
@@ -259,13 +409,29 @@ async fn publish_screens(
     }
 }
 
-/// What tells two screens apart: their contents, cursor and size.
+async fn unfit(launcher: &Arc<Launcher>, session: &str) {
+    let worker = launcher.clone();
+    let name = session.to_owned();
+    match tokio::task::spawn_blocking(move || worker.unfit(&name)).await {
+        Ok(Ok(())) => tracing::info!(%session, "gave the session back its own size"),
+        Ok(Err(reason)) => tracing::warn!(%session, "could not restore a session: {reason}"),
+        Err(e) => tracing::warn!(%session, "could not restore a session: {e}"),
+    }
+}
+
+/// What tells two screens apart: their contents, cursor, size and state.
 fn digest(screen: &Screen) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(screen.content.as_bytes());
     for n in [screen.cols, screen.rows, screen.cursor_x, screen.cursor_y] {
         h.update(n.to_le_bytes());
     }
+    h.update(screen.history.to_le_bytes());
+    h.update([
+        u8::from(screen.alternate),
+        u8::from(screen.fitted),
+        u8::from(screen.attached),
+    ]);
     h.finalize().into()
 }
 

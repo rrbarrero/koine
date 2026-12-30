@@ -1,7 +1,7 @@
 # Crates the pure domain must never depend on (see the architecture rules).
 FORBIDDEN_DOMAIN_DEPS := tokio rmcp rumqttc reqwest axum hyper rusqlite sqlx
 
-.PHONY: css check-css check fmt clippy test smoke-koined check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password reset-totp push-key
+.PHONY: css check-css check fmt clippy test test-tmux smoke-koined check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password reset-totp push-key
 
 check: fmt clippy test check-deps
 
@@ -21,6 +21,11 @@ clippy:
 
 test:
 	cargo test --locked
+
+# The launcher's tmux adapter against a real tmux, each test on its own
+# server (tmux -L), never the user's. Needs tmux and script (util-linux).
+test-tmux:
+	cargo test --locked -p koine --lib adapters::tmux::tests::real -- --ignored --test-threads=1
 
 # koined built together with koine, as the release builds it (one cargo
 # invocation unifies their features), must still start.

@@ -6,6 +6,19 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Launcher: fits a watched session to the phone's screen while the panel
+  asks, and gives it back its own size when the panel stops asking (30 s),
+  when the launcher restarts or as soon as someone attaches on the host;
+  never while someone is attached. Sends a session's history on request,
+  types Control-J (a line break that does not send) and Page Up/Down, and
+  announces all of it on its card, so older panels and koined are not
+  affected. Needs `--terminal control` (history: `view`); fitting needs
+  tmux 3.0.
+- Launcher: Codex starts with `--no-alt-screen`, so its conversation stays
+  in the session's history; `--codex-alt-screen` turns it off.
+
 ## [0.32.0] - 2026-12-30
 
 ### Added

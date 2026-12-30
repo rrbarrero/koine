@@ -706,7 +706,12 @@ The launcher needs tmux and an enrolled machine. It creates its own agent,
   opens `opencode -s <id>` on it: messages arrive there and the window shows
   them. A project that already has conversations opens as usual. Sessions
   you open yourself start as before: in OpenCode, messages wait until you
-  type the first prompt;
+  type the first prompt. Codex starts with `--no-alt-screen`, so its
+  conversation stays in the tmux history, for the panel's **History** and
+  for whoever attaches (who also sees Codex without its full-screen mode).
+  `--codex-alt-screen` (or `KOINE_LAUNCHER_CODEX_ALT_SCREEN=true`) starts it
+  as it starts by default; a Codex that does not know the flag starts
+  without it;
 - **projects** where an agent already ran on this host, plus, with `--root
   <dir>` (repeatable), the Git worktrees below that directory.
 
