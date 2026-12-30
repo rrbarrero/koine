@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -75,6 +78,7 @@ import dev.koine.android.R
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatTarget
+import dev.koine.android.data.model.UnansweredConfirmation
 import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.data.waiting.WaitingLogic
 import dev.koine.android.ui.components.WaitingAlertCard
@@ -106,6 +110,15 @@ fun ApprovalsScreen(
     onDeny: (ApprovalItem, String?) -> Unit,
     onDismissError: () -> Unit,
     waitingAlerts: List<WaitingAlert> = emptyList(),
+    unansweredConfirmations: List<UnansweredConfirmation> = emptyList(),
+    retryingUnansweredIds: Set<String> = emptySet(),
+    dismissingUnansweredIds: Set<String> = emptySet(),
+    unansweredErrorMessage: String? = null,
+    focusUnansweredSection: Boolean = false,
+    onConsumedFocusUnanswered: () -> Unit = {},
+    onDismissUnansweredError: () -> Unit = {},
+    onRetryUnanswered: (UnansweredConfirmation) -> Unit = {},
+    onDismissUnanswered: (UnansweredConfirmation) -> Unit = {},
     onOpenChat: (ChatTarget.Agent) -> Unit = {},
     extraSections: (LazyListScope.() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -113,6 +126,9 @@ fun ApprovalsScreen(
     val colors = KoineTheme.colors
     var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var pendingDenyTarget by remember { mutableStateOf<ApprovalItem?>(null) }
+    var pendingDismissUnanswered by remember { mutableStateOf<UnansweredConfirmation?>(null) }
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(approvals.isNotEmpty()) {
         while (approvals.isNotEmpty()) {
@@ -146,7 +162,21 @@ fun ApprovalsScreen(
         }
     }
 
+    LaunchedEffect(focusUnansweredSection, unansweredConfirmations.size) {
+        if (focusUnansweredSection && unansweredConfirmations.isNotEmpty()) {
+            // Compute index of unanswered_section_header in LazyColumn:
+            // header_summary (1) + error_banner (0..1) + displayItems (size) + waitingAlerts (0 or 1+size)
+            val idx = 1 +
+                (if (errorMessage != null) 1 else 0) +
+                displayItems.size +
+                (if (waitingAlerts.isNotEmpty()) 1 + waitingAlerts.size else 0)
+            listState.animateScrollToItem(idx)
+            onConsumedFocusUnanswered()
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas),
@@ -244,32 +274,57 @@ fun ApprovalsScreen(
             }
         }
 
-        if (waitingAlerts.isNotEmpty()) {
-            waitingAlertsSection(
-                waitingAlerts = waitingAlerts,
-                cards = cards,
-                hostLabels = hostLabels,
-                nowMs = nowEpochMs,
-                onOpenChat = onOpenChat,
-            )
-        }
-
-        if (isLoading && approvals.isEmpty() && waitingAlerts.isEmpty()) {
+        val nothingToShow = displayItems.isEmpty() && waitingAlerts.isEmpty() && unansweredConfirmations.isEmpty()
+        if (isLoading && nothingToShow) {
             items(2, key = { "skeleton_$it" }) {
                 ApprovalSkeletonCard()
             }
-        } else if (displayItems.isEmpty() && waitingAlerts.isEmpty()) {
+        } else if (nothingToShow) {
             item(key = "empty_state") {
                 ApprovalsEmptyState()
             }
-        } else if (displayItems.isNotEmpty()) {
-            items(displayItems, key = { it.approval.id }) { item ->
-                ApprovalCard(
-                    display = item,
-                    nowEpochMs = nowEpochMs,
-                    isDeciding = item.approval.id in decidingIds,
-                    onApprove = { onApprove(item.approval) },
-                    onRequestDeny = { pendingDenyTarget = item.approval },
+        } else {
+            if (displayItems.isNotEmpty()) {
+                items(displayItems, key = { it.approval.id }) { item ->
+                    ApprovalCard(
+                        display = item,
+                        nowEpochMs = nowEpochMs,
+                        isDeciding = item.approval.id in decidingIds,
+                        onApprove = { onApprove(item.approval) },
+                        onRequestDeny = { pendingDenyTarget = item.approval },
+                    )
+                }
+            }
+
+            if (waitingAlerts.isNotEmpty()) {
+                waitingAlertsSection(
+                    waitingAlerts = waitingAlerts,
+                    cards = cards,
+                    hostLabels = hostLabels,
+                    nowMs = nowEpochMs,
+                    onOpenChat = onOpenChat,
+                )
+            }
+
+            if (unansweredConfirmations.isNotEmpty()) {
+                unansweredConfirmationsSection(
+                    items = unansweredConfirmations,
+                    cards = cards,
+                    hostLabels = hostLabels,
+                    retryingIds = retryingUnansweredIds,
+                    dismissingIds = dismissingUnansweredIds,
+                    errorMessage = unansweredErrorMessage,
+                    nowMs = nowEpochMs,
+                    onDismissError = onDismissUnansweredError,
+                    onRetry = onRetryUnanswered,
+                    onJumpToApproval = { targetId ->
+                        val approvalIdx = displayItems.indexOfFirst { it.approval.id == targetId }
+                        if (approvalIdx >= 0) {
+                            val listIdx = 1 + (if (errorMessage != null) 1 else 0) + approvalIdx
+                            coroutineScope.launch { listState.animateScrollToItem(listIdx) }
+                        }
+                    },
+                    onRequestDismiss = { pendingDismissUnanswered = it },
                 )
             }
         }
@@ -297,6 +352,17 @@ fun ApprovalsScreen(
             onConfirm = { reason ->
                 pendingDenyTarget = null
                 onDeny(target, reason)
+            },
+        )
+    }
+
+    val toDismiss = pendingDismissUnanswered
+    if (toDismiss != null) {
+        DismissUnansweredConfirmDialog(
+            onDismiss = { pendingDismissUnanswered = null },
+            onConfirm = {
+                pendingDismissUnanswered = null
+                onDismissUnanswered(toDismiss)
             },
         )
     }

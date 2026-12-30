@@ -441,6 +441,15 @@ class MainActivity : FragmentActivity() {
                                     roleSaveErrorMessage = state.roleSaveErrorMessage,
                                     waitingAlerts = state.waitingAlerts,
                                     waitingSupported = state.waitingSupported,
+                                    unansweredConfirmations = state.unansweredConfirmations,
+                                    retryingUnansweredIds = state.retryingUnansweredIds,
+                                    dismissingUnansweredIds = state.dismissingUnansweredIds,
+                                    unansweredErrorMessage = state.unansweredActionErrorMessage,
+                                    focusUnansweredSection = state.focusUnansweredSection,
+                                    onConsumedFocusUnanswered = viewModel::consumeFocusUnansweredSection,
+                                    onDismissUnansweredError = viewModel::dismissUnansweredError,
+                                    onRetryUnanswered = viewModel::retryUnansweredConfirmation,
+                                    onDismissUnanswered = viewModel::dismissUnansweredConfirmation,
                                     onSelectTab = viewModel::selectTab,
                                     onRefreshApprovals = viewModel::refreshApprovals,
                                     onApprove = viewModel::approve,
@@ -566,7 +575,13 @@ class MainActivity : FragmentActivity() {
                     ?: chatId.substringAfter(':', chatId)
                 viewModel.queueOpenChat(ChatTarget.Group(chatId, ns, name), initialDraft = draftText)
             }
-            tab == "approvals" -> viewModel.queueSelectTabFromNotification(dev.koine.android.ui.MainTab.Approvals)
+            tab == "approvals" -> {
+                val focusUnanswered = intent.getStringExtra(KoineNotificationHelper.EXTRA_FOCUS_SECTION) == "unanswered"
+                viewModel.queueSelectTabFromNotification(
+                    dev.koine.android.ui.MainTab.Approvals,
+                    focusUnanswered = focusUnanswered,
+                )
+            }
             tab == "chats" -> viewModel.queueSelectTabFromNotification(dev.koine.android.ui.MainTab.Chats)
             tab == "proposals" -> viewModel.queueOpenProposalsFromNotification()
         }

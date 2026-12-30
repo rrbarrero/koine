@@ -5,6 +5,8 @@ import android.app.NotificationManager
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.service.notification.StatusBarNotification
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -180,6 +182,7 @@ class Android090WaitingTest {
                     onRefresh = {},
                     onOpenChat = { openedTarget = it },
                     onOpenApprovals = {},
+                    modifier = Modifier.statusBarsPadding(),
                 )
             }
         }
@@ -262,6 +265,7 @@ class Android090WaitingTest {
                     onDismissError = {},
                     waitingAlerts = sampleWaiting,
                     onOpenChat = { openedTarget = it },
+                    modifier = Modifier.statusBarsPadding(),
                 )
             }
         }

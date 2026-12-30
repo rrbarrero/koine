@@ -58,6 +58,7 @@ import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.RoleRecord
+import dev.koine.android.data.model.UnansweredConfirmation
 import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.ui.agents.AgentsScreen
 import dev.koine.android.ui.approvals.ApprovalsScreen
@@ -98,6 +99,15 @@ fun MainShell(
     roleSaveErrorMessage: String? = null,
     waitingAlerts: List<WaitingAlert> = emptyList(),
     waitingSupported: Boolean = false,
+    unansweredConfirmations: List<UnansweredConfirmation> = emptyList(),
+    retryingUnansweredIds: Set<String> = emptySet(),
+    dismissingUnansweredIds: Set<String> = emptySet(),
+    unansweredErrorMessage: String? = null,
+    focusUnansweredSection: Boolean = false,
+    onConsumedFocusUnanswered: () -> Unit = {},
+    onDismissUnansweredError: () -> Unit = {},
+    onRetryUnanswered: (UnansweredConfirmation) -> Unit = {},
+    onDismissUnanswered: (UnansweredConfirmation) -> Unit = {},
     onSelectTab: (MainTab) -> Unit,
     onRefreshApprovals: () -> Unit,
     onApprove: (ApprovalItem) -> Unit,
@@ -276,7 +286,7 @@ fun MainShell(
                         unselectedTextColor = colors.mutedForeground,
                     )
 
-                    val pendingCount = approvals.size + waitingAlerts.size
+                    val pendingCount = approvals.size + waitingAlerts.size + unansweredConfirmations.size
                     val badgeCd = if (pendingCount > 0) {
                         stringResource(R.string.nav_approvals_badge_cd, pendingCount)
                     } else {
@@ -362,6 +372,15 @@ fun MainShell(
                     onDeny = onDeny,
                     onDismissError = onDismissError,
                     waitingAlerts = waitingAlerts,
+                    unansweredConfirmations = unansweredConfirmations,
+                    retryingUnansweredIds = retryingUnansweredIds,
+                    dismissingUnansweredIds = dismissingUnansweredIds,
+                    unansweredErrorMessage = unansweredErrorMessage,
+                    focusUnansweredSection = focusUnansweredSection,
+                    onConsumedFocusUnanswered = onConsumedFocusUnanswered,
+                    onDismissUnansweredError = onDismissUnansweredError,
+                    onRetryUnanswered = onRetryUnanswered,
+                    onDismissUnanswered = onDismissUnanswered,
                     onOpenChat = onOpenChat,
                 )
                 MainTab.Chats -> ChatsListScreen(
