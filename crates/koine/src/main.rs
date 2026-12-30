@@ -522,8 +522,10 @@ async fn bridge(
             socket,
             Some(calls.clone()),
             (args.target == koine::config::Target::Antigravity).then(|| {
-                Arc::new(koine::adapters::own_pane::OwnPane::default())
-                    as Arc<dyn koine::adapters::own_pane::FindPane>
+                koine::adapters::approvals::Prompts {
+                    panes: Arc::new(koine::adapters::own_pane::OwnPane::default()),
+                    wait: Duration::from_secs(args.prompt_timeout),
+                }
             }),
         )?)
     } else {

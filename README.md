@@ -374,7 +374,8 @@ whether to trust the folder. It is told after two minutes.
 
 ### How an agent can be left waiting, and what koine does
 
-This is checked before each version. "From koine" means a session opened by a
+This is checked before each version; `make test-prompts` tries most of what is
+said here of Antigravity in a session from koine, against a pretend one. "From koine" means a session opened by a
 launcher with `--terminal control`; "alert" is the notice above.
 
 | What it waits for | From koine | Any other session |
@@ -651,8 +652,8 @@ launcher with `--terminal control` opened the session. The bridge reads the
 client's own tmux pane. If the only prompt there is for exactly the command
 that the hook saw, it asks you. With your answer it moves the mark to the
 plain Yes or No, checks it and presses Enter; never an "always". Answered in
-the terminal first, the request is withdrawn; with no answer in time, it says
-No. One about the very call you had approved in the panel is answered Yes
+the terminal first, the request is withdrawn; with no answer in time (590
+seconds, or `--prompt-timeout`), it says No. One about the very call you had approved in the panel is answered Yes
 without asking you again. The text of the screen does not leave the machine. A prompt takes no
 reason, so koined sends yours to the agent as a message (not with
 `KOINED_CONFIRMATIONS=off`). What it does not recognise, a question, an edit or
@@ -1398,6 +1399,7 @@ through. See `koine bridge --help`.
 ```sh
 make check      # fmt, clippy, tests, architecture rules
 make test-e2e   # start the dev stack in Docker and run the end-to-end tests
+make test-prompts   # only the one of how an agent can be left waiting (tmux, python3)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

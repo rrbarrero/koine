@@ -81,6 +81,9 @@ jobs:
       - name: End-to-end tests on Gitea
         if: github.server_url != 'https://github.com'
         run: bash scripts/test-e2e-gitea.sh
+      - name: tmux, for the prompts test
+        if: github.server_url == 'https://github.com'
+        run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
       - run: make test-e2e
         if: github.server_url == 'https://github.com'
       - name: Stack logs

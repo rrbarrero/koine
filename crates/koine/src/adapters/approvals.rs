@@ -908,6 +908,14 @@ impl Drop for ApprovalSocket {
     }
 }
 
+/// The prompts of the client's own terminal, for the operator.
+pub struct Prompts {
+    /// Where they show.
+    pub panes: Arc<dyn FindPane>,
+    /// How long the operator has for each.
+    pub wait: Duration,
+}
+
 /// Serves Antigravity hooks with the bridge's approval client.
 pub struct ApprovalBridge {
     client: ApprovalClient,
@@ -942,22 +950,22 @@ impl ApprovalBridge {
         Self::serve_with(client, socket, None, None)
     }
 
-    /// [`Self::serve`], and tells `calls` of the client's. With `panes`,
-    /// the prompts they find there go to the operator too.
+    /// [`Self::serve`], and tells `calls` of the client's. With
+    /// `prompts`, those go to the operator too.
     pub fn serve_with(
         client: ApprovalClient,
         socket: ApprovalSocket,
         calls: Option<Calls>,
-        panes: Option<Arc<dyn FindPane>>,
+        prompts: Option<Prompts>,
     ) -> anyhow::Result<ApprovalServer> {
         let bridge = Arc::new(Self {
             client,
             calls: calls.clone(),
         });
         Ok(ApprovalServer(tokio::spawn(async move {
-            match calls.zip(panes) {
-                Some((calls, panes)) => {
-                    let prompts = bridge.clone().ask_prompts(calls, panes);
+            match calls.zip(prompts) {
+                Some((calls, prompts)) => {
+                    let prompts = bridge.clone().ask_prompts(calls, prompts);
                     tokio::join!(bridge.run(socket), prompts);
                 }
                 None => bridge.run(socket).await,
@@ -1091,7 +1099,8 @@ impl ApprovalBridge {
 
     /// Takes to the operator the command prompts of the client's own pane,
     /// one at a time, as there is one on screen, and types the answer.
-    async fn ask_prompts(self: Arc<Self>, calls: Calls, panes: Arc<dyn FindPane>) {
+    async fn ask_prompts(self: Arc<Self>, calls: Calls, prompts: Prompts) {
+        let Prompts { panes, wait } = prompts;
         let mut tick = tokio::time::interval(PROMPT_EVERY);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -1120,7 +1129,7 @@ impl ApprovalBridge {
             let done = if call.approved {
                 type_answer(&panes, call, true).await
             } else {
-                self.ask_prompt(call, &calls, &panes).await
+                self.ask_prompt(call, &calls, &panes, wait).await
             };
             if let Err(e) = done {
                 tracing::warn!("a prompt of {} stays in its terminal: {e:#}", call.tool);
@@ -1138,9 +1147,9 @@ impl ApprovalBridge {
         call: &Call,
         calls: &Calls,
         panes: &Arc<dyn FindPane>,
+        wait: Duration,
     ) -> anyhow::Result<()> {
         let command = call.exact.clone().context("no command")?;
-        let wait = Duration::from_secs(MAX_WAIT_SECONDS);
         let review = Review {
             conversation: call.conversation.clone(),
             tool: call.tool.clone(),

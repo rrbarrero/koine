@@ -1547,6 +1547,13 @@ impl prompt::Pane for Arc<FakePane> {
     }
 }
 
+fn prompts(panes: Arc<dyn FindPane>) -> Prompts {
+    Prompts {
+        panes,
+        wait: Duration::from_secs(60),
+    }
+}
+
 struct FakeFinder(Arc<FakePane>);
 
 impl FindPane for FakeFinder {
@@ -1614,7 +1621,8 @@ async fn a_prompt_in_its_terminal_goes_to_the_operator_and_the_answer_is_typed()
         let finder: Arc<dyn FindPane> = Arc::new(FakeFinder(pane.clone()));
         let socket = ApprovalSocket::bind(dir.path()).unwrap();
         let _bridge =
-            ApprovalBridge::serve_with(client, socket, Some(calls.clone()), Some(finder)).unwrap();
+            ApprovalBridge::serve_with(client, socket, Some(calls.clone()), Some(prompts(finder)))
+                .unwrap();
         // Another command is open: it is not the one on screen.
         for (id, command) in [("t0", "rm -rf build"), ("t1", "ls -la")] {
             calls.open(Call {
@@ -1661,7 +1669,8 @@ async fn what_was_approved_in_the_panel_is_not_asked_twice() {
     let finder: Arc<dyn FindPane> = Arc::new(FakeFinder(pane.clone()));
     let socket = ApprovalSocket::bind(dir.path()).unwrap();
     let _bridge =
-        ApprovalBridge::serve_with(client, socket, Some(calls.clone()), Some(finder)).unwrap();
+        ApprovalBridge::serve_with(client, socket, Some(calls.clone()), Some(prompts(finder)))
+            .unwrap();
     let open = |id: &str, command: &str, approved: bool| {
         calls.open(Call {
             id: id.into(),
@@ -1695,7 +1704,8 @@ async fn what_was_approved_in_the_panel_is_not_asked_twice() {
     let finder: Arc<dyn FindPane> = Arc::new(FakeFinder(pane.clone()));
     let socket = ApprovalSocket::bind(dir.path()).unwrap();
     let _again =
-        ApprovalBridge::serve_with(client, socket, Some(calls.clone()), Some(finder)).unwrap();
+        ApprovalBridge::serve_with(client, socket, Some(calls.clone()), Some(prompts(finder)))
+            .unwrap();
     open("t2", "ls -la", true);
     tokio::time::timeout(Duration::from_secs(10), async {
         while pane.0.lock().unwrap().1.is_none() {

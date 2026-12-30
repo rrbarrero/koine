@@ -510,6 +510,11 @@ pub struct BridgeArgs {
     )]
     pub no_approvals: bool,
 
+    /// Antigravity: seconds the operator has to answer a prompt of the
+    /// client's terminal; then the bridge answers No.
+    #[arg(long, env = "KOINE_PROMPT_TIMEOUT", default_value_t = koine_protocol::approval::MAX_WAIT_SECONDS, value_parser = clap::value_parser!(u64).range(5..=koine_protocol::approval::MAX_WAIT_SECONDS))]
+    pub prompt_timeout: u64,
+
     /// Disable publishing client quota on the agent card.
     #[arg(long, env = "KOINE_NO_QUOTA")]
     pub no_quota: bool,

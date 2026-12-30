@@ -1,7 +1,7 @@
 # Crates the pure domain must never depend on (see the architecture rules).
 FORBIDDEN_DOMAIN_DEPS := tokio rmcp rumqttc reqwest axum hyper rusqlite sqlx
 
-.PHONY: css check-css check fmt clippy test test-tmux smoke-koined check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-e2e deploy update deploy-logs admin-password reset-totp push-key
+.PHONY: css check-css check fmt clippy test test-tmux smoke-koined check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-prompts test-e2e deploy update deploy-logs admin-password reset-totp push-key
 
 check: fmt clippy test check-deps
 
@@ -76,6 +76,12 @@ dev-logs:
 
 # The suites' namespaces are deleted afterwards, whatever the result; the
 # volume stays.
+# A pretend Antigravity in a real tmux, with a real launcher, bridge and
+# koined: needs tmux and python3.
+test-prompts: dev-up
+	cargo build --locked -p koine
+	cargo test --locked -p koine-e2e --test prompts -- --ignored --nocapture
+
 test-e2e: dev-up
 	cargo build --locked -p koine
 	status=0; \
@@ -85,6 +91,9 @@ test-e2e: dev-up
 	fi; \
 	if [ $$status -eq 0 ]; then \
 		cargo test --locked -p koine-e2e --test e2e -- --ignored --test-threads=1 || status=$$?; \
+	fi; \
+	if [ $$status -eq 0 ]; then \
+		cargo test --locked -p koine-e2e --test prompts -- --ignored --nocapture || status=$$?; \
 	fi; \
 	cargo test --locked -p koine-e2e --test cleanup -- --ignored --nocapture || [ $$status -ne 0 ] || status=1; \
 	exit $$status
