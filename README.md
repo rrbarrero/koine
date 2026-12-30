@@ -138,7 +138,7 @@ in the client hooks already configured (Codex's and Antigravity's), never
 permissions or allow lists, and lists the koine processes of this host that
 still run another version: it restarts nothing.
 
-The first time, from 0.33.0 or earlier, there is no `koine update` yet. Do
+The first time, from 0.33.2 or earlier, there is no `koine update` yet. Do
 that step by hand with plain commands, no `curl | sh` (`t` is
 `aarch64-unknown-linux-musl` on 64-bit ARM Linux, `aarch64-apple-darwin` on
 an Apple-silicon Mac, where `shasum -a 256 -c` replaces `sha256sum -c`):
@@ -151,7 +151,12 @@ sha256sum -c $a.tar.gz.sha256
 tar -xzf $a.tar.gz $a/koine
 $a/koine --version
 install -m 755 $a/koine "$(command -v koine)"
+koine update --hooks
 ```
+
+The last line refreshes the client hooks already configured, as `koine
+update` does after a change. On a machine with no `koine` yet, `command -v
+koine` is empty: give the folder instead (`~/.local/bin/koine`).
 
 **Allowing it to an agent.** Since `koine update` only goes forward and
 downloads only koine's own releases, a rule that allows it allows nothing
