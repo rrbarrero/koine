@@ -136,6 +136,38 @@ in the client hooks already configured (Codex's and Antigravity's), never
 permissions or allow lists, and lists the koine processes of this host that
 still run another version: it restarts nothing.
 
+The first time, from 0.33.0 or earlier, there is no `koine update` yet. Do
+that step by hand with plain commands, no `curl | sh` (`t` is
+`aarch64-unknown-linux-musl` on 64-bit ARM Linux, `aarch64-apple-darwin` on
+an Apple-silicon Mac, where `shasum -a 256 -c` replaces `sha256sum -c`):
+
+```sh
+v=0.34.0 t=x86_64-unknown-linux-musl a=koine-v$v-$t
+curl -fsSLO https://github.com/rrbarrero/koine/releases/download/v$v/$a.tar.gz
+curl -fsSLO https://github.com/rrbarrero/koine/releases/download/v$v/$a.tar.gz.sha256
+sha256sum -c $a.tar.gz.sha256
+tar -xzf $a.tar.gz $a/koine
+$a/koine --version
+install -m 755 $a/koine "$(command -v koine)"
+```
+
+**Allowing it to an agent.** A rule that allows `koine update` also allows
+`koine update --version <older> --allow-downgrade` and `koine update
+--rollback` without asking, so an agent could go back to a release with a
+known problem. In Codex the closest rules are below; a later `prompt` rule
+wins over `allow`, but a rule matches only a fixed prefix of the words and
+has no wildcard, so `koine update --version 0.32.0 --allow-downgrade` (the
+flag after a version) still runs without asking. Codex rules cannot express
+"`koine update` without `--allow-downgrade` anywhere"; checked with
+`codex execpolicy check`. Antigravity's `command(…)` matches prefixes the
+same way.
+
+```python
+# ~/.codex/rules/default.rules
+prefix_rule(pattern = ["koine", "update"], decision = "allow")
+prefix_rule(pattern = ["koine", "update", ["--rollback", "--allow-downgrade"]], decision = "prompt")
+```
+
 ### 3. Connect each machine once
 
 In the panel, open **Connect machine** and create an invitation. Then, on
