@@ -7301,8 +7301,7 @@ async function loadUnseen() {
 function unseenNotice(id, named = false) {
   const u = state.unseen.get(id);
   if (!u) return null;
-  const since = new Date(u.first).toDateString() === new Date().toDateString()
-    ? new Date(u.first).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : fmtTime(u.first);
+  const since = dayAndTime(u.first);
   return el("div", { class: "unseen", role: "status" },
     el("p", { class: "min-w-0 grow basis-60", text: `${u.count} ${u.count === 1 ? "request" : "requests"}${named ? ` of ${peerDisplayName(id)}` : ""} since ${since} did not reach you.` }),
     el("span", { class: "flex shrink-0 gap-2" },
