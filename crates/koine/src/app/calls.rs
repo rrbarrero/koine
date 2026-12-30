@@ -61,6 +61,13 @@ pub struct Call {
     /// The operator approved it in the panel.
     #[serde(default)]
     pub approved: bool,
+    /// The command as it is, to find its prompt on screen and to ask the
+    /// operator about it; never in what waits.
+    #[serde(default)]
+    pub exact: Option<String>,
+    /// Its directory.
+    #[serde(default)]
+    pub cwd: String,
 }
 
 /// Whether something the client started since a moment ago still runs.
@@ -75,6 +82,8 @@ struct Open {
     since: DateTime<Utc>,
     misses: u8,
     wait: Option<Wait>,
+    /// Its prompt is with the operator, as a request.
+    asked: bool,
 }
 
 #[derive(Default)]
@@ -129,6 +138,7 @@ impl Calls {
                     since,
                     misses: 0,
                     wait: None,
+                    asked: false,
                 });
             }
         });
@@ -161,6 +171,37 @@ impl Calls {
     pub fn keep_ending(&self, span: Duration) -> bool {
         let state = self.state.lock().expect("open calls");
         state.open.is_empty() && state.last_end.is_some_and(|at| at.elapsed() < span)
+    }
+
+    /// The commands open for `age` whose prompt nobody was asked about.
+    pub fn unasked(&self, age: Duration) -> Vec<Call> {
+        let state = self.state.lock().expect("open calls");
+        let of = |o: &&Open| !o.asked && o.call.exact.is_some() && o.at.elapsed() >= age;
+        state
+            .open
+            .iter()
+            .filter(of)
+            .map(|o| o.call.clone())
+            .collect()
+    }
+
+    /// Whether the operator is being asked about `id`: it does not wait in
+    /// the terminal alone meanwhile.
+    pub fn asked(&self, id: &str, asked: bool) {
+        self.change(|s| {
+            for open in s.open.iter_mut().filter(|o| o.call.id == id) {
+                open.asked = asked;
+                if asked {
+                    open.wait = None;
+                }
+            }
+        });
+    }
+
+    /// Whether the call `id` is open.
+    pub fn is_open(&self, id: &str) -> bool {
+        let state = self.state.lock().expect("open calls");
+        state.open.iter().any(|o| o.call.id == id)
     }
 
     /// Whether any is open.
@@ -209,6 +250,9 @@ impl Calls {
 }
 
 fn level(open: &mut Open, age: Duration, processes: &dyn Processes) -> Level {
+    if open.asked {
+        return Level::Nothing;
+    }
     let after = |limit: Duration, level| if age >= limit { level } else { Level::Nothing };
     if open.call.nature != Nature::Command {
         return after(SOON, Level::Told);
@@ -291,6 +335,8 @@ mod tests {
             command: Some("deploy --password hunter2".into()),
             nature,
             approved: false,
+            exact: Some("deploy --password hunter2".into()),
+            cwd: "/w".into(),
         }
     }
 
@@ -394,6 +440,22 @@ mod tests {
         b.calls.open(call("a", Nature::Asks));
         b.calls.stopped("c");
         assert!(!b.calls.any_open());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_the_operator_is_asked_about_does_not_wait_too() {
+        let mut b = Bench::new(2);
+        b.calls.open(call("a", Nature::Command));
+        b.run(25).await;
+        assert_eq!(b.told().len(), 1);
+        assert_eq!(b.calls.unasked(SOON).len(), 1);
+        b.calls.asked("a", true);
+        assert!(b.told().is_empty() && b.calls.unasked(SOON).is_empty());
+        b.run(30).await;
+        assert!(b.told().is_empty());
+        b.calls.asked("a", false);
+        b.run(5).await;
+        assert_eq!(b.told().len(), 1, "it could not be asked after all");
     }
 
     #[tokio::test(start_paused = true)]

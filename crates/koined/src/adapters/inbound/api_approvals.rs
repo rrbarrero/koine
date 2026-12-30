@@ -15,6 +15,7 @@ use super::api_admin::{admin_error, session};
 use super::api_attachments::{caller, unauthorized};
 use super::api_operator::{error, operator_error};
 use crate::app::confirmations::FOLLOWS;
+use crate::app::confirmations::unanswered::denial_text;
 use crate::app::operator::OperatorError;
 use crate::domain::approval::ApprovalStatus;
 use crate::ports::StoreError;
@@ -151,10 +152,21 @@ pub async fn decide(
     };
     match state
         .operator
-        .decide_approval(&actor, &id, input.approved, input.reason)
+        .decide_approval(&actor, &id, input.approved, input.reason.clone())
     {
         Ok(true) => {
             state.confirmations.decided(&id, input.approved, &actor);
+            // A prompt in a terminal hears only the No.
+            let reason = input
+                .reason
+                .filter(|r| !input.approved && !r.trim().is_empty());
+            if let Some((c, reason)) = state.confirmations.prompt(&id).zip(reason) {
+                let text = denial_text(&c, &reason);
+                let sent = state.operator.send(&actor, &c.agent, text, Vec::new());
+                if let Err(e) = sent.await {
+                    tracing::warn!("the reason of a denial did not reach the agent: {e}");
+                }
+            }
             no_store(StatusCode::NO_CONTENT)
         }
         Ok(false) => error(StatusCode::CONFLICT, "approval is no longer pending"),

@@ -6,6 +6,7 @@ pub mod inbox;
 pub mod instructions;
 pub mod intake;
 pub mod launcher;
+pub mod prompt;
 pub mod quota;
 pub mod reserve;
 pub mod role;

@@ -50,6 +50,11 @@ pub trait Terminals: Send + Sync {
     fn unfit(&self, _name: &str) -> anyhow::Result<()> {
         Ok(())
     }
+    /// Marks the session `name` as one whose prompts the panel may answer,
+    /// or takes the mark back.
+    fn let_answer(&self, _name: &str, _allowed: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// Sessions with a fit mark.
     fn fitted(&self) -> anyhow::Result<Vec<String>> {
         Ok(Vec::new())
@@ -488,6 +493,20 @@ impl Launcher {
             .collect()
     }
 
+    /// Says on each of its sessions whether the panel may answer their
+    /// prompts: while the launcher runs and lets the panel type.
+    pub fn let_answer(&self, running: bool) {
+        let Some(terminals) = &self.terminals else {
+            return;
+        };
+        let allowed = running && self.terminal_access().can_type();
+        for session in self.sessions.list().unwrap_or_default() {
+            if let Err(e) = terminals.let_answer(&session.name, allowed) {
+                tracing::debug!(session = %session.name, "could not mark it: {e:#}");
+            }
+        }
+    }
+
     /// Whether the panel may watch `session`.
     pub fn may_watch(&self, session: &str) -> Result<(), String> {
         self.terminals(TerminalAccess::can_view, "seeing")?;
@@ -585,6 +604,7 @@ impl Launcher {
         self.sessions
             .start(&name, &wanted, &argv)
             .map_err(|e| format!("could not open {}: {e:#}", client.name))?;
+        self.let_answer(true);
         tracing::info!(session = %name, project = %wanted.display(), "opened a session");
         Ok(format!(
             "Opened {} in {} (tmux session {name}). Its agent appears in the panel once it connects.",

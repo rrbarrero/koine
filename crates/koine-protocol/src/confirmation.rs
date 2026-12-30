@@ -114,6 +114,14 @@ pub struct ConfirmationReport {
     /// Why it stayed in the client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<Left>,
+    /// The call it is about, in the client: what was left to the client and
+    /// then asked of the operator is one entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    /// The request is a prompt already in the client's terminal, which only
+    /// takes a Yes or a No.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt: bool,
     /// What the client did once nobody answered the request in time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unanswered: Option<Unanswered>,

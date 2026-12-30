@@ -518,6 +518,10 @@ async fn bridge(
             client,
             socket,
             Some(calls.clone()),
+            (args.target == koine::config::Target::Antigravity).then(|| {
+                Arc::new(koine::adapters::own_pane::OwnPane::default())
+                    as Arc<dyn koine::adapters::own_pane::FindPane>
+            }),
         )?)
     } else {
         None

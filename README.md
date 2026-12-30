@@ -614,6 +614,20 @@ copies of it; if it fails, koined starts anyway, logs it and tries again on
 the next start. Outside Docker, `SQLITE_TMPDIR` chooses where one of those
 copies goes. Backups made before keep what they had.
 
+**Prompts in the terminal come to the panel too**, as one more request, when a
+launcher with `--terminal control` opened the session. The bridge reads the
+client's own tmux pane. If the only prompt there is for exactly the command
+that the hook saw, it asks you. With your answer it moves the mark to the
+plain Yes or No, checks it and presses Enter; never an "always". Answered in
+the terminal first, the request is withdrawn; with no answer in time, it says
+No. The text of the screen does not leave the machine. A prompt takes no
+reason, so koined sends yours to the agent as a message (not with
+`KOINED_CONFIRMATIONS=off`). What it does not recognise, a question, an edit or
+a command cut on screen, stays in the terminal and koine tells you. The
+launcher marks its sessions while it runs; a terminal of yours is never read
+nor typed into. Someone typing in the same pane at the very moment of the
+answer could still get in between.
+
 A request that nobody answers in time is **not run**, in any client: the agent
 is told so, to leave it as pending and go on with something else. It stays
 listed in **Tool approvals** and

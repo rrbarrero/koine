@@ -99,6 +99,12 @@ pub struct Confirmation {
     /// When the operator last asked the agent to try again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retried_at: Option<DateTime<Utc>>,
+    /// The call it is about, in the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    /// It is a prompt in the client's terminal: only Yes or No reaches it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt: bool,
     /// The later request for the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub again: Option<String>,
@@ -308,6 +314,8 @@ mod tests {
             ended_at: None,
             not_run: false,
             retried_at: None,
+            call: None,
+            prompt: false,
             again: None,
             asked: None,
             cut: false,

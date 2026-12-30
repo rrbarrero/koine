@@ -86,19 +86,41 @@ fn runs(all: &[Process], client: u32, me: u32, limit: Duration) -> Option<bool> 
 /// The processes of the client that started this bridge.
 pub struct ClientProcesses;
 
+fn read() -> Option<Vec<Process>> {
+    let output = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "etime=", "-o"])
+        .arg("comm=")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(parse(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// `from` and the processes it hangs from, nearest first.
+fn line(all: &[Process], from: u32) -> Vec<u32> {
+    let mut up = vec![from];
+    while let Some(p) = all.iter().find(|p| Some(&p.pid) == up.last()) {
+        if p.parent <= 1 || up.contains(&p.parent) {
+            break;
+        }
+        up.push(p.parent);
+    }
+    up
+}
+
+/// The processes this bridge hangs from: its client, and what started it.
+pub fn ancestors() -> Vec<u32> {
+    let client = std::os::unix::process::parent_id();
+    read().map_or_else(|| vec![client], |all| line(&all, client))
+}
+
 impl Processes for ClientProcesses {
     fn started_within(&self, age: Duration) -> Option<bool> {
-        let output = Command::new("ps")
-            .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "etime=", "-o"])
-            .arg("comm=")
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())?;
         runs(
-            &parse(&String::from_utf8_lossy(&output.stdout)),
+            &read()?,
             std::os::unix::process::parent_id(),
             std::process::id(),
             age + SLACK,
@@ -157,6 +179,12 @@ mod tests {
         let all = parse(MACOS);
         assert_eq!(all[1].name, "agy");
         assert_eq!(runs(&all, 100, 110, secs(30)), Some(false));
+    }
+
+    #[test]
+    fn a_process_hangs_from_the_ones_above_it() {
+        assert_eq!(line(&parse(LINUX), 120), [120, 100]);
+        assert_eq!(line(&parse(LINUX), 999), [999]);
     }
 
     #[test]

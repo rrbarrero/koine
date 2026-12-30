@@ -56,6 +56,10 @@ pub struct Review {
     pub expires_at: DateTime<Utc>,
     /// Why the client asks.
     pub why: Why,
+    /// The call in the client, if it has an id.
+    pub call: Option<String>,
+    /// The client already asks it in its terminal.
+    pub prompt: bool,
 }
 
 /// A request koined keeps for the operator. Dropped without a decision or
@@ -222,6 +226,15 @@ impl ApprovalClient {
         })
     }
 
+    /// Signs and sends `review`, of a prompt that is already in the client's
+    /// terminal. `None` when the panel does not manage it or it does not fit.
+    pub async fn submit_prompt(&self, review: Review) -> anyhow::Result<Option<Submitted>> {
+        if review.truncated || !self.manages(&review.conversation).await? {
+            return Ok(None);
+        }
+        self.send(review).await
+    }
+
     /// Signs and sends `review` whatever management says. `None` when it
     /// cannot go to the operator (no operator key yet, or not kept).
     async fn send(&self, review: Review) -> anyhow::Result<Option<Submitted>> {
@@ -325,6 +338,8 @@ impl ApprovalClient {
             shape: confirmation::shape(&review.tool, is_command.then_some(command)),
             why: review.why,
             left,
+            call: review.call.clone(),
+            prompt: review.prompt,
             unanswered: None,
         }
     }
@@ -440,6 +455,8 @@ impl crate::ports::OperatorApproval for ApprovalClient {
             cwd: cwd.into(),
             expires_at: chrono::Utc::now() + chrono::Duration::from_std(wait)?,
             why: Why::Unknown,
+            call: None,
+            prompt: false,
         };
         let Some(submitted) = self.send(review).await? else {
             return Ok(OperatorAnswer::None);

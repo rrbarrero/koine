@@ -2091,7 +2091,7 @@ async fn the_operator_hears_of_an_agent_that_may_be_stuck() {
     let socket = ApprovalSocket::prepare(Target::Antigravity, Some(dir.path()), dir.path())
         .unwrap()
         .unwrap();
-    let _bridge = ApprovalBridge::serve_with(client, socket, Some(calls)).unwrap();
+    let _bridge = ApprovalBridge::serve_with(client, socket, Some(calls), None).unwrap();
 
     let waiting = async |some: bool| {
         for _ in 0..200 {

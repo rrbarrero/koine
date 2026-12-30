@@ -248,6 +248,14 @@ impl Terminals for Tmux {
         })
     }
 
+    fn let_answer(&self, name: &str, allowed: bool) -> anyhow::Result<()> {
+        let target = format!("={name}:");
+        let mark = super::own_pane::ANSWERS_MARK;
+        let value = if allowed { "1" } else { "0" };
+        self.ok(&["set-option", "-t", &target, mark, value])
+            .map(drop)
+    }
+
     fn can_fit(&self) -> bool {
         self.fits
     }
@@ -681,6 +689,43 @@ mod tests {
             );
             assert!(!server.hooks(S).contains("client-attached[86]"));
             server.detach(S, client);
+        }
+
+        /// The prompt of a client, answered through tmux with its keys.
+        #[tokio::test]
+        #[ignore = "needs tmux (make test-tmux)"]
+        async fn a_prompt_is_answered_only_in_a_session_the_launcher_marked() {
+            use crate::adapters::own_pane::{FindPane, OwnPane};
+            use crate::app::prompt::{Prompt, answer};
+
+            const PROMPT: &str = "printf 'Requesting permission for:\\n  ls -la\\n\\nRun this \
+                command?\\n> 1. Yes, run command\\n  2. No, cancel\\n'; read x; clear; echo ran; sleep 60";
+            let server = Server::new();
+            let argv = ["sh", "-c", PROMPT].map(str::to_owned);
+            server.tmux.start(S, Path::new("/"), &argv).unwrap();
+            let pid = server.tmux.show(S, "#{pane_pid}").unwrap();
+            let find = |pid: u32| {
+                OwnPane {
+                    socket: Some(server.socket.clone()),
+                    client: Some(vec![pid]),
+                }
+                .find()
+            };
+            let pid = pid.parse().unwrap();
+            assert!(find(pid).is_none(), "no mark yet");
+            server.tmux.let_answer(S, true).unwrap();
+            assert!(find(1).is_none(), "another client's");
+            let pane = find(pid).unwrap();
+            for _ in 0..50 {
+                if Prompt::read(&pane.screen().unwrap()).is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            answer(&*pane, "ls -la", true).await.unwrap();
+            assert!(pane.screen().unwrap().contains("ran"));
+            server.tmux.let_answer(S, false).unwrap();
+            assert!(find(pid).is_none(), "the mark was taken back");
         }
 
         #[test]

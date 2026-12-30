@@ -1455,7 +1455,7 @@ async fn the_bridge_hears_when_calls_begin_and_end() {
     .unwrap();
     let calls = Calls::new(Waits::default());
     let socket = ApprovalSocket::bind(dir.path()).unwrap();
-    let _bridge = ApprovalBridge::serve_with(client, socket, Some(calls.clone())).unwrap();
+    let _bridge = ApprovalBridge::serve_with(client, socket, Some(calls.clone()), None).unwrap();
     let until = async |open: bool| {
         tokio::time::timeout(Duration::from_secs(5), async {
             while calls.any_open() != open {
@@ -1514,4 +1514,126 @@ fn a_call_is_followed_as_what_the_hook_answered() {
         call_event(&nameless),
         Some(CallEvent::Turn { .. })
     ));
+}
+
+/// A pane with a prompt for `ls -la`, answered with the keys.
+#[derive(Default)]
+struct FakePane(std::sync::Mutex<(usize, Option<bool>)>);
+
+impl prompt::Pane for Arc<FakePane> {
+    fn screen(&self) -> anyhow::Result<String> {
+        let state = self.0.lock().unwrap();
+        if state.1.is_some() {
+            return Ok("> ".into());
+        }
+        let mark = |i| if state.0 == i { '>' } else { ' ' };
+        Ok(format!(
+            "Requesting permission for:\n  ls -la\n\nRun this command?\n{} 1. Yes, run command\n{} 2. No, cancel\n",
+            mark(0),
+            mark(1)
+        ))
+    }
+    fn press(&self, key: prompt::Key) -> anyhow::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        match key {
+            prompt::Key::Down => state.0 = 1,
+            prompt::Key::Up => state.0 = 0,
+            prompt::Key::Enter => state.1 = Some(state.0 == 0),
+        }
+        Ok(())
+    }
+}
+
+struct FakeFinder(Arc<FakePane>);
+
+impl FindPane for FakeFinder {
+    fn find(&self) -> Option<Box<dyn prompt::Pane>> {
+        Some(Box::new(self.0.clone()))
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_in_its_terminal_goes_to_the_operator_and_the_answer_is_typed() {
+    use crate::app::waiting::Waits;
+    use axum::{Json, Router, extract::Path as Id, http::StatusCode, routing::get, routing::post};
+    use koine_protocol::approval::{ApprovalDecision, ApprovalMessage, SignedApproval};
+
+    for approved in [true, false] {
+        let operator = SigningKey::from_bytes(&[9; 32]);
+        let mut card = crate::testing::card(koine_protocol::OPERATOR_ID);
+        card.public_key = Some(operator.public_key());
+        let bus = Arc::new(crate::testing::FakeBus::new("me", vec![card]));
+        let me = bus.identity().clone();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let requests = asked.clone();
+        let router = Router::new()
+            .route(
+                "/api/v1/approvals/management",
+                get(|| async { Json(json!({"managed": true, "conversations": {}})) }),
+            )
+            .route(
+                "/api/v1/approvals",
+                post(move |Json(signed): Json<SignedApproval>| async move {
+                    if let ApprovalMessage::Request(r) = signed.message {
+                        requests.lock().unwrap().push(r.summary);
+                    }
+                    StatusCode::ACCEPTED
+                }),
+            )
+            .route(
+                "/api/v1/approvals/{id}",
+                get(move |Id(id): Id<String>| async move {
+                    Json(SignedApproval::new(
+                        ApprovalMessage::Decision(ApprovalDecision {
+                            id: koine_protocol::MessageId::parse(id).unwrap(),
+                            agent: me,
+                            approved,
+                            reason: None,
+                        }),
+                        &operator,
+                    ))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let http = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = directory();
+        let client = ApprovalClient::new(
+            crate::testing::http(),
+            &api,
+            Secret::new("test-token".into()),
+            SigningKey::from_bytes(&[3; 32]),
+            bus,
+        )
+        .unwrap();
+        let calls = Calls::new(Waits::default());
+        let pane = Arc::new(FakePane::default());
+        let finder: Arc<dyn FindPane> = Arc::new(FakeFinder(pane.clone()));
+        let socket = ApprovalSocket::bind(dir.path()).unwrap();
+        let _bridge =
+            ApprovalBridge::serve_with(client, socket, Some(calls.clone()), Some(finder)).unwrap();
+        // Another command is open: it is not the one on screen.
+        for (id, command) in [("t0", "rm -rf build"), ("t1", "ls -la")] {
+            calls.open(Call {
+                id: id.into(),
+                conversation: "c".into(),
+                tool: "run_command".into(),
+                command: None,
+                nature: Nature::Command,
+                approved: false,
+                exact: Some(command.into()),
+                cwd: "/w".into(),
+            });
+        }
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while pane.0.lock().unwrap().1.is_none() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("answered");
+        assert_eq!(pane.0.lock().unwrap().1, Some(approved));
+        assert_eq!(*asked.lock().unwrap(), ["ls -la"], "asked once, about it");
+        http.abort();
+    }
 }

@@ -429,3 +429,31 @@ async fn a_repeated_request_does_not_open_again_what_was_answered() {
     b.wait(301);
     assert!(b.ids().await.is_empty());
 }
+
+#[tokio::test]
+async fn the_reason_of_a_no_to_a_prompt_goes_in_a_message() {
+    let b = bus(true).await;
+    let id = b.ask(1, "ls").await;
+    let more = json!({
+        "request": id, "at": b.api.world.clock.now(), "tool": "run_command",
+        "client": "antigravity", "cwd": "", "why": "unknown", "call": "t1", "prompt": true,
+    });
+    let r = b.agent("POST", "/api/v1/confirmations", more).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    // agy only hears No, so the reason goes in a message.
+    let uri = format!("/api/v1/admin/approvals/{id}");
+    let no = json!({"approved": false, "reason": "use the mirror"});
+    assert_eq!(
+        post(&b.api, &b.s, &uri, no).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let told = b.told();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].contains("Reason: use the mirror") && told[0].contains("\nls\n"));
+    // Any other client gets it with the answer.
+    let id = b.ask(2, "ls").await;
+    let uri = format!("/api/v1/admin/approvals/{id}");
+    let no = json!({"approved": false, "reason": "no"});
+    post(&b.api, &b.s, &uri, no).await;
+    assert_eq!(b.told().len(), 1);
+}

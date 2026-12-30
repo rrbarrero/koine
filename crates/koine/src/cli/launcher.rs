@@ -197,6 +197,7 @@ pub async fn serve(
     let mut watching: HashMap<String, Watched> = HashMap::new();
     // No fit outlives the launcher that made it.
     restore_fitted(&launcher).await;
+    let_answer(&launcher, true).await;
     tokio::pin!(stop);
     loop {
         tokio::select! {
@@ -253,7 +254,13 @@ pub async fn serve(
         }
     }
     restore_fitted(&launcher).await;
+    let_answer(&launcher, false).await;
     Ok(())
+}
+
+async fn let_answer(launcher: &Arc<Launcher>, running: bool) {
+    let worker = launcher.clone();
+    let _ = tokio::task::spawn_blocking(move || worker.let_answer(running)).await;
 }
 
 /// Gives back their own size to the launcher's fitted sessions.

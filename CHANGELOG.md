@@ -18,6 +18,9 @@ uses [semantic versioning](https://semver.org/).
   however long it takes. **Antigravity needs its hook again**: run `koine
   configure antigravity --approvals-hook` on each machine and start its
   sessions again.
+- Antigravity: a command it asks about in its terminal comes to the panel as
+  one more request, and your answer is typed for you. Only in sessions of a
+  launcher with `--terminal control`.
 - API: `GET /api/v1/admin/waiting`, the `waiting` event and the `waiting`
   and `waiting_resolved` notifications.
 

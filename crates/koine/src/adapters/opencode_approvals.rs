@@ -564,6 +564,9 @@ impl OpencodeApprovals {
                 command: Some(asked.summary().0),
                 nature: Nature::Asks,
                 approved: false,
+                // OpenCode answers through its service, not its screen.
+                exact: None,
+                cwd: String::new(),
             });
         }
     }
@@ -765,6 +768,8 @@ impl OpencodeApprovals {
             expires_at,
             // OpenCode publishes only what its own rules ended in asking.
             why: Why::ClientSettings,
+            call: None,
+            prompt: false,
         };
         if !self.settings.actions.contains(&asked.action) {
             self.client.left(&review, Left::NotReviewed);

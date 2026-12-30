@@ -186,6 +186,8 @@ impl Confirmations {
             ended_at: None,
             not_run: false,
             retried_at: None,
+            call: None,
+            prompt: false,
             again: None,
             asked: None,
             cut: was_cut || request.truncated,
@@ -250,6 +252,10 @@ impl Confirmations {
             || !short(&report.client, 32)
             || !short(&report.cwd, MAX_COMMAND)
             || !short(&report.command, MAX_COMMAND)
+            || !report
+                .call
+                .as_ref()
+                .is_none_or(|c| short(c, MAX_IDENTIFIER))
             || !short(&report.shape.group, MAX_GROUP)
             || report.shape.forms.len() > 16
         {
@@ -269,6 +275,8 @@ impl Confirmations {
             if c.agent == agent.to_string() {
                 c.why = report.why;
                 c.client.clone_from(&report.client);
+                c.call.clone_from(&report.call);
+                c.prompt = report.prompt;
                 match report.unanswered {
                     Some(Unanswered::NotRun) => c.not_run = true,
                     Some(Unanswered::LeftToClient) if c.outcome == Outcome::Waiting => {
@@ -310,11 +318,19 @@ impl Confirmations {
             ended_at: None,
             not_run: false,
             retried_at: None,
+            call: report.call.clone(),
+            prompt: false,
             again: None,
             asked: None,
         })?;
         self.changed();
         Ok(())
+    }
+
+    /// The request `id`, if it is a prompt that takes only a Yes or a No.
+    pub fn prompt(&self, id: &MessageId) -> Option<Confirmation> {
+        let found = self.store.confirmation(id.as_str()).ok().flatten();
+        found.filter(|c| c.prompt)
     }
 
     /// Whether `agent` sent nothing since `asked`, when its bridge asked
@@ -352,6 +368,8 @@ impl Confirmations {
             ended_at: None,
             not_run: false,
             retried_at: None,
+            call: None,
+            prompt: false,
             again: None,
             asked: None,
             cut: false,
@@ -614,6 +632,8 @@ mod tests {
             shape: shape("run_command", Some(command)),
             why: Why::NoRule,
             left: Some(Left::NotManaged),
+            call: None,
+            prompt: false,
             unanswered: None,
         }
     }

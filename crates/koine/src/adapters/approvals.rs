@@ -25,9 +25,11 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use super::approval_client::{ApprovalClient, NOT_RUN, Review, Submission};
+use super::own_pane::FindPane;
 use super::quota_reserve::active_mark;
 use super::secrets::Secret;
 use crate::app::calls::{Call, Calls, Nature};
+use crate::app::prompt::{self, Prompt};
 use crate::app::reserve::tool_refusal;
 use crate::config::Target;
 use crate::ports::BusPort;
@@ -44,6 +46,12 @@ const MAX_WAITING: usize = 32;
 const HOOK_EXTRA: Duration = Duration::from_secs(5);
 /// A bridge that closes without an answer after this long was waiting for
 /// the panel: it stopped, or is from before it said so.
+/// How often a prompt is looked for in the client's pane.
+const PROMPT_EVERY: Duration = Duration::from_secs(2);
+/// A command open for this long may be asking.
+const PROMPT_AFTER: Duration = Duration::from_secs(2);
+/// After a prompt that could not be asked or answered.
+const PROMPT_RETRY: Duration = Duration::from_secs(60);
 const WAS_WAITING: Duration = Duration::from_secs(10);
 
 /// Commands, edits and input to running commands: in the Antigravity IDE
@@ -132,17 +140,21 @@ fn call_event(input: &HookInput) -> Option<CallEvent> {
         "run_command" | "send_command_input" | "notebook_execution" => Nature::Command,
         _ => Nature::Short,
     };
-    let command = input.tool_call.args.get("CommandLine");
+    let args = &input.tool_call.args;
+    let text = |name: &str| args.get(name).and_then(|v| v.as_str());
+    let command = text("CommandLine").filter(|_| tool == "run_command");
     Some(CallEvent::Opened {
         call: Call {
             id: input.tool_call.id.clone(),
             conversation,
             tool: tool.clone(),
-            command: command
-                .and_then(|v| v.as_str())
-                .map(koine_protocol::confirmation::cover),
+            command: text("CommandLine").map(koine_protocol::confirmation::cover),
             nature,
             approved: false,
+            exact: command
+                .filter(|c| c.len() <= MAX_SUMMARY)
+                .map(str::to_owned),
+            cwd: text("Cwd").unwrap_or(&input.cwd).to_owned(),
         },
     })
 }
@@ -225,6 +237,9 @@ struct LocalRequest {
     /// for the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     left: Option<Left>,
+    /// The call's id in the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call: Option<String>,
 }
 
 fn unknown_why() -> Why {
@@ -323,6 +338,7 @@ impl LocalRequest {
             codex: None,
             why: Why::Unknown,
             left: None,
+            call: Some(input.tool_call.id).filter(|id| !id.is_empty()),
         };
         req.valid().then_some(req)
     }
@@ -336,6 +352,8 @@ impl LocalRequest {
             cwd: self.cwd.clone(),
             expires_at,
             why: self.why,
+            call: self.call.clone(),
+            prompt: false,
         }
     }
 
@@ -861,17 +879,30 @@ impl ApprovalBridge {
 
     /// Serves the prepared socket with the bridge's approval client.
     pub fn serve(client: ApprovalClient, socket: ApprovalSocket) -> anyhow::Result<ApprovalServer> {
-        Self::serve_with(client, socket, None)
+        Self::serve_with(client, socket, None, None)
     }
 
-    /// [`Self::serve`], and tells `calls` of the client's.
+    /// [`Self::serve`], and tells `calls` of the client's. With `panes`,
+    /// the prompts they find there go to the operator too.
     pub fn serve_with(
         client: ApprovalClient,
         socket: ApprovalSocket,
         calls: Option<Calls>,
+        panes: Option<Arc<dyn FindPane>>,
     ) -> anyhow::Result<ApprovalServer> {
-        let bridge = Arc::new(Self { client, calls });
-        Ok(ApprovalServer(tokio::spawn(bridge.run(socket))))
+        let bridge = Arc::new(Self {
+            client,
+            calls: calls.clone(),
+        });
+        Ok(ApprovalServer(tokio::spawn(async move {
+            match calls.zip(panes) {
+                Some((calls, panes)) => {
+                    let prompts = bridge.clone().ask_prompts(calls, panes);
+                    tokio::join!(bridge.run(socket), prompts);
+                }
+                None => bridge.run(socket).await,
+            }
+        })))
     }
 
     async fn run(self: Arc<Self>, socket: ApprovalSocket) {
@@ -994,6 +1025,92 @@ impl ApprovalBridge {
         write_answer(&mut stream, &answer).await;
     }
 
+    /// Takes to the operator the command prompts of the client's own pane,
+    /// one at a time, as there is one on screen, and types the answer.
+    async fn ask_prompts(self: Arc<Self>, calls: Calls, panes: Arc<dyn FindPane>) {
+        let mut tick = tokio::time::interval(PROMPT_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let open = calls.unasked(PROMPT_AFTER);
+            if open.is_empty() {
+                continue;
+            }
+            let Some(prompt) = look(&panes).await else {
+                continue;
+            };
+            let asks = |c: &&Call| c.exact.as_deref().is_some_and(|e| prompt.asks_for(e));
+            let Some(call) = open.iter().find(asks).filter(|_| prompt.can_answer()) else {
+                continue;
+            };
+            calls.asked(&call.id, true);
+            if let Err(e) = self.ask_prompt(call, &calls, &panes).await {
+                tracing::warn!("a prompt of {} stays in its terminal: {e:#}", call.tool);
+                calls.asked(&call.id, false);
+                // Not again at once: the alert tells of it meanwhile.
+                tokio::time::sleep(PROMPT_RETRY).await;
+            }
+        }
+    }
+
+    /// Asks the operator about the prompt of `call` and answers it. An
+    /// error leaves the prompt as it is.
+    async fn ask_prompt(
+        &self,
+        call: &Call,
+        calls: &Calls,
+        panes: &Arc<dyn FindPane>,
+    ) -> anyhow::Result<()> {
+        let command = call.exact.clone().context("no command")?;
+        let wait = Duration::from_secs(MAX_WAIT_SECONDS);
+        let review = Review {
+            conversation: call.conversation.clone(),
+            tool: call.tool.clone(),
+            summary: command.clone(),
+            truncated: command.len() > MAX_SUMMARY || call.cwd.len() > MAX_CWD,
+            cwd: call.cwd.clone(),
+            expires_at: Utc::now() + chrono::Duration::from_std(wait)?,
+            why: Why::Unknown,
+            call: Some(call.id.clone()),
+            prompt: true,
+        };
+        let submitted =
+            (self.client.submit_prompt(review).await?).context("the panel does not take it")?;
+        let on_screen = async {
+            // Twice in a row, or a redraw would count as an answer.
+            let mut missing = 0;
+            while missing < 2 {
+                tokio::time::sleep(PROMPT_EVERY).await;
+                let there = calls.is_open(&call.id)
+                    && look(panes).await.is_some_and(|p| p.asks_for(&command));
+                missing = if there { 0 } else { missing + 1 };
+            }
+        };
+        let approve = tokio::select! {
+            () = on_screen => {
+                tracing::info!("a prompt was answered in its terminal");
+                return self.client.cancel(&submitted).await;
+            }
+            decision = timeout(wait, self.client.decision(&submitted)) => match decision {
+                Ok(Ok(decision)) => Some(decision.approved),
+                // Nobody answered: it is not run.
+                _ => None,
+            },
+        };
+        let answered = match find(panes).await {
+            Some(pane) => prompt::answer(&*pane, &command, approve == Some(true)).await,
+            None => Err(anyhow::anyhow!("the panel may no longer type here")),
+        };
+        if approve.is_none() {
+            let did = match &answered {
+                Ok(()) => Unanswered::NotRun,
+                Err(_) => Unanswered::LeftToClient,
+            };
+            self.client.unanswered(&submitted, did);
+        }
+        answered
+    }
+
     /// The operator's answer to `request`; `None` when the panel does not
     /// manage it.
     async fn review(
@@ -1030,6 +1147,19 @@ impl ApprovalBridge {
             }
         }
     }
+}
+
+async fn find(panes: &Arc<dyn FindPane>) -> Option<Box<dyn prompt::Pane>> {
+    let panes = panes.clone();
+    tokio::task::spawn_blocking(move || panes.find())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The prompt on the client's pane, if the panel may type there.
+async fn look(panes: &Arc<dyn FindPane>) -> Option<Prompt> {
+    Prompt::read(&find(panes).await?.screen().ok()?)
 }
 
 async fn write_answer(stream: &mut UnixStream, answer: &HookDecision) {

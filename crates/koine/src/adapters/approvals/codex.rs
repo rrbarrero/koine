@@ -235,6 +235,7 @@ impl HookInput {
             }),
             why,
             left: secret.then_some(Left::Secret),
+            call: None,
         };
         if request.valid() {
             Ok(request)
