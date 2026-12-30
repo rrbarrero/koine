@@ -363,7 +363,39 @@ runs, only the panel mentions it, after 10 minutes. If that cannot be read,
 the panel shows it after 20 seconds and your devices hear of it after 10
 minutes. The hook of an earlier koine does not say when a call ends: run
 `koine configure antigravity --approvals-hook` again and start the session
-again. Codex and Claude Code are not covered here. The agent's info says which applies. koine never
+again. Codex tells koine when it asks, also about edits and other tools: run
+`koine configure codex --approvals-hook` and trust the new hooks in `/hooks`;
+until then only the next tool call says that a prompt is over. Claude Code is
+not covered. The agent's info says which applies.
+
+It says too when **koine stopped** in a session that a launcher still has open:
+the bridge died, or the client waits before starting it, as when it asks
+whether to trust the folder. It is told after two minutes.
+
+### How an agent can be left waiting, and what koine does
+
+This is checked before each version. "From koine" means a session opened by a
+launcher with `--terminal control`; "alert" is the notice above.
+
+| What it waits for | From koine | Any other session |
+|---|---|---|
+| Antigravity: a command | Comes to the panel, before or from its prompt | Comes to the panel; if Antigravity asks again by itself, alert |
+| Antigravity: the same command again, once approved | Answered Yes | Alert |
+| Antigravity: a command too long to read whole on screen | Alert | Alert |
+| Antigravity: a question of the agent | It asks you as a message | Alert |
+| Antigravity: an edit | Comes to the panel; if it asks again, alert | The same |
+| Antigravity: another tool | Alert when a menu shows | **Only a mention in the panel** |
+| Codex: a command | Comes to the panel | The same |
+| Codex: an edit, another tool, or a command that looks like it carries a secret | Alert | Alert |
+| OpenCode: a command | Comes to the panel | The same |
+| OpenCode: anything else | Alert | Alert |
+| Claude Code: any prompt | **Nothing** | **Nothing** |
+| Nobody answers in time | Not run; the agent goes on and you can ask it to try again | The same |
+| koine stopped | Alert | **Nothing: the agent shows offline** |
+| koined is away | It tries again each minute | A prompt stays in its terminal |
+| The launcher is restarting | Prompts are still answered | Does not apply |
+| The agent ends its turn with a question in plain text | **Nothing** | **Nothing** |
+| The machine sleeps, is off or has no network | **Nothing: the agent shows offline** | **Nothing: the agent shows offline** | koine never
 answers the client's prompt.
 
 **Star message**, in the **⋯** menu of any message, sent or received, keeps it
@@ -620,12 +652,15 @@ client's own tmux pane. If the only prompt there is for exactly the command
 that the hook saw, it asks you. With your answer it moves the mark to the
 plain Yes or No, checks it and presses Enter; never an "always". Answered in
 the terminal first, the request is withdrawn; with no answer in time, it says
-No. The text of the screen does not leave the machine. A prompt takes no
+No. One about the very call you had approved in the panel is answered Yes
+without asking you again. The text of the screen does not leave the machine. A prompt takes no
 reason, so koined sends yours to the agent as a message (not with
 `KOINED_CONFIRMATIONS=off`). What it does not recognise, a question, an edit or
 a command cut on screen, stays in the terminal and koine tells you. The
-launcher marks its sessions while it runs; a terminal of yours is never read
-nor typed into. Someone typing in the same pane at the very moment of the
+launcher marks its sessions, and one that lets nobody type takes the mark
+back; a terminal of yours is never read nor typed into. With nobody attached
+to such a session, a question of the agent is sent back to it, to ask you as a
+message, and with the bridge gone a call that would ask is refused. Someone typing in the same pane at the very moment of the
 answer could still get in between.
 
 A request that nobody answers in time is **not run**, in any client: the agent

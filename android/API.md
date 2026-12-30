@@ -208,7 +208,8 @@ Propuesta abierta: `{id, agent, reason, items:[…], created_at, expires_at, out
 - `approved: true`: lo aprobaste en el panel y su cliente vuelve a preguntar en su terminal. Dilo.
 - Otro `kind`: "puede estar esperándote", sin más detalle.
 - Es una sospecha: di siempre "puede". Una tarea larga se ve igual.
-- Al tocar la notificación, abre la terminal del agente en el panel web si su lanzador la enseña: la app no puede escribir en ella.
+- Al tocar la notificación, abre la terminal del agente en el panel web, en el navegador, si su lanzador la enseña: la app no puede escribir en ella. Dirección: `<panel>/#/terminal/<id del lanzador>/<nombre de la sesión>`, cada parte codificada con `encodeURIComponent`. Funciona también si hay que iniciar sesión antes.
+  - Qué sesión: en las tarjetas con `launcher` (conectadas, mismo `host` que el agente, `terminal` `"view"` o `"control"`), la de `launcher.sessions` con `client` igual al `kind` del agente y `project` igual a su `cwd`. El `id` del lanzador es `<namespace>:<id>`. Si no hay ninguna o hay más de una, abre el chat del agente.
 - Muéstralo en la fila del agente, en su chat y en Aprobaciones, con un botón para abrir su terminal si su lanzador la enseña.
 - No se responde desde aquí: no hay nada que aprobar.
 - La lista se vacía sola cuando el agente lee, termina o se desconecta. No la guardes en el dispositivo ni pongas `command` en la notificación.
