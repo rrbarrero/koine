@@ -21,8 +21,8 @@ use std::time::Duration;
 use koine::adapters::tls::{client_config, http_client, install_crypto_provider};
 use serde_json::{Value, json};
 
-const API: &str = "https://localhost:18443";
-const KOINED: &str = "koine-dev-koined-1";
+// API and KOINED_CONTAINER, from where the stack is (build.rs).
+include!(concat!(env!("OUT_DIR"), "/stack.rs"));
 /// Seconds the operator has for a prompt in this test.
 const PROMPT_TIMEOUT: u64 = 20;
 
@@ -387,10 +387,13 @@ async fn open<'a>(admin: &'a Admin, host: &Host, project: &str) -> Session<'a> {
 
 fn koined(action: &str) {
     let done = Command::new("docker")
-        .args([action, KOINED])
+        .args([action, KOINED_CONTAINER])
         .stdout(Stdio::null())
         .status();
-    assert!(done.unwrap().success(), "docker {action} {KOINED}");
+    assert!(
+        done.unwrap().success(),
+        "docker {action} {KOINED_CONTAINER}"
+    );
 }
 
 fn step(name: &str) {
@@ -522,7 +525,12 @@ async fn no_prompt_is_left_where_the_operator_cannot_answer_it() {
     koined("start");
     until("koined is back", 60, async || {
         let ready = Command::new("docker")
-            .args(["inspect", "-f", "{{.State.Health.Status}}", KOINED])
+            .args([
+                "inspect",
+                "-f",
+                "{{.State.Health.Status}}",
+                KOINED_CONTAINER,
+            ])
             .output()
             .unwrap();
         String::from_utf8_lossy(&ready.stdout)

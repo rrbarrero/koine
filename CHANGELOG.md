@@ -30,6 +30,22 @@ uses [semantic versioning](https://semver.org/).
   start its sessions again.
 - API: `GET /api/v1/admin/waiting`, the `waiting` event and the `waiting`
   and `waiting_resolved` notifications.
+- `koine update [--version X.Y.Z] [--check]`: replaces the binary with a
+  newer published release (by default the enrolled koined's version),
+  checked against the release's `.sha256` file and GitHub's asset digest,
+  after the new binary answers `--version`; refreshes koine's own client
+  hooks and lists the processes still on another version. It never goes
+  back and downloads only from this project's GitHub releases, so an allow
+  rule for it allows nothing else. `koine downgrade X.Y.Z` goes back to an
+  older release and `koine rollback` puts back the binary the last change
+  replaced (kept as `koine.previous`).
+- `scripts/koine-check <bundle> <sha256> <tip> [--only …] [--compare X.Y.Z]`:
+  koine's fixed checks on a git bundle in a worktree of its own, e2e in a
+  compose project of its own; results per step in `~/koine-check/<run>/`.
+  It runs the bundle's code.
+- The e2e dev stack's project, port and subnet can move
+  (`KOINE_E2E_PROJECT`, `KOINE_E2E_PORT`, `KOINE_E2E_SUBNET`); defaults
+  unchanged.
 
 ## [0.33.2] - 2026-12-31
 
@@ -87,29 +103,6 @@ uses [semantic versioning](https://semver.org/).
 
 - A request its bridge sends twice no longer goes back to waiting in the
   record of confirmations.
-- `koine update [--version X.Y.Z] [--check] [--allow-downgrade]`: replaces
-  the binary with a published release (by default the enrolled koined's
-  version), checked against the release's `.sha256` file and GitHub's asset
-  digest, after the new binary answers `--version`; keeps the previous one
-  for `--rollback`; refreshes koine's own client hooks and lists the
-  processes still on another version. Downloads only from this project's
-  GitHub releases, so an allow rule for it allows nothing else.
-- `koine update [--version X.Y.Z] [--check]`: replaces the binary with a
-  newer published release (by default the enrolled koined's version),
-  checked against the release's `.sha256` file and GitHub's asset digest,
-  after the new binary answers `--version`; refreshes koine's own client
-  hooks and lists the processes still on another version. It never goes
-  back and downloads only from this project's GitHub releases, so an allow
-  rule for it allows nothing else. `koine downgrade X.Y.Z` goes back to an
-  older release and `koine rollback` puts back the binary the last change
-  replaced (kept as `koine.previous`).
-- `scripts/koine-check <bundle> <sha256> <tip> [--only …] [--compare X.Y.Z]`:
-  koine's fixed checks on a git bundle in a worktree of its own, e2e in a
-  compose project of its own; results per step in `~/koine-check/<run>/`.
-  It runs the bundle's code.
-- The e2e dev stack's project, port and subnet can move
-  (`KOINE_E2E_PROJECT`, `KOINE_E2E_PORT`, `KOINE_E2E_SUBNET`); defaults
-  unchanged.
 
 ## [0.33.0] - 2026-12-30
 
