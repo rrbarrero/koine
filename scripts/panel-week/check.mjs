@@ -167,6 +167,25 @@ c.commit()`]);
   await shot("fresh-4-show-cleared");
   await loaded("1");
 }
+// Open again, from Chats: tap Agents, then the row.
+await tap(`[data-view="chats"]`);
+await sleep(400);
+const tapsBefore = 0;
+await tap(`[data-view="agents"]`);
+await until(`document.querySelectorAll("#frequent-list .session-row").length > 0`, 10000);
+await sleep(300);
+report.frequent = await js(`(() => ({
+  rows: [...document.querySelectorAll("#frequent-list .session-row")].map((r) => r.innerText.replace(/\\n+/g, " | ")),
+  more: document.querySelector(".frequent-more")?.textContent ?? null,
+  note: document.querySelector("#frequent-note").textContent,
+  first_agent_card_at_screen: (() => { const a = document.querySelector("#agents-hosts .host"); return a ? +((a.getBoundingClientRect().top + scrollY) / innerHeight).toFixed(2) : null; })(),
+}))()`);
+await shot(`${dayAfter ? "day-after" : "fresh"}-5-open-again`);
+await tap(`#frequent-list .session-row .session-open`);
+await sleep(300);
+report.frequent.after_tap = await js(`document.querySelector("#flash").innerText`);
+report.frequent.taps_from_chats = tapsBefore + 2;
+await shot(`${dayAfter ? "day-after" : "fresh"}-6-tapped`);
 const seen = new Map();
 for (const [method, url, status] of calls) {
   const u = new URL(url, "http://x");

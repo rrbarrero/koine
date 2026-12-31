@@ -91,6 +91,27 @@ rows.sort(key=lambda d: d["at"])
 for d in rows:
     c.execute("INSERT INTO confirmations (id, agent, at, not_managed, doc) VALUES (?, ?, ?, ?, ?)",
               (d["id"], d["agent"], d["at"], d.get("left") == "not_managed", json.dumps(d)))
+# Sessions opened from the panel over three weeks, and the agents seen in
+# them. No broker runs here, so their launchers show as not connected.
+OPENED = [  # launcher, host, client, project, times, agent with alias
+    ("team:station-launcher", "station", "codex", "/srv/work/devel/rust/koine", 24, "isle"),
+    ("team:thinkpad-launcher", "thinkpad", "antigravity", "/srv/work/bluff", 15, "bluff"),
+    ("team:ser5-launcher", "ser5", "antigravity", "/srv/work/koine", 9, "lamp"),
+    ("team:thinkpad-launcher", "thinkpad", "opencode", "/srv/work/koine-wt-proposals", 6, "prism"),
+    ("team:station-launcher", "station", "codex", "/srv/work/devel/web/mesa", 4, None),
+    ("team:station-launcher", "station", "codex", "/srv/work/devel/rust/koine-wt-old", 2, None),
+]
+try:
+    for launcher, host, client, project, times, agent in OPENED:
+        for _ in range(times):
+            at = now - timedelta(seconds=random.uniform(3600, 21 * 86400))
+            c.execute("INSERT INTO session_launches (launcher, host, client, project, at) VALUES (?, ?, ?, ?, ?)",
+                      (launcher, host, client, project, at.isoformat()))
+        if agent:
+            c.execute("INSERT INTO session_spots (launcher, client, project, agent, alias) VALUES (?, ?, ?, ?, ?)",
+                      (launcher, client, project, f"team:{agent}", agent))
+except sqlite3.OperationalError:
+    pass  # a koined without them
 if clear_ago is not None:
     cut = now - timedelta(days=clear_ago)
     mark = c.execute("SELECT MAX(rowid) FROM confirmations WHERE at <= ?", (cut.isoformat(),)).fetchone()[0]
