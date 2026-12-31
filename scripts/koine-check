@@ -288,16 +288,19 @@ class Check:
                                      env=self.env(extra), start_new_session=True)
                 self.processes.add(p)
             try:
-                return p.wait(timeout=timeout)
+                code = p.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 out.write(f"\nkoine-check: stopped after {timeout:.0f} s\n".encode())
                 self.kill(p)
-                return 124
+                code = 124
             finally:
                 with self.lock:
                     self.processes.discard(p)
-                if self.stopping and not cleanup and p.returncode is not None and p.returncode < 0:
-                    return 130
+            # Killed because the run is stopping: said as stopped. Not in the
+            # finally block, where a return would swallow any exception.
+            if self.stopping and not cleanup and p.returncode is not None and p.returncode < 0:
+                return 130
+            return code
 
     @staticmethod
     def kill(p: subprocess.Popen) -> None:
