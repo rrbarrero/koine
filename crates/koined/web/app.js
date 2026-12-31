@@ -2661,7 +2661,8 @@ function renderChatHeader() {
       el("span", { class: "truncate", text: [client, hostName(card.host)].filter(Boolean).join(" on ") })]
     : ["No card"]));
   renderChatQuota(id, card);
-  $("chat-unseen").replaceChildren(...[...waitsOf(id).map((w) => waitNotice(w)), unseenNotice(id)].filter(Boolean));
+  const told = state.unseen.has(id) ? terminalWait(id) : null;
+  $("chat-unseen").replaceChildren(...[...waitsOf(id).filter((w) => w !== told).map((w) => waitNotice(w)), unseenNotice(id)].filter(Boolean));
   renderChatApproval(id);
   $("chat-send").disabled = !online;
   $("chat-attach").hidden = !state.chat.attachments;
@@ -7439,27 +7440,82 @@ function atTime(iso, now = Date.now()) {
   return `on ${new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" })} at ${clock(iso)}`;
 }
 
-// Says that an agent's confirmations stay in its terminal; null when they
-// do not.
+// How many stayed and over what time: "43 requests in 80 min", "1 request
+// yesterday at 18:40", "43 requests since 09:08".
+function unseenCount(u, now = Date.now()) {
+  if (u.count === 1) return `1 request ${atTime(u.first, now)}`;
+  const span = Date.parse(u.last) - Date.parse(u.first);
+  const minutes = Math.max(1, Math.round(span / 60000));
+  if (span <= 2 * 3600000) return `${u.count} requests in ${minutes} min`;
+  const since = atTime(u.first, now).replace(/^at /, "");
+  return `${u.count} requests since ${since}`;
+}
+
+// The pace they came at, from the first one seen until now: what managing
+// them would bring. "about 32 an hour", "about 1 a day".
+function unseenPace(u, now = Date.now()) {
+  const hours = Math.max(1, (now - Date.parse(u.first)) / 3600000);
+  const perHour = u.count / hours;
+  if (perHour >= 1.5) return `about ${Math.round(perHour)} an hour`;
+  return `about ${Math.max(1, Math.round(perHour * 24))} a day`;
+}
+
+// A question it may be waiting on in its terminal right now.
+function terminalWait(id) {
+  return waitsOf(id).find((w) => w.kind !== "unread" && w.kind !== "stopped" && !w.quiet) || null;
+}
+
+// Says that an agent's confirmations stay on its machine, and whether one
+// may be waiting there now; null when none stayed. What became of each one
+// is not known: its client decided it, asked in its terminal, or nobody
+// answered.
 function unseenNotice(id, named = false) {
   const u = state.unseen.get(id);
   if (!u) return null;
-  const since = dayAndTime(u.first);
+  const who = peerDisplayName(id);
+  const wait = terminalWait(id);
+  const lines = [];
+  const actions = [];
+  if (wait) {
+    const open = waitTerminal(id);
+    const card = state.cards.get(id);
+    const mins = Math.max(1, Math.round((Date.now() - Date.parse(wait.since)) / 60000));
+    const ago = mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h${mins % 60 ? ` ${mins % 60} min` : ""}`;
+    lines.push(`${named ? `${who} may be waiting` : "It may be waiting"} for you in its terminal, for ${ago}.`);
+    if (!open) lines.push(`Answer it${card?.host ? ` on ${hostName(card.host)}` : " there"}: its terminal cannot be opened from here.`);
+    lines.push(`${u.count === 1 ? "1 more request" : `${u.count} more requests`} ${unseenCount(u).replace(/^\d+ requests? /, "")} stayed on its machine.`);
+    if (open) actions.push(button("Open its terminal", open, "primary"));
+  } else {
+    lines.push(`${named ? `${who}: ` : ""}${unseenCount(u)} stayed on its machine.`);
+    lines.push(`${u.count === 1 ? "It is" : "They are"} not set to come to you: its client decided, or asked in its terminal.`);
+  }
+  actions.push(button("Look at them", () => lookAtUnseen(id, u)),
+    button("Send them to me…", () => manageAll(id, u), wait ? "outline" : "primary"),
+    button("Hide", () => hideUnseen(id), "ghost"));
   return el("div", { class: "unseen", role: "status" },
-    el("p", { class: "min-w-0 grow basis-60", text: `${u.count} ${u.count === 1 ? "request" : "requests"}${named ? ` of ${peerDisplayName(id)}` : ""} since ${since} did not reach you.` }),
-    el("span", { class: "flex shrink-0 gap-2" },
-      button("Send them to me", () => manageAll(id), "primary"),
-      button("Leave it", () => hideUnseen(id), "ghost")));
+    el("div", { class: "min-w-0 grow basis-60" }, ...lines.map((text) => el("p", { text }))),
+    el("span", { class: "flex shrink-0 flex-wrap gap-2" }, ...actions));
 }
 
-async function manageAll(id) {
+// Requests, with only that agent's, over a period that holds them.
+function lookAtUnseen(id, u) {
+  const select = $("confirm-agent");
+  if (![...select.options].some((o) => o.value === id)) select.append(el("option", { value: id, text: agentLabel(id) }));
+  select.value = id;
+  $("confirm-window").value = sameDay(u.first, Date.now()) ? "1" : "7";
+  showView("confirmations");
+}
+
+async function manageAll(id, u) {
   try {
     const policy = await api("GET", approvalPath(id));
     const off = Object.values(policy.conversations).filter((on) => !on).length;
-    if (off && !await ask(`Manage all of ${peerDisplayName(id)}?`,
-      `${plural(off, "conversation")} of this agent ${off === 1 ? "is" : "are"} set to be approved on its own machine. This clears that.`, "Manage all", false)) return;
+    const who = peerDisplayName(id);
+    const pace = u ? `At the pace seen, ${unseenPace(u)} will come here and to your phone, each waiting for your answer, also those its client now decides by itself.` : "";
+    const cleared = off ? ` ${plural(off, "conversation")} of this agent set to be approved on its own machine will come too.` : "";
+    if (!await ask(`Send ${who}'s requests to you?`, `${pace}${cleared} One already open in its terminal stays there.`.trim(), "Send them to me", false)) return;
     await api("PUT", approvalPath(id), { managed: true, conversation: null });
-    flash(`From now on, the confirmations of ${peerDisplayName(id)} come here. One already open in its terminal stays there.`);
+    flash(`From now on, the confirmations of ${who} come here. One already open in its terminal stays there.`);
   } catch (e) {
     if (e.status !== 401) flash(`Not done: ${e.message}`, true);
     return;
