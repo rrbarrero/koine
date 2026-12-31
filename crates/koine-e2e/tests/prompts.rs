@@ -109,6 +109,8 @@ impl Host {
             .env("KOINE_STATE_DIR", self.path("state"))
             .env("KOINE_PROMPT_TIMEOUT", PROMPT_TIMEOUT.to_string())
             .env("KOINE_NO_QUOTA", "true")
+            // As a service has it.
+            .env("LC_ALL", "C")
             // A default server of its own.
             .env("TMUX_TMPDIR", self.path("tmux"))
             .env_remove("TMUX")

@@ -53,6 +53,9 @@ fn format() -> String {
 
 fn tmux(socket: Option<&str>, args: &[&str]) -> anyhow::Result<String> {
     let mut command = Command::new("tmux");
+    // Without a UTF-8 locale, as under systemd, tmux prints every tab and
+    // accent as `_`.
+    command.arg("-u");
     if let Some(socket) = socket {
         command.args(["-L", socket]);
     }

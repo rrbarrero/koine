@@ -52,6 +52,9 @@ impl Tmux {
 
     fn run(&self, args: &[&std::ffi::OsStr]) -> anyhow::Result<std::process::Output> {
         let mut command = Command::new(&self.bin);
+        // Without a UTF-8 locale, as under systemd, tmux prints every tab
+        // and accent as `_`.
+        command.arg("-u");
         if let Some(socket) = &self.socket {
             command.args(["-L", socket]);
         }
@@ -689,6 +692,24 @@ mod tests {
             );
             assert!(!server.hooks(S).contains("client-attached[86]"));
             server.detach(S, client);
+        }
+
+        /// `make test-tmux` runs it without a UTF-8 locale too.
+        #[test]
+        #[ignore = "needs tmux (make test-tmux)"]
+        fn accents_and_tabs_arrive_whatever_the_locale() {
+            let server = Server::new();
+            let argv = ["sh", "-c", "printf 'Sí · ❯ 日本'; sleep 60"].map(str::to_owned);
+            server.tmux.start(S, Path::new("/"), &argv).unwrap();
+            assert_eq!(server.tmux.list().unwrap()[0].name, S, "split on tabs");
+            for _ in 0..50 {
+                if !server.tmux.capture(S).unwrap().content.trim().is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let content = server.tmux.capture(S).unwrap().content;
+            assert!(content.contains("Sí · ❯ 日本"), "{content}");
         }
 
         /// The prompt of a client, answered through tmux with its keys.

@@ -24,8 +24,11 @@ test:
 
 # The launcher's tmux adapter against a real tmux, each test on its own
 # server (tmux -L), never the user's. Needs tmux.
+# In two locales: a launcher or a bridge may start without one.
 test-tmux:
-	cargo test --locked -p koine --lib adapters::tmux::tests::real -- --ignored --test-threads=1
+	LC_ALL=C.UTF-8 cargo test --locked -p koine --lib adapters::tmux::tests::real -- --ignored --test-threads=1
+	LC_ALL=C cargo test --locked -p koine --lib adapters::tmux::tests::real -- --ignored --test-threads=1
+	env -u LC_ALL -u LC_CTYPE -u LANG cargo test --locked -p koine --lib adapters::tmux::tests::real -- --ignored --test-threads=1
 
 # koined built together with koine, as the release builds it (one cargo
 # invocation unifies their features), must still start.

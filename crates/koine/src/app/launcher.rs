@@ -506,17 +506,22 @@ impl Launcher {
     }
 
     /// Says on each of its sessions whether the panel may answer their
-    /// prompts: if the launcher lets the panel type.
-    pub fn let_answer(&self) {
+    /// prompts: if the launcher lets the panel type. Returns those marked.
+    pub fn let_answer(&self) -> Vec<String> {
         let Some(terminals) = &self.marks else {
-            return;
+            return Vec::new();
         };
         let allowed = self.terminal_access().can_type();
+        let mut marked = Vec::new();
         for session in self.sessions.list().unwrap_or_default() {
-            if let Err(e) = terminals.let_answer(&session.name, allowed) {
-                tracing::debug!(session = %session.name, "could not mark it: {e:#}");
+            match terminals.let_answer(&session.name, allowed) {
+                Ok(()) => marked.push(session.name),
+                Err(e) => {
+                    tracing::debug!(session = %session.name, "could not mark it: {e:#}");
+                }
             }
         }
+        marked
     }
 
     /// Whether the panel may watch `session`.
@@ -616,13 +621,24 @@ impl Launcher {
         self.sessions
             .start(&name, &wanted, &argv)
             .map_err(|e| format!("could not open {}: {e:#}", client.name))?;
-        self.let_answer();
+        let marked = self.let_answer().contains(&name);
         tracing::info!(session = %name, project = %wanted.display(), "opened a session");
-        Ok(format!(
+        let mut answer = format!(
             "Opened {} in {} (tmux session {name}). Its agent appears in the panel once it connects.",
             client.name,
             wanted.display()
-        ))
+        );
+        if self.marks.is_some() && self.terminal_access().can_type() && !marked {
+            tracing::warn!(
+                session = %name,
+                "could not mark the session just opened: the panel cannot answer its prompts"
+            );
+            answer.push_str(
+                " Its prompts cannot be answered from the panel: the launcher could not mark it \
+                 (see its log).",
+            );
+        }
+        Ok(answer)
     }
 
     /// The conversation `client` must open on, if any. Failing to ready one
@@ -977,6 +993,40 @@ mod tests {
             start_with(access).let_answer();
             assert_eq!(mark(), allowed, "{access:?}");
         }
+    }
+
+    #[test]
+    fn a_session_that_could_not_be_marked_is_said() {
+        struct Unmarked;
+        impl Terminals for Unmarked {
+            fn capture(&self, _: &str) -> anyhow::Result<Capture> {
+                anyhow::bail!("none")
+            }
+            fn send(&self, _: &str, _: &[Input]) -> anyhow::Result<()> {
+                anyhow::bail!("none")
+            }
+            fn let_answer(&self, _: &str, _: bool) -> anyhow::Result<()> {
+                anyhow::bail!("no such session")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let open = |access, marks: Arc<dyn Terminals>| {
+            let launcher = Launcher::new(
+                Arc::new(FakeSessions::default()),
+                Arc::new(Fixed(vec![dir.path().canonicalize().unwrap()])),
+                vec![Client {
+                    name: "codex".into(),
+                    argv: vec!["codex".into()],
+                }],
+            )
+            .with_terminal(access, marks.clone())
+            .with_marks(marks);
+            launcher.handle(&start("codex", dir.path())).unwrap()
+        };
+        let fine = Arc::new(FakeTerminals::default());
+        assert!(!open(TerminalAccess::Control, fine).contains("cannot be answered"));
+        assert!(open(TerminalAccess::Control, Arc::new(Unmarked)).contains("cannot be answered"));
+        assert!(!open(TerminalAccess::View, Arc::new(Unmarked)).contains("cannot be answered"));
     }
 
     #[test]
