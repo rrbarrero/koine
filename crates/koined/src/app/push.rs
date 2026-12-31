@@ -214,7 +214,7 @@ impl PushFeed {
             if self
                 .confirmations
                 .as_ref()
-                .is_some_and(|c| c.is_unanswered(id))
+                .is_some_and(|c| c.is_unanswered(id) && c.tell_unanswered())
             {
                 self.push(PushNotice::unanswered(id.as_str(), now));
             }

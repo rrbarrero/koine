@@ -93,6 +93,7 @@ impl Confirmations {
 
     /// Takes one off the list. `false` if it is not there.
     pub fn dismiss(&self, id: &str) -> Result<bool, StoreError> {
+        self.seen_unanswered();
         let Some(c) = self.find(id)? else {
             return Ok(false);
         };
@@ -105,6 +106,7 @@ impl Confirmations {
     /// Marks that the agent is being asked to try again, and gives what to
     /// ask it for. [`Self::not_asked`] takes it back.
     pub fn start_retry(&self, id: &str) -> Result<Confirmation, RetryError> {
+        self.seen_unanswered();
         let c = self.find(id)?.ok_or(RetryError::NotFound)?;
         if c.again.is_some() {
             return Err(RetryError::AlreadyAsked(

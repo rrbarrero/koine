@@ -605,6 +605,16 @@ pub trait ConfirmationStore: Send + Sync {
     fn clears(&self) -> Result<Vec<ConfirmationClear>, StoreError> {
         Ok(Vec::new())
     }
+    /// When the operator was last told of `what` and has not looked since.
+    fn told(&self, what: &str) -> Result<Option<DateTime<Utc>>, StoreError> {
+        let _ = what;
+        Ok(None)
+    }
+    /// Keeps that, or forgets it (`None`) once the operator looked.
+    fn set_told(&self, what: &str, at: Option<DateTime<Utc>>) -> Result<(), StoreError> {
+        let _ = (what, at);
+        Ok(())
+    }
     /// From when `agent`'s confirmations that stay in its client are told,
     /// and whether that is hidden.
     fn quiet_of(&self, agent: &str) -> Result<Option<(DateTime<Utc>, bool)>, StoreError> {

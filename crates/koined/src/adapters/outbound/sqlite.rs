@@ -229,6 +229,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_confirmations::READERS_MIGRATION,
     sqlite_stopped::MIGRATION,
     sqlite_confirmations::CLEARS_MIGRATION,
+    sqlite_confirmations::TOLD_MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -698,6 +699,14 @@ impl ConfirmationStore for SqliteStore {
 
     fn clears(&self) -> Result<Vec<ConfirmationClear>, StoreError> {
         self.with(|c| sqlite_confirmations::clears(c))
+    }
+
+    fn told(&self, what: &str) -> Result<Option<DateTime<Utc>>, StoreError> {
+        self.with(|c| sqlite_confirmations::told(c, what))
+    }
+
+    fn set_told(&self, what: &str, at: Option<DateTime<Utc>>) -> Result<(), StoreError> {
+        self.with(|c| sqlite_confirmations::set_told(c, what, at))
     }
 
     fn quiet_of(&self, agent: &str) -> Result<Option<(DateTime<Utc>, bool)>, StoreError> {

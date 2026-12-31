@@ -454,6 +454,19 @@ impl crate::ports::ConfirmationStore for ConfirmationsOf {
     ) -> Result<Vec<crate::domain::confirmation::ConfirmationClear>, crate::ports::StoreError> {
         (**self).clears()
     }
+    fn told(
+        &self,
+        what: &str,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, crate::ports::StoreError> {
+        (**self).told(what)
+    }
+    fn set_told(
+        &self,
+        what: &str,
+        at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<(), crate::ports::StoreError> {
+        (**self).set_told(what, at)
+    }
     fn quiet_of(
         &self,
         agent: &str,

@@ -368,6 +368,80 @@ async fn an_approval_nobody_answers_is_announced_once_more() {
     );
 }
 
+/// A night away: forty unanswered requests are one notification; once the
+/// operator looks, the next one notifies again. Each still takes its own
+/// approval notification back.
+#[tokio::test]
+async fn unanswered_requests_notify_once_until_the_operator_looks() {
+    use crate::app::confirmations::Confirmations;
+    use crate::domain::confirmation::Keep;
+
+    let s = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("k.db");
+    let store = Arc::new(crate::adapters::outbound::sqlite::SqliteStore::open(&path).unwrap());
+    let agent = s.world.store.agent(&s.agent).unwrap().unwrap();
+    store
+        .create_namespace(s.agent.namespace(), "", s.world.clock.now())
+        .unwrap();
+    store.insert_agent(&agent).unwrap();
+    let record = |store: Arc<crate::adapters::outbound::sqlite::SqliteStore>| {
+        Arc::new(Confirmations::new(
+            store,
+            s.world.clock.clone(),
+            Arc::new(LiveCards::default()),
+            Keep::Full,
+            30,
+        ))
+    };
+    let first = record(store.clone());
+    let (feed, mut rx) = s.feed();
+    let mut feed = feed.with_unanswered(first.clone());
+    let night = |feed: &mut PushFeed, record: &Arc<Confirmations>, from: usize, n: usize| {
+        for i in from..from + n {
+            s.ask(&format!("n-{i:03}"), 60);
+            for request in s.operator.pending_approvals().unwrap() {
+                record.requested(&request);
+            }
+            feed.approvals();
+            s.world.clock.advance(chrono::Duration::seconds(61));
+            feed.approvals();
+        }
+    };
+    night(&mut feed, &first, 0, 40);
+    let sent = drain(&mut rx);
+    let count = |kind: PushKind| sent.iter().filter(|(k, _)| *k == kind).count();
+    assert_eq!(count(PushKind::Unanswered), 1, "one for the night");
+    assert_eq!(
+        count(PushKind::ApprovalResolved),
+        40,
+        "each leaves the phone"
+    );
+    // koined restarts in the night: still told.
+    let again = record(Arc::new(
+        crate::adapters::outbound::sqlite::SqliteStore::open(&path).unwrap(),
+    ));
+    let (feed, mut rx) = s.feed();
+    let mut feed = feed.with_unanswered(again.clone());
+    night(&mut feed, &again, 40, 3);
+    assert!(
+        !drain(&mut rx)
+            .iter()
+            .any(|(k, _)| *k == PushKind::Unanswered),
+        "across a restart"
+    );
+    // Opened in the morning: the next one notifies.
+    again.seen_unanswered();
+    night(&mut feed, &again, 43, 2);
+    let sent = drain(&mut rx);
+    assert_eq!(
+        sent.iter()
+            .filter(|(k, _)| *k == PushKind::Unanswered)
+            .count(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn a_wait_is_announced_once_and_taken_back_when_it_ends() {
     use koine_protocol::waiting::{Wait, WaitKind, WaitReport};

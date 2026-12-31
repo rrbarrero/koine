@@ -6850,11 +6850,18 @@ const confirmMarked = new Set();
 let confirmOrder = "newest";
 let confirmOnlyUnanswered = false;
 
+// The operator is looking at the requests: koined notifies again of the
+// next one nobody answers.
+function lookingAtRequests() {
+  return document.visibilityState === "visible" && (!$("view-confirmations").hidden || $("approvals-dialog").open);
+}
+
 function confirmationsQuery() {
   // Counted over the whole period by koined (an older one sends the list).
   const showCleared = $("confirm-window").value === "cleared";
   const q = new URLSearchParams({ days: showCleared ? "30" : $("confirm-window").value, rows: "true" });
   if (showCleared) q.set("cleared", "true");
+  if (lookingAtRequests()) q.set("seen", "true");
   if ($("confirm-agent").value) q.set("agent", $("confirm-agent").value);
   if ($("confirm-search").value.trim()) q.set("q", $("confirm-search").value.trim());
   return q;
@@ -7477,7 +7484,7 @@ async function loadUnanswered() {
   const request = ++unansweredLoad;
   let list;
   try {
-    list = (await api("GET", "/api/v1/admin/confirmations/unanswered")).unanswered;
+    list = (await api("GET", `/api/v1/admin/confirmations/unanswered${lookingAtRequests() ? "?seen=true" : ""}`)).unanswered;
   } catch (e) {
     // An older koined does not list them.
     if (e.status !== 404) return;

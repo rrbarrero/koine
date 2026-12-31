@@ -88,6 +88,9 @@ pub struct ClearInput {
     pub request: Option<String>,
 }
 
+/// What [`Confirmations::tell_unanswered`] keeps in the store.
+const UNANSWERED: &str = "unanswered";
+
 /// The record.
 pub struct Confirmations {
     store: Arc<dyn ConfirmationStore>,
@@ -307,8 +310,36 @@ impl Confirmations {
         }
     }
 
+    /// Whether to notify that one more request went unanswered: only the
+    /// first since the operator last looked, so a night of them is one
+    /// notification. Kept across restarts.
+    pub fn tell_unanswered(&self) -> bool {
+        match self.store.told(UNANSWERED) {
+            Ok(Some(_)) => false,
+            Ok(None) => {
+                if let Err(e) = self.store.set_told(UNANSWERED, Some(self.clock.now())) {
+                    tracing::warn!("could not keep that unanswered requests were told: {e}");
+                }
+                true
+            }
+            Err(e) => {
+                tracing::warn!("could not read whether unanswered requests were told: {e}");
+                true
+            }
+        }
+    }
+
+    /// The operator looked at the requests or acted on one: the next one
+    /// nobody answers notifies again.
+    pub fn seen_unanswered(&self) {
+        if let Err(e) = self.store.set_told(UNANSWERED, None) {
+            tracing::warn!("could not keep that the requests were seen: {e}");
+        }
+    }
+
     /// Administrator `by` answered the request `id`, saying `reason`.
     pub fn decided(&self, id: &MessageId, approved: bool, by: &str, reason: Option<&str>) {
+        self.seen_unanswered();
         let outcome = if approved {
             Outcome::Approved
         } else {
@@ -545,6 +576,7 @@ impl Confirmations {
     /// Hides what was over in the list the operator read, within its
     /// filter, or one row of it. Returns its id, to undo it.
     pub fn clear(&self, by: &str, input: ClearInput) -> Result<String, StoreError> {
+        self.seen_unanswered();
         let now = self.clock.now();
         let text = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
         let clear = ConfirmationClear {

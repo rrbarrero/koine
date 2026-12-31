@@ -88,6 +88,42 @@ pub(super) fn quiet_of(
     .map_err(backend)
 }
 
+/// What the operator was told of and has not looked at since, so that
+/// one notification stands for many.
+pub(super) const TOLD_MIGRATION: &str = r"
+CREATE TABLE confirmation_told (
+    what        TEXT PRIMARY KEY,
+    at          TEXT NOT NULL
+);
+";
+
+pub(super) fn told(c: &Connection, what: &str) -> Result<Option<DateTime<Utc>>, StoreError> {
+    c.query_row(
+        "SELECT at FROM confirmation_told WHERE what = ?1",
+        [what],
+        |r| parse_ts(&r.get::<_, String>(0)?),
+    )
+    .optional()
+    .map_err(backend)
+}
+
+pub(super) fn set_told(
+    c: &Connection,
+    what: &str,
+    at: Option<DateTime<Utc>>,
+) -> Result<(), StoreError> {
+    match at {
+        Some(at) => c.execute(
+            "INSERT INTO confirmation_told (what, at) VALUES (?1, ?2)
+             ON CONFLICT(what) DO UPDATE SET at = excluded.at",
+            params![what, ts(at)],
+        ),
+        None => c.execute("DELETE FROM confirmation_told WHERE what = ?1", [what]),
+    }
+    .map_err(backend)?;
+    Ok(())
+}
+
 /// A confirmation's document, with its place in the order received.
 fn with_seq(seq: i64, doc: &str) -> Result<Confirmation, StoreError> {
     let mut c: Confirmation = serde_json::from_str(doc).map_err(backend)?;

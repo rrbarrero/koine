@@ -73,6 +73,14 @@ uses [semantic versioning](https://semver.org/).
 
 ### Changed
 
+- One `unanswered` notification stands for all the requests nobody
+  answers until the operator looks: opens Requests or the unanswered list
+  in the panel, answers, retries, dismisses or clears. Then the next one
+  notifies again. Kept across a restart of koined; `approval_resolved`
+  still goes for each. The installed app reads the list when a
+  notification arrives, so opening its list does not count; acting there
+  does.
+
 - Requests counts each command over the whole period in koined (`GET
   /api/v1/admin/confirmations?rows=1`: one row per distinct command with
   every time it was asked), so "Most repeated" and the log sent to an agent

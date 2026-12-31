@@ -125,6 +125,10 @@ pub struct Asked {
     /// With those the operator cleared, marked. `true` or `1`.
     #[serde(default, deserialize_with = "flag")]
     cleared: bool,
+    /// The operator is looking at it: the next unanswered request notifies
+    /// again. A panel in the background leaves it out.
+    #[serde(default, deserialize_with = "flag")]
+    seen: bool,
 }
 
 /// A yes in a query string: `true` or `1`, as a browser may send it.
@@ -182,6 +186,9 @@ async fn list(
         Ok(q) => q,
         Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
     };
+    if q.seen {
+        state.confirmations.seen_unanswered();
+    }
     // Without a group: every request, newest first.
     let listed = if q.rows {
         state.confirmations.grouped(&q.filter(), &q.q)
@@ -218,9 +225,25 @@ async fn hide(
     no_store(StatusCode::NO_CONTENT)
 }
 
-async fn unanswered(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+/// Whether the operator looks at the list (`?seen=true`).
+#[derive(Debug, Deserialize)]
+pub struct Looking {
+    #[serde(default, deserialize_with = "flag")]
+    seen: bool,
+}
+
+async fn unanswered(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    looking: Result<Query<Looking>, QueryRejection>,
+) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return admin_error(&e);
+    }
+    // The app also reads the list when a notification arrives, so only a
+    // panel that shows it says so.
+    if looking.is_ok_and(|Query(l)| l.seen) {
+        state.confirmations.seen_unanswered();
     }
     match state.confirmations.unanswered() {
         Ok(v) => no_store(Json(v)),
