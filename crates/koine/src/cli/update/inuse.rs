@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 pub struct Other {
     /// As it is named.
     pub path: PathBuf,
-    /// What `--version` says, or why it says nothing.
+    /// What `--version` says.
     pub version: String,
     /// Who uses it, in words.
     pub by: Vec<String>,
@@ -117,14 +117,27 @@ fn running() -> Vec<PathBuf> {
     all
 }
 
+/// Not `koine.previous`: as a link to this koine there would be nothing to
+/// roll back to.
 fn is_koine(path: &Path) -> bool {
-    matches!(
-        path.file_name().and_then(|n| n.to_str()),
-        Some("koine" | "koine.previous")
-    )
+    path.file_name().is_some_and(|n| n == "koine")
 }
 
-fn version(path: &Path) -> String {
+/// A program, not a folder: a project kept in a folder called `koine` is
+/// named in the clients' settings too.
+fn is_program(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    meta.is_file() && runs
+}
+
+/// The version `path` says, if what it says is koine's.
+fn version(path: &Path) -> Option<String> {
     match Command::new(path)
         .arg("--version")
         .stdin(Stdio::null())
@@ -133,9 +146,12 @@ fn version(path: &Path) -> String {
     {
         Ok(o) if o.status.success() => {
             let text = String::from_utf8_lossy(&o.stdout);
-            text.split_whitespace().nth(1).unwrap_or("?").to_owned()
+            let mut words = text.split_whitespace();
+            (words.next() == Some("koine"))
+                .then(|| words.next().map(str::to_owned))
+                .flatten()
         }
-        _ => "that does not answer --version".to_owned(),
+        _ => None,
     }
 }
 
@@ -153,7 +169,7 @@ fn others_with(home: &Path, this: &Path, running: Vec<PathBuf>) -> Vec<Other> {
         let Ok(real) = std::fs::canonicalize(&named) else {
             return;
         };
-        if real == this {
+        if real == this || !is_program(&real) {
             return;
         }
         let entry = by.entry(real).or_insert_with(|| (named, Vec::new()));
@@ -201,10 +217,12 @@ fn others_with(home: &Path, this: &Path, running: Vec<PathBuf>) -> Vec<Other> {
         );
     }
     by.into_values()
-        .map(|(path, by)| Other {
-            version: version(&path),
-            path,
-            by,
+        .filter_map(|(path, by)| {
+            Some(Other {
+                version: version(&path)?,
+                path,
+                by,
+            })
         })
         .collect()
 }
@@ -266,6 +284,7 @@ pub fn unify(
             o.version.replace(' ', "-")
         ));
         let done = (|| -> anyhow::Result<()> {
+            anyhow::ensure!(is_program(&o.path), "it is not a program");
             anyhow::ensure!(!keep.exists(), "{} is already there", shown(&keep, home));
             std::fs::copy(&o.path, &keep)?;
             let link = o.path.with_extension("koine-link");
@@ -393,8 +412,8 @@ mod tests {
         unify(&found, &good, &home, &mut done).unwrap();
         assert_eq!(std::fs::canonicalize(&old).unwrap(), good, "now a link");
         assert_eq!(
-            version(&home.join(".cargo/bin/koine.0.28.0")),
-            "0.28.0",
+            version(&home.join(".cargo/bin/koine.0.28.0")).as_deref(),
+            Some("0.28.0"),
             "the old one kept"
         );
         assert!(
@@ -403,5 +422,56 @@ mod tests {
         );
         // Again: nothing to do, and an old copy already there is not overwritten.
         script(&old.with_file_name("koine-x"), "0.1.0");
+    }
+
+    /// What happened on a machine with this repository in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_a_text_and_the_previous_koine_are_not_other_koines() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let put = |name: &str, text: &str, mode: u32| {
+            let path = home.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        let good = put(
+            ".local/bin/koine",
+            "#!/bin/sh\necho 'koine 0.36.1 (a)'\n",
+            0o755,
+        );
+        let previous = put(
+            ".local/bin/koine.previous",
+            "#!/bin/sh\necho 'koine 0.32.0 (b)'\n",
+            0o755,
+        );
+        let folder = home.join("devel/rust/koine");
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = put("notes/koine", "notes", 0o644);
+        let another = put("tools/koine", "#!/bin/sh\necho 'something else'\n", 0o755);
+        put(
+            ".claude.json",
+            &format!(
+                r#"{{"projects":{{"{}":{{}},"{}":{{}},"{}":{{}}}}}}"#,
+                folder.display(),
+                text.display(),
+                another.display()
+            ),
+            0o600,
+        );
+        assert!(!is_koine(&previous), "kept for a rollback");
+        assert_eq!(others_with(&home, &good, Vec::new()), []);
+
+        let told = Other {
+            path: folder.clone(),
+            version: "0.1.0".into(),
+            by: Vec::new(),
+        };
+        assert!(unify(&[told], &good, &home, &mut Vec::new()).is_err());
+        assert!(folder.is_dir(), "left as it was");
+        assert!(!folder.with_file_name("koine.0.1.0").exists());
     }
 }

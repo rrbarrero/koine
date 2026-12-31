@@ -6,6 +6,15 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `koine update --unify`, and the notice of other koines in use, took a
+  project folder called `koine` named in a client's settings for a koine
+  binary, and `--unify` ended with an error. A running
+  `koine.previous` counted too: made a link, it would leave nothing for
+  `koine rollback`. Now only programs called `koine` that answer
+  `--version` as koine count.
+
 ## [0.36.0] - 2026-12-31
 
 ### Added
