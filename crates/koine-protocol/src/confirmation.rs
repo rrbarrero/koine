@@ -863,17 +863,37 @@ fn written(line: &str) -> Vec<(&str, bool)> {
     out
 }
 
-/// Whether the value of an option goes in the next word and is private,
-/// for `program`. `-H`, `-u` and `-b` are curl's header, user and cookie;
-/// for git, grep, sort or sudo they are something else, and say nothing.
-fn hides_next(option: &str, program: &str) -> bool {
+/// Which value of the next word is private, after an option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// Nothing to hide.
+    Shown,
+    /// Whatever it is.
+    Any,
+    /// Only one holding this: `-H 'Key: v'`, `-u user:pw`, `-b name=v`.
+    Holding(char),
+}
+
+/// What of the next word to hide after `option`. `-H`, `-u` and `-b` are
+/// curl's header, user and cookie, whatever runs curl (`docker exec … curl`,
+/// `ssh host curl`, `xargs curl`, grpcurl): their value is hidden when it
+/// has that shape, `:` for the first two and `=` for the cookie, so that
+/// `git worktree add -b feat/x`, `sudo -u postgres` or `sort -u` stay.
+fn hides_next(option: &str, program: &str) -> Next {
     let name = option.trim_start_matches('-');
+    if !option.starts_with('-') || option.contains('=') {
+        return Next::Shown;
+    }
+    if names_a_secret(name) || option == "--cookie" {
+        return Next::Any;
+    }
     let curl = matches!(program, "curl" | "wget" | "http" | "https" | "xh");
-    option.starts_with('-')
-        && !option.contains('=')
-        && (names_a_secret(name)
-            || matches!(option, "--cookie")
-            || (curl && matches!(option, "-H" | "--header" | "-u" | "--user" | "-b")))
+    match option {
+        "-H" | "--header" | "-u" | "--user" | "-b" if curl => Next::Any,
+        "-H" | "--header" | "-u" | "--user" => Next::Holding(':'),
+        "-b" => Next::Holding('='),
+        _ => Next::Shown,
+    }
 }
 
 /// The program a command line runs, past variables set for it and
@@ -1029,7 +1049,7 @@ fn cover_text(line: &str) -> String {
 /// `whole`, long quoted text is covered word by word instead of counted.
 fn cover_words(line: &str, whole: bool) -> String {
     let mut out = String::with_capacity(line.len());
-    let mut hide = false;
+    let mut hide = Next::Shown;
     // The program of the command being read; empty until its name.
     let mut program = String::new();
     let mut named = false;
@@ -1047,10 +1067,17 @@ fn cover_words(line: &str, whole: bool) -> String {
                 .collect();
             out.push_str(&gap);
             // `--token; ls`: the option had no value.
-            hide &= gap.trim().is_empty();
+            if !gap.trim().is_empty() {
+                hide = Next::Shown;
+            }
             continue;
         }
-        if std::mem::take(&mut hide) {
+        let private = match std::mem::replace(&mut hide, Next::Shown) {
+            Next::Shown => false,
+            Next::Any => true,
+            Next::Holding(c) => piece.contains(c),
+        };
+        if private {
             out.push_str(HIDDEN);
             continue;
         }
@@ -1300,7 +1327,7 @@ mod tests {
 
     /// Short options that are secrets for curl are plain for other tools.
     #[test]
-    fn curl_options_are_covered_only_for_curl() {
+    fn curl_options_are_covered_by_their_value_for_any_program() {
         for (command, kept) in [
             (
                 "git worktree add -b feat/android-agent-detail ../w main",
@@ -1313,6 +1340,25 @@ mod tests {
                 "sudo -u postgres psql -c 'select 1'",
             ),
             ("docker run --user 1000 img", "docker run --user 1000 img"),
+            // Run by something else, or another client: by the value.
+            (
+                "docker exec api curl -H 'X-Api-Key: abc' http://x",
+                "docker exec api curl -H [hidden] http://x",
+            ),
+            (
+                "ssh host curl -u a:pw https://x.example",
+                "ssh host curl -u [hidden] https://x.example",
+            ),
+            ("ls | xargs curl -b sid=abc", "ls | xargs curl -b [hidden]"),
+            (
+                "grpcurl -H 'authorization: Bearer t' api:443 x.Y/Z",
+                "grpcurl -H [hidden] api:443 x.Y/Z",
+            ),
+            (
+                "hey -H 'Cookie: s=1' https://x.example",
+                "hey -H [hidden] https://x.example",
+            ),
+            ("docker run -u 1000:1000 img", "docker run -u [hidden] img"),
             (
                 "curl -b session=abc https://example.com",
                 "curl -b [hidden] https://example.com",
