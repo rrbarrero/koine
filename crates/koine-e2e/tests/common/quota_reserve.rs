@@ -228,6 +228,7 @@ async fn peer_wake(sender: &Agent, to: &AgentId) -> Envelope {
         group: None,
         wake: true,
         fyi: false,
+        for_user: None,
         text: "please run the report".into(),
         in_reply_to: None,
         hops: 0,

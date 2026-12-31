@@ -364,15 +364,18 @@ pub async fn send(
         .send_group(&by.username, &ns, &group, &only, form.text, form.files)
         .await
     {
-        Ok(s) => (
-            StatusCode::CREATED,
-            Json(json!({
-                "message_id": s.message_id,
-                "sent": s.sent.iter().map(message_json).collect::<Vec<_>>(),
-                "offline": s.offline,
-            })),
-        )
-            .into_response(),
+        Ok(s) => {
+            state.operator.answered(&s.sent);
+            (
+                StatusCode::CREATED,
+                Json(json!({
+                    "message_id": s.message_id,
+                    "sent": s.sent.iter().map(message_json).collect::<Vec<_>>(),
+                    "offline": s.offline,
+                })),
+            )
+                .into_response()
+        }
         Err(e) => operator_error(&e),
     }
 }

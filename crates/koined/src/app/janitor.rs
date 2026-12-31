@@ -171,6 +171,7 @@ mod tests {
             wake: false,
             group_modes: false,
             norms: false,
+            for_user: false,
             approvals: Vec::new(),
             launcher: None,
             quota: None,

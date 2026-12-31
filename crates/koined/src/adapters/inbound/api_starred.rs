@@ -28,6 +28,8 @@ fn entry_json(state: &PublicState, e: &ChatEntry, group: bool) -> Value {
     let mut m = message_json(&e.message);
     m["starred_at"] = json!(e.starred_at);
     m["gap_before"] = json!(e.gap_before);
+    // As it stands now: answered or put away, it no longer waits.
+    m["question"] = json!(e.question);
     if group {
         m["peers"] = json!(e.peers);
     }

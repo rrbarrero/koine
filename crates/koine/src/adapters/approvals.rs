@@ -177,8 +177,8 @@ fn after(event: CallEvent, decision: Option<&HookDecision>) -> Option<CallEvent>
 /// What the agent reads when it asks a question in a terminal where nobody
 /// is.
 const ASK_BY_MESSAGE: &str = "Nobody is at this terminal, so nobody would see this question. \
-Send it to the user as a message instead: use koine's send tool, to `operator`, with the question \
-and the options. The answer will arrive as a message. Do not ask again here: go on with something \
+Send it to the user as a message instead: use koine's send tool, to `operator`, with the question, \
+the options and `for_user` as `question`. The answer will arrive as a message. Do not ask again here: go on with something \
 that does not depend on it, or end your turn.";
 
 /// What the agent reads when a call has nobody to approve it.

@@ -175,6 +175,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         )
         .route("/api/v1/admin/starred", get(api_starred::list))
         .route(
+            "/api/v1/admin/messages/{peer}/{direction}/{id}/question",
+            delete(api_operator::put_question_away),
+        )
+        .route(
             "/api/v1/admin/messages/{peer}/{direction}/{id}/star",
             put(api_starred::add).delete(api_starred::remove),
         )

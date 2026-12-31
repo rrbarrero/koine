@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use koine_protocol::approval::{ApprovalMessage, ApprovalRequest, SignedApproval};
-use koine_protocol::{AgentIdentity, Envelope, SigningKey};
+use koine_protocol::{AgentIdentity, Envelope, ForUser, SigningKey};
 
 use super::*;
 use crate::app::live::LiveCards;
@@ -53,7 +53,7 @@ async fn setup() -> Setup {
             world.clock.clone(),
             &CountingRandom::default(),
             Arc::new(FakeOperatorBus::new(live.clone())),
-            live,
+            live.clone(),
             None,
             "test".into(),
         )
@@ -61,6 +61,13 @@ async fn setup() -> Setup {
     );
     let agent = AgentIdentity::parse("ns:ann").unwrap();
     let key = SigningKey::from_bytes(&[5; 32]);
+    let card = serde_json::from_value(serde_json::json!({
+        "id": "ann", "namespace": "ns", "kind": "codex", "host": "h", "cwd": "/w",
+        "online": true, "since": "2026-01-01T00:00:00Z", "public_key": key.public_key(),
+    }));
+    live.apply(crate::app::live::CardChange::Updated(Box::new(
+        card.unwrap(),
+    )));
     world
         .store
         .insert_agent(&Agent {
@@ -113,11 +120,17 @@ impl Setup {
     }
 
     fn write(&self, id: &str, fyi: bool) {
-        let envelope: Envelope = serde_json::from_value(serde_json::json!({
+        self.write_for(id, fyi, None);
+    }
+
+    fn write_for(&self, id: &str, fyi: bool, for_user: Option<ForUser>) {
+        let mut envelope: Envelope = serde_json::from_value(serde_json::json!({
             "id": id, "from": "ann", "to": "operator", "text": "hi", "fyi": fyi,
             "in_reply_to": null, "hops": 0, "sent_at": self.world.clock.now(),
         }))
         .unwrap();
+        envelope.for_user = for_user;
+        self.key.sign(&mut envelope);
         self.operator.receive(
             "koine/v1/ns/agents/operator/inbox",
             &serde_json::to_vec(&envelope).unwrap(),
@@ -540,4 +553,34 @@ async fn a_false_alarm_of_an_earlier_koined_goes_from_the_phone() {
         drain(&mut rx),
         [(PushKind::WaitingResolved, "w1".to_owned())]
     );
+}
+
+#[tokio::test]
+async fn a_note_does_not_ring_and_everything_else_does() {
+    let s = setup().await;
+    let (mut feed, mut rx) = s.feed();
+    for (id, for_user) in [
+        ("q", Some(ForUser::Question)),
+        ("a", Some(ForUser::Answer)),
+        ("n", Some(ForUser::Note)),
+        ("old", None),
+    ] {
+        s.write_for(id, false, for_user);
+        let message = feed.messages.try_recv().unwrap();
+        feed.message(&message);
+    }
+    let rang: Vec<String> = drain(&mut rx).into_iter().map(|(_, id)| id).collect();
+    assert_eq!(rang, ["a", "old", "q"]);
+}
+
+/// Nobody who cannot sign as the agent can silence it.
+#[tokio::test]
+async fn a_note_without_the_agents_signature_rings() {
+    let mut s = setup().await;
+    s.key = SigningKey::from_bytes(&[6; 32]);
+    let (mut feed, mut rx) = s.feed();
+    s.write_for("n", false, Some(ForUser::Note));
+    let message = feed.messages.try_recv().unwrap();
+    feed.message(&message);
+    assert_eq!(drain(&mut rx).len(), 1);
 }

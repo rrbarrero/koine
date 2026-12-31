@@ -492,6 +492,7 @@ async fn bridge(
         wake: wake.is_some(),
         group_modes: true,
         norms: api_url.is_some() && token.is_some(),
+        for_user: false,
         approvals,
         launcher: None,
         quota: None,

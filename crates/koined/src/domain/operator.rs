@@ -5,7 +5,8 @@
 
 use chrono::{DateTime, Utc};
 use koine_protocol::{
-    AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Envelope, GroupName, Namespace, PublicKey,
+    AgentCard, AgentId, AgentIdentity, AgentKind, Alias, Envelope, ForUser, GroupName, Namespace,
+    PublicKey,
 };
 
 /// Kind written on the operator's card.
@@ -42,6 +43,7 @@ pub fn card(
         wake: false,
         group_modes: false,
         norms: false,
+        for_user: true,
         approvals: Vec::new(),
         launcher: None,
         quota: None,
@@ -53,9 +55,10 @@ pub fn card(
     }
 }
 
-/// Whether `card` is the operator's current card for `key`.
+/// Whether `card` is the operator's current card for `key`, with what this
+/// koined says of itself.
 pub fn is_current(card: Option<&AgentCard>, key: PublicKey) -> bool {
-    card.is_some_and(|c| c.online && c.public_key == Some(key))
+    card.is_some_and(|c| c.online && c.public_key == Some(key) && c.for_user)
 }
 
 /// Which way a message went.
@@ -136,7 +139,8 @@ pub fn preview(text: &str) -> String {
     out
 }
 
-/// The latest message of a chat, as a list of chats shows it.
+/// A message of a chat, the latest or a question that waits, as a list of
+/// chats shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LastMessage {
     /// When it was sent or received.
@@ -162,6 +166,10 @@ pub struct ChatActivity {
     /// Messages received from it since the operator last read the chat;
     /// informative copies do not count.
     pub unread: u32,
+    /// Questions of agents in it that wait for the operator's answer.
+    pub questions: u32,
+    /// The first of them.
+    pub asked: Option<LastMessage>,
 }
 
 /// A working group's conversation, as the panel's list of chats shows it.
@@ -176,6 +184,10 @@ pub struct GroupActivity {
     /// Messages received in it since the operator last read it;
     /// informative copies do not count.
     pub unread: u32,
+    /// Questions of agents in it that wait for the operator's answer.
+    pub questions: u32,
+    /// The first of them.
+    pub asked: Option<LastMessage>,
 }
 
 /// A message of a conversation. A message sent to a group is one entry
@@ -188,11 +200,29 @@ pub struct ChatEntry {
     pub peers: Vec<AgentId>,
     /// When the operator starred it.
     pub starred_at: Option<DateTime<Utc>>,
+    /// It asks the operator something, and waits for the answer.
+    pub question: bool,
     /// Messages of the conversation right before it are no longer kept.
     pub gap_before: bool,
 }
 
 impl OperatorMessage {
+    /// Whether its agent needs an answer from the operator. An unverified
+    /// message only counts as said nothing.
+    pub fn asks(&self) -> bool {
+        self.said() == Some(ForUser::Question)
+    }
+
+    /// Whether it asks nothing: no notification.
+    pub fn is_note(&self) -> bool {
+        self.said() == Some(ForUser::Note)
+    }
+
+    fn said(&self) -> Option<ForUser> {
+        let theirs = self.verified && self.direction == Direction::Received;
+        self.envelope.for_user.filter(|_| theirs)
+    }
+
     /// A message the operator received on its inbox in `namespace`, or
     /// `None` if it is not a direct message to the operator.
     pub fn received(
@@ -246,6 +276,7 @@ mod tests {
             group: None,
             wake: false,
             fyi: false,
+            for_user: None,
             text: "hi".into(),
             in_reply_to: None,
             hops: 1,

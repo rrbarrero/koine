@@ -29,6 +29,7 @@ use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::domain::operator::{
     self, ChatActivity, ChatEntry, Direction, GroupActivity, OperatorMessage,
 };
+use crate::domain::starred::MessageRef;
 use crate::ports::{ByteStream, Clock, OperatorBus, Random, Store, StoreError};
 
 /// Messages of a conversation the panel shows.
@@ -141,6 +142,8 @@ pub struct Operator {
     since: DateTime<Utc>,
     version: String,
     events: broadcast::Sender<OperatorMessage>,
+    /// Ticks when a question stops waiting.
+    questions: broadcast::Sender<()>,
     /// Ticks when the list of pending tool approvals may have changed.
     approvals: broadcast::Sender<()>,
     /// First messages waiting for sessions opened from the panel.
@@ -181,6 +184,7 @@ impl Operator {
             since,
             version,
             events: broadcast::channel(EVENTS_CAPACITY).0,
+            questions: broadcast::channel(APPROVAL_TICKS).0,
             approvals: broadcast::channel(APPROVAL_TICKS).0,
             first_messages: std::sync::Mutex::default(),
             screens: broadcast::channel(terminal::SCREENS_CAPACITY).0,
@@ -614,6 +618,7 @@ impl Operator {
             group,
             wake: false,
             fyi: false,
+            for_user: None,
             text,
             in_reply_to: None,
             hops: 0,
@@ -788,6 +793,35 @@ impl Operator {
     pub fn mark_read(&self, peer: &str) -> Result<(), OperatorError> {
         let peer = AgentIdentity::parse(peer).map_err(|e| OperatorError::Invalid(e.to_string()))?;
         Ok(self.store.mark_read(&peer)?)
+    }
+
+    /// A tick when a question of an agent stops waiting.
+    pub fn follow_questions(&self) -> broadcast::Receiver<()> {
+        self.questions.subscribe()
+    }
+
+    /// The operator wrote `sent`, a person and not koined in their name: the
+    /// questions of those agents in that chat are answered.
+    pub fn answered(&self, sent: &[OperatorMessage]) {
+        let mut changed = false;
+        for m in sent {
+            match self.store.answer_questions(&m.peer, m.group.as_ref()) {
+                Ok(some) => changed |= some,
+                Err(e) => tracing::warn!(peer = %m.peer, "could not close its questions: {e}"),
+            }
+        }
+        if changed {
+            // No receivers is fine: nobody is looking.
+            let _ = self.questions.send(());
+        }
+    }
+
+    /// The question `message` needs no answer; again does nothing.
+    pub fn put_question_away(&self, message: &MessageRef) -> Result<(), OperatorError> {
+        if self.store.put_question_away(message)? {
+            let _ = self.questions.send(());
+        }
+        Ok(())
     }
 
     /// Marks the conversation of `group` in `ns` read up to its latest

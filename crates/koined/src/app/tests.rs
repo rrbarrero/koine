@@ -271,6 +271,19 @@ impl Store for CountingStore {
     > {
         self.inner.activity()
     }
+    fn answer_questions(
+        &self,
+        peer: &AgentIdentity,
+        group: Option<&GroupName>,
+    ) -> Result<bool, StoreError> {
+        self.inner.answer_questions(peer, group)
+    }
+    fn put_question_away(
+        &self,
+        message: &crate::domain::starred::MessageRef,
+    ) -> Result<bool, StoreError> {
+        self.inner.put_question_away(message)
+    }
     fn mark_read(&self, peer: &AgentIdentity) -> Result<(), StoreError> {
         self.inner.mark_read(peer)
     }

@@ -25,6 +25,7 @@ const state = {
   namespaces: [],
   chat: null,          // open conversation: { id, group, attachments, files }; group: the group whose chat it is
   unread: new Map(),   // "<ns>:<id>" -> replies not seen yet
+  questions: new Map(), // "agent:<ns>:<id>" or "group:<ns>:<group>" -> the question that waits there: { at (ms), from, text }
   groupUnread: new Map(), // "<ns>:<group>" -> replies in the group not seen yet
   lastAt: new Map(),   // "agent:<ns>:<id>" or "group:<ns>:<name>" -> ms of its latest message
   favorites: new Set(), // same keys: the favourite chats, kept on the bus
@@ -383,6 +384,7 @@ function startFeed() {
   feed.addEventListener("starred", (ev) => onStarred(JSON.parse(ev.data)));
   feed.addEventListener("tasks", () => loadTasks());
   feed.addEventListener("proposals", () => loadProposals());
+  feed.addEventListener("questions", () => syncQuestions());
   feed.addEventListener("norms", () => { loadNorms(); loadProposals(); });
   feed.addEventListener("confirmations", () => { loadUnseen(); loadUnanswered(); refreshRequestsSoon(); });
   feed.addEventListener("waiting", () => loadWaiting());
@@ -2482,6 +2484,7 @@ function messageNode(m, g = null, quote = true) {
     sent && g ? el("span", { text: `→ ${sentTo(m, g)}` }) : null,
     m.fyi ? el("span", { title: "A copy of what this member wrote to the group; it did not ask you anything.", text: "→ group · copy" }) : null,
     timeNode(m.at),
+    m.question ? el("span", { class: "chat-asks", text: "Needs your answer" }) : null,
     !sent && !m.verified ? badge("unverified signature", "destructive") : null);
   const parent = m.in_reply_to ? state.chat?.byId.get(m.in_reply_to) : null;
   const ref = m.in_reply_to && quote ? el("button", {
@@ -2970,13 +2973,16 @@ async function loadChatActivity() {
     };
     state.unread = new Map();
     state.groupUnread = new Map();
+    state.questions = new Map();
     for (const c of r.agents) {
       latest(`agent:${c.peer}`, c);
+      if (c.questions) state.questions.set(`agent:${c.peer}`, { ...c.asked, at: Date.parse(c.asked.at) });
       if (c.peer === open) { if (c.unread) markRead(open); } else if (c.unread) state.unread.set(c.peer, c.unread);
     }
     for (const g of r.groups) {
       const id = `${g.namespace}:${g.name}`;
       latest(`group:${id}`, g);
+      if (g.questions) state.questions.set(`group:${id}`, { ...g.asked, at: Date.parse(g.asked.at) });
       if (openGroup?.id === id) { if (g.unread) markGroupRead(openGroup); } else if (g.unread) state.groupUnread.set(id, g.unread);
     }
     renderAgents();
@@ -2984,6 +2990,31 @@ async function loadChatActivity() {
   } catch (e) {
     if (e.status !== 401) flash(`Could not load the chats: ${e.message}`, true);
   }
+}
+
+// A question was answered or put away, here or elsewhere.
+async function syncQuestions() {
+  loadChatActivity();
+  const chat = state.chat;
+  if (!chat) return;
+  const url = chat.group ? `${groupUrl(chat.group)}/conversation` : `/api/v1/admin/conversations/${encodeURIComponent(chat.id)}`;
+  try {
+    const { messages } = await api("GET", url);
+    if (state.chat !== chat) return;
+    for (const m of messages) {
+      const known = chat.entries.get(messageKey(m));
+      if (!known || Boolean(known.question) === Boolean(m.question)) continue;
+      known.question = m.question;
+      if (!m.question) $("chat-log").querySelector(`[data-key="${CSS.escape(messageKey(m))}"] .chat-asks`)?.remove();
+    }
+  } catch { /* opening the chat shows them */ }
+}
+
+async function putQuestionAway(m) {
+  try {
+    await api("DELETE", `${messageUrl(m)}/question`);
+  } catch (e) { if (e.status !== 401) flash(`Not done: ${e.message}`, true); }
+  syncQuestions();
 }
 
 // The chat with `id` is read up to its latest message, here and on the bus.
@@ -3010,6 +3041,7 @@ function noteActivity(m) {
 
 function onMessage(m) {
   noteActivity(m);
+  if (m.question && !state.questions.has(messageChat(m))) state.questions.set(messageChat(m), { at: Date.parse(m.at) || Date.now(), from: authorId(m), text: m.text });
   const open = liveChat();
   const g = open?.group;
   // A reply shown as it arrives is read; marking it on the bus would also
@@ -3083,7 +3115,8 @@ function messageMenuButton(m, name) {
     openMenu(anchor, "Message actions", [
       { label: now.starred_at ? "Remove star" : "Star message", run: () => setStar(now, !now.starred_at) },
       now.text?.trim() && normGroups(now).length ? { label: "Save as norm", run: () => saveAsNorm(now) } : null,
-    ]);
+      now.question ? { label: "No answer needed", run: () => putQuestionAway(now) } : null,
+    ], now.for_user === "note" ? el("p", { class: "text-muted-foreground text-xs", text: "Silent: it asks nothing of you." }) : null);
   });
   btn.classList.add("chat-more");
   return btn;
@@ -3710,7 +3743,7 @@ function lastMessageLine(key, names = null) {
 
 // One chat. `tone` colours the dot, which `status` puts in words; `note` is
 // something about the agent that must not go unseen.
-function chatItem({ key, active, waiting, avatarNode, name, line, note, status, tone, right, unread, onclick, title }) {
+function chatItem({ key, active, waiting, asks, avatarNode, name, line, note, status, tone, right, unread, onclick, title }) {
   return el("li", {},
     el("button", {
       type: "button", class: "chat-item", "aria-current": active ? "true" : undefined, "data-tone": tone,
@@ -3723,6 +3756,7 @@ function chatItem({ key, active, waiting, avatarNode, name, line, note, status, 
         tone ? el("span", { class: "chat-item-dot", "aria-hidden": "true" }) : null,
         status ? el("span", { class: "sr-only", text: `${status}. ` }) : null,
         note ? el("span", { class: "chat-item-note", text: note }) : null,
+        asks ? el("span", { class: "chat-item-note", text: "Needs your answer" }) : null,
         el("span", { class: "truncate", dir: "auto", text: line }))),
     unread ? el("span", { class: "chat-item-unread tabular-nums", "aria-label": plural(unread, "unread message"), text: unread > 99 ? "99+" : String(unread) }) : null));
 }
@@ -3859,6 +3893,9 @@ function chatSection(id, title, items, { foldable = true, searching = false } = 
     el("span", { class: "chat-section-count tabular-nums", text: String(items.length) })), list);
 }
 
+// Most chats shown first because an agent there asks something.
+const MAX_ASKING = 5;
+
 function renderChats() {
   const list = $("chats-list");
   if (!list) return;
@@ -3870,14 +3907,18 @@ function renderChats() {
   for (const a of activeApprovals(now)) if (!pending.has(a.agent)) pending.set(a.agent, a);
   const nameOf = (r) => r.card?.alias || r.agentId;
   const lastOf = (key) => state.lastAt.get(key) || 0;
-  const agentEntry = (r, waiting) => {
+  // `asks`: "mark" beside its latest message, or "show" the question in its
+  // place, where the section says what it is.
+  const agentEntry = (r, waiting, asks = null) => {
     const name = nameOf(r);
-    const last = lastOf(`agent:${r.id}`);
+    const asked = asks === "show" && state.questions.get(`agent:${r.id}`);
+    const last = asked ? asked.at : lastOf(`agent:${r.id}`);
     const status = agentLine(r);
-    const latest = lastMessageLine(`agent:${r.id}`);
+    const latest = asked ? previewText(asked.text) : lastMessageLine(`agent:${r.id}`);
     return chatItem({
       key: `${waiting ? "wait" : "agent"}:${r.id}`, waiting: Boolean(waiting),
       active: state.chat && !state.chat.group && state.chat.id === r.id,
+      asks: asks === "mark",
       avatarNode: agentAvatar(name, r.id, r.kind),
       name,
       line: waiting ? `Asks to run ${waiting.tool}: ${waiting.summary}` : latest || status.text,
@@ -3903,20 +3944,22 @@ function renderChats() {
   const waiting = rows.filter((r) => pending.has(r.id)).map((r) => agentEntry(r, pending.get(r.id)));
   const rest = rows.filter((r) => !pending.has(r.id) && listed(r));
   const groupLast = (g) => lastOf(`group:${g.namespace}:${g.name}`);
-  const groupEntry = (g) => {
+  const groupEntry = (g, asks) => {
     const here = g.members.filter((id) => agentOnline(g.namespace, id)).length;
     const online = `${here} of ${g.members.length} online`;
-    const latest = lastMessageLine(`group:${g.namespace}:${g.name}`, (id) => agentName(g.namespace, id));
+    const asked = asks === "show" && state.questions.get(`group:${g.namespace}:${g.name}`);
+    const latest = asked ? `${agentName(g.namespace, asked.from)}: ${previewText(asked.text)}` : lastMessageLine(`group:${g.namespace}:${g.name}`, (id) => agentName(g.namespace, id));
     return chatItem({
       key: `group:${g.id}`,
       active: state.chat?.group?.id === g.id,
+      asks: asks === "mark",
       avatarNode: groupAvatar(g),
       name: groupLabel(g),
       line: latest || [online, g.description].filter(Boolean).join(" · "),
       status: latest ? online : null,
       tone: here ? "on" : "off",
       title: [groupShown(g), online, g.description].filter(Boolean).join("\n"),
-      right: lastMessageTime(groupLast(g)),
+      right: lastMessageTime(asked ? asked.at : groupLast(g)),
       unread: state.groupUnread.get(g.id) || 0,
       onclick: () => openGroupChat(g),
     });
@@ -3925,19 +3968,25 @@ function renderChats() {
   // Agents and groups together, the latest message first; those without one
   // at the end, by name.
   const chats = [
-    ...groups.map((g) => ({ key: `group:${g.id}`, last: groupLast(g), name: groupShown(g), entry: () => groupEntry(g) })),
-    ...rest.map((r) => ({ key: `agent:${r.id}`, last: lastOf(`agent:${r.id}`), name: nameOf(r), entry: () => agentEntry(r) })),
+    ...groups.map((g) => ({ key: `group:${g.id}`, last: groupLast(g), name: groupShown(g), entry: (asks) => groupEntry(g, asks) })),
+    ...rest.map((r) => ({ key: `agent:${r.id}`, last: lastOf(`agent:${r.id}`), name: nameOf(r), entry: (asks) => agentEntry(r, null, asks) })),
   ].sort((a, b) => b.last - a.last || a.name.localeCompare(b.name));
-  const entries = (list) => list.map((c) => c.entry());
+  const entries = (list) => list.map((c) => c.entry(placed.has(c.key) ? "show" : state.questions.has(c.key) ? "mark" : null));
+  // The questions left longest go first, a handful: more would push down
+  // what is new, and those are marked in their place.
+  const asking = chats.filter((c) => state.questions.has(c.key))
+    .sort((a, b) => state.questions.get(a.key).at - state.questions.get(b.key).at).slice(0, MAX_ASKING);
+  const placed = new Set(asking.map((c) => c.key));
   // A favourite shows only among the favourites, unless it is waiting.
-  const favorites = entries(chats.filter((c) => fav(c.key)));
+  const favorites = entries(chats.filter((c) => fav(c.key) && !placed.has(c.key)));
   const scroll = list.scrollTop;
   // Drawing the list again keeps the focus on the same chat.
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   list.replaceChildren(...[
     chatSection("waiting", "Waiting for you", waiting, { foldable: false }),
+    chatSection("asking", "Need your answer", entries(asking), { foldable: false }),
     chatSection("favorites", "Favorites", favorites, { searching }),
-    chatSection("recent", waiting.length || favorites.length ? "Recent" : null, entries(chats.filter((c) => !fav(c.key))), { foldable: false }),
+    chatSection("recent", waiting.length || asking.length || favorites.length ? "Recent" : null, entries(chats.filter((c) => !fav(c.key) && !placed.has(c.key))), { foldable: false }),
   ].filter(Boolean));
   list.scrollTop = scroll;
   if (focused) list.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });

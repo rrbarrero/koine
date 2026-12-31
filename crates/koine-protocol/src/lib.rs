@@ -22,7 +22,7 @@ pub mod topics;
 pub mod waiting;
 
 pub use card::{AgentCard, AgentKind, LastFailure};
-pub use envelope::{Attachment, AttachmentKey, Envelope, EnvelopeError, FileName};
+pub use envelope::{Attachment, AttachmentKey, Envelope, EnvelopeError, FileName, ForUser};
 pub use group::{Group, GroupMode, Groups};
 pub use ids::{
     AgentId, AgentIdentity, Alias, GroupName, InvalidId, MessageId, Namespace, OPERATOR_ID,

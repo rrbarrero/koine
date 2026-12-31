@@ -119,6 +119,13 @@ Mensaje: `{id, peer, direction:"sent"|"received", from, to, text, attachments:[{
   - `gap_before`: justo antes de ese mensaje había otros del mismo chat que ya no se guardan. No des a entender que es continuación del anterior.
   - `available: false`: el fichero ha caducado. Muéstralo como caducado, sin descarga.
 
+### 5.0 Para qué es cada mensaje
+
+- Un mensaje recibido trae `for_user`: `"question"`, `"answer"`, `"note"` o `null` (el agente no lo dijo). koined no manda notificación de las notas; no hagas nada con ellas salvo contarlas como no leídas.
+- `question: true` en un mensaje: espera respuesta. Márcalo con "Necesita tu respuesta". En `GET /conversations`, `questions` es cuántas hay en cada chat y `asked`, la primera: `{at, from, text}`, o `null`. Márcalo en la lista y pon primero como mucho cinco, por `asked.at`, la más antigua antes, enseñando ahí la pregunta y no el último mensaje.
+- Deja de esperar cuando el operador escribe en ese chat (a ese agente, en un grupo), no al leerlo. Para quitarla: `DELETE /api/v1/admin/messages/{peer}/received/{id}/question` (CSRF) → 204.
+- Evento SSE `questions`: `changed`, sin datos. Vuelve a pedir la lista de chats y el chat abierto.
+
 ### 5.1 Mensajes destacados
 
 Los comparten el panel y la app. koined no borra un mensaje destacado mientras tenga la estrella.

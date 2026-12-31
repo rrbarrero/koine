@@ -711,6 +711,7 @@ struct Feed {
     task_changes: tokio::sync::broadcast::Receiver<()>,
     proposal_changes: tokio::sync::broadcast::Receiver<()>,
     norm_changes: tokio::sync::broadcast::Receiver<()>,
+    question_changes: tokio::sync::broadcast::Receiver<()>,
     confirmation_changes: tokio::sync::broadcast::Receiver<()>,
     waiting_changes: tokio::sync::broadcast::Receiver<()>,
     /// Last pending list sent, so an unchanged list is not sent again.
@@ -867,6 +868,13 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
                     ),
                     Err(RecvError::Closed) => return None,
                 },
+                // And the questions answered or put away.
+                tick = feed.question_changes.recv() => match tick {
+                    Ok(()) | Err(RecvError::Lagged(_)) => feed.pending.push_back(
+                        Event::default().event("questions").data("changed"),
+                    ),
+                    Err(RecvError::Closed) => return None,
+                },
                 // And the norms.
                 tick = feed.norm_changes.recv() => match tick {
                     Ok(()) | Err(RecvError::Lagged(_)) => feed.pending.push_back(
@@ -900,7 +908,7 @@ fn card_feed(feed: Feed) -> impl Stream<Item = Result<Event, Infallible>> {
 /// whenever they change, `starred` for each star put on a message or taken
 /// from it, `tasks` whenever the group tasks change and
 /// `proposals` whenever proposals or roles do, `norms` when the norms of
-/// groups do, and `confirmations` when
+/// groups do, `questions` when a question of an agent stops waiting, and `confirmations` when
 /// what stays in the agents' clients does, and `waiting` when the agents
 /// that may be stuck do.
 pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
@@ -926,6 +934,7 @@ pub async fn events(State(state): State<Arc<PublicState>>, headers: HeaderMap) -
         task_changes: state.tasks.follow(),
         proposal_changes: state.proposals.follow(),
         norm_changes: state.norms.follow(),
+        question_changes: state.operator.follow_questions(),
         confirmation_changes: state.confirmations.follow(),
         waiting_changes: state.waiting.follow(),
         host_labels: state.host_labels.clone(),

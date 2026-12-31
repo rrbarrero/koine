@@ -15,6 +15,8 @@ use rmcp::{ErrorData as McpError, ServerHandler, schemars, tool, tool_handler, t
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use koine_protocol::ForUser;
+
 use crate::app::inbox::WaitMessageOutcome;
 use crate::app::service::{
     BridgeService, FetchRequest, Sent, ServiceError, WaitReplyOutcome, answer_reminder,
@@ -280,6 +282,36 @@ pub struct ListAgentsArgs {
     hint: SessionHint,
 }
 
+/// What `for_user` is, for the agent.
+const FOR_USER: &str = "Only when you write to the user (`operator`): what they have to do with \
+                        it. `question`: you need their answer or decision to go on. `answer`: \
+                        what they asked you, or work they ordered and you have finished. `note`: \
+                        nothing to do, such as progress, an acknowledgement or what another \
+                        agent did. Their phone rings for the first two and stays silent for a \
+                        note. A message with a question in it is a `question`, however long the \
+                        report before it. If in doubt, do not say `note`.";
+
+/// What the user has to do with a message.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+#[allow(missing_docs)] // [`FOR_USER`] says it, once.
+pub enum ForUserArg {
+    Question,
+    Answer,
+    Note,
+}
+
+impl From<ForUserArg> for ForUser {
+    fn from(arg: ForUserArg) -> Self {
+        match arg {
+            ForUserArg::Question => Self::Question,
+            ForUserArg::Answer => Self::Answer,
+            ForUserArg::Note => Self::Note,
+        }
+    }
+}
+
 /// Arguments of `send`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SendArgs {
@@ -287,6 +319,10 @@ pub struct SendArgs {
     pub to: String,
     /// Message text.
     pub text: String,
+    /// What a message to the user is for ([`FOR_USER`]).
+    #[serde(default)]
+    #[schemars(description = FOR_USER)]
+    pub for_user: Option<ForUserArg>,
     /// Local file paths to attach. Each is uploaded to the bus file store and
     /// the message carries its name, size, sha256 and key; the receiver gets
     /// them with fetch_attachment.
@@ -310,6 +346,10 @@ pub struct ReplyArgs {
     pub message_id: String,
     /// Reply text.
     pub text: String,
+    /// What a message to the user is for ([`FOR_USER`]).
+    #[serde(default)]
+    #[schemars(description = FOR_USER)]
+    pub for_user: Option<ForUserArg>,
     /// Local file paths to attach (see send).
     #[serde(default)]
     pub files: Vec<String>,
@@ -475,6 +515,12 @@ fn sent(s: &Sent) -> Result<CallToolResult, McpError> {
             "\nattached {} ({} bytes, sha256 {}, key {})",
             a.name, a.size, a.sha256, a.key
         ));
+    }
+    if s.unsaid {
+        text.push_str(
+            "\nThe user's phone rang, as you did not say what it is for. Next time say `for_user`: \
+             `question`, `answer` or `note`.",
+        );
     }
     ok(text)
 }
@@ -672,12 +718,13 @@ impl McpServer {
             .await;
         let s = self
             .service
-            .send(
+            .send_for(
                 &args.to,
                 args.text,
                 paths(args.files),
                 args.wake,
                 args.wake_on_reply,
+                args.for_user.map(Into::into),
             )
             .await
             .map_err(mcp_error)?;
@@ -696,7 +743,12 @@ impl McpServer {
             .await;
         let s = self
             .service
-            .reply(&args.message_id, args.text, paths(args.files))
+            .reply_for(
+                &args.message_id,
+                args.text,
+                paths(args.files),
+                args.for_user.map(Into::into),
+            )
             .await
             .map_err(mcp_error)?;
         with_notes(sent(&s), self.service.wait_reminder())

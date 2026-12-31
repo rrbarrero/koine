@@ -232,6 +232,7 @@ fn connect_agent_with_wake(
         wake,
         group_modes,
         norms: false,
+        for_user: false,
         approvals: Vec::new(),
         launcher: None,
         quota: None,
@@ -298,6 +299,7 @@ fn message(from: &Agent, to: Option<&Agent>, text: &str) -> Envelope {
         group: None,
         wake: false,
         fyi: false,
+        for_user: None,
         text: text.into(),
         in_reply_to: None,
         hops: 0,
@@ -2572,6 +2574,7 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
         wake: false,
         group_modes: false,
         norms: false,
+        for_user: false,
         approvals: Vec::new(),
         launcher: Some(LauncherInfo {
             clients: vec!["codex".into()],
@@ -2801,6 +2804,7 @@ async fn the_panel_sees_and_types_into_a_launcher_sessions_terminal() {
         wake: false,
         group_modes: false,
         norms: false,
+        for_user: false,
         approvals: Vec::new(),
         launcher: Some(LauncherInfo {
             clients: vec!["codex".into()],
@@ -3034,6 +3038,7 @@ async fn the_panel_fits_a_session_reads_its_history_and_types_each_request_once(
         wake: false,
         group_modes: false,
         norms: false,
+        for_user: false,
         approvals: Vec::new(),
         // As `koine launcher` does: the first card already says what it
         // offers (serve only republishes it when that changes).

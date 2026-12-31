@@ -233,6 +233,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_confirmations::CLEARS_MIGRATION,
     sqlite_confirmations::TOLD_MIGRATION,
     sqlite_norms::MIGRATION,
+    sqlite_chats::QUESTIONS_MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -475,28 +476,44 @@ pub(super) fn group_of(id: &str) -> rusqlite::Result<GroupName> {
 /// Each chat with an agent, its latest message and what is unread. The
 /// envelope is read only for that message, by its id: one can take 1 MiB.
 const CHAT_ACTIVITY: &str = "
-    SELECT m.peer, m.direction, m.envelope, m.at, chat.unread, chat.peer
+    SELECT m.peer, m.direction, m.envelope, m.at, chat.unread, chat.peer, chat.questions,
+           a.peer, a.direction, a.envelope, a.at
     FROM (SELECT m.peer, MAX(m.id) AS last,
                  SUM(m.direction = 'received' AND m.fyi = 0
-                     AND m.id > COALESCE(r.last_read, 0)) AS unread
+                     AND m.id > COALESCE(r.last_read, 0)) AS unread,
+                 COUNT(q.message) AS questions,
+                 MIN(q.message) AS asked
           FROM operator_messages m LEFT JOIN operator_reads r ON r.peer = m.peer
+          LEFT JOIN operator_questions q ON q.message = m.id
           WHERE m.group_id IS NULL
           GROUP BY m.peer) chat
-    CROSS JOIN operator_messages m ON m.id = chat.last";
+    CROSS JOIN operator_messages m ON m.id = chat.last
+    LEFT JOIN operator_messages a ON a.id = chat.asked";
 /// The same for the conversation of each working group.
 const GROUP_ACTIVITY: &str = "
-    SELECT m.peer, m.direction, m.envelope, m.at, chat.unread, chat.group_id
+    SELECT m.peer, m.direction, m.envelope, m.at, chat.unread, chat.group_id, chat.questions,
+           a.peer, a.direction, a.envelope, a.at
     FROM (SELECT m.group_id, MAX(m.id) AS last,
                  SUM(m.direction = 'received' AND m.fyi = 0
-                     AND m.id > COALESCE(r.last_read, 0)) AS unread
+                     AND m.id > COALESCE(r.last_read, 0)) AS unread,
+                 COUNT(q.message) AS questions,
+                 MIN(q.message) AS asked
           FROM operator_messages m
           LEFT JOIN operator_reads r ON r.peer = 'group:' || m.group_id
+          LEFT JOIN operator_questions q ON q.message = m.id
           WHERE m.group_id IS NOT NULL GROUP BY m.group_id) chat
-    CROSS JOIN operator_messages m ON m.id = chat.last";
+    CROSS JOIN operator_messages m ON m.id = chat.last
+    LEFT JOIN operator_messages a ON a.id = chat.asked";
+
+/// The first question that waits in a chat (from column 7).
+fn asked(row: &Row<'_>) -> rusqlite::Result<Option<LastMessage>> {
+    let peer: Option<String> = row.get(7)?;
+    peer.map(|_| last_message(row, 7)).transpose()
+}
 
 /// What a list of chats shows of a message, from its `peer`, `direction`,
-/// `envelope` and `at` (columns 0 to 3).
-fn last_message(row: &Row<'_>) -> rusqlite::Result<LastMessage> {
+/// `envelope` and `at`, the first of them at column `first`.
+fn last_message(row: &Row<'_>, first: usize) -> rusqlite::Result<LastMessage> {
     /// The rest of the envelope is skipped.
     #[derive(serde::Deserialize)]
     struct Shown {
@@ -505,16 +522,16 @@ fn last_message(row: &Row<'_>) -> rusqlite::Result<LastMessage> {
         #[serde(default)]
         attachments: Vec<serde::de::IgnoredAny>,
     }
-    let peer = AgentIdentity::parse(&row.get::<_, String>(0)?).map_err(invalid)?;
-    let direction: String = row.get(1)?;
+    let peer = AgentIdentity::parse(&row.get::<_, String>(first)?).map_err(invalid)?;
+    let direction: String = row.get(first + 1)?;
     let direction = Direction::parse(&direction).ok_or_else(|| {
         invalid(StoreError::Backend(format!(
             "unknown direction {direction}"
         )))
     })?;
-    let shown: Shown = serde_json::from_str(&row.get::<_, String>(2)?).map_err(invalid)?;
+    let shown: Shown = serde_json::from_str(&row.get::<_, String>(first + 2)?).map_err(invalid)?;
     Ok(LastMessage {
-        at: parse_ts(&row.get::<_, String>(3)?)?,
+        at: parse_ts(&row.get::<_, String>(first + 3)?)?,
         direction,
         from: match direction {
             Direction::Sent => AgentId::operator(),
@@ -2046,6 +2063,13 @@ impl Store for SqliteStore {
                 return Ok(false);
             }
             let last = tx.last_insert_rowid();
+            if m.asks() {
+                tx.execute(
+                    "INSERT INTO operator_questions (message) VALUES (?1)",
+                    [last],
+                )
+                .map_err(backend)?;
+            }
             sqlite_chats::share_star(&tx, last)?;
             sqlite_chats::prune(
                 &tx,
@@ -2092,8 +2116,10 @@ impl Store for SqliteStore {
                 .query_map([], |row| {
                     Ok(ChatActivity {
                         peer: AgentIdentity::parse(&row.get::<_, String>(5)?).map_err(invalid)?,
-                        last: last_message(row)?,
+                        last: last_message(row, 0)?,
                         unread: row.get(4)?,
+                        questions: row.get(6)?,
+                        asked: asked(row)?,
                     })
                 })
                 .map_err(backend)?
@@ -2107,8 +2133,10 @@ impl Store for SqliteStore {
                     Ok(GroupActivity {
                         namespace: Namespace::parse(namespace.to_owned()).map_err(invalid)?,
                         group: group_of(&id)?,
-                        last: last_message(row)?,
+                        last: last_message(row, 0)?,
                         unread: row.get(4)?,
+                        questions: row.get(6)?,
+                        asked: asked(row)?,
                     })
                 })
                 .map_err(backend)?
@@ -2116,6 +2144,19 @@ impl Store for SqliteStore {
                 .map_err(backend)?;
             Ok((chats, groups))
         })
+    }
+
+    fn answer_questions(
+        &self,
+        peer: &AgentIdentity,
+        group: Option<&GroupName>,
+    ) -> Result<bool, StoreError> {
+        let group = group.map(|g| group_id(peer, g));
+        self.with(|c| sqlite_chats::answer(c, peer, group.as_deref()))
+    }
+
+    fn put_question_away(&self, message: &MessageRef) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_chats::put_away(c, message))
     }
 
     fn mark_read(&self, peer: &AgentIdentity) -> Result<(), StoreError> {
@@ -2472,6 +2513,7 @@ mod tests {
                 group: None,
                 wake: false,
                 fyi: false,
+                for_user: None,
                 text: format!("text {id}"),
                 in_reply_to: None,
                 hops: 0,
@@ -2519,6 +2561,7 @@ mod tests {
                 group: None,
                 wake: false,
                 fyi,
+                for_user: None,
                 text: id.into(),
                 in_reply_to: None,
                 hops: 0,
@@ -2566,6 +2609,7 @@ mod tests {
                 group: group.clone(),
                 wake: false,
                 fyi,
+                for_user: None,
                 text: id.into(),
                 in_reply_to: None,
                 hops: 0,
@@ -2844,6 +2888,7 @@ mod tests {
                     group: group.cloned(),
                     wake: false,
                     fyi: false,
+                    for_user: None,
                     text: format!("text {id}"),
                     in_reply_to: None,
                     hops: 0,

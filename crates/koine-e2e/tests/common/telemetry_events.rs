@@ -37,6 +37,7 @@ fn envelope(from: &Agent, to: &AgentId, text: &str) -> Envelope {
         group: None,
         wake: false,
         fyi: false,
+        for_user: None,
         text: text.into(),
         in_reply_to: None,
         hops: 0,

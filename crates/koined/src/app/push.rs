@@ -225,10 +225,10 @@ impl PushFeed {
         self.open = pending;
     }
 
-    /// Announces a message an agent wrote to the operator; not its own nor
-    /// the informative copies, which ask nothing.
+    /// Announces a message an agent wrote to the operator; not its own, nor
+    /// what asks nothing: the informative copies and the notes.
     fn message(&self, m: &OperatorMessage) {
-        if m.direction == Direction::Received && !m.envelope.fyi {
+        if m.direction == Direction::Received && !m.envelope.fyi && !m.is_note() {
             self.push(PushNotice::message(
                 m.envelope.id.as_str(),
                 self.clock.now(),

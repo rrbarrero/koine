@@ -17,7 +17,8 @@ use super::api_admin::{admin_error, session};
 use super::api_starred::entries_json;
 use crate::app::attachments::{DownloadError, UploadError};
 use crate::app::operator::{MAX_FILES, MAX_RECIPIENTS, OperatorError, OutgoingFile};
-use crate::domain::operator::OperatorMessage;
+use crate::domain::operator::{LastMessage, OperatorMessage};
+use crate::domain::starred::MessageRef;
 use crate::ports::StoreError;
 
 pub(super) fn error(status: StatusCode, msg: impl std::fmt::Display) -> Response {
@@ -53,7 +54,7 @@ pub(super) fn message_json(m: &OperatorMessage) -> Value {
         "id": env.id, "peer": m.peer.to_string(), "direction": m.direction.as_str(),
         "from": env.from, "to": env.to, "text": env.text, "attachments": env.attachments,
         "in_reply_to": env.in_reply_to, "at": m.at, "by": m.by, "verified": m.verified,
-        "group": m.group, "fyi": env.fyi,
+        "group": m.group, "fyi": env.fyi, "for_user": env.for_user, "question": m.asks(),
     })
 }
 
@@ -77,6 +78,14 @@ pub async fn conversation(
     }
 }
 
+/// The first question that waits in a chat.
+fn asked_json(m: Option<&LastMessage>) -> Value {
+    m.map_or(
+        Value::Null,
+        |m| json!({ "at": m.at, "from": m.from, "text": m.text }),
+    )
+}
+
 /// `GET /api/v1/admin/conversations`: when each chat last had a message,
 /// that message's beginning, and how many the operator has not read, for a
 /// list of chats. A message of a group counts for the group, not for its
@@ -93,12 +102,12 @@ pub async fn activity(State(state): State<Arc<PublicState>>, headers: HeaderMap)
         Ok((chats, groups)) => Json(json!({
             "favorites": favorites,
             "agents": chats.iter().map(|c| json!({
-                "peer": c.peer.to_string(), "unread": c.unread, "last_at": c.last.at,
+                "peer": c.peer.to_string(), "unread": c.unread, "questions": c.questions, "asked": asked_json(c.asked.as_ref()), "last_at": c.last.at,
                 "last_text": c.last.text, "last_direction": c.last.direction.as_str(),
                 "last_from": c.last.from, "last_files": c.last.files,
             })).collect::<Vec<_>>(),
             "groups": groups.iter().map(|g| json!({
-                "namespace": g.namespace, "name": g.group, "unread": g.unread,
+                "namespace": g.namespace, "name": g.group, "unread": g.unread, "questions": g.questions, "asked": asked_json(g.asked.as_ref()),
                 "last_at": g.last.at, "last_text": g.last.text,
                 "last_direction": g.last.direction.as_str(), "last_from": g.last.from,
                 "last_files": g.last.files,
@@ -120,6 +129,26 @@ pub async fn mark_read(
         return admin_error(&e);
     }
     match state.operator.mark_read(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// `DELETE /api/v1/admin/messages/{peer}/{direction}/{id}/question`: the
+/// question needs no answer from the operator.
+pub async fn put_question_away(
+    State(state): State<Arc<PublicState>>,
+    Path((peer, direction, id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, true).await {
+        return admin_error(&e);
+    }
+    let message = match MessageRef::parse(&peer, &direction, &id) {
+        Ok(message) => message,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e),
+    };
+    match state.operator.put_question_away(&message) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => operator_error(&e),
     }
@@ -223,7 +252,10 @@ pub async fn send(
         .send(&by.username, &id, form.text, form.files)
         .await
     {
-        Ok(m) => (StatusCode::CREATED, Json(message_json(&m))).into_response(),
+        Ok(m) => {
+            state.operator.answered(std::slice::from_ref(&m));
+            (StatusCode::CREATED, Json(message_json(&m))).into_response()
+        }
         Err(e) => operator_error(&e),
     }
 }

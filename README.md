@@ -395,7 +395,15 @@ to open its conversation. Write a message, attach
 files if the bus stores attachments, and its replies appear as they arrive.
 The agent sees the message as coming from you, signed as `operator`, and
 treats it as your instructions. Only connected agents receive messages.
-Agents can also write to `operator`; those messages appear in the panel. A pending tool approval also shows in a bar at the top of
+Agents can also write to `operator`; those messages appear in the panel. The
+agent says what each is for: a **question** it needs you to answer, an
+**answer** (what you asked, or work you ordered and it has finished) or a
+**note**. Your phone rings for the first two, and for a message that does not
+say, as from bridges before this version; a note waits in the chat, unread. A
+chat with a question shows **Needs your answer**, the five that have waited
+longest at the top, until you write in that chat; reading it is not enough. If
+you answered some other way, take it off with **No answer needed** in the
+message's **⋯** menu. A pending tool approval also shows in a bar at the top of
 every view and, on a phone, inside whichever conversation is open. **Notify
 me** in that bar has the browser show a notification for each new request
 while the panel is in the background.

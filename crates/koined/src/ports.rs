@@ -409,6 +409,15 @@ pub trait Store: Send + Sync {
     fn activity(&self) -> Result<(Vec<ChatActivity>, Vec<GroupActivity>), StoreError>;
     /// Marks every message received from `peer` so far as read.
     fn mark_read(&self, peer: &AgentIdentity) -> Result<(), StoreError>;
+    /// The operator wrote to `peer`, in `group` or directly: the questions of
+    /// that agent there wait no more. `false` if there were none.
+    fn answer_questions(
+        &self,
+        peer: &AgentIdentity,
+        group: Option<&GroupName>,
+    ) -> Result<bool, StoreError>;
+    /// The question `message` needs no answer. `false` if it did not wait.
+    fn put_question_away(&self, message: &MessageRef) -> Result<bool, StoreError>;
     /// Marks every message of the conversation of `group` so far as read.
     fn mark_group_read(&self, namespace: &Namespace, group: &GroupName) -> Result<(), StoreError>;
     /// The working group of the message `message_id` the operator sent to

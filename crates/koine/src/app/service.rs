@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use koine_protocol::alias::{self, ResolveError};
 use koine_protocol::{
-    AgentCard, AgentId, Alias, Attachment, AttachmentKey, Envelope, EnvelopeError, FileName, Group,
-    GroupName, Groups, MessageId, Sha256, SigningKey,
+    AgentCard, AgentId, Alias, Attachment, AttachmentKey, Envelope, EnvelopeError, FileName,
+    ForUser, Group, GroupName, Groups, MessageId, Sha256, SigningKey,
 };
 use serde_json::{Value, json};
 
@@ -107,6 +107,8 @@ pub struct Sent {
     pub group: Option<GroupName>,
     /// Who got an informative copy of it, as its group's mode asks.
     pub copies: Vec<AgentId>,
+    /// It went to the user without saying what it is for.
+    pub unsaid: bool,
 }
 
 /// Refuses to answer an informative copy: answering every copy is how a
@@ -687,6 +689,20 @@ impl BridgeService {
         wake: bool,
         wake_on_reply: bool,
     ) -> Result<Sent, ServiceError> {
+        self.send_for(to, text, files, wake, wake_on_reply, None)
+            .await
+    }
+
+    /// [`Self::send`], saying what a message to the user is for.
+    pub async fn send_for(
+        &self,
+        to: &str,
+        text: String,
+        files: Vec<PathBuf>,
+        wake: bool,
+        wake_on_reply: bool,
+        for_user: Option<ForUser>,
+    ) -> Result<Sent, ServiceError> {
         if wake_on_reply && !self.has_wake() {
             return Err(ServiceError::InvalidParams(
                 "wake_on_reply requires --on-wake".into(),
@@ -711,7 +727,7 @@ impl BridgeService {
                 ));
             }
         }
-        self.publish(Some(to), text, files, None, wake, wake_on_reply)
+        self.publish(Some(to), text, files, None, (wake, wake_on_reply), for_user)
             .await
     }
 
@@ -722,11 +738,24 @@ impl BridgeService {
         text: String,
         files: Vec<PathBuf>,
     ) -> Result<Sent, ServiceError> {
+        self.reply_for(message_id, text, files, None).await
+    }
+
+    /// [`Self::reply`], saying what a message to the user is for.
+    pub async fn reply_for(
+        &self,
+        message_id: &str,
+        text: String,
+        files: Vec<PathBuf>,
+        for_user: Option<ForUser>,
+    ) -> Result<Sent, ServiceError> {
         if let Some(wake) = &self.wake
             && let Ok(id) = MessageId::parse(message_id)
             && let Some(parent) = wake.message(&id).await
         {
-            return self.reply_to_wake(wake, &id, &parent, text, files).await;
+            return self
+                .reply_to_wake(wake, &id, &parent, text, files, for_user)
+                .await;
         }
         let parent = self.inbox.get(message_id).await.ok_or_else(|| {
             ServiceError::InvalidParams(format!("unknown message_id {message_id}"))
@@ -748,6 +777,7 @@ impl BridgeService {
             .await?;
         self.admit_reply(&parent.envelope, &to, &copies, &env.text)?;
         env.to = Some(to.clone());
+        let unsaid = self.say_for_user(&mut env, for_user).await;
         self.sign_and_publish(&mut env).await?;
         self.publish_copies(&env, &copies).await?;
         Ok(Sent {
@@ -756,6 +786,7 @@ impl BridgeService {
             recipients: vec![to],
             group: None,
             copies,
+            unsaid,
         })
     }
 
@@ -826,6 +857,7 @@ impl BridgeService {
             let mut copy = env.clone();
             copy.to = Some(to.clone());
             copy.fyi = true;
+            copy.for_user = None;
             copy.wake = false;
             self.sign_and_publish(&mut copy).await?;
         }
@@ -839,8 +871,10 @@ impl BridgeService {
         parent: &Envelope,
         text: String,
         files: Vec<PathBuf>,
+        for_user: Option<ForUser>,
     ) -> Result<Sent, ServiceError> {
         refuse_fyi(parent)?;
+        let mut unsaid = false;
         let _reply = wake.reply_guard().await;
         let to = parent.from.clone();
         let copies = self.group_copies(parent, &to).await;
@@ -863,6 +897,7 @@ impl BridgeService {
                     .await?;
                 self.admit_reply(parent, &to, &copies, &env.text)?;
                 env.to = Some(to.clone());
+                unsaid = self.say_for_user(&mut env, for_user).await;
                 self.sign(&mut env)?;
                 wake.save_response(id, env.clone())
                     .await
@@ -886,6 +921,7 @@ impl BridgeService {
             recipients: vec![to],
             group: None,
             copies,
+            unsaid,
         })
     }
 
@@ -898,7 +934,9 @@ impl BridgeService {
         group: Option<&str>,
     ) -> Result<Sent, ServiceError> {
         let Some(group) = group else {
-            return self.publish(None, text, files, None, false, false).await;
+            return self
+                .publish(None, text, files, None, (false, false), None)
+                .await;
         };
         let groups = self.bus.groups().await;
         let group = self.find_group(&groups, group)?;
@@ -940,6 +978,7 @@ impl BridgeService {
             recipients: members,
             group: env.group,
             copies,
+            unsaid: false,
         })
     }
 
@@ -949,8 +988,8 @@ impl BridgeService {
         text: String,
         files: Vec<PathBuf>,
         parent: Option<&Envelope>,
-        wake: bool,
-        wake_on_reply: bool,
+        (wake, wake_on_reply): (bool, bool),
+        for_user: Option<ForUser>,
     ) -> Result<Sent, ServiceError> {
         let (mut env, attachments) = self.prepare(to.as_ref(), None, text, files, parent).await?;
         match &to {
@@ -969,6 +1008,7 @@ impl BridgeService {
         }
         env.to = to.clone();
         env.wake = wake;
+        let unsaid = self.say_for_user(&mut env, for_user).await;
         self.sign(&mut env)?;
         if wake_on_reply && let (Some(wake), Some(to)) = (&self.wake, &to) {
             wake.register(&env, to.clone())
@@ -985,6 +1025,7 @@ impl BridgeService {
             recipients: to.into_iter().collect(),
             group: None,
             copies: Vec::new(),
+            unsaid,
         })
     }
 
@@ -1030,6 +1071,7 @@ impl BridgeService {
             group: parent.and_then(|p| p.group.clone()),
             wake: false,
             fyi: false,
+            for_user: None,
             text,
             in_reply_to: parent.map(|p| p.id.clone()),
             hops,
@@ -1046,6 +1088,20 @@ impl BridgeService {
             signer.sign(env);
         }
         Ok(env.check_limits()?)
+    }
+
+    /// Puts on a message to the user what it is for, if their koined knows
+    /// it: an older one would take the signature for a wrong one.
+    async fn say_for_user(&self, env: &mut Envelope, for_user: Option<ForUser>) -> bool {
+        if !env.to.as_ref().is_some_and(AgentId::is_operator) {
+            return false;
+        }
+        let cards = self.bus.agents().await;
+        if !cards.iter().any(|c| c.id.is_operator() && c.for_user) {
+            return false;
+        }
+        env.for_user = for_user;
+        for_user.is_none()
     }
 
     async fn sign_and_publish(&self, env: &mut Envelope) -> Result<(), ServiceError> {

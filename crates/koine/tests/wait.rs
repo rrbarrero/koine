@@ -139,6 +139,7 @@ fn send(port: u16, id: &str, text: &str) {
         group: None,
         wake: false,
         fyi: false,
+        for_user: None,
         launch: None,
         text: text.into(),
         in_reply_to: None,

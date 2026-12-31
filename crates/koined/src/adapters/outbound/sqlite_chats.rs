@@ -20,28 +20,38 @@ CREATE INDEX operator_messages_starred ON operator_messages(starred_at) WHERE st
 CREATE INDEX operator_messages_message ON operator_messages(message_id);
 ";
 
+// The messages that wait for the operator's answer. They go with their
+// message.
+pub(super) const QUESTIONS_MIGRATION: &str = "
+CREATE TABLE operator_questions (
+    message INTEGER PRIMARY KEY REFERENCES operator_messages(id) ON DELETE CASCADE
+);
+";
+
 /// What [`entry_row`] reads, from the entries of a conversation.
-const COLUMNS: &str =
-    "peer, direction, envelope, verified, by_admin, at, group_id, peers, starred_at, gap_before";
+const COLUMNS: &str = "peer, direction, envelope, verified, by_admin, at, group_id, peers, starred_at, gap_before, question";
 
 /// The direct conversation with the agent `?1`.
 const DIRECT: &str = "
     SELECT id AS first, peer, direction, envelope, verified, by_admin, at, group_id,
-           peer AS peers, starred_at, gap_before
+           peer AS peers, starred_at, gap_before,
+           EXISTS (SELECT 1 FROM operator_questions WHERE message = operator_messages.id) AS question
     FROM operator_messages WHERE peer = ?1 AND group_id IS NULL";
 
 /// The conversation of the group `?1`. A message sent to it is one row per
 /// member: they share the message id and become one entry.
 const GROUP: &str = "
     SELECT MIN(id) AS first, peer, direction, envelope, verified, by_admin, at, group_id,
-           group_concat(peer, ' ') AS peers, starred_at, gap_before
+           group_concat(peer, ' ') AS peers, starred_at, gap_before,
+           EXISTS (SELECT 1 FROM operator_questions WHERE message = operator_messages.id) AS question
     FROM operator_messages WHERE group_id = ?1
     GROUP BY direction, message_id, CASE direction WHEN 'sent' THEN '' ELSE peer END";
 
 /// The copies of a message are one star.
 const STARRED: &str = "
     SELECT MIN(id) AS first, peer, direction, envelope, verified, by_admin, at, group_id,
-           group_concat(peer, ' ') AS peers, starred_at, gap_before
+           group_concat(peer, ' ') AS peers, starred_at, gap_before,
+           EXISTS (SELECT 1 FROM operator_questions WHERE message = operator_messages.id) AS question
     FROM operator_messages WHERE starred_at IS NOT NULL
     GROUP BY group_id, direction, message_id,
              CASE WHEN direction = 'sent' AND group_id IS NOT NULL THEN '' ELSE peer END";
@@ -73,6 +83,7 @@ fn entry_row(row: &Row<'_>) -> rusqlite::Result<ChatEntry> {
             .map_err(invalid)?,
         starred_at: starred_at.as_deref().map(parse_ts).transpose()?,
         gap_before: row.get(9)?,
+        question: row.get(10)?,
     })
 }
 
@@ -97,6 +108,34 @@ pub(super) fn latest(
         ),
         params![id, limit],
     )
+}
+
+/// The operator answered `peer`: its questions there wait no more. `false`
+/// if there were none.
+pub(super) fn answer(
+    c: &Connection,
+    peer: &AgentIdentity,
+    group: Option<&str>,
+) -> Result<bool, StoreError> {
+    c.execute(
+        "DELETE FROM operator_questions WHERE message IN (
+             SELECT id FROM operator_messages WHERE peer = ?1 AND group_id IS ?2)",
+        params![peer.to_string(), group],
+    )
+    .map(|n| n > 0)
+    .map_err(backend)
+}
+
+/// The question `m` needs no answer.
+pub(super) fn put_away(c: &Connection, m: &MessageRef) -> Result<bool, StoreError> {
+    c.execute(
+        "DELETE FROM operator_questions WHERE message IN (
+             SELECT id FROM operator_messages
+             WHERE peer = ?1 AND direction = ?2 AND message_id = ?3)",
+        params![m.peer.to_string(), m.direction.as_str(), m.id.as_str()],
+    )
+    .map(|n| n > 0)
+    .map_err(backend)
 }
 
 /// Where a message is: its first row, its group and its star.
@@ -365,6 +404,7 @@ mod tests {
                 group: group.clone(),
                 wake: false,
                 fyi,
+                for_user: None,
                 text: format!("text {id}"),
                 in_reply_to: None,
                 hops: 0,

@@ -6,6 +6,26 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Norms: short rules of a working group on how things are done, at most 6 of
+  120 characters each. koined keeps them; agents propose new ones, other words
+  or their removal with `propose_changes`, after reading those there are, and
+  only the operator approves or writes them, also from a message with **Save
+  as norm**. Agents get those of their groups when they start, and changes
+  with the next answer of any koine tool, without a turn. Those not confirmed
+  for 30 days come up together, at most once every 30 days. Needs koined and
+  bridges of this version.
+- Your phone rings only for the messages that need you: agents say whether
+  each is a question, an answer or a note, and notes stay silent. A chat with
+  a question is marked until you answer. Needs koined and bridges of this
+  version; the messages of older ones ring as before.
+
+### Fixed
+
+- Panel: menus and notices opened inside a dialog could be seen and not
+  touched.
+
 ## [0.34.1] - 2026-12-31
 
 Only koined changes.

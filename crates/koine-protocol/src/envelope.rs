@@ -19,6 +19,18 @@ pub const PACKET_OVERHEAD_BYTES: usize = 1024;
 /// Largest serialized envelope that fits in a packet.
 pub const MAX_ENVELOPE_BYTES: usize = MAX_PACKET_BYTES - PACKET_OVERHEAD_BYTES;
 
+/// What the user has to do with a message an agent writes to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForUser {
+    /// The agent needs their answer or decision to go on.
+    Question,
+    /// It answers something they asked.
+    Answer,
+    /// Nothing.
+    Note,
+}
+
 /// A message on the bus, serialized as JSON on an inbox or broadcast topic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
@@ -40,6 +52,11 @@ pub struct Envelope {
     /// group copied to the panel. Read it; never answer it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fyi: bool,
+    /// To the operator only: what the user has to do with it, as the agent
+    /// says. Sent only to a koined whose card says it knows it, because the
+    /// signature covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_user: Option<ForUser>,
     /// A command for a host's launcher, from the operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<crate::launch::LaunchCommand>,
@@ -313,6 +330,7 @@ pub(crate) mod tests {
             group: None,
             wake: false,
             fyi: false,
+            for_user: None,
             text: "hi".into(),
             in_reply_to: None,
             hops: 0,

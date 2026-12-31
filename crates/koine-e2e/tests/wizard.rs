@@ -1266,6 +1266,48 @@ async fn a_bridge_proposes_the_operator_approves_and_the_role_outlives_a_restart
         "{news}"
     );
     child.kill().await.unwrap();
-    let (_child, _mcp, text) = start("third.log").await;
+    let (_child, mut mcp, text) = start("third.log").await;
     assert!(text.contains("- Deploy when you like"), "{text}");
+
+    // What a message to the user is for arrives signed: a question waits
+    // for them, a note does not, and writing there answers it.
+    let peer = format!("{ns}:{me}");
+    let chat = format!("/api/v1/admin/conversations/{peer}");
+    for (text, kind) in [("Shall I deploy?", "question"), ("Tests running", "note")] {
+        let message = json!({"to": "operator", "text": text, "for_user": kind});
+        let said = mcp.tool_all("send", message).await;
+        assert!(!said.contains("phone rang"), "{said}");
+    }
+    let arrived = async |text: &str| {
+        for _ in 0..50 {
+            let all = admin.get(&chat).await["messages"].clone();
+            let one = all.as_array().unwrap().iter().find(|m| m["text"] == text);
+            if let Some(m) = one {
+                return m.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        panic!("{text:?} never arrived");
+    };
+    let question = arrived("Shall I deploy?").await;
+    assert_eq!(
+        (&question["verified"], &question["question"]),
+        (&json!(true), &json!(true))
+    );
+    let note = arrived("Tests running").await;
+    assert_eq!(
+        (&note["for_user"], &note["question"]),
+        (&json!("note"), &json!(false))
+    );
+    let form = "--x\r\ncontent-disposition: form-data; name=\"text\"\r\n\r\nYes\r\n--x--\r\n";
+    let sent = admin
+        .http
+        .post(format!("{API}{chat}"))
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .header("content-type", "multipart/form-data; boundary=x")
+        .body(form)
+        .send();
+    assert!(sent.await.unwrap().status().is_success());
+    assert_eq!(arrived("Shall I deploy?").await["question"], false);
 }

@@ -1328,3 +1328,28 @@ async fn the_tools_with_no_words_of_others_exist() {
         assert!(names.contains(&json!(tool)), "{tool}");
     }
 }
+
+#[tokio::test]
+async fn a_message_to_the_user_says_what_it_is_for_only_to_a_koined_that_knows() {
+    for knows in [true, false] {
+        let mut setup = generic();
+        let mut operator = card("operator");
+        operator.for_user = knows;
+        setup.cards.push(operator);
+        let mut c = setup.start().await;
+        let ask = json!({"to": "operator", "text": "Red or blue?", "for_user": "question"});
+        let said = c.ok("send", ask).await.to_string();
+        assert!(!said.contains("rang"), "{said}");
+        let kind = |c: &Client| c.bus.published().last().unwrap().for_user;
+        let question = Some(koine_protocol::ForUser::Question).filter(|_| knows);
+        assert_eq!(kind(&c), question);
+        // Without it, the agent is told for the next time.
+        let done = json!({"to": "operator", "text": "Done"});
+        let said = c.ok("send", done).await.to_string();
+        assert_eq!(said.contains("phone rang"), knows, "{said}");
+        // Between agents it means nothing.
+        let peer = json!({"to": "bob", "text": "hi", "for_user": "note"});
+        let said = c.ok("send", peer).await.to_string();
+        assert!(kind(&c).is_none() && !said.contains("rang"));
+    }
+}
