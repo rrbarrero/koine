@@ -266,6 +266,33 @@ async fn host(admin: &Admin, projects: &[&str]) -> Host {
     host
 }
 
+/// Opens a session as the panel does, waiting out koined's limit on how
+/// many an administrator opens in a short time.
+async fn open_session(admin: &Admin, path: &str, what: &Value) {
+    for _ in 0..40 {
+        let r = admin
+            .http
+            .post(format!("{API}/api/v1/{path}"))
+            .header("cookie", &admin.cookie)
+            .header("x-koine-csrf", &admin.csrf)
+            .json(what)
+            .send()
+            .await
+            .unwrap();
+        if r.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+            assert!(r.status().is_success(), "{path}: {}", r.status());
+            return;
+        }
+        let wait = r
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .unwrap_or(2);
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+    }
+    panic!("koined kept refusing to open a session");
+}
+
 fn step(name: &str) {
     eprintln!("  {name}");
 }
@@ -315,7 +342,7 @@ async fn a_session_opened_often_opens_again_in_one_tap_and_a_wrong_one_closes() 
     let what = json!({"client": "antigravity", "project": project});
 
     step("opened once, it is listed, open, and named by its agent once it connects");
-    admin.post(&path, what.clone()).await;
+    open_session(&admin, &path, &what).await;
     let row = until(
         "the row names its agent and says it is open",
         40,
@@ -330,20 +357,32 @@ async fn a_session_opened_often_opens_again_in_one_tap_and_a_wrong_one_closes() 
     assert_eq!(row["client"], "antigravity");
     let agent = row["agent"].as_str().unwrap().to_owned();
     assert!(agent.contains("-antigravity-shop"), "{row}");
-    assert_eq!(
-        row["name"].as_str(),
-        agent.split_once(':').map(|(_, id)| id)
-    );
+    // Its alias, the word koine gives each agent, not the folder.
+    let name = row["name"].as_str().unwrap().to_owned();
+    assert!(!name.is_empty() && name != "shop", "{row}");
     let first = row["session"]["name"].as_str().unwrap().to_owned();
 
-    step("a second tap that opens another by mistake: Close it closes the new one only");
+    step("closed, it stays listed, not open");
+    admin
+        .call(reqwest::Method::DELETE, &format!("{path}/{first}"), None)
+        .await;
+    until("no session open", 30, async || {
+        let list = admin.get("admin/launchers/frequent").await;
+        spot(&list, &launcher, &project)?["session"]
+            .is_null()
+            .then_some(())
+    })
+    .await;
+
+    step("a tap opens it again, and Close it closes the one that tap opened");
+    // The launcher opens one session per client and folder, so a wrong tap
+    // is on a row that is not open; Close it goes by what was there before.
     let before: Vec<String> = sessions_of(&admin)
         .await
         .iter()
         .map(|s| s["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(before, std::slice::from_ref(&first));
-    admin.post(&path, what.clone()).await;
+    open_session(&admin, &path, &what).await;
     let new = until("the launcher lists the new one", 30, async || {
         sessions_of(&admin)
             .await
@@ -355,29 +394,14 @@ async fn a_session_opened_often_opens_again_in_one_tap_and_a_wrong_one_closes() 
     admin
         .call(reqwest::Method::DELETE, &format!("{path}/{new}"), None)
         .await;
-    until("only the first is left", 30, async || {
-        let names: Vec<String> = sessions_of(&admin)
-            .await
-            .iter()
-            .map(|s| s["name"].as_str().unwrap().to_owned())
-            .collect();
-        (names == [first.clone()]).then_some(())
+    until("nothing open again", 30, async || {
+        sessions_of(&admin).await.is_empty().then_some(())
     })
     .await;
     let list = admin.get("admin/launchers/frequent").await;
     assert_eq!(spot(&list, &launcher, &project).unwrap()["opened"], 2);
 
-    step("closed, it stays listed and opens again; taken off, it comes back when opened");
-    admin
-        .call(reqwest::Method::DELETE, &format!("{path}/{first}"), None)
-        .await;
-    until("no session open", 30, async || {
-        let list = admin.get("admin/launchers/frequent").await;
-        spot(&list, &launcher, &project)?["session"]
-            .is_null()
-            .then_some(())
-    })
-    .await;
+    step("taken off, it comes back when opened");
     let change =
         json!({"launcher": launcher, "client": "antigravity", "project": project, "hidden": true});
     admin
@@ -389,7 +413,7 @@ async fn a_session_opened_often_opens_again_in_one_tap_and_a_wrong_one_closes() 
         .await;
     let list = admin.get("admin/launchers/frequent").await;
     assert!(spot(&list, &launcher, &project).is_none(), "taken off");
-    admin.post(&path, what).await;
+    open_session(&admin, &path, &what).await;
     until("back once opened again", 30, async || {
         let list = admin.get("admin/launchers/frequent").await;
         spot(&list, &launcher, &project).map(|_| ())
@@ -401,7 +425,7 @@ async fn a_session_opened_often_opens_again_in_one_tap_and_a_wrong_one_closes() 
     until("not connected", 60, async || {
         let list = admin.get("admin/launchers/frequent").await;
         let row = spot(&list, &launcher, &project)?;
-        (row["online"] == false && row["name"] == agent.split_once(':').unwrap().1).then_some(())
+        (row["online"] == false && row["name"] == name.as_str()).then_some(())
     })
     .await;
 }

@@ -4528,6 +4528,86 @@ async fn the_sessions_opened_most_come_back_named_by_their_agent() {
     assert!(isle["session"].is_null());
 }
 
+/// A row the audit trail gave, of a launcher not seen since: its machine
+/// comes from the cards of other agents its machine created, else the
+/// machine's name, never the launcher's id.
+#[tokio::test]
+async fn an_old_row_of_a_machine_that_is_off_gets_its_machine() {
+    use koine_protocol::{AgentCard, AgentId, AgentKind};
+
+    use crate::app::live::CardChange;
+    use crate::ports::{SessionLaunch, Store};
+
+    let api = api();
+    let s = login(&api).await;
+    assert_eq!(
+        post(&api, &s, "/api/v1/admin/namespaces", json!({"name": "obs"}))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    let (_, _, machine) = enroll_machine(&api, &s, "obs", "host").await;
+    assert_eq!(
+        provision(&api, &machine, "host-launcher", 31).await.status,
+        StatusCode::CREATED
+    );
+    api.world
+        .store
+        .record_session_launch(
+            &SessionLaunch {
+                launcher: "obs:host-launcher".into(),
+                host: String::new(),
+                client: "codex".into(),
+                project: "/srv/work/koine".into(),
+                at: api.world.clock.now(),
+            },
+            api.world.clock.now() - chrono::Duration::days(90),
+        )
+        .unwrap();
+    let host = async || {
+        let listed = get(&api, &s, "/api/v1/admin/launchers/frequent").await;
+        listed.body["spots"][0]["host"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(host().await, "host", "the machine's name");
+    api.live.apply(CardChange::Updated(Box::new(AgentCard {
+        id: AgentId::parse("host-codex-koine").unwrap(),
+        alias: None,
+        namespace: koine_protocol::Namespace::parse("obs").unwrap(),
+        kind: AgentKind::Codex,
+        host: "host-p16s".into(),
+        cwd: "/srv/work/koine".into(),
+        description: String::new(),
+        online: false,
+        since: api.world.clock.now(),
+        version: String::new(),
+        public_key: None,
+        wake: false,
+        group_modes: false,
+        approvals: Vec::new(),
+        launcher: None,
+        quota: None,
+        os: None,
+        arch: None,
+        last_failure: None,
+        quota_pause: None,
+        watches: Vec::new(),
+    })));
+    assert_eq!(
+        host().await,
+        "host-p16s",
+        "from a card its machine's agent left"
+    );
+    let listed = get(&api, &s, "/api/v1/admin/launchers/frequent").await;
+    assert_eq!(
+        listed.body["spots"][0]["name"], "host-codex-koine",
+        "and its agent names it"
+    );
+    assert_eq!(listed.body["spots"][0]["online"], false);
+}
+
 #[tokio::test]
 async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
     use koine_protocol::launch::{LaunchCommand, LaunchedSession, LauncherInfo};

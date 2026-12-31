@@ -90,6 +90,8 @@ for (let i = 0; i < 60 && !(await sessions()).length; i++) await sleep(500);
 await sleep(8000); // its agent connects, so the row learns its name
 for (const s of await sessions()) await call("DELETE", `/api/v1/admin/launchers/${encodeURIComponent(launcher)}/sessions/${encodeURIComponent(s.name)}`);
 for (let i = 0; i < 60 && (await sessions()).length; i++) await sleep(500);
+// Other runs leave rows in this stack: pinned, this one is first.
+await call("PUT", "/api/v1/admin/launchers/frequent", { launcher, client: "antigravity", project, pinned: true });
 
 // The panel, as Roberto's phone.
 const chromePath = process.env.CHROME || (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
@@ -128,20 +130,35 @@ const row = `#frequent-list [data-spot^="${launcher} antigravity "] .session-ope
 // From Chats: Agents, then the row.
 await tap(`[data-view="chats"]`); taps = 0;
 await tap(`[data-view="agents"]`);
+await until(`!!document.querySelector("#frequent-list .session-row")`);
+// Rows other runs left in this stack may push it under "N more".
+if (!(await js(`!!document.querySelector(${JSON.stringify(row)})`)) && (await js(`!!document.querySelector(".frequent-more")`))) await tap(".frequent-more");
 await until(`!!document.querySelector(${JSON.stringify(row)})`);
 report.row = await js(`document.querySelector(${JSON.stringify(row)}).innerText.replace(/\\\\n+/g, " | ")`);
 await shot("live-1-agents");
 await tap(row);
-await until(`document.querySelector("#flash")?.innerText.includes("Close it")`);
+await until(`!document.querySelector("#flash").hidden`, 20000);
+report.first_notice = await js(`document.querySelector("#flash").innerText`); console.log("first notice:", report.first_notice); await shot("live-2a-first-notice");
+// koined limits how many sessions an administrator opens in a short time.
+if (report.first_notice.includes("too many")) { await sleep(30000); await tap(row); }
+await until(`document.querySelector("#flash")?.innerText.includes("Close it")`, 20000);
 report.notice = await js(`document.querySelector("#flash").innerText`);
 report.row_while_opening = await js(`document.querySelector(${JSON.stringify(row)}).disabled`);
 report.taps_to_open = taps;
 await shot("live-2-opening");
 // Close it: the one that tap opened goes.
 await js(`[...document.querySelectorAll("#flash button")].find((b) => b.textContent === "Close it").click()`);
-await until(`document.querySelector("#flash")?.innerText.startsWith("Closed")`, 20000);
-report.after_close = await js(`document.querySelector("#flash").innerText`);
-for (let i = 0; i < 40 && (await sessions()).length; i++) await sleep(500);
+// It closes once the launcher lists what that tap opened.
+let appeared = false;
+for (let i = 0; i < 80; i++) {
+  const open = (await sessions()).length;
+  if (open) appeared = true;
+  if (appeared && !open) break;
+  await sleep(500);
+}
+report.close_it_saw_it_open = appeared;
+await sleep(500);
+report.after_close = await js(`document.querySelector("#flash").hidden ? "" : document.querySelector("#flash").innerText`);
 report.sessions_after_close = (await sessions()).length;
 // Open it for good, then a tap opens its terminal.
 await sleep(1500);

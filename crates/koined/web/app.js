@@ -134,16 +134,20 @@ function placeFlash() {
 }
 document.addEventListener("close", (ev) => { if (ev.target.matches("dialog")) placeFlash(); }, true);
 
-// `undo`: what its Undo button does.
+// `undo`: what its button does; `label`: what it says (Undo, Close it).
 function flash(message, isError, undo, label = "Undo") {
   const f = $("flash");
-  f.replaceChildren(message, ...(undo ? [button(label, () => { f.hidden = true; undo(); })] : []));
+  // A notice with something to do stays its time: a plain one that comes
+  // meanwhile does not take its place.
+  if (!undo && !isError && !f.hidden && flash.action) return;
+  flash.action = !!undo;
+  f.replaceChildren(message, ...(undo ? [button(label, () => { f.hidden = true; flash.action = false; undo(); })] : []));
   f.dataset.undo = undo ? "true" : "false";
   if (isError) f.dataset.variant = "destructive"; else delete f.dataset.variant;
   f.hidden = false;
   placeFlash();
   clearTimeout(flash.timer);
-  flash.timer = setTimeout(() => { f.hidden = true; }, undo ? 10000 : 6000);
+  flash.timer = setTimeout(() => { f.hidden = true; flash.action = false; }, undo ? 10000 : 6000);
 }
 
 class ApiError extends Error {
@@ -5389,6 +5393,8 @@ async function loadFrequent() {
 function frequentItem(s, inDialog) {
   const client = clientNames.get(s.client) || s.client;
   const host = hostName(s.host) || s.host || s.launcher.split(":").pop();
+  // Opening until its launcher lists it; then a tap opens its terminal.
+  if (s.session) frequentOpening.delete(spotKey(s));
   const opening = frequentOpening.has(spotKey(s));
   const where = `${s.online ? host : `${host} is not connected`} · ${client} · ${projectName(s.project)}`;
   const state_ = s.session ? `open ${fmtDurationShort(Date.now() - Date.parse(s.session.started_at))}` : opening ? "opening…" : "";
