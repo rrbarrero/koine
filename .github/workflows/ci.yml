@@ -8,8 +8,10 @@ on:
 permissions:
   contents: read
 
+# A pull request's diff covers all its commits, so a newer run may cancel an
+# older one; a push is judged only by its own commits, so each run stands.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:
