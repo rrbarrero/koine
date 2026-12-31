@@ -104,8 +104,20 @@ pub struct Asked {
     #[serde(default)]
     q: String,
     /// One row per distinct command, counted over the whole period.
-    #[serde(default)]
+    /// `true` or `1`.
+    #[serde(default, deserialize_with = "flag")]
     rows: bool,
+}
+
+/// A yes in a query string: `true` or `1`, as a browser may send it.
+fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    match String::deserialize(d)?.as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" | "" => Ok(false),
+        other => Err(serde::de::Error::custom(format!(
+            "expected true or false, not `{other}`"
+        ))),
+    }
 }
 
 impl Asked {

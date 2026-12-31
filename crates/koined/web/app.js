@@ -6835,7 +6835,7 @@ let confirmOnlyUnanswered = false;
 
 function confirmationsQuery() {
   // Counted over the whole period by koined (an older one sends the list).
-  const q = new URLSearchParams({ days: $("confirm-window").value, rows: "1" });
+  const q = new URLSearchParams({ days: $("confirm-window").value, rows: "true" });
   if ($("confirm-agent").value) q.set("agent", $("confirm-agent").value);
   if ($("confirm-search").value.trim()) q.set("q", $("confirm-search").value.trim());
   return q;

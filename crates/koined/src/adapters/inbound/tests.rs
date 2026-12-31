@@ -4895,6 +4895,42 @@ async fn an_agent_reads_the_record_only_while_the_operator_lets_it() {
     );
 
     let agent = koine_protocol::AgentIdentity::parse("obs:host-codex").unwrap();
+    // The list the panel asks for, as the panel asks for it.
+    api.confirmations
+        .requested(&koine_protocol::approval::ApprovalRequest {
+            id: koine_protocol::MessageId::parse("r-rows").unwrap(),
+            agent: agent.clone(),
+            conversation: "c".into(),
+            tool: "run_command".into(),
+            summary: "make check".into(),
+            truncated: false,
+            cwd: "/w".into(),
+            expires_at: api.world.clock.now() + chrono::Duration::minutes(5),
+        });
+    for rows in ["true", "1"] {
+        let listed = get(
+            &api,
+            &s,
+            &format!("/api/v1/admin/confirmations?days=1&rows={rows}"),
+        )
+        .await;
+        assert_eq!(
+            listed.status,
+            StatusCode::OK,
+            "rows={rows}: {}",
+            listed.body
+        );
+        assert_eq!(
+            listed.body["rows"][0]["first"]["command"], "make check",
+            "rows={rows}"
+        );
+    }
+    assert_eq!(
+        get(&api, &s, "/api/v1/admin/confirmations?rows=yes")
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
     api.confirmations.grant_reader(&agent, "admin").unwrap();
     let listed = get(&api, &s, "/api/v1/admin/confirmations/readers").await;
     assert_eq!(listed.body["readers"][0]["agent"], "obs:host-codex");
