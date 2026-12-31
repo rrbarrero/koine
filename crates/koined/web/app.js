@@ -6736,7 +6736,8 @@ function howItEnded(c) {
     approved: `You approved it${took}${said}`,
     denied: `You denied it${took}${said}`,
     expired: c.not_run ? "Nobody answered, so it did not run" : "Nobody answered",
-    waiting: "It is waiting for you",
+    waiting: state.approvals.some((r) => r.id === c.id) ? "It is waiting for you"
+      : `No request is open for it now: koined restarted or its bridge went away before an answer${c.expires_at ? `. It ends at ${clock(c.expires_at)}` : ""}`,
     in_client: c.left === "by_choice" ? `${client} decided, as you chose` : `It did not go through you: ${client} decided`,
   }[c.outcome] || "How it ended is not known";
 }
@@ -6937,7 +6938,7 @@ function renderConfirmations() {
   let rows = sortRows(grouped ? mergeRows(grouped, extra) : rowsOf([...list, ...extra]), confirmOrder);
   const unansweredRows = rows.filter((r) => nobody.has(r.first.id));
   $("confirm-unanswered-filter").hidden = unansweredRows.length === 0 && !confirmOnlyUnanswered;
-  $("confirm-unanswered-filter").textContent = confirmOnlyUnanswered ? "Show all" : `${unansweredRows.length} nobody answered`;
+  $("confirm-unanswered-filter").textContent = confirmOnlyUnanswered ? "Show all" : `${unansweredRows.length} unanswered`;
   $("confirm-unanswered-filter").setAttribute("aria-pressed", String(confirmOnlyUnanswered));
   if (confirmOnlyUnanswered) rows = unansweredRows;
   confirmRows = rows;
@@ -6945,7 +6946,7 @@ function renderConfirmations() {
   for (const id of [...confirmMarked]) if (!shown.has(id)) confirmMarked.delete(id);
   const items = rows.map(confirmRow);
   // On a phone the notice waits under the first row, so that row shows whole.
-  const notices = [...state.unseen.keys()].map((a) => unseenNotice(a, true)).filter(Boolean);
+  const notices = unseenNotices();
   const below = phoneWidth.matches && items.length > 0;
   $("confirm-unseen").replaceChildren(...(below ? [] : notices));
   if (below && notices.length) items.splice(1, 0, el("li", { class: "grid gap-2" }, ...notices));
@@ -7057,8 +7058,40 @@ function timesToggle(row) {
   return [toggle, list];
 }
 
+// Rows that are over, opened to their whole form; by the newest's id.
+const confirmOpen = new Set();
+
+// "Approved", "Denied" and so on: how a row that is over ended, in a word.
+function endWord(c) {
+  return { approved: "approved", denied: "denied", expired: "unanswered", in_client: "in client", waiting: "not open" }[c.outcome] || "";
+}
+
+// What is over, in two lines: who, when and how it ended; the command cut
+// to a line and how many times. A tap opens it whole.
+function shortRow(row) {
+  const c = row.first;
+  const n = row.times.length;
+  const line = (c.command || c.tool).replace(/\s+/g, " ");
+  const open = el("button", { type: "button", class: "confirm-short", "aria-expanded": "false",
+    "aria-label": `${agentLabel(c.agent)}: ${line}. ${n === 1 ? "Once" : `${n} times`}, ${endWord(c)}. Open it`,
+    onclick: () => { confirmOpen.add(c.id); renderConfirmations(); } },
+    el("span", { class: "confirm-short-head" },
+      el("strong", { class: "truncate", text: agentLabel(c.agent) }),
+      el("span", { class: "text-muted-foreground shrink-0 tabular-nums", text: whenShort(c.at) }),
+      el("span", { class: "confirm-end", "data-outcome": c.outcome, text: endWord(c) })),
+    el("span", { class: "confirm-short-command" },
+      el("code", { class: "truncate", text: line }),
+      n > 1 ? el("span", { class: "shrink-0 tabular-nums", text: `×${n}` }) : null),
+    row.again ? el("span", { class: "confirm-short-again", text: `asked again since you cleared it ${atTime(row.again)}` }) : null);
+  const cleared = row.times.every((t) => t.cleared);
+  return el("li", { class: "confirm-row confirm-row-short", "data-id": c.id }, open,
+    cleared || !confirmAll?.rows ? null : button("Done", () => doneWithRow(row), "ghost"));
+}
+
 function confirmRow(row) {
   const c = row.first;
+  const waiting = c.outcome === "waiting" && state.approvals.some((r) => r.id === c.id);
+  if (!waiting && !state.unanswered.some((u) => u.id === c.id) && !confirmOpen.has(c.id) && !confirmMarked.has(c.id)) return shortRow(row);
   const who = `${agentLabel(c.agent)}${c.host ? ` on ${hostName(c.host)}` : ""}`;
   const unanswered = state.unanswered.find((u) => u.id === c.id);
   const ended = unanswered ? `Nobody answered in time. ${unansweredText(unanswered)}` : howItEnded(c);
@@ -7093,7 +7126,8 @@ function confirmRow(row) {
         // Next to Approve and Deny it would be one choice too many.
         c.outcome === "waiting" ? null : button(asked ? "Ask again" : "Ask an agent to fix it", () => openFix([row])),
         c.outcome === "waiting" || row.times.every((t) => t.cleared) || !confirmAll?.rows ? null : button("Done", () => doneWithRow(row), "ghost"),
-        repeat || null),
+        repeat || null,
+        confirmOpen.has(c.id) ? button("Close", () => { confirmOpen.delete(c.id); renderConfirmations(); }, "ghost") : null),
       timesList || null));
 }
 
@@ -7495,6 +7529,22 @@ function unseenNotice(id, named = false) {
   return el("div", { class: "unseen", role: "status" },
     el("div", { class: "min-w-0 grow basis-60" }, ...lines.map((text) => el("p", { text }))),
     el("span", { class: "flex shrink-0 flex-wrap gap-2" }, ...actions));
+}
+
+// The notices of Requests: one that may wait now goes alone; the others,
+// when there are several, fold into one that opens to each.
+let unseenUnfolded = false;
+function unseenNotices() {
+  const agents = [...state.unseen.keys()];
+  const waiting = agents.filter((a) => terminalWait(a));
+  const rest = agents.filter((a) => !terminalWait(a));
+  const alone = waiting.map((a) => unseenNotice(a, true));
+  if (rest.length < 2 || unseenUnfolded) return [...alone, ...rest.map((a) => unseenNotice(a, true))].filter(Boolean);
+  const total = rest.reduce((s, a) => s + state.unseen.get(a).count, 0);
+  return [...alone, el("div", { class: "unseen", role: "status" },
+    el("p", { class: "min-w-0 grow basis-60", text: `${rest.length} agents: ${total} requests stayed on their machines. They are not set to come to you.` }),
+    el("span", { class: "flex shrink-0 flex-wrap gap-2" },
+      button("Show each", () => { unseenUnfolded = true; renderConfirmations(); }, "primary")))].filter(Boolean);
 }
 
 // Requests, with only that agent's, over a period that holds them.

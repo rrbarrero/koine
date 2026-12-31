@@ -345,6 +345,31 @@
   .confirm-row {
     @apply bg-background flex items-start gap-3 rounded-xl border p-3;
   }
+  /* What is over, in two lines; a tap opens it. */
+  .confirm-row-short {
+    @apply items-center gap-1 p-0 pr-1;
+  }
+  .confirm-short {
+    @apply grid w-full min-w-0 cursor-pointer gap-0.5 rounded-xl px-3 py-2 text-left text-sm hover:bg-muted;
+  }
+  .confirm-short-head {
+    @apply flex min-w-0 items-baseline gap-x-2;
+  }
+  .confirm-short-command {
+    @apply text-muted-foreground flex min-w-0 items-baseline gap-x-2 font-mono text-xs;
+  }
+  .confirm-short-again {
+    @apply text-xs text-emerald-800 dark:text-emerald-300;
+  }
+  .confirm-end {
+    @apply text-muted-foreground ml-auto shrink-0 text-xs;
+  }
+  .confirm-end[data-outcome="denied"] {
+    @apply text-destructive;
+  }
+  .confirm-end[data-outcome="expired"] {
+    @apply text-amber-700 dark:text-amber-300;
+  }
   .confirm-unanswered {
     @apply border-amber-300 dark:border-amber-500/40;
   }
