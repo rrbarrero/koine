@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-31
+
 ### Added
 
 - Norms: short rules of a working group on how things are done, at most 6 of
@@ -29,6 +31,10 @@ uses [semantic versioning](https://semver.org/).
   top and Take off the list from the row's menu. Kept in koined (tables
   `session_launches`, filled from the audit trail at first, and
   `session_spots`): `GET` and `PUT /api/v1/admin/launchers/frequent`.
+- Android app 0.10.0: approves, edits and rejects proposals and writes roles;
+  lists the requests nobody answered; tells when an agent may be waiting; and
+  opens an agent's details from its chat, with its quota, folder, role and
+  console (in the browser).
 
 ### Fixed
 
