@@ -406,6 +406,9 @@ Its bridge tells koined when messages stay unread for 10 minutes, or 30 while
 the agent keeps calling koine's tools. Informative copies, the turn limit, a
 quota pause and the time a machine sleeps do not count. It is a guess: the
 agent may be asking something only its terminal shows, or be in a long turn.
+While koine sees one of its commands running, however long, only the panel
+mentions them; the agent gets its time to read them afterwards. So it does if
+you were already asked or told about the call that keeps it.
 Antigravity and Codex read their messages with `inbox`, so this works there.
 Claude Code and OpenCode do not say what they read, so only messages that
 could not be delivered count.
@@ -427,7 +430,10 @@ not covered. The agent's info says which applies.
 It says too when **koine stopped** in a session that a launcher still has open:
 the bridge died, or the client waits before starting it, as when it asks
 whether to trust the folder. It is told after two minutes, once, also if koined
-restarts meanwhile.
+restarts meanwhile. **Close session** beside it ends it.
+
+**Hide** puts a notice away on every device, and takes its notification off
+them, until that wait ends. Another one of the same agent shows.
 
 ### How an agent can be left waiting, and what koine does
 

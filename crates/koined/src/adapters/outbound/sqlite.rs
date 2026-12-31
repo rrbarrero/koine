@@ -6,8 +6,8 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 use koine_protocol::{
-    AgentId, AgentIdentity, AttachmentKey, Group, GroupName, Namespace, PublicKey, QuotaReserve,
-    Sha256,
+    AgentId, AgentIdentity, AttachmentKey, Group, GroupName, MessageId, Namespace, PublicKey,
+    QuotaReserve, Sha256,
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -688,13 +688,21 @@ impl ConfirmationStore for SqliteStore {
     }
 }
 
-impl crate::ports::StoppedStore for SqliteStore {
+impl crate::ports::WaitStore for SqliteStore {
     fn stopped(&self) -> Result<Vec<crate::app::waiting::Stopped>, StoreError> {
         self.with(|c| sqlite_stopped::all(c))
     }
 
     fn keep_stopped(&self, now: &[crate::app::waiting::Stopped]) -> Result<(), StoreError> {
         self.with(|c| sqlite_stopped::replace(c, now))
+    }
+
+    fn hidden_waits(&self) -> Result<Vec<MessageId>, StoreError> {
+        self.with(|c| sqlite_stopped::hidden(c))
+    }
+
+    fn hide_wait(&self, id: &MessageId, at: DateTime<Utc>) -> Result<(), StoreError> {
+        self.with(|c| sqlite_stopped::hide(c, id, at))
     }
 
     fn is_agent(&self, agent: &AgentIdentity) -> Result<bool, StoreError> {

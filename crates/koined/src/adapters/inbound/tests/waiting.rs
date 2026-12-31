@@ -49,6 +49,33 @@ async fn a_bridge_says_what_waits_and_only_the_operator_reads_it() {
     assert_eq!(waiting[0]["kind"], "terminal");
     assert!(!waiting.to_string().contains("hunter2"));
 
+    // Put away by the operator only, and for every device.
+    let hide = "/api/v1/admin/waiting/w1/hide";
+    let r = call(&api.public, "POST", hide, peer, &agent, Value::Null).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = call(
+        &api.public,
+        "POST",
+        hide,
+        peer,
+        &session.read(),
+        Value::Null,
+    )
+    .await;
+    assert!(r.status.is_client_error(), "without CSRF: {}", r.status);
+    assert_eq!(
+        get(&api, &session, LIST).await.body["waiting"][0]["hidden"],
+        false
+    );
+    let r = post(&api, &session, hide, Value::Null).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        get(&api, &session, LIST).await.body["waiting"][0]["hidden"],
+        true
+    );
+    let r = post(&api, &session, "/api/v1/admin/waiting/w2/hide", Value::Null).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
     let none = json!({"waits": []});
     call(&api.public, "PUT", PATH, peer, &agent, none).await;
     assert_eq!(get(&api, &session, LIST).await.body["waiting"], json!([]));

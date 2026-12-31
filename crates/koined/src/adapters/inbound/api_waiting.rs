@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use koine_protocol::waiting::WaitReport;
 use serde_json::json;
@@ -24,6 +24,7 @@ pub fn routes() -> Router<Arc<PublicState>> {
     Router::new()
         .route("/api/v1/waiting", put(report))
         .route("/api/v1/admin/waiting", get(list))
+        .route("/api/v1/admin/waiting/{id}/hide", post(hide))
         .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
@@ -60,4 +61,23 @@ async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Resp
         return admin_error(&e);
     }
     no_store(Json(json!({ "waiting": state.waiting.list() })))
+}
+
+/// Puts a notice away on every device, until that wait ends.
+async fn hide(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, true).await {
+        return admin_error(&e);
+    }
+    match state.waiting.hide(&id) {
+        Ok(true) => no_store(StatusCode::NO_CONTENT),
+        Ok(false) => error(StatusCode::NOT_FOUND, "it no longer waits"),
+        Err(e) => {
+            tracing::error!("could not put a notice away: {e}");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
+    }
 }

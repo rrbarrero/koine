@@ -85,6 +85,8 @@ struct Open {
     at: Instant,
     since: DateTime<Utc>,
     misses: u8,
+    /// Whether koine sees it running.
+    runs: bool,
     wait: Option<Wait>,
     /// Its prompt is with the operator, as a request.
     asked: bool,
@@ -141,6 +143,7 @@ impl Calls {
                     at,
                     since,
                     misses: 0,
+                    runs: false,
                     wait: None,
                     asked: false,
                 });
@@ -224,6 +227,20 @@ impl Calls {
         !self.state.lock().expect("open calls").open.is_empty()
     }
 
+    /// Whether the open calls explain that the agent reads nothing, with
+    /// nothing more to tell the operator: they run, have just begun, or the
+    /// operator was already asked or told about one.
+    pub fn explain(&self) -> bool {
+        let state = self.state.lock().expect("open calls");
+        let told = |o: &Open| o.asked || o.wait.as_ref().is_some_and(|w| !w.quiet);
+        !state.open.is_empty()
+            && (state.open.iter().any(told)
+                || state
+                    .open
+                    .iter()
+                    .all(|o| o.runs || o.at.elapsed() < SOON + LOOK_EVERY))
+    }
+
     /// Looks at each open call. `at` stands still while the machine sleeps
     /// and `now` does not: after a sleep, what was not told counts again.
     fn look(&self, processes: &dyn Processes, at: Instant, now: DateTime<Utc>) {
@@ -280,11 +297,13 @@ fn level(open: &mut Open, age: Duration, processes: &dyn Processes) -> Level {
     match processes.started_within(age) {
         Some(true) => {
             open.misses = 0;
+            open.runs = true;
             after(LONG, Level::Quiet)
         }
         Some(false) => {
             open.misses = open.misses.saturating_add(1);
             if open.misses >= MISSES {
+                open.runs = false;
                 Level::Told
             } else {
                 // As it was: one look is not enough to change it.
@@ -381,6 +400,35 @@ mod tests {
             let all = self.waits.now();
             all.into_iter().map(|w| (w.id, w.quiet)).collect()
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_running_command_explains_unread_messages_and_a_prompt_is_told_itself() {
+        let mut b = Bench::new(1);
+        assert!(!b.calls.explain(), "nothing open");
+        b.calls.open(call("a", Nature::Command));
+        for _ in 0..40 * 12 {
+            assert!(b.calls.explain());
+            b.run(5).await;
+        }
+        assert!(b.told().iter().all(|(_, quiet)| *quiet));
+        // It ends and the next begins.
+        b.calls.close("a");
+        b.calls.open(call("b", Nature::Command));
+        assert!(b.calls.explain());
+        // This one shows a prompt: its own notice says it.
+        b.fake.0.store(2, Ordering::Relaxed);
+        b.run(60).await;
+        assert!(b.told().iter().any(|(_, quiet)| !quiet) && b.calls.explain());
+        // Not seen, either way: it explains nothing.
+        let mut b = Bench::new(0);
+        b.calls.open(call("a", Nature::Command));
+        b.run(60).await;
+        assert!(!b.calls.explain());
+        let mut b = Bench::new(1);
+        b.calls.open(call("a", Nature::Other));
+        b.run(60).await;
+        assert!(!b.calls.explain());
     }
 
     #[tokio::test(start_paused = true)]

@@ -14,7 +14,7 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 
 use super::live::LiveCards;
-use crate::ports::{Clock, StoppedStore};
+use crate::ports::{Clock, StoreError, WaitStore};
 
 /// How long an agent may be away from its open session: a restart or a lost
 /// connection comes back before.
@@ -43,6 +43,22 @@ pub struct Waiter {
     pub approved: bool,
     /// Likely a long command: not notified.
     pub quiet: bool,
+    /// The operator put its notice away, on every device.
+    pub hidden: bool,
+    /// The open session, if koine stopped in it: its launcher, name and
+    /// host. The agent's card may be gone.
+    pub session: Option<OpenSession>,
+}
+
+/// A session a launcher has open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OpenSession {
+    /// The launcher.
+    pub launcher: AgentIdentity,
+    /// The session's name.
+    pub name: String,
+    /// The host.
+    pub host: String,
 }
 
 struct Heard {
@@ -112,11 +128,35 @@ struct State {
     away: HashMap<AgentIdentity, Away>,
     /// Who was last in each open session.
     known: HashMap<Place, AgentIdentity>,
+    /// The notices put away.
+    hidden: HashSet<MessageId>,
     /// The stopped sessions as stored.
     kept: Vec<Stopped>,
     heard: HashMap<AgentIdentity, Heard>,
     /// What was last shown, to say when it changes.
     shown: Vec<Waiter>,
+}
+
+/// The sessions of the launchers that are connected.
+fn open_sessions(cards: &[AgentCard]) -> HashMap<Place, OpenSession> {
+    let mut all = HashMap::new();
+    for card in cards.iter().filter(|c| c.online) {
+        for s in card.launcher.iter().flat_map(|l| &l.sessions) {
+            let place = Place {
+                namespace: card.namespace.clone(),
+                host: card.host.clone(),
+                client: s.client.clone(),
+                project: s.project.clone(),
+            };
+            let session = OpenSession {
+                launcher: card.identity(),
+                name: s.name.clone(),
+                host: card.host.clone(),
+            };
+            all.insert(place, session);
+        }
+    }
+    all
 }
 
 fn new_id() -> MessageId {
@@ -127,7 +167,7 @@ fn new_id() -> MessageId {
 pub struct Waiting {
     live: Arc<LiveCards>,
     clock: Arc<dyn Clock>,
-    store: Option<Arc<dyn StoppedStore>>,
+    store: Option<Arc<dyn WaitStore>>,
     state: Mutex<State>,
     changes: broadcast::Sender<()>,
 }
@@ -146,7 +186,7 @@ impl Waiting {
 
     /// Goes on with the stopped sessions in `store`, and keeps them there.
     #[must_use]
-    pub fn with_store(mut self, store: Arc<dyn StoppedStore>) -> Self {
+    pub fn with_store(mut self, store: Arc<dyn WaitStore>) -> Self {
         match store.stopped() {
             Ok(kept) => {
                 let away = kept.into_iter().map(|stopped| {
@@ -160,6 +200,12 @@ impl Waiting {
                 self.state.get_mut().expect("waiting").away = away.collect();
             }
             Err(e) => tracing::warn!("could not read the stopped sessions: {e}"),
+        }
+        match store.hidden_waits() {
+            Ok(hidden) => {
+                self.state.get_mut().expect("waiting").hidden = hidden.into_iter().collect();
+            }
+            Err(e) => tracing::warn!("could not read the notices put away: {e}"),
         }
         self.store = Some(store);
         self
@@ -238,17 +284,8 @@ impl Waiting {
         let hosts: HashSet<(&Namespace, &str)> = launchers()
             .map(|c| (&c.namespace, c.host.as_str()))
             .collect();
-        let open: HashSet<Place> = launchers()
-            .flat_map(|c| {
-                let sessions = c.launcher.iter().flat_map(|l| &l.sessions);
-                sessions.map(|s| Place {
-                    namespace: c.namespace.clone(),
-                    host: c.host.clone(),
-                    client: s.client.clone(),
-                    project: s.project.clone(),
-                })
-            })
-            .collect();
+        let sessions = open_sessions(&cards);
+        let open: HashSet<Place> = sessions.into_keys().collect();
         // The cards of agents that are gone are forgotten after a while:
         // who was in each session is remembered here.
         state.known.retain(|place, _| open.contains(place));
@@ -342,6 +379,20 @@ impl Waiting {
     /// The waits of connected agents, oldest first.
     fn current(&self, state: &State) -> Vec<Waiter> {
         let now = self.clock.now();
+        let cards = if state.away.is_empty() {
+            Vec::new()
+        } else {
+            self.live.snapshot()
+        };
+        let sessions = open_sessions(&cards);
+        let launcher_is_there = |place: &Place| {
+            cards.iter().any(|c| {
+                c.online
+                    && c.launcher.is_some()
+                    && c.namespace == place.namespace
+                    && c.host == place.host
+            })
+        };
         let mut all: Vec<Waiter> = state
             .heard
             .iter()
@@ -360,10 +411,17 @@ impl Waiting {
                     count: w.count,
                     approved: w.approved,
                     quiet: w.quiet,
+                    hidden: state.hidden.contains(&w.id),
+                    session: None,
                 })
             })
             .collect();
-        let gone = state.away.iter().filter(|(_, a)| a.shows(now));
+        // Closed since the last look: over at once.
+        let closed = |place: &Place| !sessions.contains_key(place) && launcher_is_there(place);
+        let gone = state
+            .away
+            .iter()
+            .filter(|(_, a)| a.shows(now) && !closed(&a.stopped.place));
         all.extend(gone.map(|(agent, a)| Waiter {
             agent: agent.clone(),
             id: a.stopped.id.clone(),
@@ -374,6 +432,8 @@ impl Waiting {
             count: 0,
             approved: false,
             quiet: false,
+            hidden: state.hidden.contains(&a.stopped.id),
+            session: sessions.get(&a.stopped.place).cloned(),
         }));
         all.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
         all
@@ -384,6 +444,30 @@ impl Waiting {
         self.current(&self.state.lock().expect("waiting"))
     }
 
+    /// Puts away the notice of wait `id`, on every device and until that
+    /// wait ends. `false` if it does not wait.
+    ///
+    /// # Errors
+    ///
+    /// The storage failed: it was not put away.
+    pub fn hide(&self, id: &str) -> Result<bool, StoreError> {
+        let mut state = self.state.lock().expect("waiting");
+        let Some(id) = self
+            .current(&state)
+            .into_iter()
+            .map(|w| w.id)
+            .find(|w| w.as_str() == id)
+        else {
+            return Ok(false);
+        };
+        if let Some(store) = &self.store {
+            store.hide_wait(&id, self.clock.now())?;
+        }
+        state.hidden.insert(id);
+        self.show(&mut state);
+        Ok(true)
+    }
+
     /// The ids of what waits now, and those of them nobody was notified
     /// of: they count as notified from here on, also if the agent goes and
     /// comes back.
@@ -392,7 +476,7 @@ impl Waiting {
         let now: HashSet<MessageId> = self
             .current(&state)
             .into_iter()
-            .filter(|w| !w.quiet)
+            .filter(|w| !w.quiet && !w.hidden)
             .map(|w| w.id)
             .collect();
         let mut new = Vec::new();
@@ -592,14 +676,26 @@ mod tests {
     struct Kept {
         stopped: Mutex<Vec<Stopped>>,
         deleted: std::sync::atomic::AtomicBool,
+        hidden: Mutex<Vec<MessageId>>,
     }
 
-    impl StoppedStore for Kept {
+    impl WaitStore for Kept {
         fn stopped(&self) -> Result<Vec<Stopped>, crate::ports::StoreError> {
             Ok(self.stopped.lock().unwrap().clone())
         }
         fn keep_stopped(&self, now: &[Stopped]) -> Result<(), crate::ports::StoreError> {
             *self.stopped.lock().unwrap() = now.to_vec();
+            Ok(())
+        }
+        fn hidden_waits(&self) -> Result<Vec<MessageId>, crate::ports::StoreError> {
+            Ok(self.hidden.lock().unwrap().clone())
+        }
+        fn hide_wait(
+            &self,
+            id: &MessageId,
+            _: DateTime<Utc>,
+        ) -> Result<(), crate::ports::StoreError> {
+            self.hidden.lock().unwrap().push(id.clone());
             Ok(())
         }
         fn is_agent(&self, _: &AgentIdentity) -> Result<bool, crate::ports::StoreError> {
@@ -623,7 +719,9 @@ mod tests {
         assert!(b.after(600).len() == 1 && b.news().is_empty(), "told once");
         // Its launcher restarts: the same notice stays.
         launcher(&b, false, true);
-        assert_eq!(b.after(60), list);
+        let meanwhile = b.after(60);
+        assert_eq!((meanwhile.len(), &meanwhile[0].id), (1, &list[0].id));
+        assert_eq!(meanwhile[0].session, None, "nothing to close yet");
         launcher(&b, true, true);
         assert!(b.after(300) == list && b.news().is_empty());
         // The machine is off: there is no session to go to.
@@ -671,6 +769,46 @@ mod tests {
         b.restarts();
         assert!(b.after(0).is_empty() && b.after(90).is_empty());
         assert_eq!((b.after(30).len(), b.news().len()), (1, 1));
+    }
+
+    #[test]
+    fn a_notice_put_away_stays_away_until_there_is_another() {
+        let mut b = bench();
+        launcher(&b, true, true);
+        b.restarts();
+        b.say(&[b.wait("w1")]);
+        assert_eq!(b.news(), ["w1"]);
+        assert!(!b.waiting.hide("other").unwrap());
+        let mut ticks = b.waiting.follow();
+        assert!(b.waiting.hide("w1").unwrap());
+        assert!(ticks.try_recv().is_ok(), "the devices hear of it");
+        assert!(b.waiting.list()[0].hidden);
+        assert!(b.waiting.announce().0.is_empty(), "its notification ends");
+        // koined restarts, and the bridge says it again.
+        b.restarts();
+        b.say(&[b.wait("w1"), b.wait("w2")]);
+        let hidden: Vec<bool> = b.waiting.list().iter().map(|w| w.hidden).collect();
+        assert_eq!(hidden.iter().filter(|h| **h).count(), 1);
+        assert_eq!(b.news(), ["w2"], "another wait shows");
+        b.say(&[]);
+
+        // The same for a stopped session, over the weekend.
+        b.online(false);
+        b.after(0);
+        let stopped = b.after(120).remove(0);
+        let session = stopped.session.clone().unwrap();
+        assert_eq!(session.launcher.to_string(), "ns:h-launcher");
+        assert_eq!(
+            (session.name.as_str(), session.host.as_str()),
+            ("koine-antigravity-w-0a1b2c", "h")
+        );
+        assert!(b.waiting.hide(stopped.id.as_str()).unwrap());
+        b.restarts();
+        let list = b.after(3 * 24 * 3600);
+        assert!(list.len() == 1 && list[0].hidden && b.news().is_empty());
+        // Closed from the panel: gone without waiting for the next look.
+        launcher(&b, true, false);
+        assert!(b.waiting.list().is_empty());
     }
 
     #[test]

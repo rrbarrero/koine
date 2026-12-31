@@ -46,7 +46,6 @@ const state = {
   unanswered: [],      // approvals nobody answered in time, latest first
   waiting: [],         // agents that may be stuck, oldest first: { agent, id, kind, since, tool, command, count }
   seenWaits: null,     // ids already shown; null before the first read
-  hiddenWaits: new Set(), // ids the person took off the banner
   unseen: new Map(),   // "<ns>:<id>" -> confirmations that stayed in its client: { count, first, last }
   proposals: null,     // GET /api/v1/admin/proposals: { open, decided, roles }
   tasks: null,         // GET /api/v1/admin/tasks: { tasks, coordinators, capabilities, capability_names, limits }
@@ -1275,7 +1274,7 @@ function renderAgentRow(row, entry, showNamespace) {
     pendingItems.length ? approvalRowButton(id, pendingItems) : null,
     agent && !agent.enabled ? el("span", { class: "flag", "data-tone": "danger", text: "Disabled" }) : null,
     unansweredOf(id).length && !selecting ? unansweredFlag(id, displayName) : null,
-    waitsOf(id).some((w) => !w.quiet) && !selecting ? waitingFlag(row, entry, displayName) : null,
+    waitsOf(id).some(waitCalls) && !selecting ? waitingFlag(row, entry, displayName) : null,
     state.unseen.has(id) && !selecting ? (() => {
       const b = button("Confirmations do not reach you", () => openApprovals(id));
       b.classList.add("unseen-flag");
@@ -4665,7 +4664,7 @@ function renderApprovalBanner(now = Date.now()) {
     badgeEl.hidden = true;
   }
   if (!count) {
-    const waits = state.waiting.filter((w) => !w.quiet && !state.hiddenWaits.has(w.id));
+    const waits = state.waiting.filter(waitCalls);
     banner.hidden = !waits.length;
     banner.replaceChildren(...(waits.length ? [waitBanner(waits)] : []));
     if (waits.length) document.title = `(${waits.length}) koine`;
@@ -7456,6 +7455,31 @@ async function dismissUnanswered(c) {
 
 // ----- agents that may be stuck -----
 
+// Whether it calls for attention: not a likely long command, nor one put away.
+const waitCalls = (w) => !w.quiet && !w.hidden;
+
+// Puts its notice away here and on every other device.
+async function hideWait(w) {
+  try {
+    await api("POST", `/api/v1/admin/waiting/${encodeURIComponent(w.id)}/hide`);
+  } catch (e) { if (e.status !== 401 && e.status !== 404) flash(`Not hidden: ${e.message}`, true); }
+  loadWaiting();
+}
+
+// The launcher and session where koine stopped, while it is open.
+function waitSession(w) {
+  const launcher = w.session && state.launchers.find((l) => l.id === w.session.launcher);
+  const session = launcher?.sessions.find((s) => s.name === w.session.name);
+  return session ? { launcher, session } : null;
+}
+
+async function closeStopped(w) {
+  const at = waitSession(w);
+  if (!at) { loadWaiting(); return; }
+  await closeSession(at.launcher, at.session);
+  setTimeout(loadWaiting, 2500);
+}
+
 function waitsOf(id) {
   return state.waiting.filter((w) => w.agent === id);
 }
@@ -7469,7 +7493,7 @@ async function loadWaiting() {
     state.waiting = [];
   }
   notifyNewWaits();
-  state.seenWaits = new Set(state.waiting.filter((w) => !w.quiet).map((w) => w.id));
+  state.seenWaits = new Set(state.waiting.filter(waitCalls).map((w) => w.id));
   renderAgents();
   renderApprovalBanner();
   if (chatIsOpen()) renderChatHeader();
@@ -7481,9 +7505,11 @@ async function loadWaiting() {
 function waitText(w) {
   const card = state.cards.get(w.agent);
   const client = clientNames.get(card?.kind) || "Its client";
+  const host = card?.host || w.session?.host;
   const where = card?.host ? `its terminal on ${hostName(card.host)}` : "its terminal";
   const ago = fmtDurationShort(Date.now() - Date.parse(w.since));
-  if (w.kind === "stopped") return `koine stopped in its session${card?.host ? ` on ${hostName(card.host)}` : ""} ${ago} ago. Until the session is closed and started again, it can neither ask you anything nor read messages.`;
+  if (w.kind === "stopped") return `koine stopped in its session${host ? ` on ${hostName(host)}` : ""} ${ago} ago. It can neither ask you anything nor read messages: close the session and start it again.`;
+  if (w.quiet && w.kind === "unread") return `It has ${w.count === 1 ? "a message" : `${w.count} messages`} to read, for ${ago}: it is busy.`;
   if (w.quiet) return `Busy with this for ${ago}.`;
   if (w.kind === "unread") return `It has not read ${w.count === 1 ? "a message" : `${w.count} messages`} for ${ago}. It may be waiting for an answer in ${where}.`;
   if (w.approved) return `You approved this ${ago} ago, but ${client} may be asking again in ${where}.`;
@@ -7491,7 +7517,13 @@ function waitText(w) {
 }
 
 // Opens its terminal if its launcher shows it; null when there is none.
-function waitTerminal(id) {
+function waitTerminal(w) {
+  const at = waitSession(w);
+  if (at) {
+    if (at.launcher.terminal !== "view" && at.launcher.terminal !== "control") return null;
+    return () => { approvalsDialog.close(); openTerminal(at.launcher, at.session); };
+  }
+  const id = w.agent;
   // Its agent is offline, but the launcher still has the session open.
   const card = state.cards.get(id);
   if (card && !card.online) {
@@ -7509,8 +7541,9 @@ function waitTerminal(id) {
   return null;
 }
 
-function waitAction(id) {
-  const open = waitTerminal(id);
+function waitAction(w) {
+  const open = waitTerminal(w);
+  if (w.kind === "stopped") return [open ? button("Open its terminal", open) : null, waitSession(w) ? button("Close session", () => closeStopped(w), "primary") : null];
   return open ? button("Open its terminal", open, "primary")
     : el("p", { class: "w-full text-xs", text: "Answer it there: its terminal cannot be opened from here, as it can in sessions started from koine. Until then it may not read what you write to it." });
 }
@@ -7525,7 +7558,7 @@ function waitNotice(w) {
   if (w.quiet) return el("div", { class: "px-3 py-2 text-muted-foreground text-xs" }, el("p", { text: waitText(w) }), waitCommand(w));
   return el("div", { class: "unseen", role: "status" },
     el("div", { class: "min-w-0 grow basis-60" }, el("p", { text: waitText(w) }), waitCommand(w)),
-    waitAction(w.agent));
+    el("div", { class: "flex flex-wrap items-center gap-2" }, w.hidden ? null : button("Hide", () => hideWait(w), "ghost"), waitAction(w)));
 }
 
 function waitingFlag(row, entry, displayName) {
@@ -7538,7 +7571,8 @@ function waitingFlag(row, entry, displayName) {
 
 function waitBanner(waits) {
   const [w] = waits;
-  const open = waitTerminal(w.agent);
+  const stopped = w.kind === "stopped" && waitSession(w);
+  const open = waitTerminal(w);
   return el("div", { class: "approval-banner-inner" },
     el("div", { class: "approval-banner-lead" },
       el("span", { class: "approval-pulse", "aria-hidden": "true" }),
@@ -7553,16 +7587,17 @@ function waitBanner(waits) {
         ? el("button", { type: "button", class: "btn approval-notify-btn", "data-variant": "ghost", "data-size": "sm",
           onclick: enableApprovalNotifications, text: "Notify me" })
         : null,
-      button("Hide", () => { state.hiddenWaits.add(w.id); renderApprovalBanner(); }, "ghost"),
+      button("Hide", () => hideWait(w), "ghost"),
       el("button", { type: "button", class: "btn approval-review-btn",
-        onclick: () => { if (open) open(); else openChat(w.agent); }, text: open ? "Open its terminal" : "What to do" })));
+        onclick: () => { if (stopped) closeStopped(w); else if (open) open(); else openChat(w.agent); },
+        text: stopped ? "Close session" : open ? "Open its terminal" : "What to do" })));
 }
 
 function notifyNewWaits() {
   if (!state.seenWaits || document.hasFocus()) return;
   if (!("Notification" in window) || Notification.permission !== "granted" || !approvalNotifyEnabled()) return;
   for (const w of state.waiting) {
-    if (w.quiet || state.seenWaits.has(w.id)) continue;
+    if (!waitCalls(w) || state.seenWaits.has(w.id)) continue;
     try {
       // Without the command: a notification may show on a locked screen.
       const n = new Notification(`${peerDisplayName(w.agent)} may need you`, { body: waitText(w), tag: w.id });

@@ -9,7 +9,7 @@ use futures_util::Stream;
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 use koine_protocol::{
     AgentCard, AgentId, AgentIdentity, AttachmentKey, Envelope, Group, GroupMode, GroupName,
-    Groups, Namespace, Roster,
+    Groups, MessageId, Namespace, Roster,
 };
 
 use crate::app::waiting::Stopped;
@@ -638,12 +638,17 @@ pub trait ProposalStore: Send + Sync {
     ) -> Result<bool, StoreError>;
 }
 
-/// Storage of the open sessions where koine stopped.
-pub trait StoppedStore: Send + Sync {
+/// Storage of what is known of agents that may be stuck: the open sessions
+/// where koine stopped, and the notices put away.
+pub trait WaitStore: Send + Sync {
     /// Those kept last.
     fn stopped(&self) -> Result<Vec<Stopped>, StoreError>;
     /// Keeps `now` in their place.
     fn keep_stopped(&self, now: &[Stopped]) -> Result<(), StoreError>;
+    /// The waits whose notice was put away.
+    fn hidden_waits(&self) -> Result<Vec<MessageId>, StoreError>;
+    /// Puts away the notice of a wait.
+    fn hide_wait(&self, id: &MessageId, at: DateTime<Utc>) -> Result<(), StoreError>;
     /// Whether `agent` is enrolled.
     fn is_agent(&self, agent: &AgentIdentity) -> Result<bool, StoreError>;
 }

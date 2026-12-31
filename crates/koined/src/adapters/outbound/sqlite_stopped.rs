@@ -1,6 +1,8 @@
 //! SQL for the sessions where koine stopped, so that a restart of koined
-//! neither forgets one nor tells it twice.
+//! neither forgets one nor tells it twice, and for the notices of agents
+//! that may be stuck that the operator put away.
 
+use chrono::{DateTime, Utc};
 use koine_protocol::{AgentIdentity, MessageId, Namespace};
 use rusqlite::{Connection, TransactionBehavior, params};
 
@@ -8,7 +10,8 @@ use super::sqlite::{backend, parse_ts, ts};
 use crate::app::waiting::{Place, Stopped};
 use crate::ports::StoreError;
 
-/// Table. A row goes with its agent.
+/// Tables. A stopped session goes with its agent; a notice put away, after
+/// [`KEEP_HIDDEN`].
 pub(super) const MIGRATION: &str = r"
 CREATE TABLE stopped_sessions (
     agent       TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
@@ -20,7 +23,14 @@ CREATE TABLE stopped_sessions (
     client      TEXT NOT NULL,
     project     TEXT NOT NULL
 );
+CREATE TABLE hidden_waits (
+    id          TEXT PRIMARY KEY,
+    at          TEXT NOT NULL
+);
 ";
+
+/// Longer than any wait lasts.
+const KEEP_HIDDEN: chrono::Duration = chrono::Duration::days(180);
 
 pub(super) fn all(c: &Connection) -> Result<Vec<Stopped>, StoreError> {
     let mut stmt = c
@@ -87,6 +97,29 @@ pub(super) fn replace(c: &mut Connection, now: &[Stopped]) -> Result<(), StoreEr
     tx.commit().map_err(backend)
 }
 
+pub(super) fn hidden(c: &Connection) -> Result<Vec<MessageId>, StoreError> {
+    let mut stmt = c.prepare("SELECT id FROM hidden_waits").map_err(backend)?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(backend)?;
+    rows.map(|id| MessageId::parse(id.map_err(backend)?).map_err(backend))
+        .collect()
+}
+
+pub(super) fn hide(c: &Connection, id: &MessageId, at: DateTime<Utc>) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT OR IGNORE INTO hidden_waits (id, at) VALUES (?1, ?2)",
+        params![id.as_str(), ts(at)],
+    )
+    .map_err(backend)?;
+    c.execute(
+        "DELETE FROM hidden_waits WHERE at < ?1",
+        [ts(at - KEEP_HIDDEN)],
+    )
+    .map_err(backend)?;
+    Ok(())
+}
+
 pub(super) fn is_agent(c: &Connection, agent: &AgentIdentity) -> Result<bool, StoreError> {
     c.query_row(
         "SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?1)",
@@ -100,7 +133,7 @@ pub(super) fn is_agent(c: &Connection, agent: &AgentIdentity) -> Result<bool, St
 mod tests {
     use super::super::sqlite::SqliteStore;
     use super::*;
-    use crate::ports::{StoppedStore, Store};
+    use crate::ports::{Store, WaitStore};
 
     #[test]
     fn stopped_sessions_are_kept_and_go_with_their_agent() {
@@ -139,5 +172,15 @@ mod tests {
         s.delete_agent(&ann.agent).unwrap();
         assert!(s.stopped().unwrap().is_empty() && !s.is_agent(&ann.agent).unwrap());
         s.keep_stopped(&[]).unwrap();
+        let (day, id) = (chrono::Duration::days(1), |i: &str| {
+            MessageId::parse(i).unwrap()
+        });
+        let start = chrono::DateTime::UNIX_EPOCH;
+        s.hide_wait(&id("a"), start).unwrap();
+        s.hide_wait(&id("a"), start + day).unwrap();
+        s.hide_wait(&id("b"), start + day * 179).unwrap();
+        assert_eq!(s.hidden_waits().unwrap().len(), 2);
+        s.hide_wait(&id("c"), start + day * 181).unwrap();
+        assert_eq!(s.hidden_waits().unwrap(), [id("b"), id("c")]);
     }
 }

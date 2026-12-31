@@ -83,6 +83,17 @@ impl Waits {
     }
 }
 
+/// What the agent does while it does not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Doing {
+    /// Nothing that koine sees.
+    Nothing,
+    /// It keeps calling tools.
+    Calling,
+    /// A call explains it: it runs, or the operator knows of it already.
+    Explained,
+}
+
 /// When each unread message was first seen here. The sender's time does not
 /// count: after a restart, old messages arrive again.
 struct UnreadWatch {
@@ -90,6 +101,8 @@ struct UnreadWatch {
     seen: HashMap<String, Instant>,
     wait: Option<Wait>,
     last: Option<DateTime<Utc>>,
+    /// The last time a call explained it.
+    explained: Option<Instant>,
 }
 
 impl UnreadWatch {
@@ -99,16 +112,17 @@ impl UnreadWatch {
             seen: HashMap::new(),
             wait: None,
             last: None,
+            explained: None,
         }
     }
 
     /// The wait, given the messages the agent could have read by now and
-    /// whether it is busy. `at` stands still while the machine sleeps and
+    /// what it is doing. `at` stands still while the machine sleeps and
     /// `now` does not: after a sleep, what was not late yet counts again.
     fn look(
         &mut self,
         unread: &[String],
-        busy: bool,
+        doing: Doing,
         at: Instant,
         now: DateTime<Utc>,
     ) -> Option<Wait> {
@@ -116,42 +130,66 @@ impl UnreadWatch {
             .last
             .replace(now)
             .is_some_and(|last| (now - last).to_std().is_ok_and(|gap| gap > SLEPT));
-        if slept && self.wait.is_none() {
+        let told = |wait: &Option<Wait>| wait.as_ref().is_some_and(|w| !w.quiet);
+        if slept && !told(&self.wait) {
             self.seen.clear();
+            self.wait = None;
         }
-        // One already told does not end because the agent moves a little.
-        let after = if busy && self.wait.is_none() {
-            self.after * BUSY_TIMES
-        } else {
-            self.after
-        };
         self.seen.retain(|id, _| unread.contains(id));
         for id in unread {
             self.seen.entry(id.clone()).or_insert(at);
         }
-        let late = || {
-            self.seen
-                .values()
-                .map(|seen| at - *seen)
-                .filter(|age| *age >= after)
+        let explained = doing == Doing::Explained;
+        if explained {
+            self.explained = Some(at);
+            if told(&self.wait) {
+                // It moves: if it gets stuck again, that is other news.
+                self.wait = None;
+            }
+        }
+        // One already told does not end because the agent moves a little.
+        let after = if doing == Doing::Calling && !told(&self.wait) {
+            self.after * BUSY_TIMES
+        } else {
+            self.after
         };
-        let Some(oldest) = late().max() else {
+        // What ran while a message waited does not count against the agent:
+        // it gets its time to read it afterwards.
+        let alone = |seen: Instant| at - self.explained.map_or(seen, |e| e.max(seen));
+        let ages = |late: &dyn Fn(Instant) -> bool| -> Vec<Duration> {
+            let seen = self.seen.values().filter(|s| late(**s));
+            seen.map(|s| at - *s).collect()
+        };
+        let mut late = ages(&|seen| alone(seen) >= after);
+        let quiet = late.is_empty();
+        if quiet {
+            if told(&self.wait) {
+                self.wait = None;
+            }
+            // Said in the panel while something explains it and until the
+            // agent has had its time.
+            if explained || self.wait.is_some() {
+                late = ages(&|seen| at - seen >= self.after);
+            }
+        }
+        let Some(oldest) = late.iter().max() else {
             self.wait = None;
             return None;
         };
-        let count = u32::try_from(late().count()).unwrap_or(u32::MAX);
+        let count = u32::try_from(late.len()).unwrap_or(u32::MAX);
         let wait = self.wait.get_or_insert_with(|| Wait {
             id: MessageId::parse(uuid::Uuid::new_v4().simple().to_string()).expect("a UUID"),
             kind: WaitKind::Unread,
-            since: now - oldest,
+            since: now - *oldest,
             tool: None,
             command: None,
             count,
             approved: false,
-            quiet: false,
+            quiet,
             announced: false,
         });
         wait.count = count;
+        wait.quiet = quiet;
         Some(wait.clone())
     }
 }
@@ -165,10 +203,17 @@ pub async fn watch_unread(inbox: Inbox, waits: Waits, calls: Calls, after: Durat
     loop {
         tick.tick().await;
         let unread = inbox.left_unread(Utc::now()).await;
-        // One still open is no sign of work: it may be the prompt.
-        let busy = !calls.any_open()
-            && (inbox.called_within(BUSY_WITHIN) || calls.keep_ending(BUSY_WITHIN));
-        waits.set_unread(watch.look(&unread, busy, Instant::now(), Utc::now()));
+        // One still open is no sign of work by itself: it may be the prompt.
+        let doing = if calls.explain() {
+            Doing::Explained
+        } else if !calls.any_open()
+            && (inbox.called_within(BUSY_WITHIN) || calls.keep_ending(BUSY_WITHIN))
+        {
+            Doing::Calling
+        } else {
+            Doing::Nothing
+        };
+        waits.set_unread(watch.look(&unread, doing, Instant::now(), Utc::now()));
     }
 }
 
@@ -243,10 +288,10 @@ mod tests {
             }
         }
 
-        fn run(&mut self, unread: &[&str], busy: bool, minutes: u32) -> Option<Wait> {
+        fn run(&mut self, unread: &[&str], doing: Doing, minutes: u32) -> Option<Wait> {
             let mut wait = None;
             for _ in 0..minutes * 6 {
-                wait = self.watch.look(&ids(unread), busy, self.at, self.now);
+                wait = self.watch.look(&ids(unread), doing, self.at, self.now);
                 self.at += LOOK_EVERY;
                 self.now += LOOK_EVERY;
             }
@@ -258,40 +303,63 @@ mod tests {
     fn messages_are_late_after_ten_minutes_unread() {
         let mut c = Clock::new();
         let start = c.now;
-        assert_eq!(c.run(&["a"], false, 5), None);
-        assert_eq!(c.run(&["a", "b"], false, 5), None);
-        let first = c.run(&["a", "b"], false, 1).unwrap();
+        assert_eq!(c.run(&["a"], Doing::Nothing, 5), None);
+        assert_eq!(c.run(&["a", "b"], Doing::Nothing, 5), None);
+        let first = c.run(&["a", "b"], Doing::Nothing, 1).unwrap();
         assert_eq!((first.count, first.since), (1, start));
-        let more = c.run(&["a", "b"], false, 5).unwrap();
+        let more = c.run(&["a", "b"], Doing::Nothing, 5).unwrap();
         assert_eq!(
             (more.id, more.since, more.count),
             (first.id.clone(), start, 2)
         );
         // It read them; what comes later counts from its own arrival.
-        assert_eq!(c.run(&["c"], false, 10), None);
-        let second = c.run(&["c"], false, 1).unwrap();
+        assert_eq!(c.run(&["c"], Doing::Nothing, 10), None);
+        let second = c.run(&["c"], Doing::Nothing, 1).unwrap();
         assert_ne!(second.id, first.id, "another wait");
     }
 
     #[test]
     fn a_busy_agent_gets_longer() {
         let mut c = Clock::new();
-        assert_eq!(c.run(&["a"], true, 30), None);
-        let told = c.run(&["a"], true, 1).unwrap();
+        assert_eq!(c.run(&["a"], Doing::Calling, 30), None);
+        let told = c.run(&["a"], Doing::Calling, 1).unwrap();
         // Once told, a call does not take it back: the message is there.
-        assert_eq!(c.run(&["a"], true, 1).unwrap().id, told.id);
-        assert_eq!(c.run(&[], true, 1), None);
+        assert_eq!(c.run(&["a"], Doing::Calling, 1).unwrap().id, told.id);
+        assert_eq!(c.run(&[], Doing::Calling, 1), None);
     }
 
     #[test]
     fn a_sleep_does_not_make_messages_late() {
         let mut c = Clock::new();
-        assert_eq!(c.run(&["a"], false, 9), None);
+        assert_eq!(c.run(&["a"], Doing::Nothing, 9), None);
         c.now += chrono::Duration::hours(4);
-        assert_eq!(c.run(&["a"], false, 10), None, "counts again");
-        let told = c.run(&["a"], false, 1).unwrap();
+        assert_eq!(c.run(&["a"], Doing::Nothing, 10), None, "counts again");
+        let told = c.run(&["a"], Doing::Nothing, 1).unwrap();
         c.now += chrono::Duration::hours(4);
-        assert_eq!(c.run(&["a"], false, 1).unwrap().id, told.id, "still true");
+        assert_eq!(
+            c.run(&["a"], Doing::Nothing, 1).unwrap().id,
+            told.id,
+            "still true"
+        );
+    }
+
+    #[test]
+    fn a_long_command_is_no_notification_however_long() {
+        let mut c = Clock::new();
+        assert_eq!(c.run(&["a"], Doing::Explained, 10), None);
+        let quiet = c.run(&["a"], Doing::Explained, 30).unwrap();
+        assert!(quiet.quiet, "a mention in the panel");
+        // It ended: the agent has its time to read before anybody hears.
+        assert!(c.run(&["a"], Doing::Nothing, 9).unwrap().quiet);
+        let told = c.run(&["a"], Doing::Nothing, 2).unwrap();
+        assert!(!told.quiet && told.id == quiet.id);
+        assert_eq!(told.since, quiet.since, "since it arrived");
+        // It moves again: over, and another time is other news.
+        let again = c.run(&["a"], Doing::Explained, 1).unwrap();
+        assert!(again.quiet && again.id != told.id);
+        // It read it.
+        assert_eq!(c.run(&[], Doing::Explained, 1), None);
+        assert_eq!(c.run(&["b"], Doing::Nothing, 5), None);
     }
 
     /// Records what it is told; fails while told to.

@@ -12,7 +12,8 @@ uses [semantic versioning](https://semver.org/).
   stuck: it has left messages unread for 10 minutes (30 if it keeps calling
   koine's tools). The notice says since when and opens the agent's terminal
   if its launcher shows it. Needs bridges of this version; an agent's info
-  says what its bridge can notice.
+  says what its bridge can notice. Not while koine sees a command of the agent
+  running. Hiding a notice hides it on every device.
 - Antigravity and OpenCode: the same when they wait for an answer in their
   terminal, after 20 seconds. A command that is running does not notify,
   however long it takes. **Antigravity needs its hook again**: run `koine
@@ -24,7 +25,8 @@ uses [semantic versioning](https://semver.org/).
   asked twice.
 - Antigravity: in such a session, with nobody attached, an agent that wants to
   ask a question sends it to you as a message.
-- koine tells you when it stopped in a session that is still open, and when
+- koine tells you when it stopped in a session that is still open, once and
+  with a button to close it, and when
   Codex asks something in its terminal. **Codex needs its hooks again**: run
   `koine configure codex --approvals-hook`, trust the new ones in `/hooks` and
   start its sessions again.
