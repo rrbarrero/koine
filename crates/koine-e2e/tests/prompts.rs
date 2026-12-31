@@ -546,7 +546,8 @@ async fn no_prompt_is_left_where_the_operator_cannot_answer_it() {
     assert_eq!(s.ended(away, 15).await["chosen"], "ran");
 
     step("koine stopped in the other session: the operator is told");
-    // koined counts from its own start, two minutes and a sweep.
+    // Two minutes from when it was noticed, whatever koined did meanwhile:
+    // it restarted, and forgets the cards of agents gone for 4 s here.
     until("the operator hears of it", 200, async || {
         other.waiting("stopped").await
     })

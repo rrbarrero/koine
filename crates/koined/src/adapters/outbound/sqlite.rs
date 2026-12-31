@@ -42,6 +42,7 @@ use super::sqlite_favorites;
 use super::sqlite_host_labels;
 use super::sqlite_proposals;
 use super::sqlite_reserves;
+use super::sqlite_stopped;
 use super::sqlite_tasks;
 use crate::domain::approval::ApprovalStatus;
 use crate::domain::confirmation::{Confirmation, ConfirmationReader};
@@ -226,6 +227,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_confirmations::MIGRATION,
     sqlite_approvals::CLEARING_MIGRATION,
     sqlite_confirmations::READERS_MIGRATION,
+    sqlite_stopped::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -683,6 +685,20 @@ impl ConfirmationStore for SqliteStore {
 
     fn readers(&self) -> Result<Vec<ConfirmationReader>, StoreError> {
         self.with(|c| sqlite_confirmations::readers(c))
+    }
+}
+
+impl crate::ports::StoppedStore for SqliteStore {
+    fn stopped(&self) -> Result<Vec<crate::app::waiting::Stopped>, StoreError> {
+        self.with(|c| sqlite_stopped::all(c))
+    }
+
+    fn keep_stopped(&self, now: &[crate::app::waiting::Stopped]) -> Result<(), StoreError> {
+        self.with(|c| sqlite_stopped::replace(c, now))
+    }
+
+    fn is_agent(&self, agent: &AgentIdentity) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_stopped::is_agent(c, agent))
     }
 }
 

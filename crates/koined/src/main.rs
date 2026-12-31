@@ -239,7 +239,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .with_audit(store.clone()),
     );
-    let waiting = Arc::new(Waiting::new(live.clone(), clock.clone()));
+    let waiting = Arc::new(Waiting::new(live.clone(), clock.clone()).with_store(sqlite.clone()));
     let push = push_sender(&cfg)?;
     if let Some(sender) = &push {
         // Following starts here, before anything can arrive.

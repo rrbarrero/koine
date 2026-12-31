@@ -12,6 +12,7 @@ use koine_protocol::{
     Groups, Namespace, Roster,
 };
 
+use crate::app::waiting::Stopped;
 use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::AuditEvent;
@@ -635,6 +636,16 @@ pub trait ProposalStore: Send + Sync {
         text: &str,
         audit: &AuditEvent,
     ) -> Result<bool, StoreError>;
+}
+
+/// Storage of the open sessions where koine stopped.
+pub trait StoppedStore: Send + Sync {
+    /// Those kept last.
+    fn stopped(&self) -> Result<Vec<Stopped>, StoreError>;
+    /// Keeps `now` in their place.
+    fn keep_stopped(&self, now: &[Stopped]) -> Result<(), StoreError>;
+    /// Whether `agent` is enrolled.
+    fn is_agent(&self, agent: &AgentIdentity) -> Result<bool, StoreError>;
 }
 
 /// Storage of the administrators' devices.

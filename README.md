@@ -426,7 +426,8 @@ not covered. The agent's info says which applies.
 
 It says too when **koine stopped** in a session that a launcher still has open:
 the bridge died, or the client waits before starting it, as when it asks
-whether to trust the folder. It is told after two minutes.
+whether to trust the folder. It is told after two minutes, once, also if koined
+restarts meanwhile.
 
 ### How an agent can be left waiting, and what koine does
 
