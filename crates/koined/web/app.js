@@ -7344,12 +7344,12 @@ function afterClear() {
   loadUnseen();
 }
 
+// Everything over up to the list painted, not only the period's: those
+// nobody answered show whatever their day, and go too.
 $("confirm-clear").addEventListener("click", () => {
-  const days = Number($("confirm-window").value) || 1;
   const agent = $("confirm-agent").value || null;
   clearRequests({
     agent,
-    since: new Date(Date.parse(confirmAll.now) - days * 86400000).toISOString(),
     search: $("confirm-search").value.trim() || null,
   }, `Cleared${agent ? ` ${agentLabel(agent)}'s` : ""}: what is over is hidden.`);
 });
