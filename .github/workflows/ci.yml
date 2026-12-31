@@ -81,11 +81,18 @@ jobs:
       - name: End-to-end tests on Gitea
         if: github.server_url != 'https://github.com'
         run: bash scripts/test-e2e-gitea.sh
+        env:
+          # make dev-down deletes the volume afterwards.
+          KOINE_E2E_CLEANUP: one
       - name: tmux, for the prompts test
         if: github.server_url == 'https://github.com'
         run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
       - run: make test-e2e
         if: github.server_url == 'https://github.com'
+        env:
+          # The machine and the stack's volume go away: the cleanup deletes
+          # one namespace, to keep deleting tested, not all of them.
+          KOINE_E2E_CLEANUP: one
       - name: Stack logs
         if: failure() && github.server_url == 'https://github.com'
         run: make dev-logs

@@ -19,6 +19,7 @@ docker run --rm --network host \
   --env "CARGO_HOME=$workspace/.cargo" \
   --env "RUSTUP_HOME=$workspace/.rustup" \
   --env CARGO_TERM_COLOR \
+  --env KOINE_E2E_CLEANUP \
   "$image" bash -euo pipefail -c '
     export PATH="$CARGO_HOME/bin:$PATH"
     trap "make dev-down" EXIT

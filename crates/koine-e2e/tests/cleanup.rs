@@ -3,6 +3,11 @@
 //! digits), with their machines and agents. `make test-e2e` runs it after
 //! the suites, whatever their result; the data volume stays.
 //!
+//! On a stack that is thrown away afterwards (CI, koine-check), with
+//! `KOINE_E2E_CLEANUP=one`, it deletes one of them the same way, one with a
+//! machine if there is one, so that deleting stays tested, and leaves the
+//! rest to `make dev-down`.
+//!
 //! ```sh
 //! make test-e2e
 //! ```
@@ -114,13 +119,16 @@ impl Admin {
         assert!(again.status().is_success(), "{path}: {}", again.status());
     }
 
-    /// The enabled entries of `list` in a suite's namespace, by `id`.
-    async fn enabled_in_suites(&self, list: &str) -> Vec<String> {
+    /// The enabled entries of `list` in one of `namespaces`, by `id`.
+    async fn enabled_in(&self, list: &str, namespaces: &[String]) -> Vec<String> {
         self.get(list)
             .await
             .into_iter()
             .filter(|e| {
-                e["enabled"] == true && e["namespace"].as_str().is_some_and(created_by_a_suite)
+                e["enabled"] == true
+                    && e["namespace"]
+                        .as_str()
+                        .is_some_and(|n| namespaces.iter().any(|ns| ns == n))
             })
             .map(|e| e["id"].as_str().unwrap().to_owned())
             .collect()
@@ -136,12 +144,34 @@ async fn delete_what_the_suites_created() {
     let (cookie, csrf) = common::admin_session(&http, API).await;
     let admin = Admin { http, cookie, csrf };
 
+    let all: Vec<String> = admin
+        .get("/api/v1/admin/namespaces")
+        .await
+        .into_iter()
+        .filter_map(|n| n["name"].as_str().map(str::to_owned))
+        .filter(|n| created_by_a_suite(n))
+        .collect();
+    let namespaces = if std::env::var("KOINE_E2E_CLEANUP").as_deref() == Ok("one") {
+        let machines = admin.get("/api/v1/admin/machines").await;
+        let with_machine = all.iter().find(|ns| {
+            machines
+                .iter()
+                .any(|m| m["enabled"] == true && m["namespace"] == ns.as_str())
+        });
+        with_machine.or(all.first()).cloned().into_iter().collect()
+    } else {
+        all.clone()
+    };
+
     // A namespace is deleted once nothing in it is enabled; disabling a
     // machine disables its agents.
-    for id in admin.enabled_in_suites("/api/v1/admin/machines").await {
+    for id in admin
+        .enabled_in("/api/v1/admin/machines", &namespaces)
+        .await
+    {
         admin.disable_machine(&id).await;
     }
-    for id in admin.enabled_in_suites("/api/v1/admin/agents").await {
+    for id in admin.enabled_in("/api/v1/admin/agents", &namespaces).await {
         admin
             .send(
                 reqwest::Method::POST,
@@ -149,13 +179,6 @@ async fn delete_what_the_suites_created() {
             )
             .await;
     }
-    let namespaces: Vec<String> = admin
-        .get("/api/v1/admin/namespaces")
-        .await
-        .into_iter()
-        .filter_map(|n| n["name"].as_str().map(str::to_owned))
-        .filter(|n| created_by_a_suite(n))
-        .collect();
     for ns in &namespaces {
         admin
             .send(
@@ -164,5 +187,18 @@ async fn delete_what_the_suites_created() {
             )
             .await;
     }
-    println!("deleted {} namespaces", namespaces.len());
+    let left: Vec<String> = admin
+        .get("/api/v1/admin/namespaces")
+        .await
+        .into_iter()
+        .filter_map(|n| n["name"].as_str().map(str::to_owned))
+        .collect();
+    for ns in &namespaces {
+        assert!(!left.contains(ns), "{ns} is still there");
+    }
+    println!(
+        "deleted {} of the suites' {} namespaces",
+        namespaces.len(),
+        all.len()
+    );
 }

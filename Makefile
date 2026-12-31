@@ -75,7 +75,8 @@ dev-logs:
 	$(COMPOSE_DEV) logs --no-color --tail 300
 
 # The suites' namespaces are deleted afterwards, whatever the result; the
-# volume stays.
+# volume stays. On a stack thrown away afterwards (CI, koine-check),
+# KOINE_E2E_CLEANUP=one deletes only one, to keep deleting tested.
 # A pretend Antigravity in a real tmux, with a real launcher, bridge and
 # koined: needs tmux and python3.
 test-prompts: dev-up

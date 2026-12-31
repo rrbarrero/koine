@@ -168,6 +168,7 @@ class Runs(unittest.TestCase):
         summary = self.w.summary()
         self.assertEqual([s["code"] for s in summary["steps"]], [0] * 6)
         self.assertEqual(summary["e2e"]["KOINE_E2E_PROJECT"][:12], "koine-check-")
+        self.assertEqual(summary["e2e"]["KOINE_E2E_CLEANUP"], "one", "the stack is thrown away")
         self.assertNotEqual(summary["e2e"]["KOINE_E2E_SUBNET"], "10.247.31", "used by a docker network")
         self.assertTrue((self.w.only_run() / "summary.txt").read_text().rstrip().endswith("ALL PASSED"))
         worktrees, refs = self.w.leftovers_in_repo()

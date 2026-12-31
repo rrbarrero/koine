@@ -389,7 +389,10 @@ class Check:
         for attempt in range(self.s.up_tries):
             subnet = free_subnet(used_subnets(self.s.docker), avoid)
             port = free_port()
-            self.e2e_env = {"KOINE_E2E_PROJECT": self.project, "KOINE_E2E_PORT": str(port), "KOINE_E2E_SUBNET": subnet}
+            # The stack goes with `down -v`: the suites' cleanup deletes one
+            # namespace, so deleting stays tested, not all of them.
+            self.e2e_env = {"KOINE_E2E_PROJECT": self.project, "KOINE_E2E_PORT": str(port), "KOINE_E2E_SUBNET": subnet,
+                            "KOINE_E2E_CLEANUP": "one"}
             if "compose" not in self.created:
                 self.created.append("compose")
             self.say(f"     e2e: project {self.project}, port {port}, subnet {subnet}.0/24 (try {attempt + 1})")
