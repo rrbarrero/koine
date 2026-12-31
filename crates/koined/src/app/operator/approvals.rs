@@ -1,9 +1,11 @@
 //! Tool approval use cases. Only the operator's key signs a decision.
 
-use chrono::Duration;
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::{DateTime, Duration, Utc};
 use koine_protocol::approval::{
     ApprovalDecision, ApprovalManagement, ApprovalMessage, ApprovalRequest, MAX_CWD,
-    MAX_IDENTIFIER, MAX_REASON, MAX_SUMMARY, MAX_WAIT_SECONDS, SignedApproval,
+    MAX_IDENTIFIER, MAX_PROMPT_SECONDS, MAX_REASON, MAX_SUMMARY, MAX_WAIT_SECONDS, SignedApproval,
 };
 use koine_protocol::{AgentIdentity, MessageId};
 
@@ -12,10 +14,22 @@ use crate::domain::approval::ApprovalStatus;
 use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::ports::StoreError;
 
+/// A bridge asks every second for the answer to a prompt it still shows.
+const UNFOLLOWED: Duration = Duration::seconds(15);
+
 fn identifier(value: &str) -> bool {
     !value.trim().is_empty()
         && value.len() <= MAX_IDENTIFIER
         && !value.chars().any(char::is_control)
+}
+
+/// What the operator read and answered of a request before approving it.
+#[derive(Debug, Clone, Default)]
+pub struct Read {
+    /// The device showed its whole text.
+    pub whole: bool,
+    /// The answer to each of its questions.
+    pub answers: BTreeMap<String, String>,
 }
 
 impl Operator {
@@ -81,13 +95,21 @@ impl Operator {
             ));
         };
         let now = self.clock.now();
+        let longest = if request.asked_at.is_some() {
+            MAX_PROMPT_SECONDS
+        } else {
+            MAX_WAIT_SECONDS
+        };
         if &request.agent != agent
             || !identifier(&request.conversation)
             || !identifier(&request.tool)
             || request.cwd.len() > MAX_CWD
             || request.summary.len() > MAX_SUMMARY
             || request.expires_at <= now
-            || request.expires_at > now + Duration::seconds(MAX_WAIT_SECONDS as i64 + 10)
+            || request.expires_at > now + Duration::seconds(longest as i64 + 10)
+            || request.ring_at.is_some_and(|at| at > request.expires_at)
+            || (request.ring_at.is_some() && request.asked_at.is_none())
+            || !request.detail_fits()
         {
             return Err(OperatorError::Invalid(
                 "invalid tool approval request".into(),
@@ -114,6 +136,9 @@ impl Operator {
         };
         let kept = self.store.begin_approval(request, &audit)?;
         if kept {
+            if request.asked_at.is_some() {
+                self.followed().insert(request.id.clone(), now);
+            }
             self.approvals_changed();
         }
         Ok(kept)
@@ -125,7 +150,36 @@ impl Operator {
         agent: &AgentIdentity,
         id: &MessageId,
     ) -> Result<ApprovalStatus, OperatorError> {
-        Ok(self.store.approval_status(agent, id, self.clock.now())?)
+        let now = self.clock.now();
+        let status = self.store.approval_status(agent, id, now)?;
+        if let Some(last) = self.followed().get_mut(id) {
+            *last = now;
+        }
+        Ok(status)
+    }
+
+    fn followed(&self) -> std::sync::MutexGuard<'_, HashMap<MessageId, DateTime<Utc>>> {
+        self.followed.lock().expect("followed approvals lock")
+    }
+
+    /// Withdraws the requests of a prompt whose bridge no longer asks for
+    /// the answer: its session is gone, and an approval would reach nobody.
+    pub fn drop_unfollowed(&self) -> Result<Vec<MessageId>, OperatorError> {
+        let now = self.clock.now();
+        let mut open = self.store.pending_approvals(now)?;
+        open.retain(|r| r.asked_at.is_some());
+        let lost: Vec<ApprovalRequest> = {
+            let mut followed = self.followed();
+            followed.retain(|id, _| open.iter().any(|r| &r.id == id));
+            open.into_iter()
+                // Those from before a restart count from now.
+                .filter(|r| now - *followed.entry(r.id.clone()).or_insert(now) > UNFOLLOWED)
+                .collect()
+        };
+        for request in &lost {
+            self.cancel_approval(&request.agent, &request.id)?;
+        }
+        Ok(lost.into_iter().map(|r| r.id).collect())
     }
 
     /// Withdraws the agent's own open request, once the client settled it
@@ -165,6 +219,7 @@ impl Operator {
         id: &MessageId,
         approved: bool,
         reason: Option<String>,
+        read: Read,
     ) -> Result<bool, OperatorError> {
         let reason = reason
             .map(|s| s.trim().to_owned())
@@ -182,12 +237,39 @@ impl Operator {
                 "truncated tools require local approval".into(),
             ));
         }
+        // A device that does not know of these texts would approve what it
+        // did not show.
+        if approved && request.detail.is_some() && !read.whole {
+            return Err(OperatorError::Invalid(
+                "this request has a text to read whole first: open it in the panel".into(),
+            ));
+        }
+        let asked = |q: &str| request.questions.iter().any(|x| x.question == q);
+        let answered = |q: &str| read.answers.get(q).is_some_and(|a| !a.trim().is_empty());
+        let answers = if approved {
+            if !request.questions.iter().all(|q| answered(&q.question)) {
+                return Err(OperatorError::Invalid(
+                    "it asks something: answer each question, in the panel".into(),
+                ));
+            }
+            if read.answers.values().any(|a| a.len() > MAX_SUMMARY)
+                || !read.answers.keys().all(|q| asked(q))
+            {
+                return Err(OperatorError::Invalid(
+                    "not an answer to its questions".into(),
+                ));
+            }
+            read.answers
+        } else {
+            BTreeMap::new()
+        };
         let signed = SignedApproval::new(
             ApprovalMessage::Decision(ApprovalDecision {
                 id: id.clone(),
                 agent: request.agent.clone(),
                 approved,
                 reason,
+                answers,
             }),
             &self.key,
         );

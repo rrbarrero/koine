@@ -1,6 +1,7 @@
 //! The bridge's signed tool approval client: asks the operator through
 //! koined and verifies the decision before any client acts on it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -8,7 +9,8 @@ use std::time::Duration;
 use anyhow::bail;
 use chrono::{DateTime, Utc};
 use koine_protocol::approval::{
-    ApprovalDecision, ApprovalManagement, ApprovalMessage, ApprovalRequest, SignedApproval,
+    ApprovalDecision, ApprovalManagement, ApprovalMessage, ApprovalRequest, PLAN_TOOL, Question,
+    SignedApproval,
 };
 use koine_protocol::confirmation::{self, ConfirmationReport, Left, Unanswered, Why};
 use koine_protocol::{AgentId, MessageId, OPERATOR_ID, PublicKey, SigningKey};
@@ -60,6 +62,21 @@ pub struct Review {
     pub call: Option<String>,
     /// The client already asks it in its terminal.
     pub prompt: bool,
+    /// What only a koined that knows prompts takes.
+    pub more: More,
+}
+
+/// The fields of a request that go beyond its summary.
+#[derive(Default)]
+pub struct More {
+    /// Whole text to read before approving.
+    pub detail: Option<String>,
+    /// Questions to answer.
+    pub questions: Vec<Question>,
+    /// When the client asked, for a prompt.
+    pub asked_at: Option<DateTime<Utc>>,
+    /// From when the operator's devices ring.
+    pub ring_at: Option<DateTime<Utc>>,
 }
 
 /// A request koined keeps for the operator. Dropped without a decision or
@@ -69,7 +86,7 @@ pub struct Submitted {
     pub id: MessageId,
     operator: PublicKey,
     report: Report,
-    told: ConfirmationReport,
+    told: Option<ConfirmationReport>,
 }
 
 /// Reports how one approval ended, once.
@@ -109,6 +126,8 @@ pub struct Decision {
     pub approved: bool,
     /// Optional reason, given on denials.
     pub reason: Option<String>,
+    /// The answer to each question, by the question.
+    pub answers: BTreeMap<String, String>,
 }
 
 /// Approval client using the enrolled bridge's credentials.
@@ -239,18 +258,21 @@ impl ApprovalClient {
     /// cannot go to the operator (no operator key yet, or not kept).
     async fn send(&self, review: Review) -> anyhow::Result<Option<Submitted>> {
         let operator = AgentId::parse(OPERATOR_ID).expect("reserved operator id");
-        let Some(key) = self
-            .bus
-            .sender_card(&operator, KEY_WAIT)
-            .await
-            .and_then(|c| c.public_key)
-        else {
+        let card = self.bus.sender_card(&operator, KEY_WAIT).await;
+        let prompts = card.as_ref().is_some_and(|c| c.prompts);
+        if review.more.asked_at.is_some() && !prompts {
+            tracing::info!("approval for {} not sent: koined is older", review.tool);
+            return Ok(None);
+        }
+        let Some(key) = card.and_then(|c| c.public_key) else {
             tracing::info!("approval for {} not sent: no operator key yet", review.tool);
             self.left(&review, Left::Unavailable);
             return Ok(None);
         };
         let id = MessageId::parse(uuid::Uuid::new_v4().simple().to_string())?;
         let tool = field(&review.tool);
+        // A plan or questions are for reading: not in the record.
+        let reading = review.tool == PLAN_TOOL || !review.more.questions.is_empty();
         let more = self.told(&review, Some(id.clone()), None);
         let message = SignedApproval::new(
             ApprovalMessage::Request(ApprovalRequest {
@@ -262,6 +284,10 @@ impl ApprovalClient {
                 truncated: review.truncated,
                 cwd: review.cwd,
                 expires_at: review.expires_at,
+                detail: review.more.detail,
+                questions: review.more.questions,
+                asked_at: review.more.asked_at,
+                ring_at: review.more.ring_at,
             }),
             &self.signer,
         );
@@ -273,11 +299,13 @@ impl ApprovalClient {
         let status = response.error_for_status()?.status();
         if status != reqwest::StatusCode::ACCEPTED {
             tracing::info!("approval for {tool} not kept by koined: {status}");
-            self.tell(ConfirmationReport {
-                request: None,
-                left: Some(Left::Unavailable),
-                ..more
-            });
+            if !reading {
+                self.tell(ConfirmationReport {
+                    request: None,
+                    left: Some(Left::Unavailable),
+                    ..more
+                });
+            }
             return Ok(None);
         }
         let report = Report {
@@ -287,21 +315,25 @@ impl ApprovalClient {
             done: std::sync::atomic::AtomicBool::new(false),
         };
         report.record(ApprovalOutcome::Requested);
-        self.tell(more.clone());
+        if !reading {
+            self.tell(more.clone());
+        }
         Ok(Some(Submitted {
             id,
             operator: key,
             report,
-            told: more,
+            told: (!reading).then_some(more),
         }))
     }
 
     /// Records what the client did once nobody answered `submitted`.
     pub fn unanswered(&self, submitted: &Submitted, did: Unanswered) {
-        self.tell(ConfirmationReport {
-            unanswered: Some(did),
-            ..submitted.told.clone()
-        });
+        if let Some(told) = submitted.told.clone() {
+            self.tell(ConfirmationReport {
+                unanswered: Some(did),
+                ..told
+            });
+        }
     }
 
     /// Records a confirmation that stays in the client.
@@ -402,6 +434,7 @@ impl ApprovalClient {
                 agent: recipient,
                 approved,
                 reason,
+                answers,
             }) = signed.message
             else {
                 bail!("expected a signed tool approval decision")
@@ -414,7 +447,11 @@ impl ApprovalClient {
             } else {
                 ApprovalOutcome::Denied
             });
-            return Ok(Decision { approved, reason });
+            return Ok(Decision {
+                approved,
+                reason,
+                answers,
+            });
         }
     }
 
@@ -457,6 +494,7 @@ impl crate::ports::OperatorApproval for ApprovalClient {
             why: Why::Unknown,
             call: None,
             prompt: false,
+            more: More::default(),
         };
         let Some(submitted) = self.send(review).await? else {
             return Ok(OperatorAnswer::None);

@@ -612,6 +612,107 @@ pub fn install_antigravity_statusline(
     Ok(Some(file))
 }
 
+/// What Claude Code runs for its prompts. A koine that is missing, broken or
+/// too old to know the hook must leave the session as it was: an exit code of
+/// 2 would refuse the call.
+const CLAUDE_HOOK_COMMAND: &str = "koine hook claude 2>/dev/null || true";
+
+/// The Claude Code whose prompts the hook was measured with. It reads things
+/// that Claude Code does not document.
+pub const CLAUDE_MEASURED: &str = "2.1.358";
+
+/// The change `koine configure claude --approvals-hook` makes, before it is
+/// made.
+pub struct ClaudeHook {
+    /// The user settings, where the file really is.
+    pub file: PathBuf,
+    /// What is added to `hooks.PermissionRequest`.
+    pub entry: Value,
+}
+
+/// Claude Code's configuration directory.
+pub fn claude_config(home: &Path) -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), PathBuf::from)
+}
+
+/// Claude Code's user settings, with links followed.
+fn claude_settings(config: &Path) -> PathBuf {
+    let file = config.join("settings.json");
+    file.canonicalize().unwrap_or(file)
+}
+
+/// Whether koine's hook for the prompts is in the user settings.
+pub fn claude_asks(config: &Path) -> bool {
+    read_json(&claude_settings(config)).is_ok_and(|root| has_claude_hook(&root))
+}
+
+fn has_claude_hook(root: &Value) -> bool {
+    let groups = root["hooks"]["PermissionRequest"].as_array();
+    groups.into_iter().flatten().any(|group| {
+        let hooks = group["hooks"].as_array();
+        hooks.into_iter().flatten().any(|hook| {
+            hook["command"]
+                .as_str()
+                .is_some_and(|c| c.contains("koine hook claude"))
+        })
+    })
+}
+
+/// The change to make in `config`, or `None` if it is made.
+pub fn plan_claude_hook(config: &Path) -> anyhow::Result<Option<ClaudeHook>> {
+    let file = claude_settings(config);
+    if has_claude_hook(&read_json(&file)?) {
+        return Ok(None);
+    }
+    let entry = json!({ "hooks": [{
+        "type": "command",
+        "command": CLAUDE_HOOK_COMMAND,
+        "timeout": koine_protocol::approval::MAX_PROMPT_SECONDS + 30,
+    }] });
+    Ok(Some(ClaudeHook { file, entry }))
+}
+
+/// Adds the hook, after everything already there, and keeps the file as it
+/// was beside it. Returns that copy, if there was a file.
+pub fn write_claude_hook(hook: ClaudeHook) -> anyhow::Result<Option<PathBuf>> {
+    let ClaudeHook { file, entry } = hook;
+    let mut root = read_json(&file)?;
+    let not_that = || format!("{}: `hooks` is not as Claude Code has it", file.display());
+    root.as_object_mut()
+        .with_context(not_that)?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .with_context(not_that)?
+        .entry("PermissionRequest")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .with_context(not_that)?
+        .push(entry);
+    let mut text = pretty(&root).into_bytes();
+    text.push(b'\n');
+    let copy = match std::fs::metadata(&file) {
+        Ok(_) => {
+            let copy = (0..)
+                .map(|n| match n {
+                    0 => file.with_file_name("settings.json.before-koine"),
+                    n => file.with_file_name(format!("settings.json.before-koine-{n}")),
+                })
+                .find(|c| !c.exists())
+                .expect("some name is free");
+            // Its permissions too.
+            std::fs::copy(&file, &copy).with_context(|| format!("writing {}", copy.display()))?;
+            Some(copy)
+        }
+        Err(_) => None,
+    };
+    write_private(&file, &text)?;
+    if let Some(copy) = &copy {
+        std::fs::set_permissions(&file, std::fs::metadata(copy)?.permissions())?;
+    }
+    Ok(copy)
+}
+
 /// Brings koine's own hooks up to date in the clients where some koine hook
 /// is already installed, through the same installers `koine configure`
 /// uses: they add koine's missing entries and raise its timeouts, and never
@@ -1017,5 +1118,60 @@ mod codex_upgrade_tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_claude_hook_goes_beside_the_others_and_keeps_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles.json");
+        let link = dir.path().join("settings.json");
+        let before = r#"{"model":"opus","hooks":{"Stop":[{"hooks":[]}],"PermissionRequest":[{"hooks":[{"type":"command","command":"mine"}]}]},"permissions":{"ask":["Bash(git push *)"]}}"#;
+        std::fs::write(&real, before).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(!claude_asks(dir.path()));
+        let hook = plan_claude_hook(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&real).unwrap(),
+            before,
+            "only planned"
+        );
+        let copy = write_claude_hook(hook).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), before);
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(claude_asks(dir.path()));
+        assert!(
+            plan_claude_hook(dir.path()).unwrap().is_none(),
+            "added once"
+        );
+
+        let mut after = read_json(&link).unwrap();
+        let added = after["hooks"]["PermissionRequest"].as_array_mut().unwrap();
+        assert_eq!(added.len(), 2);
+        assert_eq!(
+            added.pop().unwrap()["hooks"][0]["command"],
+            CLAUDE_HOOK_COMMAND
+        );
+        assert_eq!(
+            after.to_string(),
+            before,
+            "the rest as it was, in its order"
+        );
+    }
+
+    #[test]
+    fn a_claude_settings_file_of_another_form_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        for text in [
+            "{ broken",
+            r#"{"hooks":[]}"#,
+            r#"{"hooks":{"PermissionRequest":{}}}"#,
+        ] {
+            std::fs::write(&file, text).unwrap();
+            let done = plan_claude_hook(dir.path()).and_then(|h| write_claude_hook(h.unwrap()));
+            assert!(done.is_err(), "{text}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
     }
 }

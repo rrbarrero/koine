@@ -1,5 +1,6 @@
 //! Agent and administrator endpoints for Antigravity tool approvals.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -17,6 +18,7 @@ use super::api_operator::{error, operator_error};
 use crate::app::confirmations::FOLLOWS;
 use crate::app::confirmations::unanswered::denial_text;
 use crate::app::operator::OperatorError;
+use crate::app::operator::Read;
 use crate::domain::approval::ApprovalStatus;
 use crate::ports::StoreError;
 
@@ -137,6 +139,12 @@ pub async fn pending(State(state): State<Arc<PublicState>>, headers: HeaderMap) 
 pub struct Decision {
     approved: bool,
     reason: Option<String>,
+    /// The whole `detail` was on screen.
+    #[serde(default)]
+    whole: bool,
+    /// The answer to each question, by the question.
+    #[serde(default)]
+    answers: BTreeMap<String, String>,
 }
 
 /// Decides a pending request once, using the administrator's CSRF-protected session.
@@ -150,10 +158,16 @@ pub async fn decide(
         Ok(s) => s.username,
         Err(e) => return admin_error(&e),
     };
-    match state
-        .operator
-        .decide_approval(&actor, &id, input.approved, input.reason.clone())
-    {
+    match state.operator.decide_approval(
+        &actor,
+        &id,
+        input.approved,
+        input.reason.clone(),
+        Read {
+            whole: input.whole,
+            answers: input.answers,
+        },
+    ) {
         Ok(true) => {
             state
                 .confirmations

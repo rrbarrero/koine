@@ -46,8 +46,10 @@ pub struct PushFeed {
     waiting: Option<(Arc<Waiting>, broadcast::Receiver<()>)>,
     /// Waits at the last read.
     stuck: HashSet<MessageId>,
-    /// Approvals open at the last read.
+    /// Approvals open at the last read, and until when.
     open: HashMap<MessageId, DateTime<Utc>>,
+    /// Those that do not ring yet, and from when they do.
+    later: HashMap<MessageId, DateTime<Utc>>,
     queue: mpsc::Sender<PushNotice>,
 }
 
@@ -72,9 +74,16 @@ impl PushFeed {
             waiting: None,
             stuck: HashSet::new(),
             open: HashMap::new(),
+            later: HashMap::new(),
             queue,
         };
-        feed.open = feed.pending()?;
+        let now = feed.clock.now();
+        for (id, (until, ring)) in feed.pending()? {
+            match ring.filter(|at| *at > now) {
+                Some(at) => feed.later.insert(id, at),
+                None => feed.open.insert(id, until),
+            };
+        }
         Ok((feed, notices))
     }
 
@@ -167,19 +176,23 @@ impl PushFeed {
                     Ok(()) | Err(RecvError::Lagged(_)) => self.waits(),
                     Err(RecvError::Closed) => return,
                 },
-                () = check, if !self.open.is_empty() => {
+                () = check, if !(self.open.is_empty() && self.later.is_empty()) => {
                     self.approvals();
                 }
             }
         }
     }
 
-    fn pending(&self) -> Result<HashMap<MessageId, DateTime<Utc>>, OperatorError> {
+    /// Each open one, until when, and from when it rings.
+    #[allow(clippy::type_complexity)]
+    fn pending(
+        &self,
+    ) -> Result<HashMap<MessageId, (DateTime<Utc>, Option<DateTime<Utc>>)>, OperatorError> {
         Ok(self
             .operator
             .pending_approvals()?
             .into_iter()
-            .map(|r| (r.id, r.expires_at))
+            .map(|r| (r.id, (r.expires_at, r.ring_at)))
             .collect())
     }
 
@@ -188,6 +201,7 @@ impl PushFeed {
         let now = self.clock.now();
         self.open
             .values()
+            .chain(self.later.values())
             .min()
             .and_then(|at| (*at - now).to_std().ok())
             // Past the instant, or it would still count as open.
@@ -207,6 +221,17 @@ impl PushFeed {
             }
         };
         let now = self.clock.now();
+        // Whoever is at the terminal answers there and hears nothing.
+        let mut later = HashMap::new();
+        let mut rings = HashMap::new();
+        for (id, (expires_at, ring_at)) in pending {
+            match ring_at.filter(|at| *at > now) {
+                Some(at) => later.insert(id, at),
+                None => rings.insert(id, expires_at),
+            };
+        }
+        self.later = later;
+        let pending = rings;
         for (id, expires_at) in &pending {
             if !self.open.contains_key(id) {
                 self.push(PushNotice::approval(id.as_str(), *expires_at));

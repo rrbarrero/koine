@@ -199,6 +199,8 @@ pub enum HookClient {
         #[arg(long = "exclude-tool", value_delimiter = ',')]
         exclude: Vec<String>,
     },
+    /// Claude Code PermissionRequest hook: its prompts and questions.
+    Claude,
     /// Codex PermissionRequest hook for interactive Bash approvals.
     Codex {
         /// Seconds to wait for the operator. Set the Codex hook timeout higher.
@@ -228,9 +230,14 @@ pub struct ConfigureArgs {
     /// Antigravity: the SessionStart hook that starts listening.
     #[arg(long)]
     pub listen_hook: bool,
-    /// Antigravity or Codex: the global tool approval hook.
+    /// Antigravity, Codex or Claude Code: the global tool approval hook. For
+    /// Claude Code it is never part of the default: it says what it changes
+    /// in the user settings, and asks first.
     #[arg(long)]
     pub approvals_hook: bool,
+    /// Claude Code: write the hook without asking first.
+    #[arg(long)]
+    pub yes: bool,
     /// Antigravity: the quota statusLine.
     #[arg(long)]
     pub statusline: bool,

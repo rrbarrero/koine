@@ -12,7 +12,7 @@ use koine_protocol::{AgentId, Namespace};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::clients;
+use super::{claude_check, clients};
 use crate::adapters::mqtt::is_loopback;
 use crate::adapters::profiles::{MachineProfile, ProfileDir, ProfileRef};
 use crate::adapters::secrets::{Secret, read_secret_file};
@@ -317,8 +317,13 @@ pub fn configure_with(
     if !antigravity && (args.listen_hook || args.statusline) {
         bail!("--listen-hook and --statusline only apply to antigravity");
     }
-    if args.approvals_hook && !matches!(target, Target::Antigravity | Target::Codex) {
-        bail!("--approvals-hook only applies to antigravity or codex");
+    if args.approvals_hook
+        && !matches!(target, Target::Antigravity | Target::Codex | Target::Claude)
+    {
+        bail!("--approvals-hook only applies to antigravity, codex or claude");
+    }
+    if args.yes && !(args.approvals_hook && target == Target::Claude) {
+        bail!("--yes only applies to `koine configure claude --approvals-hook`");
     }
     if args.permissions && clients::permissions_file(target, home).is_none() {
         bail!("{} needs no permission for koine's tools", target.as_str());
@@ -367,7 +372,9 @@ pub fn configure_with(
             None => writeln!(out, "The SessionStart hook is already installed")?,
         }
     }
-    if approvals_hook {
+    if approvals_hook && target == Target::Claude {
+        claude_hook(home, args.yes, out)?;
+    } else if approvals_hook {
         let installed = if antigravity {
             clients::install_antigravity_approvals_hook(home)?
         } else {
@@ -399,6 +406,70 @@ pub fn configure_with(
             clients::SERVER
         )?;
     }
+    Ok(())
+}
+
+/// Adds the hook for Claude Code's prompts to the user settings: shows the
+/// change, and writes it only after a yes. Every open session reads them.
+fn claude_hook(home: &std::path::Path, yes: bool, out: &mut dyn Write) -> anyhow::Result<()> {
+    use std::io::IsTerminal;
+    let config = clients::claude_config(home);
+    let Some(hook) = clients::plan_claude_hook(&config)? else {
+        writeln!(
+            out,
+            "The hook for Claude Code's prompts is already installed"
+        )?;
+        claude_check::tell_koine(out)?;
+        claude_check::tell_sessions(&config, out)?;
+        return Ok(());
+    };
+    writeln!(
+        out,
+        "This is added to `hooks.PermissionRequest` in {}, and nothing else changes:\n\n{}\n\n\
+         Every Claude Code session of this user has it at once, also those already open. \
+         It runs only when a prompt shows. It asks you elsewhere only for the agents where you \
+         turn Tool approvals on in the panel; for the rest it does nothing.\n\n\
+         Measured with Claude Code {}. If another version does something odd with its prompts, \
+         look here first.",
+        hook.file.display(),
+        serde_json::to_string_pretty(&hook.entry)?,
+        clients::CLAUDE_MEASURED
+    )?;
+    writeln!(out)?;
+    claude_check::tell_koine(out)?;
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            writeln!(
+                out,
+                "\nNothing was written. Run it again with --yes to write it."
+            )?;
+            return Ok(());
+        }
+        write!(out, "\nWrite it? [y/N] ")?;
+        out.flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            writeln!(out, "Nothing was written.")?;
+            return Ok(());
+        }
+    }
+    let file = hook.file.clone();
+    match clients::write_claude_hook(hook)? {
+        Some(copy) => writeln!(
+            out,
+            "Wrote {}. The file as it was: {}",
+            file.display(),
+            copy.display()
+        )?,
+        None => writeln!(out, "Wrote {}", file.display())?,
+    }
+    writeln!(
+        out,
+        "Reconnect koine (`/mcp`) in the session you want to answer from the panel, or start it \
+         again: then its Tool approvals can be turned on."
+    )?;
+    claude_check::tell_sessions(&config, out)?;
     Ok(())
 }
 

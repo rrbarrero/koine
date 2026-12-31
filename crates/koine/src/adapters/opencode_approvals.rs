@@ -770,6 +770,7 @@ impl OpencodeApprovals {
             why: Why::ClientSettings,
             call: None,
             prompt: false,
+            more: Default::default(),
         };
         if !self.settings.actions.contains(&asked.action) {
             self.client.left(&review, Left::NotReviewed);

@@ -1281,6 +1281,7 @@ async fn the_record_never_holds_up_nor_changes_an_answer() {
                             agent: me,
                             approved: true,
                             reason: None,
+                            answers: Default::default(),
                         }),
                         &key,
                     ))
@@ -1599,6 +1600,7 @@ async fn a_prompt_in_its_terminal_goes_to_the_operator_and_the_answer_is_typed()
                             agent: me,
                             approved,
                             reason: None,
+                            answers: Default::default(),
                         }),
                         &operator,
                     ))

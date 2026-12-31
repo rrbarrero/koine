@@ -47,6 +47,8 @@ use tracing_subscriber::EnvFilter;
 
 /// How often expired probe sessions are swept.
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
+/// How often the open prompts are checked for a bridge that still waits.
+const FOLLOW_EVERY: Duration = Duration::from_secs(5);
 /// How often old operational events are removed.
 const TELEMETRY_RETENTION_EVERY: Duration = Duration::from_secs(3600);
 
@@ -335,6 +337,18 @@ async fn main() -> anyhow::Result<()> {
         norms: Arc::new(Norms::new(store.clone(), sqlite.clone(), clock.clone())),
         confirmations: confirmations.clone(),
         waiting: waiting.clone(),
+    });
+    let (prompts, record) = (operator.clone(), confirmations.clone());
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(FOLLOW_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            match prompts.drop_unfollowed() {
+                Ok(lost) => lost.iter().for_each(|id| record.withdrawn(id)),
+                Err(e) => tracing::warn!("could not check the open prompts: {e}"),
+            }
+        }
     });
     tokio::spawn(wake_at_resets(
         live.clone(),

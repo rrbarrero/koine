@@ -233,6 +233,7 @@ impl HookInput {
                 session_cwd,
                 turn_id: self.turn_id,
             }),
+            claude: None,
             why,
             left: secret.then_some(Left::Secret),
             call: None,
@@ -248,7 +249,9 @@ impl HookInput {
 /// Codex's own prompt has no answer: it shows when the hook gives none.
 fn response(decision: HookDecision) -> Option<Value> {
     let decision = match decision {
-        HookDecision::AutoApprove => json!({"behavior": "allow"}),
+        HookDecision::AutoApprove | HookDecision::Answered { .. } => {
+            json!({"behavior": "allow"})
+        }
         HookDecision::Deny { reason } => json!({"behavior": "deny", "message": reason}),
         HookDecision::Ask => return None,
     };
@@ -445,7 +448,9 @@ async fn traced_hook(
     match ask_socket(&dir, request).await {
         Ok(Some(decision)) => {
             let verdict = match &decision {
-                HookDecision::AutoApprove => "approved in the panel",
+                HookDecision::AutoApprove | HookDecision::Answered { .. } => {
+                    "approved in the panel"
+                }
                 HookDecision::Deny { reason } if reason == NOT_RUN => {
                     "nobody answered in time: not run"
                 }

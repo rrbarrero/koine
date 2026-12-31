@@ -235,7 +235,8 @@ impl Confirmations {
     /// A request koined kept for the operator.
     pub fn requested(&self, request: &ApprovalRequest) {
         self.hear(&request.agent);
-        if self.off() {
+        // A plan or a question is read once: no rule would have spared it.
+        if self.off() || request.is_reading() {
             return;
         }
         let (client, host) = self.where_is(&request.agent);
@@ -464,6 +465,10 @@ impl Confirmations {
             return;
         }
         let (client, host) = self.where_is(agent);
+        // Its bridges ask for prompts, and say nothing of those not managed.
+        if client == "claude" {
+            return;
+        }
         let entry = Confirmation {
             id: format!("cf-{}", uuid::Uuid::new_v4().simple()),
             agent: agent.to_string(),
@@ -1064,6 +1069,10 @@ mod tests {
             truncated: false,
             cwd: concat!("/home", "/ana/w").into(),
             expires_at: DateTime::UNIX_EPOCH + Duration::days(20_000),
+            detail: None,
+            questions: Vec::new(),
+            asked_at: None,
+            ring_at: None,
         }
     }
 

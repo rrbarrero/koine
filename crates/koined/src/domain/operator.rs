@@ -44,6 +44,7 @@ pub fn card(
         group_modes: false,
         norms: false,
         for_user: true,
+        prompts: true,
         approvals: Vec::new(),
         launcher: None,
         quota: None,
@@ -58,7 +59,7 @@ pub fn card(
 /// Whether `card` is the operator's current card for `key`, with what this
 /// koined says of itself.
 pub fn is_current(card: Option<&AgentCard>, key: PublicKey) -> bool {
-    card.is_some_and(|c| c.online && c.public_key == Some(key) && c.for_user)
+    card.is_some_and(|c| c.online && c.public_key == Some(key) && c.for_user && c.prompts)
 }
 
 /// Which way a message went.

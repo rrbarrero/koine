@@ -355,6 +355,7 @@ fn configure_args(client: Target) -> crate::config::ConfigureArgs {
         permissions: false,
         listen_hook: false,
         approvals_hook: false,
+        yes: false,
         statusline: false,
     }
 }

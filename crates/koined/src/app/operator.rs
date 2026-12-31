@@ -5,6 +5,7 @@
 
 mod approvals;
 pub mod frequent;
+pub use approvals::Read;
 mod launch;
 mod terminal;
 
@@ -149,6 +150,8 @@ pub struct Operator {
     approvals: broadcast::Sender<()>,
     /// First messages waiting for sessions opened from the panel.
     first_messages: std::sync::Mutex<Vec<launch::FirstMessage>>,
+    /// When the bridge of each open prompt last asked for its answer.
+    followed: std::sync::Mutex<std::collections::HashMap<MessageId, DateTime<Utc>>>,
     /// Screens of watched launcher sessions, as they arrive.
     screens: broadcast::Sender<terminal::LauncherScreen>,
     /// Histories launchers sent back, as they arrive.
@@ -190,6 +193,7 @@ impl Operator {
             first_messages: std::sync::Mutex::default(),
             screens: broadcast::channel(terminal::SCREENS_CAPACITY).0,
             histories: broadcast::channel(terminal::HISTORIES_CAPACITY).0,
+            followed: std::sync::Mutex::default(),
             terminals: terminal::TerminalState::new(typing_key),
         })
     }

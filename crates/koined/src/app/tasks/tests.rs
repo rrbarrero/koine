@@ -693,6 +693,10 @@ fn approval(f: &Fixture, by: &str, tool: &str, summary: &str, approved: Option<b
         truncated: false,
         cwd: "/srv/shop".into(),
         expires_at: now + chrono::Duration::minutes(5),
+        detail: None,
+        questions: Vec::new(),
+        asked_at: None,
+        ring_at: None,
     };
     let audit = |action| crate::domain::audit::AuditEvent {
         at: now,
@@ -726,6 +730,7 @@ fn approval(f: &Fixture, by: &str, tool: &str, summary: &str, approved: Option<b
                 agent: who(by),
                 approved,
                 reason: None,
+                answers: Default::default(),
             }),
             &key,
         );

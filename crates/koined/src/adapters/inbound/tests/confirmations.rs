@@ -56,6 +56,10 @@ impl Bus {
             truncated: false,
             cwd: concat!("/home", "/ana/work").into(),
             expires_at: self.api.world.clock.now() + chrono::Duration::seconds(300),
+            detail: None,
+            questions: Vec::new(),
+            asked_at: None,
+            ring_at: None,
         };
         let key = SigningKey::from_bytes(&[51; 32]);
         let signed = SignedApproval::new(ApprovalMessage::Request(request), &key);

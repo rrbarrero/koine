@@ -301,7 +301,7 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route("/api/v1/attachments/{*key}", get(api_attachments::download))
         .route(
             "/api/v1/approvals",
-            post(api_approvals::begin).layer(DefaultBodyLimit::max(64 * 1024)),
+            post(api_approvals::begin).layer(DefaultBodyLimit::max(128 * 1024)),
         )
         .route(
             "/api/v1/approvals/management",
@@ -314,7 +314,7 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route("/api/v1/admin/approvals", get(api_approvals::pending))
         .route(
             "/api/v1/admin/approvals/{id}",
-            post(api_approvals::decide).layer(DefaultBodyLimit::max(4096)),
+            post(api_approvals::decide).layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route(
             "/api/v1/admin/approval-management/{agent}",

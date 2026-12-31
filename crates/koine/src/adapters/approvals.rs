@@ -1,7 +1,9 @@
 //! Private client hook sockets and the bridge's signed approval client.
 
+mod claude;
 mod codex;
 
+pub use claude::hook as claude_hook;
 pub use codex::hook as codex_hook;
 
 use std::fs::{File, OpenOptions, Permissions};
@@ -14,11 +16,13 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
 use koine_protocol::SigningKey;
-use koine_protocol::approval::{MAX_CWD, MAX_IDENTIFIER, MAX_SUMMARY, MAX_WAIT_SECONDS};
+use koine_protocol::approval::{
+    MAX_CWD, MAX_IDENTIFIER, MAX_PROMPT_SECONDS, MAX_SUMMARY, MAX_WAIT_SECONDS,
+};
 use koine_protocol::confirmation::{Left, Unanswered, Why};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
@@ -38,7 +42,7 @@ mod antigravity_policy;
 
 const SOCKET: &str = "approvals.sock";
 const MAX_HOOK_BYTES: u64 = 1024 * 1024;
-const MAX_SOCKET_BYTES: u64 = 64 * 1024;
+const MAX_SOCKET_BYTES: u64 = 256 * 1024;
 const LOCAL_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_WAITING: usize = 32;
 /// The bridge answers when the operator's time is over; the hook waits
@@ -168,7 +172,7 @@ fn after(event: CallEvent, decision: Option<&HookDecision>) -> Option<CallEvent>
     match decision {
         Some(HookDecision::Deny { .. }) => return None,
         Some(HookDecision::Ask) => call.nature = Nature::Asks,
-        Some(HookDecision::AutoApprove) => call.approved = true,
+        Some(HookDecision::AutoApprove | HookDecision::Answered { .. }) => call.approved = true,
         None => {}
     }
     Some(CallEvent::Opened { call })
@@ -270,6 +274,8 @@ struct LocalRequest {
     wait_seconds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codex: Option<codex::RequestContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claude: Option<claude::Extra>,
     /// Why the client asks.
     #[serde(default = "unknown_why")]
     why: Why,
@@ -376,6 +382,7 @@ impl LocalRequest {
             cwd: cwd[..cwd.floor_char_boundary(MAX_CWD)].to_owned(),
             wait_seconds,
             codex: None,
+            claude: None,
             why: Why::Unknown,
             left: None,
             call: Some(input.tool_call.id).filter(|id| !id.is_empty()),
@@ -394,17 +401,23 @@ impl LocalRequest {
             why: self.why,
             call: self.call.clone(),
             prompt: false,
+            more: Default::default(),
         }
     }
 
     fn valid(&self) -> bool {
+        let longest = if self.claude.is_some() {
+            MAX_PROMPT_SECONDS
+        } else {
+            MAX_WAIT_SECONDS
+        };
         !self.tool.is_empty()
             && self.tool.len() <= MAX_IDENTIFIER
             && !self.conversation.is_empty()
             && self.conversation.len() <= MAX_IDENTIFIER
             && self.summary.len() <= MAX_SUMMARY
             && self.cwd.len() <= MAX_CWD
-            && (1..=MAX_WAIT_SECONDS).contains(&self.wait_seconds)
+            && (1..=longest).contains(&self.wait_seconds)
     }
 }
 
@@ -412,6 +425,10 @@ impl LocalRequest {
 #[serde(tag = "decision", rename_all = "snake_case")]
 enum HookDecision {
     AutoApprove,
+    /// Approved, with the answer to each question.
+    Answered {
+        answers: std::collections::BTreeMap<String, String>,
+    },
     Deny {
         reason: String,
     },
@@ -695,7 +712,9 @@ async fn decide(
     match timeout(Duration::from_secs(wait) + HOOK_EXTRA, exchange(&dir, req)).await {
         Ok(Ok(Some(decision))) => {
             let why = match &decision {
-                HookDecision::AutoApprove => "approved in the panel".to_owned(),
+                HookDecision::AutoApprove | HookDecision::Answered { .. } => {
+                    "approved in the panel".to_owned()
+                }
                 HookDecision::Deny { reason } if reason == NOT_RUN => {
                     "nobody answered in time: not run".to_owned()
                 }
@@ -807,7 +826,7 @@ pub fn client_dir(
     state_dir: Option<&Path>,
     cwd: &Path,
 ) -> anyhow::Result<Option<PathBuf>> {
-    if !matches!(target, Target::Antigravity | Target::Codex) {
+    if !matches!(target, Target::Antigravity | Target::Codex | Target::Claude) {
         return Ok(None);
     }
     if let Some(dir) = state_dir {
@@ -825,6 +844,7 @@ pub fn client_dir(
             };
             codex::Scope::new(home, root)?.socket_dir(&state)
         }
+        Target::Claude => claude::socket_dir(&state, std::os::unix::process::parent_id()),
         _ => unreachable!("checked target"),
     };
     create_dir(&dir)?;
@@ -838,7 +858,7 @@ impl ApprovalSocket {
         state_dir: Option<&Path>,
         cwd: &Path,
     ) -> anyhow::Result<Option<Self>> {
-        if !matches!(target, Target::Antigravity | Target::Codex) {
+        if !matches!(target, Target::Antigravity | Target::Codex | Target::Claude) {
             return Ok(None);
         }
         if let Some(dir) = state_dir {
@@ -856,6 +876,11 @@ impl ApprovalSocket {
                 };
                 let scope = codex::Scope::new(home, root)?;
                 (scope.socket_dir(&state), Some(scope))
+            }
+            Target::Claude => {
+                claude::forget_ended(&state);
+                let client = std::os::unix::process::parent_id();
+                (claude::socket_dir(&state, client), None)
             }
             _ => unreachable!("checked target"),
         };
@@ -1003,8 +1028,9 @@ impl ApprovalBridge {
 
     async fn handle(&self, mut stream: UnixStream, scope: Option<&codex::Scope>) {
         let mut bytes = Vec::new();
-        let mut limited = (&mut stream).take(MAX_SOCKET_BYTES + 1);
-        let read = limited.read_to_end(&mut bytes);
+        let mut limited = tokio::io::BufReader::new((&mut stream).take(MAX_SOCKET_BYTES + 1));
+        // Up to its end, or to the line's end if the hook stays on.
+        let read = limited.read_until(b'\n', &mut bytes);
         if !matches!(timeout(LOCAL_IO_TIMEOUT, read).await, Ok(Ok(_)))
             || bytes.len() as u64 > MAX_SOCKET_BYTES
         {
@@ -1044,6 +1070,22 @@ impl ApprovalBridge {
         }
         let (tool, conversation) = (request.tool.clone(), request.conversation.clone());
         tracing::info!("approval request for {tool} in conversation {conversation}");
+        if let Some(extra) = &request.claude {
+            let answer = self.ask_claude(&request, extra, &mut stream).await;
+            tracing::info!(
+                "approval request for {tool}: {}",
+                match &answer {
+                    Some(HookDecision::Ask) => "nobody answered, left to the terminal",
+                    Some(HookDecision::Deny { .. }) => "denied in the panel",
+                    Some(_) => "answered in the panel",
+                    None => "left to the terminal, or answered there",
+                }
+            );
+            if let Some(answer) = answer {
+                write_answer(&mut stream, &answer).await;
+            }
+            return;
+        }
         let wait = Duration::from_secs(request.wait_seconds);
         let expires_at = Utc::now() + chrono::Duration::seconds(request.wait_seconds as i64);
         // `review` ends in time by itself.
@@ -1069,7 +1111,9 @@ impl ApprovalBridge {
         let answer = match result {
             Ok(Ok(Some(answer))) => {
                 let verdict = match &answer {
-                    HookDecision::AutoApprove => "approved in the panel",
+                    HookDecision::AutoApprove | HookDecision::Answered { .. } => {
+                        "approved in the panel"
+                    }
                     HookDecision::Deny { reason } if reason == NOT_RUN => {
                         "nobody answered in time, not run"
                     }
@@ -1160,6 +1204,7 @@ impl ApprovalBridge {
             why: Why::Unknown,
             call: Some(call.id.clone()),
             prompt: true,
+            more: Default::default(),
         };
         let submitted =
             (self.client.submit_prompt(review).await?).context("the panel does not take it")?;

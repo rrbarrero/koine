@@ -174,6 +174,13 @@ async fn async_main(command: Command) -> anyhow::Result<()> {
             let _ = timeout;
             Ok(())
         }
+        Command::Hook {
+            client: HookClient::Claude,
+        } => {
+            #[cfg(unix)]
+            koine::adapters::approvals::claude_hook().await;
+            Ok(())
+        }
         Command::CodexBind { thread } => {
             let home = codex::codex_home().context("cannot locate CODEX_HOME")?;
             codex::bind_thread(&home, clients::SERVER, &thread).await
@@ -451,7 +458,13 @@ async fn bridge(
     };
     let mut approvals = Vec::new();
     #[cfg(unix)]
-    if approval_socket.is_some() {
+    // The socket is there for a hook added later; the switch in the panel only
+    // where turning it on does something.
+    let asks = args.target != koine::config::Target::Claude
+        || std::env::var_os("HOME")
+            .is_some_and(|home| clients::claude_asks(&clients::claude_config(Path::new(&home))));
+    #[cfg(unix)]
+    if approval_socket.is_some() && asks {
         approvals.push(args.target.as_str().to_owned());
     }
     if opencode_approvals.is_some() {
@@ -493,6 +506,7 @@ async fn bridge(
         group_modes: true,
         norms: api_url.is_some() && token.is_some(),
         for_user: false,
+        prompts: false,
         approvals,
         launcher: None,
         quota: None,

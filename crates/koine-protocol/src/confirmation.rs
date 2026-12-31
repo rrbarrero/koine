@@ -938,6 +938,12 @@ pub fn cover(command: &str) -> String {
     cut(&out, MAX_COMMAND)
 }
 
+/// A text to read, such as a plan, whole: secrets of known shapes covered.
+pub fn cover_prose(text: &str) -> String {
+    let lines: Vec<String> = text.split('\n').map(cover_text).collect();
+    lines.join("\n")
+}
+
 /// The whole command, as koined keeps what reaches the panel: its lines
 /// and the text given inside it (`<<`) kept, secrets of known shapes
 /// covered in both, at most `max` characters. Whether it had to be cut.

@@ -200,6 +200,7 @@ server through `claude mcp add`); Codex gets `default_tools_approval_mode =
 does not ask for MCP tools unless its own `permission` setting says so. It
 also installs what each client needs: the tool approval hook for Codex and
 Antigravity, and Antigravity's `SessionStart` hook and quota statusLine.
+Claude Code's hook is added only when you ask for it with `--approvals-hook`.
 Running it again changes nothing. `--mcp`, `--permissions`, `--listen-hook`,
 `--approvals-hook` and `--statusline` do one part only. Every koine tool is
 allowed, including those that attach local files to a message.
@@ -435,8 +436,9 @@ minutes. The hook of an earlier koine does not say when a call ends: run
 `koine configure antigravity --approvals-hook` again and start the session
 again. Codex tells koine when it asks, also about edits and other tools: run
 `koine configure codex --approvals-hook` and trust the new hooks in `/hooks`;
-until then only the next tool call says that a prompt is over. Claude Code is
-not covered. The agent's info says which applies.
+until then only the next tool call says that a prompt is over. Claude Code has
+its own way: see [Claude Code's prompts](#claude-codes-prompts). The agent's
+info says which applies.
 
 It says too when **koine stopped** in a session that a launcher still has open:
 the bridge died, or the client waits before starting it, as when it asks
@@ -468,15 +470,55 @@ launcher with `--terminal control`; "alert" is the notice above.
 | Codex: an edit, another tool, or a command that looks like it carries a secret | Alert | Alert |
 | OpenCode: a command | Comes to the panel | The same |
 | OpenCode: anything else | Alert | Alert |
-| Claude Code: any prompt | **Nothing** | **Nothing** |
+| Claude Code, with its hook and Tool approvals on: a command, an edit, another tool, a plan or a question | Comes to the panel, and stays in its terminal | The same |
+| Claude Code, the same: asked by a subagent | Comes to the panel; the terminal asks only if nobody answers in ten minutes | The same |
+| Claude Code: a call its auto mode refuses, unless a rule says to ask | **Nothing** | **Nothing** |
+| Claude Code: whether to trust a folder, the sandbox's network, a text too long to show whole | **Nothing** | **Nothing** |
+| Claude Code, without the hook or with Tool approvals off | **Nothing** | **Nothing** |
 | Nobody answers in time | Not run; the agent goes on and you can ask it to try again | The same |
 | koine stopped | Alert | **Nothing: the agent shows offline** |
 | koine stopped, in OpenCode | **Nothing but a line in its chat**: it closes koine when idle, and a bridge that died looks the same | **Nothing: the agent shows offline** |
 | koined is away | It tries again each minute | A prompt stays in its terminal |
 | The launcher is restarting | Prompts are still answered | Does not apply |
 | The agent ends its turn with a question in plain text | **Nothing** | **Nothing** |
-| The machine sleeps, is off or has no network | **Nothing: the agent shows offline** | **Nothing: the agent shows offline** | koine never
-answers the client's prompt.
+| The machine sleeps, is off or has no network | **Nothing: the agent shows offline** | **Nothing: the agent shows offline** |
+
+### Claude Code's prompts
+
+`koine configure claude --approvals-hook` adds one hook to your user settings.
+It shows the change first, writes it after a yes, keeps the file as it was
+beside it (`settings.json.before-koine`) and touches nothing else. Every
+session of yours has the hook at once, also those already open; it runs only
+when a prompt shows, so other calls take no longer. Reconnect koine (`/mcp`) in
+the session you want to answer from elsewhere, and turn its **Tool approvals**
+on in the panel. For every other session, and if koine is missing, old, broken
+or cannot reach koined, the hook says nothing and the prompt is as always. As it would be silent, the
+command says which koine the hook will run and which open sessions have one too
+old for it; run it again to check.
+
+With it on, what Claude Code asks shows in the panel and in its terminal at the
+same time, and the first answer counts. Your devices ring only if 30 seconds go
+by without one. Answered in the terminal, it goes from the panel at once. It
+waits up to four hours, and says since when. A plan shows whole above its
+buttons, and a question with its options; neither goes to the record of
+confirmations, though both pass through koined. Secrets of known shapes are
+covered. What does not fit whole, or a question with a secret in it, stays in
+the terminal. Of an edit you see the file, not its contents. This was measured
+with Claude Code 2.1.358.
+
+In **auto mode** Claude Code does not ask: it runs a call or refuses it, and a
+refusal cannot be answered from the panel. To be asked instead about some
+command, add a rule to that project's `.claude/settings.local.json` yourself,
+as koine does not edit permissions:
+
+```json
+{ "permissions": { "ask": ["Bash(git push *)"] } }
+```
+
+Each `git push` then asks you, in every mode, and the answer can come from the
+panel. It matches how the command is written: `git -C <dir> push`, a script or
+a `make` target that pushes are not matched, and auto mode decides on them as
+before. The rule only adds questions; it allows nothing.
 
 **Star message**, in the **⋯** menu of any message, sent or received, keeps it
 in **Starred**, at the top of the list of chats: every starred message with its

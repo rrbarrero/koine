@@ -486,6 +486,10 @@ mod tests {
             truncated: false,
             cwd: format!("/srv/{PLACE}"),
             expires_at: t0() + Duration::minutes(5),
+            detail: None,
+            questions: Vec::new(),
+            asked_at: None,
+            ring_at: None,
         }
     }
 
@@ -509,6 +513,7 @@ mod tests {
                 agent: agent(),
                 approved,
                 reason: Some("because-of-this".into()),
+                answers: Default::default(),
             }),
             &SigningKey::from_bytes(&[7; 32]),
         )

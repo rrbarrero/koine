@@ -18,7 +18,40 @@ pub const MAX_REASON: usize = 1024;
 /// Longest wait below a 600-second Antigravity hook timeout.
 pub const MAX_WAIT_SECONDS: u64 = 590;
 
+/// Longest wait of a request that its client also asks in its terminal: the
+/// prompt goes on waiting there whatever happens to this one.
+pub const MAX_PROMPT_SECONDS: u64 = 4 * 60 * 60;
+/// Largest text of a request beyond its summary, in bytes: a plan, a long
+/// command, or its questions with their options.
+pub const MAX_DETAIL: usize = 48 * 1024;
+/// Claude Code's tool that presents a plan.
+pub const PLAN_TOOL: &str = "ExitPlanMode";
+/// Claude Code's tool that asks questions with options.
+pub const QUESTION_TOOL: &str = "AskUserQuestion";
+
 const DOMAIN: &[u8] = b"koine-tool-approval-v1\n";
+
+/// An option of a [`Question`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    /// What the agent gets if it is chosen.
+    pub label: String,
+    /// What it means.
+    #[serde(default)]
+    pub description: String,
+}
+
+/// A question the agent asks with options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    /// The question, which also names its answer.
+    pub question: String,
+    /// The options.
+    pub options: Vec<Choice>,
+    /// Whether several may be chosen.
+    #[serde(default)]
+    pub multiple: bool,
+}
 
 /// What the agent asks the operator to review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +72,46 @@ pub struct ApprovalRequest {
     pub cwd: String,
     /// When the hook will stop waiting.
     pub expires_at: DateTime<Utc>,
+    /// The whole text to read before approving, when it is more than the
+    /// summary. This and the fields below go only to a koined whose card
+    /// says it knows them: the signature covers them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Questions to answer; approving takes an answer to each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
+    /// When the client asked, if the prompt is also in its terminal or may
+    /// be after this one. Such a request lives while its bridge follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<DateTime<Utc>>,
+    /// The operator's devices ring only from then on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_at: Option<DateTime<Utc>>,
+}
+
+impl ApprovalRequest {
+    /// Whether what goes beyond the summary is within bounds.
+    pub fn detail_fits(&self) -> bool {
+        let texts = |q: &Question| {
+            let options = q
+                .options
+                .iter()
+                .map(|o| o.label.len() + o.description.len());
+            q.question.len() + options.sum::<usize>()
+        };
+        let named =
+            |q: &Question| !q.question.is_empty() && q.options.iter().all(|o| !o.label.is_empty());
+        self.detail.as_ref().map_or(0, String::len)
+            + self.questions.iter().map(texts).sum::<usize>()
+            <= MAX_DETAIL
+            && self.questions.iter().all(named)
+    }
+
+    /// Whether it is a plan or questions: something to read or answer, not
+    /// a permission that a rule could have given.
+    pub fn is_reading(&self) -> bool {
+        self.tool == PLAN_TOOL || !self.questions.is_empty()
+    }
 }
 
 /// The operator's response to a single request.
@@ -52,6 +125,9 @@ pub struct ApprovalDecision {
     pub approved: bool,
     /// Optional explanation.
     pub reason: Option<String>,
+    /// The answer to each question, by the question.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<String, String>,
 }
 
 /// Payloads cannot be reinterpreted as inbox envelopes or as each other.

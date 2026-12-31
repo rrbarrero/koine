@@ -8,6 +8,7 @@ use koine_protocol::{AgentIdentity, Envelope, ForUser, SigningKey};
 
 use super::*;
 use crate::app::live::LiveCards;
+use crate::app::operator::Read;
 use crate::app::tests::World;
 use crate::domain::agent::Agent;
 use crate::domain::audit::{AuditAction, AuditEvent};
@@ -116,6 +117,10 @@ impl Setup {
             truncated: false,
             cwd: "/w".into(),
             expires_at: self.world.clock.now() + chrono::Duration::seconds(secs),
+            detail: None,
+            questions: Vec::new(),
+            asked_at: None,
+            ring_at: None,
         };
         let signed = SignedApproval::new(ApprovalMessage::Request(request), &self.key);
         assert!(self.operator.begin_approval(&self.agent, &signed).unwrap());
@@ -197,7 +202,7 @@ async fn approvals_are_announced_once_and_again_when_they_stop_waiting() {
     let id = |s: &str| MessageId::parse(s).unwrap();
     assert!(
         s.operator
-            .decide_approval("admin", &id("a-decided"), true, None)
+            .decide_approval("admin", &id("a-decided"), true, None, Read::default())
             .unwrap()
     );
     assert!(
@@ -387,7 +392,7 @@ async fn an_approval_nobody_answers_is_announced_once_more() {
     drain(&mut rx);
     let decided = MessageId::parse("b-decided").unwrap();
     s.operator
-        .decide_approval("admin", &decided, false, None)
+        .decide_approval("admin", &decided, false, None, Read::default())
         .unwrap();
     record.decided(&decided, false, "admin", None);
     feed.approvals();
@@ -605,4 +610,166 @@ async fn a_note_without_the_agents_signature_rings() {
     let message = feed.messages.try_recv().unwrap();
     feed.message(&message);
     assert_eq!(drain(&mut rx).len(), 1);
+}
+
+/// Asked in the client's terminal too: whoever sits there has a while to
+/// answer before the devices ring.
+#[tokio::test]
+async fn a_prompt_with_its_terminal_open_rings_only_after_a_while() {
+    let s = setup().await;
+    let (mut feed, mut rx) = s.feed();
+    let ask = |id: &str, tool: &str| {
+        let now = s.world.clock.now();
+        let request = ApprovalRequest {
+            id: MessageId::parse(id).unwrap(),
+            agent: s.agent.clone(),
+            conversation: "c".into(),
+            tool: tool.into(),
+            summary: "x".into(),
+            truncated: false,
+            cwd: "/w".into(),
+            expires_at: now + chrono::Duration::hours(4),
+            detail: None,
+            questions: Vec::new(),
+            asked_at: Some(now),
+            ring_at: Some(now + chrono::Duration::seconds(30)),
+        };
+        let signed = SignedApproval::new(ApprovalMessage::Request(request), &s.key);
+        assert!(s.operator.begin_approval(&s.agent, &signed).unwrap());
+    };
+    ask("answered", "Bash");
+    ask("waits", "Bash");
+    feed.approvals();
+    assert!(drain(&mut rx).is_empty(), "in the panel only");
+    assert_eq!(s.operator.pending_approvals().unwrap().len(), 2);
+    // Somebody answers one in the terminal.
+    s.world.clock.advance(chrono::Duration::seconds(20));
+    s.operator
+        .cancel_approval(&s.agent, &MessageId::parse("answered").unwrap())
+        .unwrap();
+    feed.approvals();
+    assert!(feed.next_check() <= Duration::from_secs(11));
+    s.world.clock.advance(chrono::Duration::seconds(11));
+    feed.approvals();
+    feed.approvals();
+    assert_eq!(drain(&mut rx), [(PushKind::Approval, "waits".to_owned())]);
+    s.operator
+        .cancel_approval(&s.agent, &MessageId::parse("waits").unwrap())
+        .unwrap();
+    feed.approvals();
+    let over = [(PushKind::ApprovalResolved, "waits".to_owned())];
+    assert_eq!(drain(&mut rx), over, "and it goes");
+}
+
+/// Only what its bridge still follows can be answered: a session that is gone
+/// leaves nothing to approve.
+#[tokio::test]
+async fn a_prompt_nobody_follows_any_more_goes() {
+    let s = setup().await;
+    let now = s.world.clock.now();
+    let request = |id: &str, asked_at| ApprovalRequest {
+        id: MessageId::parse(id).unwrap(),
+        agent: s.agent.clone(),
+        conversation: "c".into(),
+        tool: "Bash".into(),
+        summary: "x".into(),
+        truncated: false,
+        cwd: "/w".into(),
+        expires_at: now + chrono::Duration::minutes(5),
+        detail: None,
+        questions: Vec::new(),
+        asked_at,
+        ring_at: None,
+    };
+    for request in [
+        request("followed", Some(now)),
+        request("lost", Some(now)),
+        request("other-client", None),
+    ] {
+        let signed = SignedApproval::new(ApprovalMessage::Request(request), &s.key);
+        assert!(s.operator.begin_approval(&s.agent, &signed).unwrap());
+    }
+    s.world.clock.advance(chrono::Duration::seconds(10));
+    assert!(s.operator.drop_unfollowed().unwrap().is_empty());
+    s.operator
+        .approval_status(&s.agent, &MessageId::parse("followed").unwrap())
+        .unwrap();
+    s.world.clock.advance(chrono::Duration::seconds(10));
+    let lost = s.operator.drop_unfollowed().unwrap();
+    assert_eq!(lost, [MessageId::parse("lost").unwrap()]);
+    let mut open: Vec<String> = s
+        .operator
+        .pending_approvals()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id.to_string())
+        .collect();
+    open.sort();
+    assert_eq!(open, ["followed", "other-client"]);
+}
+
+#[tokio::test]
+async fn a_plan_is_approved_once_read_and_a_question_with_its_answer() {
+    use koine_protocol::approval::{Choice, Question};
+    let s = setup().await;
+    let now = s.world.clock.now();
+    let ask = |id: &str, detail: Option<&str>, questions: Vec<Question>| {
+        let request = ApprovalRequest {
+            id: MessageId::parse(id).unwrap(),
+            agent: s.agent.clone(),
+            conversation: "c".into(),
+            tool: "ExitPlanMode".into(),
+            summary: "x".into(),
+            truncated: false,
+            cwd: "/w".into(),
+            expires_at: now + chrono::Duration::minutes(5),
+            detail: detail.map(str::to_owned),
+            questions,
+            asked_at: Some(now),
+            ring_at: Some(now),
+        };
+        let signed = SignedApproval::new(ApprovalMessage::Request(request), &s.key);
+        assert!(s.operator.begin_approval(&s.agent, &signed).unwrap());
+    };
+    let decide = |id: &str, approved, whole, answers: &[(&str, &str)]| {
+        let answers = answers
+            .iter()
+            .map(|(q, a)| ((*q).to_owned(), (*a).to_owned()));
+        let read = Read {
+            whole,
+            answers: answers.collect(),
+        };
+        s.operator.decide_approval(
+            "admin",
+            &MessageId::parse(id).unwrap(),
+            approved,
+            None,
+            read,
+        )
+    };
+    ask("plan", Some("the whole plan"), Vec::new());
+    assert!(
+        decide("plan", true, false, &[]).is_err(),
+        "a device that did not show it"
+    );
+    assert!(decide("plan", true, true, &[]).unwrap());
+    ask("plan-no", Some("the whole plan"), Vec::new());
+    assert!(
+        decide("plan-no", false, false, &[]).unwrap(),
+        "a No needs no reading"
+    );
+
+    let tea = Question {
+        question: "Tea?".into(),
+        options: vec![Choice {
+            label: "Yes".into(),
+            description: String::new(),
+        }],
+        multiple: false,
+    };
+    ask("question", None, vec![tea]);
+    assert!(decide("question", true, true, &[]).is_err());
+    assert!(decide("question", true, true, &[("Tea?", " ")]).is_err());
+    assert!(decide("question", true, true, &[("Tea?", "Yes"), ("Else?", "x")]).is_err());
+    assert!(decide("question", true, true, &[("Tea?", "Yes")]).unwrap());
 }

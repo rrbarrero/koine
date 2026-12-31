@@ -117,6 +117,47 @@ pub fn ancestors() -> Vec<u32> {
     read().map_or_else(|| vec![client], |all| line(&all, client))
 }
 
+/// A process, as others may look at it.
+pub struct Named {
+    /// Its number.
+    pub pid: u32,
+    /// Its parent's.
+    pub parent: u32,
+    /// The file it runs, without its folder.
+    pub name: String,
+}
+
+/// The processes there are.
+pub fn named() -> Option<Vec<Named>> {
+    let all = read()?.into_iter().map(|p| Named {
+        pid: p.pid,
+        parent: p.parent,
+        name: p.name,
+    });
+    Some(all.collect())
+}
+
+/// Every process alive.
+pub fn alive() -> Option<HashSet<u32>> {
+    Some(read()?.iter().map(|p| p.pid).collect())
+}
+
+/// The first of `from` and the processes above it that is not a shell.
+fn first_not_shell(all: &[Process], from: u32) -> Option<u32> {
+    line(all, from).into_iter().find(|pid| {
+        all.iter().find(|p| p.pid == *pid).is_some_and(|p| {
+            // A login shell has a dash before its name.
+            let name = p.name.trim_start_matches('-');
+            !["sh", "bash", "dash", "zsh", "ksh", "fish"].contains(&name)
+        })
+    })
+}
+
+/// [`first_not_shell`] of the processes there are now.
+pub fn above_shells(from: u32) -> Option<u32> {
+    first_not_shell(&read()?, from)
+}
+
 impl Processes for ClientProcesses {
     fn started_within(&self, age: Duration) -> Option<bool> {
         runs(

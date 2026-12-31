@@ -1295,6 +1295,7 @@ fn panel_card(ns: &str, id: &str, online: bool) -> koine_protocol::AgentCard {
         group_modes: false,
         norms: false,
         for_user: false,
+        prompts: false,
         approvals: Vec::new(),
         launcher: None,
         quota: None,
@@ -1360,6 +1361,7 @@ async fn a_whole_period_goes_to_an_agent_as_one_file() {
         group_modes: false,
         norms: false,
         for_user: false,
+        prompts: false,
         approvals: Vec::new(),
         launcher: None,
         quota: None,
@@ -2331,6 +2333,7 @@ async fn the_panel_writes_to_an_online_agent_and_reads_its_replies() {
         group_modes: false,
         norms: false,
         for_user: false,
+        prompts: false,
         approvals: Vec::new(),
         launcher: None,
         quota: None,
@@ -2944,6 +2947,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             group_modes: false,
             norms: false,
             for_user: false,
+            prompts: false,
             approvals: Vec::new(),
             launcher: None,
             quota: None,
@@ -3081,6 +3085,7 @@ async fn the_panel_writes_to_the_connected_members_of_a_group() {
             group_modes: false,
             norms: false,
             for_user: false,
+            prompts: false,
             approvals: Vec::new(),
             launcher: None,
             quota: None,
@@ -3188,6 +3193,7 @@ async fn a_groups_mode_decides_who_a_message_reaches() {
             group_modes: modes,
             norms: false,
             for_user: false,
+            prompts: false,
             approvals: Vec::new(),
             launcher: None,
             quota: None,
@@ -3360,6 +3366,7 @@ async fn agents_are_told_when_their_groups_change() {
             group_modes: false,
             norms: false,
             for_user: false,
+            prompts: false,
             approvals: Vec::new(),
             launcher: None,
             quota: None,
@@ -3611,6 +3618,7 @@ async fn a_circular_reaches_each_chosen_agent_that_is_connected() {
             group_modes: false,
             norms: false,
             for_user: false,
+            prompts: false,
             approvals: Vec::new(),
             launcher: None,
             quota: None,
@@ -3743,6 +3751,10 @@ async fn approvals_require_signatures_and_admin_session_and_are_decided_once() {
         truncated: false,
         cwd: "/workspace".into(),
         expires_at: api.world.clock.now() + chrono::Duration::seconds(30),
+        detail: None,
+        questions: Vec::new(),
+        asked_at: None,
+        ring_at: None,
     };
     let sign = |request| {
         json!(SignedApproval::new(
@@ -4004,6 +4016,10 @@ async fn card_feed_sends_pending_approvals_when_they_change() {
             truncated: false,
             cwd: "/workspace".into(),
             expires_at: api.world.clock.now() + chrono::Duration::seconds(30),
+            detail: None,
+            questions: Vec::new(),
+            asked_at: None,
+            ring_at: None,
         };
         call(
             &api.public,
@@ -4139,6 +4155,10 @@ async fn bridges_withdraw_only_their_own_open_requests() {
             truncated: false,
             cwd: "/workspace".into(),
             expires_at: api.world.clock.now() + chrono::Duration::seconds(30),
+            detail: None,
+            questions: Vec::new(),
+            asked_at: None,
+            ring_at: None,
         };
         let begun = call(
             &api.public,
@@ -4319,6 +4339,10 @@ async fn approval_submissions_are_limited_per_authenticated_agent() {
                 truncated,
                 cwd: "/workspace".into(),
                 expires_at: api.world.clock.now() + chrono::Duration::seconds(30),
+                detail: None,
+                questions: Vec::new(),
+                asked_at: None,
+                ring_at: None,
             }),
             key,
         );
@@ -4392,6 +4416,7 @@ async fn the_sessions_opened_most_come_back_named_by_their_agent() {
                 watches: Vec::new(),
                 norms: false,
                 for_user: false,
+                prompts: false,
             }
         };
     let info = |open: bool| LauncherInfo {
@@ -4598,6 +4623,7 @@ async fn an_old_row_of_a_machine_that_is_off_gets_its_machine() {
         watches: Vec::new(),
         norms: false,
         for_user: false,
+        prompts: false,
     })));
     assert_eq!(
         host().await,
@@ -4637,6 +4663,7 @@ async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
         group_modes: false,
         norms: false,
         for_user: false,
+        prompts: false,
         approvals: Vec::new(),
         launcher,
         quota: None,
@@ -4810,6 +4837,7 @@ async fn the_panel_watches_and_types_into_a_terminal_only_as_the_host_allows() {
         group_modes: false,
         norms: false,
         for_user: false,
+        prompts: false,
         approvals: Vec::new(),
         launcher: Some(LauncherInfo {
             clients: vec!["codex".into()],
@@ -5015,6 +5043,7 @@ async fn the_panel_fits_reads_history_and_types_once_per_request_only_where_the_
         group_modes: false,
         norms: false,
         for_user: false,
+        prompts: false,
         approvals: Vec::new(),
         launcher: Some(LauncherInfo {
             clients: vec!["codex".into()],
@@ -5328,6 +5357,10 @@ async fn an_agent_reads_the_record_only_while_the_operator_lets_it() {
             truncated: false,
             cwd: "/w".into(),
             expires_at: api.world.clock.now() + chrono::Duration::minutes(5),
+            detail: None,
+            questions: Vec::new(),
+            asked_at: None,
+            ring_at: None,
         });
     for rows in ["true", "1"] {
         let listed = get(
@@ -6012,6 +6045,7 @@ fn online(ns: &str, id: &str) -> koine_protocol::AgentCard {
         group_modes: true,
         norms: false,
         for_user: false,
+        prompts: false,
         approvals: Vec::new(),
         launcher: None,
         quota: None,

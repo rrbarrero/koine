@@ -145,11 +145,13 @@ fn approvals_answer_once_and_denials_reject_with_the_reason() {
     let approved = Decision {
         approved: true,
         reason: Some("ignored".into()),
+        answers: Default::default(),
     };
     assert_eq!(reply_body(&approved), json!({"decision": "once"}));
     let denied = Decision {
         approved: false,
         reason: Some("not on main".into()),
+        answers: Default::default(),
     };
     assert_eq!(
         reply_body(&denied),
@@ -158,6 +160,7 @@ fn approvals_answer_once_and_denials_reject_with_the_reason() {
     let silent = Decision {
         approved: false,
         reason: None,
+        answers: Default::default(),
     };
     assert_eq!(reply_body(&silent)["decision"], "reject");
 }
@@ -374,8 +377,8 @@ fn koined_router(fake: Arc<FakeKoined>) -> Router {
                             id: request.id,
                             agent: request.agent,
                             approved: decision.approved,
-                            reason: decision.reason,
-                        }),
+                            reason: decision.reason, answers: Default::default(),
+}),
                         &SigningKey::from_bytes(&OPERATOR_SEED),
                     ))
                     .into_response()
@@ -509,6 +512,7 @@ impl Harness {
             Decision {
                 approved,
                 reason: reason.map(str::to_owned),
+                answers: Default::default(),
             },
         );
     }

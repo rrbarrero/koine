@@ -223,13 +223,19 @@ Evento SSE `norms`: `changed`, sin datos. Vuelve a pedir `GET /api/v1/admin/norm
 
 | Método y ruta | Uso |
 |---|---|
-| `GET /api/v1/admin/approvals` | Pendientes: `[{id, agent, conversation, tool, summary, truncated, cwd, expires_at}]` |
-| `POST /api/v1/admin/approvals/{id}` | `{approved: bool, reason: string|null}`. 204; 409 si ya no está pendiente |
+| `GET /api/v1/admin/approvals` | Pendientes: `[{id, agent, conversation, tool, summary, truncated, cwd, expires_at, detail?, questions?, asked_at?, ring_at?}]` |
+| `POST /api/v1/admin/approvals/{id}` | `{approved: bool, reason: string|null, whole?: bool, answers?: {pregunta: respuesta}}`. 204; 409 si ya no está pendiente |
 
 - `reason`: 1.024 bytes como máximo.
 - Con `truncated: true` koined rechaza aprobar (400). No muestres "Aprobar": explica que hay que hacerlo en la máquina. Denegar sí se puede.
 - Muestra `summary` y `cwd` enteros antes de permitir aprobar. Nunca apruebes en bloque ni con un gesto fácil de hacer sin querer.
-- Cuenta atrás local hasta `expires_at`. Refresca la lista cada 15 s en primer plano, por si una caduca sin evento.
+- Los cuatro campos con `?` solo vienen en las peticiones de Claude Code (koined 0.36.0). Faltan si no hay nada que decir:
+  - `detail`: el texto entero (un plan, un comando largo), de hasta 48 KB. Muéstralo entero, sin recuadro con desplazamiento propio, y los botones después. Al aprobar manda `whole: true`; sin él koined responde 400. Nunca lo mandes si no se ha mostrado. En `tool: "ExitPlanMode"` es un plan en Markdown y `summary` es solo su título.
+  - `questions`: `[{question, options: [{label, description}], multiple}]`. No es aprobar: es contestar. Una opción (varias con `multiple`), o un texto libre. Al enviar, `approved: true` y `answers` con una respuesta por pregunta, con el texto de `question` como clave; varias etiquetas se unen con `, `. Sin todas, 400. "No contestar" es `approved: false`.
+  - `asked_at`: la petición espera a la vez en su terminal. En vez de la cuenta atrás di desde cuándo ("hace 12 min"); dura hasta 4 horas. Si se contesta allí, desaparece de la lista: retírala y cierra su pantalla al momento.
+  - `ring_at`: antes de esa hora no avises. La notificación push ya sale a esa hora.
+  - No guardes `detail` ni `questions` en el dispositivo.
+- Cuenta atrás local hasta `expires_at`, si no hay `asked_at`. Refresca la lista cada 15 s en primer plano, por si una caduca sin evento.
 - No marques la decisión como hecha hasta recibir el 204.
 - En OpenCode, denegar una petición rechaza también las demás pendientes de la misma `conversation`: avísalo si hay más de una.
 

@@ -91,6 +91,10 @@ pub struct AgentCard {
     /// to the user is for ([`crate::envelope::ForUser`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub for_user: bool,
+    /// On the operator's card: whether this koined takes requests that the
+    /// client also asks in its terminal, with a text or questions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompts: bool,
     /// Client hooks for which this bridge is accepting approval requests.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvals: Vec<String>,

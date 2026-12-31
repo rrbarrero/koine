@@ -6,6 +6,21 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Claude Code: answer its prompts, plans and questions from the panel, while
+  they also wait in its terminal. Off until you add its hook with `koine
+  configure claude --approvals-hook` and turn Tool approvals on for the agent.
+  Your devices ring if nobody answers in 30 seconds. The command says which
+  koine the hook will run, and which open sessions have one too old for it.
+  Needs koined and the bridge of this version; the app shows plans and
+  questions from its next one.
+
+### Changed
+
+- Panel: in Tool approvals, while a request waits, the earlier ones nobody
+  answered are under one line with their number.
+
 ## [0.35.0] - 2026-12-31
 
 ### Added

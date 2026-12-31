@@ -468,6 +468,7 @@ fn card(id: &str, host: &str, version: &str, online: bool) -> AgentCard {
         group_modes: false,
         norms: false,
         for_user: false,
+        prompts: false,
         approvals: Vec::new(),
         launcher: None,
         quota: None,

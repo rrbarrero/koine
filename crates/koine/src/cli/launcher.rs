@@ -109,6 +109,7 @@ pub async fn run(args: &LauncherArgs, journal: &Journal) -> anyhow::Result<()> {
         group_modes: false,
         norms: false,
         for_user: false,
+        prompts: false,
         approvals: Vec::new(),
         launcher: Some(info.clone()),
         quota: None,
