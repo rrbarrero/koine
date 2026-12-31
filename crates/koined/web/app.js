@@ -5439,7 +5439,9 @@ async function openSpot(s, inDialog) {
   if (frequentOpening.has(key)) return;
   frequentOpening.add(key);
   renderFrequent();
-  const asked = Date.now();
+  // What was open before: the new one is the one not among them, whatever
+  // the clocks say.
+  const before = new Set((state.launchers.find((l) => l.id === s.launcher)?.sessions || []).map((x) => x.name));
   const client = clientNames.get(s.client) || s.client;
   try {
     await api("POST", `/api/v1/admin/launchers/${encodeURIComponent(s.launcher)}/sessions`, { client: s.client, project: s.project, first_message: null });
@@ -5451,16 +5453,16 @@ async function openSpot(s, inDialog) {
   }
   if (inDialog) startDialog.close();
   // A wrong tap is cheap: Close it while the notice shows.
-  flash(`Opening ${client} in ${projectName(s.project)} on ${host}…`, false, () => closeOpened(s, asked), "Close it");
+  flash(`Opening ${client} in ${projectName(s.project)} on ${host}…`, false, () => closeOpened(s, before), "Close it");
   setTimeout(async () => { await loadLaunchers(); frequentOpening.delete(key); loadFrequent(); }, 3000);
 }
 
 // Closes the session a tap just opened, once its launcher lists it.
-async function closeOpened(s, asked) {
+async function closeOpened(s, before) {
   for (let i = 0; i < 20; i++) {
     await loadLaunchers();
     const launcher = state.launchers.find((l) => l.id === s.launcher);
-    const session = launcher?.sessions.find((x) => x.client === s.client && x.project === s.project && Date.parse(x.started_at) >= asked - 5000);
+    const session = launcher?.sessions.find((x) => x.client === s.client && x.project === s.project && !before.has(x.name));
     if (session) {
       try {
         await api("DELETE", `/api/v1/admin/launchers/${encodeURIComponent(s.launcher)}/sessions/${encodeURIComponent(session.name)}`);
