@@ -14,6 +14,7 @@ const state = {
   openNotifications: new Map(), // request.id -> Notification
   expiredApprovals: new Map(), // request.id -> expired request shown briefly in open dialog
   approvalsRead: 0,
+  approvalChoices: new Map(), // request.id -> question -> what was chosen so far
   approvalPeer: null,
   approvalPolicy: null,
   approvalExpiry: null,
@@ -194,6 +195,7 @@ function showLogin() {
   for (const n of state.openNotifications.values()) { try { n.close(); } catch { /* ignore */ } }
   state.openNotifications.clear();
   state.expiredApprovals.clear();
+  state.approvalChoices.clear();
   state.approvalsRead++;
   syncApprovalTicker();
   renderApprovalIndicators();
@@ -3950,8 +3952,7 @@ function renderChats() {
       tone: waiting ? "wait" : status.tone,
       title: `${name} · ${r.id}\n${status.text}`,
       right: waiting
-        ? el("span", { class: "chat-item-time tabular-nums", "data-approval-expires": waiting.expires_at, "data-approval-format": "short",
-          text: fmtApprovalCountdown(Math.max(0, approvalExpiresMs(waiting) - now)) })
+        ? approvalClock(waiting, "chat-item-time tabular-nums", true, now)
         : lastMessageTime(last),
       unread: state.unread.get(r.id) || 0,
       onclick: () => openChat(r.id),
@@ -4684,6 +4685,37 @@ function countdownTone(ms) {
   return "normal";
 }
 
+// What is asked, in words: Claude Code names its plans and questions as tools.
+const approvalTool = (r) => (r.questions || []).length ? "Question" : r.tool === "ExitPlanMode" ? "Plan" : r.tool;
+// Something to read or answer first: its card opens at the top.
+const approvalReads = (r) => Boolean(r.detail || (r.questions || []).length);
+
+// A prompt that also waits in its client's terminal says since when it asks;
+// the others, how long is left.
+function approvalClock(request, cls, short, now = Date.now()) {
+  if (request.asked_at) {
+    const at = { class: cls, "data-approval-asked": request.asked_at, text: approvalAge(request.asked_at, short, now) };
+    return el("span", short ? at : { ...at, "data-urgency": "normal" });
+  }
+  const remaining = Math.max(0, approvalExpiresMs(request) - now);
+  return el("span", {
+    class: cls,
+    "data-approval-expires": request.expires_at,
+    "data-approval-format": short ? "short" : "left",
+    "data-urgency": short ? undefined : countdownTone(remaining),
+    text: `${fmtApprovalCountdown(remaining)}${short ? "" : " left"}`,
+  });
+}
+
+function approvalAge(asked, short, now = Date.now()) {
+  const mins = Math.max(0, Math.floor((now - Date.parse(asked)) / 60_000));
+  const age = mins < 1 ? "just now" : mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
+  return short || mins < 1 ? age : `asked ${age} ago`;
+}
+
+// A prompt rings a while after it shows in its terminal.
+const approvalRings = (r, now = Date.now()) => !r.ring_at || Date.parse(r.ring_at) <= now;
+
 function approvalRowButton(id, pendingItems) {
   const count = pendingItems.length;
   const oldest = pendingItems[0];
@@ -4691,17 +4723,12 @@ function approvalRowButton(id, pendingItems) {
   return el("button", {
     type: "button",
     class: "approval-btn",
-    title: `${count === 1 ? "Tool approval needed" : `${count} tool approvals needed`} (${oldest.tool})`,
+    title: `${count === 1 ? "Tool approval needed" : `${count} tool approvals needed`} (${approvalTool(oldest)})`,
     onclick: (ev) => { ev.stopPropagation(); openApprovals(id); },
   },
     el("span", { class: "approval-pulse", "aria-hidden": "true" }),
     el("span", { text: count === 1 ? "Approval needed" : `${count} approvals` }),
-    el("span", {
-      class: "approval-btn-time tabular-nums",
-      "data-approval-expires": oldest.expires_at,
-      "data-approval-format": "short",
-      text: fmtApprovalCountdown(remaining),
-    }));
+    approvalClock(oldest, "approval-btn-time tabular-nums", true));
 }
 
 // The approvals of the agent `peer` whose chat is open. Without any, those
@@ -4722,8 +4749,8 @@ function renderChatApproval(peer, now = Date.now()) {
   if (own.length) delete box.dataset.elsewhere; else box.dataset.elsewhere = "";
   const who = own.length ? "" : `${peerDisplayName(oldest.agent)} · `;
   const label = items.length === 1
-    ? `${who}Approval needed: ${oldest.tool}`
-    : `${who}${items.length} approvals needed · ${oldest.tool}`;
+    ? `${who}${approvalReads(oldest) ? "Waits for you" : "Approval needed"}: ${approvalTool(oldest)}`
+    : `${who}${items.length} approvals needed · ${approvalTool(oldest)}`;
   box.replaceChildren(
     el("button", {
       type: "button",
@@ -4734,13 +4761,7 @@ function renderChatApproval(peer, now = Date.now()) {
       el("div", { class: "grid min-w-0 flex-1 gap-0.5 text-start" },
         el("span", { class: "truncate text-xs font-semibold", text: label }),
         el("span", { class: "truncate font-mono text-[0.75rem] opacity-85", text: oldest.summary })),
-      el("span", {
-        class: "approval-countdown tabular-nums",
-        "data-approval-expires": oldest.expires_at,
-        "data-approval-format": "left",
-        "data-urgency": countdownTone(remaining),
-        text: `${fmtApprovalCountdown(remaining)} left`,
-      }),
+      approvalClock(oldest, "approval-countdown tabular-nums", false),
       el("span", { class: "chat-approval-cta", text: "Review" })));
   box.hidden = false;
 }
@@ -4769,7 +4790,7 @@ function renderApprovalBanner(now = Date.now()) {
   const oldest = active[0];
   const remaining = Math.max(0, approvalExpiresMs(oldest) - now);
   const agentName = peerDisplayName(oldest.agent);
-  const headline = count === 1 ? "Approval required" : `${count} approvals required`;
+  const headline = count === 1 ? ((oldest.questions || []).length ? "An answer needed" : "Approval required") : `${count} approvals required`;
   banner.replaceChildren(
     el("div", { class: "approval-banner-inner" },
       el("div", { class: "approval-banner-lead" },
@@ -4778,14 +4799,8 @@ function renderApprovalBanner(now = Date.now()) {
           el("div", { class: "flex flex-wrap items-center gap-x-2 gap-y-1" },
             el("strong", { class: "text-sm font-semibold", text: headline }),
             count > 1 ? el("span", { class: "approval-count-pill tabular-nums", text: `1 of ${count}` }) : null,
-            el("span", { class: "text-xs font-medium", text: `${agentName} · ${oldest.tool}` }),
-            el("span", {
-              class: "approval-countdown tabular-nums",
-              "data-approval-expires": oldest.expires_at,
-              "data-approval-format": "left",
-              "data-urgency": countdownTone(remaining),
-              text: `${fmtApprovalCountdown(remaining)} left`,
-            })),
+            el("span", { class: "text-xs font-medium", text: `${agentName} · ${approvalTool(oldest)}` }),
+            approvalClock(oldest, "approval-countdown tabular-nums", false)),
           el("p", { class: "approval-banner-cmd font-mono text-xs", text: oldest.summary }))),
       el("div", { class: "approval-banner-actions" },
         notifyOffered()
@@ -4850,7 +4865,7 @@ function maybeNotifyNewApprovals(pending) {
     if (state.seenApprovals.has(request.id)) continue;
     try {
       const n = new Notification(`Approval required · ${peerDisplayName(request.agent)}`, {
-        body: `${request.tool}: ${request.summary.slice(0, 140)}`,
+        body: `${approvalTool(request)}: ${request.summary.slice(0, 140)}`,
         tag: request.id,
       });
       state.openNotifications.set(request.id, n);
@@ -4886,6 +4901,15 @@ function tickApprovals() {
     node.textContent = fmt === "left" ? `${fmtApprovalCountdown(ms)} left` : fmtApprovalCountdown(ms);
     if (node.hasAttribute("data-urgency")) node.dataset.urgency = countdownTone(ms);
   }
+  for (const node of document.querySelectorAll("[data-approval-asked]")) {
+    node.textContent = approvalAge(node.dataset.approvalAsked, !node.hasAttribute("data-urgency"), now);
+  }
+  // Those whose time to ring came.
+  const due = state.approvals.filter((r) => !state.seenApprovals.has(r.id) && approvalRings(r, now));
+  if (due.length) {
+    maybeNotifyNewApprovals(due);
+    for (const r of due) state.seenApprovals.add(r.id);
+  }
 }
 
 function updateApprovalScope() {
@@ -4897,6 +4921,9 @@ function updateApprovalScope() {
   toggle.checked = Boolean(enabled);
   $("approval-switch-label").textContent = conversation ? "Approve only this conversation from the panel" : "Approve all its conversations from the panel";
   $("approval-managed").textContent = !policy ? "Loading…"
+    : state.cards.get(state.approvalPeer)?.kind === "claude"
+      ? (enabled ? "What it asks in its terminal shows here too. Your devices ring if nobody answers there in 30 seconds."
+        : "What it asks shows only in its terminal.")
     : enabled ? (conversation ? "It ends with this conversation: a new session is not managed." : "Its tool calls wait here for your decision, also in new sessions.")
       : "Its tool calls are approved on its own machine.";
   const choices = new Set(Object.keys(policy?.conversations || {}));
@@ -4906,6 +4933,65 @@ function updateApprovalScope() {
   $("approval-conversations").replaceChildren(...Array.from(choices, (value) => el("option", { value })));
   toggle.disabled = !policy;
   updateNotifyButton();
+}
+
+// What was chosen so far for each question of `request`.
+function approvalChoice(request, question) {
+  if (!state.approvalChoices.has(request.id)) state.approvalChoices.set(request.id, new Map());
+  const all = state.approvalChoices.get(request.id);
+  if (!all.has(question)) all.set(question, { labels: new Set(), other: "" });
+  return all.get(question);
+}
+
+// The answer to each question, or null while one has none.
+function approvalAnswers(request) {
+  const answers = {};
+  for (const q of request.questions) {
+    const { labels, other } = approvalChoice(request, q.question);
+    const said = [...q.options.map((o) => o.label).filter((l) => labels.has(l)), other.trim()].filter(Boolean);
+    if (!said.length) return null;
+    answers[q.question] = said.join(", ");
+  }
+  return answers;
+}
+
+// A question with its options, and room for another answer.
+function approvalQuestion(request, q, changed) {
+  const choice = approvalChoice(request, q.question);
+  const name = `${request.id} ${q.question}`;
+  const other = el("input", {
+    class: "input w-full", maxlength: "1024", placeholder: "Another answer", "aria-label": `Another answer: ${q.question}`,
+    value: choice.other,
+  });
+  const boxes = q.options.map((o) => el("input", {
+    type: q.multiple ? "checkbox" : "radio", name, value: o.label, checked: choice.labels.has(o.label),
+  }));
+  boxes.forEach((box) => box.addEventListener("change", () => {
+    if (!q.multiple) {
+      choice.labels.clear();
+      choice.other = other.value = "";
+    }
+    if (box.checked) choice.labels.add(box.value); else choice.labels.delete(box.value);
+    changed();
+  }));
+  other.addEventListener("input", () => {
+    choice.other = other.value;
+    // One answer only: what is written takes the place of what was chosen.
+    if (!q.multiple && other.value.trim()) {
+      choice.labels.clear();
+      for (const box of boxes) box.checked = false;
+    }
+    changed();
+  });
+  return el("fieldset", { class: "approval-question" },
+    el("legend", { text: q.question }),
+    q.multiple ? el("p", { class: "text-xs text-muted-foreground", text: "You can choose several." }) : null,
+    ...q.options.map((o, i) => el("label", { class: "approval-option" },
+      boxes[i],
+      el("span", { class: "grid min-w-0 gap-0.5" },
+        el("span", { class: "text-sm font-medium wrap-anywhere", text: o.label }),
+        o.description ? el("span", { class: "text-xs text-muted-foreground wrap-anywhere", text: o.description }) : null))),
+    other);
 }
 
 function renderPendingApprovals(focusDeny = false) {
@@ -4938,7 +5024,14 @@ function renderPendingApprovals(focusDeny = false) {
     nextBtn.hidden = true;
   }
 
-  $("approvals-unanswered").replaceChildren(...unansweredOf(state.approvalPeer).map((c) => unansweredNotice(c)));
+  const missed = unansweredOf(state.approvalPeer).map((c) => unansweredNotice(c));
+  // Under one line while something waits: the open request stands alone.
+  const fold = $("approvals-unanswered").querySelector("details");
+  $("approvals-unanswered").replaceChildren(...(missed.length && peerPending.length
+    ? [el("details", { class: "approvals-missed", open: Boolean(fold?.open) },
+      el("summary", { text: `${plural(missed.length, "earlier request")} nobody answered` }),
+      el("div", { class: "grid gap-2 pt-2" }, ...missed))]
+    : missed));
   $("approvals-waiting").replaceChildren(...waitsOf(state.approvalPeer).map((w) => waitNotice(w)));
   const drafts = new Map(Array.from(approvalsList.querySelectorAll("[data-approval-reason]"),
     (input) => [input.dataset.approvalReason, input.value]));
@@ -4946,11 +5039,13 @@ function renderPendingApprovals(focusDeny = false) {
   let firstDenyButton = null;
   const activeRows = peerPending.map((request) => {
     const globalPos = allActive.findIndex((r) => r.id === request.id) + 1;
+    const isPlan = request.tool === "ExitPlanMode";
+    const asks = (request.questions || []).length > 0;
     const remaining = Math.max(0, approvalExpiresMs(request) - now);
     const reason = el("input", {
       class: "input w-full",
       maxlength: "1024",
-      placeholder: "Optional reason",
+      placeholder: isPlan ? "What to change, if you do not approve it" : asks ? "Why not, if you do not answer" : "Optional reason",
       "aria-label": "Optional decision reason",
       "data-approval-reason": request.id,
       value: drafts.get(request.id) || "",
@@ -4960,7 +5055,8 @@ function renderPendingApprovals(focusDeny = false) {
       class: "btn approval-approve-btn",
       "data-approval-action": "approve",
       onclick: () => decide(true),
-      text: "Approve",
+      disabled: asks && !approvalAnswers(request),
+      text: asks ? "Send answer" : isPlan ? "Approve plan" : "Approve",
     });
     const deny = el("button", {
       type: "button",
@@ -4968,7 +5064,7 @@ function renderPendingApprovals(focusDeny = false) {
       "data-variant": "destructive",
       "data-approval-action": "deny",
       onclick: () => decide(false),
-      text: "Deny",
+      text: asks ? "Do not answer" : isPlan ? "Not this plan" : "Deny",
     });
     if (!firstDenyButton) firstDenyButton = deny;
     // OpenCode rejects a session's other pending requests along with this one.
@@ -4981,14 +5077,16 @@ function renderPendingApprovals(focusDeny = false) {
       $("approvals-error").textContent = "";
       try {
         await api("POST", `/api/v1/admin/approvals/${encodeURIComponent(request.id)}`,
-          { approved, reason: reason.value.trim() || null });
+          { approved, reason: reason.value.trim() || null, whole: Boolean(approved && request.detail),
+            ...(approved && asks ? { answers: approvalAnswers(request) } : {}) });
+        state.approvalChoices.delete(request.id);
         state.expiredApprovals.delete(request.id);
         await loadApprovals();
       } catch (e) {
         if (e.status !== 401) $("approvals-error").textContent = e.message;
         if (e.status === 409) await loadApprovals();
       } finally {
-        if (approve) approve.disabled = false;
+        if (approve) approve.disabled = asks && !approvalAnswers(request);
         deny.disabled = false;
       }
     }
@@ -4997,25 +5095,25 @@ function renderPendingApprovals(focusDeny = false) {
       el("div", { class: "approval-card-head" },
         el("div", { class: "flex min-w-0 flex-wrap items-center gap-2" },
           el("span", { class: "approval-pulse", "aria-hidden": "true" }),
-          el("strong", { class: "font-mono text-sm font-semibold", text: request.tool }),
+          el("strong", { class: "font-mono text-sm font-semibold", text: approvalTool(request) }),
           globalTotal > 1 ? el("span", { class: "approval-count-pill tabular-nums", text: `${globalPos} of ${globalTotal}` }) : null),
-        el("span", {
-          class: "approval-countdown tabular-nums",
-          "data-approval-expires": request.expires_at,
-          "data-approval-format": "left",
-          "data-urgency": countdownTone(remaining),
-          text: `${fmtApprovalCountdown(remaining)} left`,
-        })),
-      el("pre", { class: "approval-summary", text: request.summary }),
+        approvalClock(request, "approval-countdown tabular-nums", false)),
+      ...(asks ? request.questions.map((q) => approvalQuestion(request, q, () => { approve.disabled = !approvalAnswers(request); }))
+        // The whole text, not in a box of its own: the buttons come after it.
+        : [el("pre", { class: request.detail ? `approval-summary approval-whole${isPlan ? " approval-plan" : ""}` : "approval-summary",
+          text: request.detail || request.summary })]),
       el("dl", { class: "approval-meta-grid" },
         el("dt", { text: "Directory" }),
         el("dd", { class: "font-mono", text: request.cwd || "—" }),
         el("dt", { text: "Conversation" }),
         el("dd", { class: "font-mono", text: request.conversation }),
-        el("dt", { text: "Expires" }),
-        el("dd", { text: fmtTime(request.expires_at) })),
+        el("dt", { text: request.asked_at ? "Asked" : "Expires" }),
+        el("dd", { text: fmtTime(request.asked_at || request.expires_at) })),
       reason,
       el("div", { class: "approval-actions" }, approve, deny),
+      // A subagent's prompt reaches its terminal only after this one.
+      request.asked_at && request.ring_at > request.asked_at ? el("p", { class: "text-xs text-muted-foreground",
+        text: "It also waits in its terminal. If it is answered there, it goes from here." }) : null,
       cascades ? el("p", { class: "text-xs text-muted-foreground",
         text: "Denying rejects every pending request of this session" }) : null);
   });
@@ -5023,7 +5121,7 @@ function renderPendingApprovals(focusDeny = false) {
   const expiredRows = peerExpired.map((request) =>
     el("li", { class: "approval-card approval-card-expired", role: "status" },
       el("div", { class: "approval-card-head" },
-        el("strong", { class: "font-mono text-sm font-semibold text-muted-foreground", text: request.tool }),
+        el("strong", { class: "font-mono text-sm font-semibold text-muted-foreground", text: approvalTool(request) }),
         el("span", { class: "approval-expired-pill", text: "Expired" })),
       el("p", { class: "text-sm text-muted-foreground", text: "Expired, back to the terminal." }),
       el("p", { class: "truncate font-mono text-xs text-muted-foreground", text: request.summary })));
@@ -5053,8 +5151,9 @@ function setApprovals(pending) {
   }
   const activeIds = new Set(open.map((r) => r.id));
   closeResolvedNotifications(activeIds);
-  if (state.approvalsInitialized) maybeNotifyNewApprovals(open);
-  for (const r of open) state.seenApprovals.add(r.id);
+  const ringing = open.filter((r) => approvalRings(r, now));
+  if (state.approvalsInitialized) maybeNotifyNewApprovals(ringing);
+  for (const r of ringing) state.seenApprovals.add(r.id);
   state.approvalsInitialized = true;
 
   const changed = JSON.stringify(open) !== JSON.stringify(state.approvals);
@@ -5105,10 +5204,13 @@ function openApprovals(peer) {
   approvalConversation.value = "";
   $("approval-one").open = false;
   approvalsList.replaceChildren();
-  const hasPending = activeApprovalsForAgent(peer).length > 0;
+  const first = activeApprovalsForAgent(peer)[0];
+  const hasPending = Boolean(first) && !approvalReads(first);
   renderPendingApprovals(hasPending);
   if (!approvalsDialog.open) approvalsDialog.showModal();
-  if (!hasPending) $("approvals-title").focus();
+  if (!hasPending) {
+    $("approvals-title").focus();
+  }
   loadApprovalPolicy(peer);
   loadApprovals();
 }

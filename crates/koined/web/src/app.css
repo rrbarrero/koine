@@ -949,6 +949,27 @@
   #approvals-dialog .approval-summary {
     @apply max-h-48 overflow-auto rounded-lg border bg-background p-3 font-mono text-[0.8125rem] leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground;
   }
+  #approvals-dialog .approval-whole {
+    @apply max-h-none overflow-visible;
+  }
+  #approvals-dialog .approvals-missed summary {
+    @apply flex min-h-11 cursor-pointer items-center text-sm text-muted-foreground;
+  }
+  #approvals-dialog .approval-plan {
+    @apply font-sans text-sm;
+  }
+  #approvals-dialog .approval-question {
+    @apply grid min-w-0 gap-2 rounded-lg border bg-background p-3;
+  }
+  #approvals-dialog .approval-question legend {
+    @apply float-left w-full text-sm font-semibold whitespace-pre-wrap wrap-anywhere;
+  }
+  #approvals-dialog .approval-option {
+    @apply flex min-h-11 cursor-pointer items-start gap-3 rounded-md border p-2.5 has-checked:border-foreground has-checked:bg-muted;
+  }
+  #approvals-dialog .approval-option input {
+    @apply mt-0.5 size-4 shrink-0;
+  }
   #approvals-dialog .approval-meta-grid {
     @apply grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs;
   }
