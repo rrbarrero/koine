@@ -12,8 +12,9 @@ use crate::domain::norm::{self, Norm, Origin, STALE};
 use crate::domain::proposal::{Before, Change};
 use crate::ports::StoreError;
 
-/// Tables. `norm_versions` counts the changes of a group's norms: bridges
-/// read them again when it moves. `norm_review` has the last notice of
+/// Tables. `norm_versions` counts the changes of a group's norms, however
+/// they are made: bridges read them again when it moves. It outlives the
+/// group, so that another of the same name never repeats a version. `norm_review` has the last notice of
 /// norms to confirm.
 pub(super) const MIGRATION: &str = r"
 CREATE TABLE norms (
@@ -33,9 +34,20 @@ CREATE TABLE norm_versions (
     namespace    TEXT NOT NULL,
     group_name   TEXT NOT NULL,
     version      INTEGER NOT NULL,
-    PRIMARY KEY (namespace, group_name),
-    FOREIGN KEY (namespace, group_name) REFERENCES work_groups(namespace, name) ON DELETE CASCADE
+    PRIMARY KEY (namespace, group_name)
 );
+CREATE TRIGGER norms_added AFTER INSERT ON norms BEGIN
+    INSERT INTO norm_versions VALUES (NEW.namespace, NEW.group_name, 1)
+    ON CONFLICT(namespace, group_name) DO UPDATE SET version = version + 1;
+END;
+CREATE TRIGGER norms_reworded AFTER UPDATE OF text ON norms BEGIN
+    INSERT INTO norm_versions VALUES (NEW.namespace, NEW.group_name, 1)
+    ON CONFLICT(namespace, group_name) DO UPDATE SET version = version + 1;
+END;
+CREATE TRIGGER norms_removed AFTER DELETE ON norms BEGIN
+    INSERT INTO norm_versions VALUES (OLD.namespace, OLD.group_name, 1)
+    ON CONFLICT(namespace, group_name) DO UPDATE SET version = version + 1;
+END;
 CREATE TABLE norm_review (
     id           INTEGER PRIMARY KEY CHECK (id = 1),
     opened_at    TEXT NOT NULL
@@ -183,7 +195,6 @@ pub(super) fn insert(
         ],
     )
     .map_err(backend)?;
-    moved(c, ns, group)?;
     Ok(id)
 }
 
@@ -212,7 +223,7 @@ pub(super) fn reword(
         ],
     )
     .map_err(backend)?;
-    moved(c, ns, group)
+    Ok(())
 }
 
 pub(super) fn remove(
@@ -224,17 +235,6 @@ pub(super) fn remove(
     c.execute(
         "DELETE FROM norms WHERE id = ?1 AND namespace = ?2 AND group_name = ?3",
         params![id, ns.as_str(), group],
-    )
-    .map_err(backend)?;
-    moved(c, ns, group)
-}
-
-/// Counts a change, so that bridges read the norms again.
-fn moved(c: &Connection, ns: &Namespace, group: &str) -> Result<(), StoreError> {
-    c.execute(
-        "INSERT INTO norm_versions (namespace, group_name, version) VALUES (?1, ?2, 1)
-         ON CONFLICT(namespace, group_name) DO UPDATE SET version = version + 1",
-        params![ns.as_str(), group],
     )
     .map_err(backend)?;
     Ok(())

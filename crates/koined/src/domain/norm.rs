@@ -56,12 +56,30 @@ pub fn norm_text(value: &str) -> Result<String, ProposalError> {
     if value.is_empty() {
         return Err(ProposalError::Invalid("the norm is empty".into()));
     }
-    if value.chars().any(|c| c.is_control()) {
+    if value.contains(['\n', '\t']) {
         return Err(ProposalError::Invalid(
             "a norm is a single line: one rule, written as an order".into(),
         ));
     }
+    if let Some(c) = value.chars().find(|c| unseen(*c)) {
+        return Err(ProposalError::Invalid(format!(
+            "the norm has a character that cannot be seen, U+{:04X}: take it out",
+            u32::from(c)
+        )));
+    }
     Ok(value)
+}
+
+/// Whether `c` shows nothing, breaks the line or reorders what is seen: the
+/// ones the panel marks (`INVISIBLE` in `app.js`), but for unassigned ones.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(u32::from(c),
+            0xA0 | 0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2
+            | 0x115F..=0x1160 | 0x1680 | 0x180E | 0x2000..=0x200F | 0x2028..=0x202F
+            | 0x205F..=0x206F | 0x2800 | 0x3000 | 0x3164 | 0xE000..=0xF8FF | 0xFE00..=0xFE0F
+            | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF | 0xF0000..=0x0010_FFFF)
 }
 
 /// Whether two norms say the same but for case, spaces and punctuation.
@@ -105,6 +123,25 @@ mod tests {
         for bad in ["", "  ", "one\ntwo", "one\ttwo", &"x".repeat(MAX_NORM + 1)] {
             assert!(norm_text(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_character_nobody_sees_is_refused_by_its_code() {
+        for (c, code) in [
+            ('\u{2028}', "U+2028"),
+            ('\u{200b}', "U+200B"),
+            ('\u{202e}', "U+202E"),
+            ('\u{2066}', "U+2066"),
+            ('\u{a0}', "U+00A0"),
+            ('\u{feff}', "U+FEFF"),
+            ('\u{e0041}', "U+E0041"),
+        ] {
+            let why = norm_text(&format!("Tests{c}first"))
+                .unwrap_err()
+                .to_string();
+            assert!(why.contains(code), "{why}");
+        }
+        assert!(norm_text("Año, «sí» — €5 → 日本 🚀").is_ok());
     }
 
     #[test]

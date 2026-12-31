@@ -298,3 +298,23 @@ async fn only_the_operator_writes_them_and_they_go_with_their_group() {
     let r = b.save(json!({"text": "Tests first"})).await;
     assert_eq!(r.status, StatusCode::CONFLICT, "there is no such group");
 }
+
+#[tokio::test]
+async fn a_group_made_again_never_repeats_a_version() {
+    let b = bus().await;
+    b.saved("Tests first").await;
+    b.saved("Small commits").await;
+    let old = b.announced();
+    delete(&b.api, &b.s.write(), "/api/v1/admin/groups/team:ops").await;
+    let group = json!({"namespace": "team", "name": "ops"});
+    post(&b.api, &b.s, "/api/v1/admin/groups", group).await;
+    let mut seen = vec![b.announced()];
+    b.saved("Commits in Spanish").await;
+    seen.push(b.announced());
+    b.saved("Never on Fridays").await;
+    seen.push(b.announced());
+    assert!(seen.iter().all(|v| *v > old), "{old}, then {seen:?}");
+    // Nor can an agent propose on what it read of the one before.
+    let r = b.propose("m-ann", json!([add("More", old)])).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+}

@@ -55,6 +55,7 @@ mod tests {
             public_key: None,
             wake: false,
             group_modes: false,
+            norms: false,
             approvals: Vec::new(),
             launcher: None,
             quota: None,
