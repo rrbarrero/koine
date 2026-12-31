@@ -6,9 +6,11 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-31
+
 ### Added
 
-- Requests: **Clear**, beside "Send this list to an agent", hides what is
+- Requests: **Clear**, beside "Send to an agent", hides what is
   over in the list as it was painted, within its filter (agent, period,
   search), in one tap with Undo. What waits stays; what nobody answered
   goes too, with its mark. A request that arrives or ends after the list
