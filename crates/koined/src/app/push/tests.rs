@@ -224,8 +224,9 @@ async fn a_launchers_replies_are_not_announced() {
         "online": true, "since": "2026-01-01T00:00:00Z", "public_key": s.key.public_key(),
         "launcher": {"clients": ["codex"], "projects": ["/w"]},
     }));
-    s.live
-        .apply(crate::app::live::CardChange::Updated(Box::new(card.unwrap())));
+    s.live.apply(crate::app::live::CardChange::Updated(Box::new(
+        card.unwrap(),
+    )));
     let (feed, mut rx) = s.feed();
     let running = tokio::spawn(feed.run());
     s.write("opened", false);

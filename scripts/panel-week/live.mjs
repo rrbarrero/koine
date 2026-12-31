@@ -90,7 +90,10 @@ for (let i = 0; i < 60 && !(await sessions()).length; i++) await sleep(500);
 await sleep(8000); // its agent connects, so the row learns its name
 for (const s of await sessions()) await call("DELETE", `/api/v1/admin/launchers/${encodeURIComponent(launcher)}/sessions/${encodeURIComponent(s.name)}`);
 for (let i = 0; i < 60 && (await sessions()).length; i++) await sleep(500);
-// Other runs leave rows in this stack: pinned, this one is first.
+// Other runs leave rows in this stack: taken off, and this one pinned.
+for (const other of ((await call("GET", "/api/v1/admin/launchers/frequent")).body?.spots || []).filter((x) => x.launcher !== launcher)) {
+  await call("PUT", "/api/v1/admin/launchers/frequent", { launcher: other.launcher, client: other.client, project: other.project, hidden: true });
+}
 await call("PUT", "/api/v1/admin/launchers/frequent", { launcher, client: "antigravity", project, pinned: true });
 
 // The panel, as Roberto's phone.
