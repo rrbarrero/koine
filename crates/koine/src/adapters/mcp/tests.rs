@@ -1341,7 +1341,7 @@ async fn a_message_to_the_user_says_what_it_is_for_only_to_a_koined_that_knows()
         let said = c.ok("send", ask).await.to_string();
         assert!(!said.contains("rang"), "{said}");
         let kind = |c: &Client| c.bus.published().last().unwrap().for_user;
-        let question = Some(koine_protocol::ForUser::Question).filter(|_| knows);
+        let question = knows.then_some(koine_protocol::ForUser::Question);
         assert_eq!(kind(&c), question);
         // Without it, the agent is told for the next time.
         let done = json!({"to": "operator", "text": "Done"});
