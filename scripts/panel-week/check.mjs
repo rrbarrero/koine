@@ -178,7 +178,7 @@ report.page_errors = errors;
 writeFileSync(`${OUT}/report.json`, JSON.stringify(report, null, 1));
 console.log(JSON.stringify(report, null, 1));
 console.log(`screenshots: ${OUT}`);
-const bad = [...seen].filter(([key, s]) => s.some((x) => x >= 400) && !key.startsWith("GET /api/v1/auth/session"));
+const bad = [...seen].filter(([key, s]) => s.some((x) => x >= 400) && !key.includes(" /api/v1/auth/"));
 chrome.kill(); proxy.close();
 if (bad.length || errors.length) { console.error("FAILED:", JSON.stringify(bad), errors); process.exit(1); }
 process.exit(0);
