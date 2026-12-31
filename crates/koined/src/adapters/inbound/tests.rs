@@ -4390,6 +4390,8 @@ async fn the_sessions_opened_most_come_back_named_by_their_agent() {
                 last_failure: None,
                 quota_pause: None,
                 watches: Vec::new(),
+                norms: false,
+                for_user: false,
             }
         };
     let info = |open: bool| LauncherInfo {
@@ -4594,6 +4596,8 @@ async fn an_old_row_of_a_machine_that_is_off_gets_its_machine() {
         last_failure: None,
         quota_pause: None,
         watches: Vec::new(),
+        norms: false,
+        for_user: false,
     })));
     assert_eq!(
         host().await,
