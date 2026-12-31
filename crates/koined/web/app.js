@@ -7085,7 +7085,8 @@ function shortRow(row) {
     row.again ? el("span", { class: "confirm-short-again", text: `asked again since you cleared it ${atTime(row.again)}` }) : null);
   const cleared = row.times.every((t) => t.cleared);
   return el("li", { class: "confirm-row confirm-row-short", "data-id": c.id }, open,
-    cleared || !confirmAll?.rows ? null : button("Done", () => doneWithRow(row), "ghost"));
+    // Until it ends koined keeps it on the list, so Done would do nothing.
+    c.outcome === "waiting" || cleared || !confirmAll?.rows ? null : button("Done", () => doneWithRow(row), "ghost"));
 }
 
 function confirmRow(row) {
