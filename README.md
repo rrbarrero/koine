@@ -146,8 +146,11 @@ every other koine file in use (by the service, by Antigravity's, Codex's,
 OpenCode's or Claude Code's settings, or by a running process) with its
 version and who uses it, and `koine update --unify` makes each a link to this
 one, keeping the old file beside it as `<file>.<version>`. It restarts
-nothing: restart the launcher and the sessions afterwards. The panel marks a
-machine whose launcher or agents run different versions.
+nothing: restart the launcher and the sessions afterwards. In the panel, a machine's
+menu says which version each of its agents and its launcher runs; after an
+update every machine runs two until its sessions start again, so the machine
+is marked only when something started on an older koine after it already ran
+a newer one.
 
 The first time, from 0.33.2 or earlier, there is no `koine update` yet. Do
 that step by hand with plain commands, no `curl | sh` (`t` is

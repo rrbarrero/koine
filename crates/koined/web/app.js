@@ -1628,6 +1628,12 @@ function hostMenu(anchor, section) {
       ["Connected", fmtTime(m.created_at)],
     ].filter(Boolean).flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]);
   });
+  // Which koine each runs, as facts.
+  const byVersion = new Map();
+  for (const r of hostRuns(host, all)) byVersion.set(r.version, [...(byVersion.get(r.version) || []), r.who]);
+  const versions = [...byVersion.keys()].sort((a, b) => (newerRelease(a, b) ? -1 : 1));
+  if (versions.length) facts.push(el("dt", { text: versions.length > 1 ? "koine versions" : "koine version" }),
+    el("dd", { text: versions.map((v) => `${v}: ${byVersion.get(v).join(", ")}`).join("; ") }));
   const earlier = [...new Set(entry.all.map((r) => r.card?.host))].filter((h) => h && h !== host);
   if (earlier.length) facts.unshift(el("dt", { text: "Also seen as" }), el("dd", { text: earlier.join(", ") }));
   if (host && name !== host) facts.unshift(el("dt", { text: "Detected as" }), el("dd", { text: host }));
@@ -1703,6 +1709,32 @@ async function removeHost(drawn) {
   loadAgents();
 }
 
+// The koine release each thing on `host` runs, from its card: who runs
+// which, newest first.
+const releaseOf = (v) => (v || "").match(/\d+\.\d+\.\d+/)?.[0];
+const newerRelease = (a, b) => { const x = a.split(".").map(Number), y = b.split(".").map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+function hostRuns(host, all) {
+  const runs = [];
+  for (const r of all) if (r.status === "online" && r.card && releaseOf(r.card.version)) runs.push({ who: r.card.alias || r.card.id, version: releaseOf(r.card.version), since: r.card.since });
+  for (const l of state.launchers) if (l.host === host && releaseOf(l.version)) runs.push({ who: "its launcher", version: releaseOf(l.version), since: state.cards.get(l.id)?.since });
+  return runs;
+}
+
+// What started on an older koine after the machine already ran a newer one:
+// not a restart still to do, but a second koine binary in use, as when the
+// launcher's service names an old file. Versions alone say nothing: after an
+// update every machine runs two until its sessions start again.
+function startedOld(host, all) {
+  const runs = hostRuns(host, all);
+  const newest = runs.map((r) => r.version).reduce((a, b) => (!a || newerRelease(b, a) ? b : a), null);
+  if (!newest) return [];
+  const since = runs.filter((r) => r.version === newest && r.since).map((r) => Date.parse(r.since));
+  if (!since.length) return [];
+  const first = Math.min(...since);
+  return runs.filter((r) => r.version !== newest && r.since && Date.parse(r.since) > first)
+    .map((r) => ({ ...r, newer: newest }));
+}
+
 function renderHost(section, showNamespace, filtered) {
   const { entry, all, shown } = section;
   const { host } = entry;
@@ -1715,14 +1747,7 @@ function renderHost(section, showNamespace, filtered) {
   const listId = `host-${host || "unknown"}`.replace(/[^\w-]/g, "_");
   const disabledMachine = [...entry.machines].some((m) => !m.enabled);
   const sameMachine = [...entry.alsoOn].map((h) => hostName(h) || "an unknown host");
-  // A machine whose launcher or sessions run another koine than the rest:
-  // a second binary in use, or a restart still to do.
-  const release = (v) => (v || "").match(/\d+\.\d+\.\d+/)?.[0];
-  const runs = new Map();
-  const ran = (v, who) => { const r = release(v); if (r) runs.set(r, [...(runs.get(r) || []), who]); };
-  for (const r of all) if (r.status === "online" && r.card) ran(r.card.version, r.card.alias || r.card.id);
-  for (const l of state.launchers) if (l.host === host) ran(l.version, "its launcher");
-  const versions = [...runs.keys()].sort();
+  const late = startedOld(host, all);
   const summary = [
     online ? `${online} online` : "Nothing online",
     offline ? `${offline} offline` : "",
@@ -1752,9 +1777,9 @@ function renderHost(section, showNamespace, filtered) {
         hostSystem(hostPlatform(section)),
         el("span", { class: "host-summary", text: dormant && filtered ? "No matches" : summary }),
         disabledMachine ? el("span", { class: "flag", "data-tone": "danger", text: "Machine disabled" }) : null,
-        versions.length > 1 ? el("span", { class: "flag", "data-tone": "warning",
-          title: `${versions.map((v) => `${v}: ${runs.get(v).join(", ")}`).join("; ")}. On that machine, \`koine update --hooks\` says which koine each one runs, and \`koine update --unify\` leaves one.`,
-          text: `Runs ${versions.join(" and ")}` }) : null,
+        late.length ? el("span", { class: "flag", "data-tone": "warning",
+          title: `Started after ${name || "this machine"} ran ${late[0].newer}, and still on an older koine: another koine binary is in use there. On that machine, \`koine update --hooks\` says which, and \`koine update --unify\` leaves one.`,
+          text: `${late.map((l) => l.who).join(", ")} started on ${late[0].version}` }) : null,
         sameMachine.length ? el("span", { class: "flag", title: "Agents of its machine are connected under both names at once: more than one computer may be using its enrolment, or some have not restarted since the hostname changed.",
           text: `Same machine as ${sameMachine.join(", ")}` }) : null,
         pending && !open ? el("span", { class: "host-approval-badge tabular-nums" },

@@ -25,9 +25,11 @@ uses [semantic versioning](https://semver.org/).
   the clients' settings koine writes and by the koine processes running,
   comparing files, not names (a link to this one is fine), with each one's
   version and who uses it. `koine update --unify` makes each a link to this
-  one, the old file kept beside it as `<file>.<version>`. The panel marks a
-  machine whose launcher or agents run different versions ("Runs 0.28.0 and
-  0.35.0").
+  one, the old file kept beside it as `<file>.<version>`. In the panel, a
+  machine's menu says which koine version each of its agents and its
+  launcher runs, and a machine is marked only when something started on an
+  older koine after it already ran a newer one, the sign of a second binary
+  in use ("bluff started on 0.28.0").
 
 ## [0.35.0] - 2026-12-31
 
