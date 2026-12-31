@@ -863,12 +863,40 @@ fn written(line: &str) -> Vec<(&str, bool)> {
     out
 }
 
-/// Whether the value of an option goes in the next word and is private.
-fn hides_next(option: &str) -> bool {
+/// Whether the value of an option goes in the next word and is private,
+/// for `program`. `-H`, `-u` and `-b` are curl's header, user and cookie;
+/// for git, grep, sort or sudo they are something else, and say nothing.
+fn hides_next(option: &str, program: &str) -> bool {
     let name = option.trim_start_matches('-');
+    let curl = matches!(program, "curl" | "wget" | "http" | "https" | "xh");
     option.starts_with('-')
         && !option.contains('=')
-        && (names_a_secret(name) || matches!(option, "-H" | "--header" | "-u" | "--user" | "-b"))
+        && (names_a_secret(name)
+            || matches!(option, "--cookie")
+            || (curl && matches!(option, "-H" | "--header" | "-u" | "--user" | "-b")))
+}
+
+/// The program a command line runs, past variables set for it and
+/// wrappers: `sudo -E env A=b curl …` is curl.
+fn program_of(word: &str, current: &str) -> Option<String> {
+    let bare = word.trim_matches(['\'', '"']);
+    let base = bare.rsplit('/').next().unwrap_or(bare);
+    if current.is_empty() {
+        if bare.split_once('=').is_some_and(|(n, _)| is_name(n)) || base.starts_with('-') {
+            return None;
+        }
+        return Some(
+            if matches!(
+                base,
+                "sudo" | "env" | "time" | "nice" | "exec" | "command" | "nohup"
+            ) {
+                String::new()
+            } else {
+                base.to_owned()
+            },
+        );
+    }
+    None
 }
 
 /// The command to keep: secrets of known shapes covered, text given inside
@@ -1002,8 +1030,16 @@ fn cover_text(line: &str) -> String {
 fn cover_words(line: &str, whole: bool) -> String {
     let mut out = String::with_capacity(line.len());
     let mut hide = false;
+    // The program of the command being read; empty until its name.
+    let mut program = String::new();
+    let mut named = false;
     for (piece, is_word) in written(line) {
         if !is_word {
+            // A new command after `&&`, `|`, `;` or `(`.
+            if piece.contains(['&', '|', ';', '(']) {
+                program.clear();
+                named = false;
+            }
             // Its newlines too: the record is a line.
             let gap: String = piece
                 .chars()
@@ -1018,7 +1054,17 @@ fn cover_words(line: &str, whole: bool) -> String {
             out.push_str(HIDDEN);
             continue;
         }
-        hide = hides_next(piece);
+        if !named {
+            match program_of(piece, &program) {
+                Some(p) if p.is_empty() => {}
+                Some(p) => {
+                    program = p;
+                    named = true;
+                }
+                None => {}
+            }
+        }
+        hide = hides_next(piece, &program);
         let bare = piece.trim_matches(['\'', '"']);
         if let Some((name, _)) = piece.split_once('=')
             && (is_name(name) || (name.starts_with('-') && names_a_secret(name)))
@@ -1250,6 +1296,42 @@ mod tests {
         assert_eq!(shape("write_file", None).group, "write_file");
         assert_eq!(shape("shell", Some("  ")).group, "shell");
         assert!(of(&"x ".repeat(500)).group.chars().count() <= MAX_GROUP);
+    }
+
+    /// Short options that are secrets for curl are plain for other tools.
+    #[test]
+    fn curl_options_are_covered_only_for_curl() {
+        for (command, kept) in [
+            (
+                "git worktree add -b feat/android-agent-detail ../w main",
+                "git worktree add -b feat/android-agent-detail ../w main",
+            ),
+            ("grep -H -n foo src/a.rs", "grep -H -n foo src/a.rs"),
+            ("sort -u names.txt", "sort -u names.txt"),
+            (
+                "sudo -u postgres psql -c 'select 1'",
+                "sudo -u postgres psql -c 'select 1'",
+            ),
+            ("docker run --user 1000 img", "docker run --user 1000 img"),
+            (
+                "curl -b session=abc https://example.com",
+                "curl -b [hidden] https://example.com",
+            ),
+            (
+                "ls && curl -u admin:pw https://example.com",
+                "ls && curl -u [hidden] https://example.com",
+            ),
+            (
+                "sudo curl -H 'X-A: b' https://example.com",
+                "sudo curl -H [hidden] https://example.com",
+            ),
+            (
+                "git log | curl -u a:b https://x.example",
+                "git log | curl -u [hidden] https://x.example",
+            ),
+        ] {
+            assert_eq!(cover(command), kept, "{command}");
+        }
     }
 
     /// Every one of these must go, wherever it is.
