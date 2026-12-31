@@ -13,7 +13,7 @@ use crate::domain::agent::Agent;
 use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::domain::device::Device;
 use crate::domain::push::PushKind;
-use crate::ports::Store;
+use crate::ports::{Store, StoreError};
 use crate::testing::{CountingRandom, FakeOperatorBus};
 
 /// Records what it is given; answers from a script, then `Ok`.
@@ -484,5 +484,56 @@ async fn a_wait_is_announced_once_and_taken_back_when_it_ends() {
             (PushKind::Waiting, "w1".to_owned()),
             (PushKind::WaitingResolved, "w1".to_owned())
         ]
+    );
+}
+
+/// What an earlier koined kept: a stop of OpenCode it had told.
+struct ToldOfOpencode;
+
+impl crate::ports::WaitStore for ToldOfOpencode {
+    fn stopped(&self) -> Result<Vec<crate::app::waiting::Stopped>, StoreError> {
+        Ok(vec![crate::app::waiting::Stopped {
+            agent: AgentIdentity::parse("ns:bob").unwrap(),
+            id: MessageId::parse("w1").unwrap(),
+            since: DateTime::UNIX_EPOCH,
+            announced: true,
+            place: crate::app::waiting::Place {
+                namespace: koine_protocol::Namespace::parse("ns").unwrap(),
+                host: "h".into(),
+                client: "opencode".into(),
+                project: "/ai".into(),
+            },
+        }])
+    }
+    fn keep_stopped(&self, _: &[crate::app::waiting::Stopped]) -> Result<(), StoreError> {
+        Ok(())
+    }
+    fn withdrawn_waits(&self) -> Result<Vec<(MessageId, AgentIdentity, bool)>, StoreError> {
+        Ok(Vec::new())
+    }
+    fn keep_withdrawn(&self, _: &[(MessageId, AgentIdentity, bool)]) -> Result<(), StoreError> {
+        Ok(())
+    }
+    fn hidden_waits(&self) -> Result<Vec<MessageId>, StoreError> {
+        Ok(Vec::new())
+    }
+    fn hide_wait(&self, _: &MessageId, _: DateTime<Utc>) -> Result<(), StoreError> {
+        Ok(())
+    }
+    fn is_agent(&self, _: &AgentIdentity) -> Result<bool, StoreError> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn a_false_alarm_of_an_earlier_koined_goes_from_the_phone() {
+    let s = setup().await;
+    let live = Arc::new(LiveCards::default());
+    let waiting = Waiting::new(live, s.world.clock.clone()).with_store(Arc::new(ToldOfOpencode));
+    let (feed, mut rx) = s.feed();
+    let _feed = feed.with_waiting(Arc::new(waiting));
+    assert_eq!(
+        drain(&mut rx),
+        [(PushKind::WaitingResolved, "w1".to_owned())]
     );
 }

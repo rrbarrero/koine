@@ -430,7 +430,9 @@ not covered. The agent's info says which applies.
 It says too when **koine stopped** in a session that a launcher still has open:
 the bridge died, or the client waits before starting it, as when it asks
 whether to trust the folder. It is told after two minutes, once, also if koined
-restarts meanwhile. **Close session** beside it ends it.
+restarts meanwhile. **Close session** beside it ends it. Not for OpenCode: it
+closes the bridge itself when a session is idle for an hour (see above), so
+its info and its chat say so in one quiet line, and nothing else does.
 
 **Hide** puts a notice away on every device, and takes its notification off
 them, until that wait ends. Another one of the same agent shows. When an agent goes away
@@ -458,6 +460,7 @@ launcher with `--terminal control`; "alert" is the notice above.
 | Claude Code: any prompt | **Nothing** | **Nothing** |
 | Nobody answers in time | Not run; the agent goes on and you can ask it to try again | The same |
 | koine stopped | Alert | **Nothing: the agent shows offline** |
+| koine stopped, in OpenCode | **Nothing but a line in its chat**: it closes koine when idle, and a bridge that died looks the same | **Nothing: the agent shows offline** |
 | koined is away | It tries again each minute | A prompt stays in its terminal |
 | The launcher is restarting | Prompts are still answered | Does not apply |
 | The agent ends its turn with a question in plain text | **Nothing** | **Nothing** |

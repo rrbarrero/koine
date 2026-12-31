@@ -276,7 +276,7 @@ impl Session<'_> {
     }
 
     async fn waiting(&self, kind: &str) -> Option<Value> {
-        let all = self.mine("admin/waiting", "waiting").await;
+        let all = self.mine("admin/waiting?hidden=true", "waiting").await;
         all.into_iter().find(|w| w["kind"] == kind)
     }
 }

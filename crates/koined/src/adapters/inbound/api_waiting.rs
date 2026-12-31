@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use koine_protocol::waiting::WaitReport;
+use serde::Deserialize;
 use serde_json::json;
 
 use super::PublicState;
@@ -56,11 +57,26 @@ async fn report(
     }
 }
 
-async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+/// What to list.
+#[derive(Deserialize)]
+struct Which {
+    /// Also those whose notice was put away. An app that does not know of
+    /// them would show them as if they were not.
+    #[serde(default)]
+    hidden: bool,
+}
+
+async fn list(
+    State(state): State<Arc<PublicState>>,
+    Query(which): Query<Which>,
+    headers: HeaderMap,
+) -> Response {
     if let Err(e) = session(&state, &headers, false).await {
         return admin_error(&e);
     }
-    no_store(Json(json!({ "waiting": state.waiting.list() })))
+    let mut waiting = state.waiting.list();
+    waiting.retain(|w| which.hidden || !w.hidden);
+    no_store(Json(json!({ "waiting": waiting })))
 }
 
 /// Puts a notice away on every device, until that wait ends.

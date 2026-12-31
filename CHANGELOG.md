@@ -6,6 +6,20 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-31
+
+Only koined changes.
+
+### Fixed
+
+- "koine stopped in its session" came for OpenCode sessions left idle: OpenCode
+  closes the bridge after an hour, and nobody waits for anything. koined no
+  longer tells it, and takes back the notifications already sent. The agent's
+  info and chat say it in one line, with the setting that avoids it. A bridge
+  of OpenCode that really dies is not told either.
+- A notice hidden in the panel stayed in the app. `GET /api/v1/admin/waiting`
+  leaves the hidden out unless asked for with `?hidden=true`.
+
 ## [0.34.0] - 2026-12-31
 
 ### Added

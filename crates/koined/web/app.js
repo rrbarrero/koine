@@ -1187,6 +1187,7 @@ function agentFacts(row) {
     ["Access", agent ? (agent.enabled ? `Enabled, token generation ${agent.generation}` : "Disabled") : "Not enrolled"],
     card && ["Signature", key.text],
     card?.online && !card.launcher && ["If it gets stuck", watchText(card)],
+    idleText(id) && ["Offline because", idleText(id)],
     card?.last_failure && ["Last failure", `${fmtAge(Date.now() - Date.parse(card.last_failure.at))}: ${card.last_failure.error}`, fmtTime(card.last_failure.at)],
   ].filter(Boolean);
 }
@@ -2662,7 +2663,7 @@ function renderChatHeader() {
     : ["No card"]));
   renderChatQuota(id, card);
   const told = state.unseen.has(id) ? terminalWait(id) : null;
-  $("chat-unseen").replaceChildren(...[...waitsOf(id).filter((w) => w !== told).map((w) => waitNotice(w)), unseenNotice(id)].filter(Boolean));
+  $("chat-unseen").replaceChildren(...[...waitsOf(id).filter((w) => w !== told).map((w) => waitNotice(w)), idleNotice(id), unseenNotice(id)].filter(Boolean));
   renderChatApproval(id);
   $("chat-send").disabled = !online;
   $("chat-attach").hidden = !state.chat.attachments;
@@ -7683,7 +7684,7 @@ function waitsOf(id) {
 
 async function loadWaiting() {
   try {
-    state.waiting = (await api("GET", "/api/v1/admin/waiting")).waiting;
+    state.waiting = (await api("GET", "/api/v1/admin/waiting?hidden=true")).waiting;
   } catch (e) {
     // An older koined does not know.
     if (e.status !== 404) return;
@@ -7802,6 +7803,17 @@ function notifyNewWaits() {
     } catch { /* ignore notification errors */ }
   }
 }
+
+// OpenCode closes koine when a session is idle, with its window open. Nobody
+// waits: it is said where one looks at that agent, and nowhere else.
+function idleText(id) {
+  const card = state.cards.get(id);
+  if (!card || card.online || card.kind !== "opencode") return "";
+  const open = state.launchers.some((l) => l.host === card.host && l.id.split(":")[0] === card.namespace && l.sessions.some((s) => s.client === card.kind && s.project === card.cwd));
+  return open ? `OpenCode closes koine after an hour without using the session. It gets no messages until someone uses it. To avoid it, run on ${hostName(card.host)}: koine configure opencode, and restart OpenCode.` : "";
+}
+
+const idleNotice = (id) => (idleText(id) ? el("div", { class: "text-muted-foreground px-3 py-2 text-xs" }, el("p", { text: idleText(id) })) : null);
 
 // What koine would notice if this agent got stuck, for its details.
 function watchText(card) {

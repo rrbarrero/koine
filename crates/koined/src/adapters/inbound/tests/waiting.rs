@@ -69,10 +69,10 @@ async fn a_bridge_says_what_waits_and_only_the_operator_reads_it() {
     );
     let r = post(&api, &session, hide, Value::Null).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT);
-    assert_eq!(
-        get(&api, &session, LIST).await.body["waiting"][0]["hidden"],
-        true
-    );
+    // An app that does not know of hidden ones does not get them.
+    assert_eq!(get(&api, &session, LIST).await.body["waiting"], json!([]));
+    let all = get(&api, &session, &format!("{LIST}?hidden=true")).await;
+    assert_eq!(all.body["waiting"][0]["hidden"], true);
     let r = post(&api, &session, "/api/v1/admin/waiting/w2/hide", Value::Null).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 

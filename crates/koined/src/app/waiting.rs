@@ -19,6 +19,11 @@ use crate::ports::{Clock, StoreError, WaitStore};
 /// How long an agent may be away from its open session: a restart or a lost
 /// connection comes back before.
 const AWAY: Duration = Duration::seconds(120);
+/// Clients that stop their bridge by themselves when a session is idle, with
+/// its window open: OpenCode 2 after an hour. It comes back when somebody
+/// uses the session, so nobody waits and there is nothing to do. One that
+/// really died looks the same from here, and is not told either.
+const STOP_WHEN_IDLE: [&str; 1] = ["opencode"];
 /// Longest tool name.
 const MAX_TOOL: usize = 128;
 
@@ -80,6 +85,11 @@ pub struct Place {
 }
 
 impl Place {
+    /// Whether its client may stop the bridge with nothing wrong.
+    fn may_idle(&self) -> bool {
+        STOP_WHEN_IDLE.contains(&self.client.as_str())
+    }
+
     fn of(card: &AgentCard) -> Self {
         Self {
             namespace: card.namespace.clone(),
@@ -145,6 +155,8 @@ struct State {
     away: HashMap<AgentIdentity, Away>,
     /// Who was last in each open session.
     known: HashMap<Place, AgentIdentity>,
+    /// Notifications the phone may still have and should not.
+    taken_back: HashSet<MessageId>,
     /// The notices put away.
     hidden: HashSet<MessageId>,
     /// The stopped sessions as stored.
@@ -213,6 +225,17 @@ impl Waiting {
     pub fn with_store(mut self, store: Arc<dyn WaitStore>) -> Self {
         match store.stopped() {
             Ok(kept) => {
+                // As it is stored: what goes from here goes from there too.
+                self.state
+                    .get_mut()
+                    .expect("waiting")
+                    .kept
+                    .clone_from(&kept);
+                // Told by an earlier koined that took it for a stop.
+                let (idle, kept): (Vec<_>, Vec<_>) =
+                    kept.into_iter().partition(|s| s.place.may_idle());
+                let told = idle.into_iter().filter(|s| s.announced).map(|s| s.id);
+                self.state.get_mut().expect("waiting").taken_back = told.collect();
                 let away = kept.into_iter().map(|stopped| {
                     let away = Away {
                         stopped,
@@ -363,7 +386,7 @@ impl Waiting {
             .map(|c| (&c.namespace, c.host.as_str()))
             .collect();
         let sessions = open_sessions(&cards);
-        let open: HashSet<Place> = sessions.into_keys().collect();
+        let open: HashSet<Place> = sessions.into_keys().filter(|p| !p.may_idle()).collect();
         // The cards of agents that are gone are forgotten after a while:
         // who was in each session is remembered here.
         state.known.retain(|place, _| open.contains(place));
@@ -528,6 +551,12 @@ impl Waiting {
         }));
         all.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
         all
+    }
+
+    /// Notifications of an earlier koined that were wrong, to take off the
+    /// phone, once.
+    pub fn taken_back(&self) -> HashSet<MessageId> {
+        std::mem::take(&mut self.state.lock().expect("waiting").taken_back)
     }
 
     /// What waits now, oldest first.
@@ -947,6 +976,64 @@ mod tests {
         b.say(&[]);
         assert!(b.news().is_empty() && b.after(300).is_empty());
         assert!(says(&b, &["w1"], 5).is_empty());
+    }
+
+    /// OpenCode 2 stops the bridge of an idle session: nobody waits.
+    #[test]
+    fn a_client_that_stops_its_bridge_when_idle_is_no_alarm() {
+        let mut b = bench();
+        let bob = AgentIdentity::parse("ns:bob").unwrap();
+        let cards = |b: &Bench, online: bool| {
+            for (id, kind, launcher) in [
+                ("bob", "opencode", serde_json::Value::Null),
+                (
+                    "h-launcher",
+                    "launcher",
+                    serde_json::json!({"terminal": "control", "sessions": [{
+                        "name": "koine-opencode-ai-0a1b2c", "client": "opencode",
+                        "project": "/ai", "started_at": "2026-01-01T00:00:00Z"
+                    }]}),
+                ),
+            ] {
+                let card = serde_json::from_value(serde_json::json!({
+                    "id": id, "namespace": "ns", "kind": kind, "host": "h", "cwd": "/ai",
+                    "online": online || id != "bob", "since": "2026-01-01T00:00:00Z",
+                    "launcher": launcher
+                }));
+                b.live.apply(CardChange::Updated(Box::new(card.unwrap())));
+            }
+        };
+        cards(&b, true);
+        b.after(0);
+        cards(&b, false);
+        assert!(b.after(3600).is_empty() && b.news().is_empty());
+
+        // An earlier koined told of it: it goes, with its notification.
+        let told = |id: &str, announced| Stopped {
+            agent: bob.clone(),
+            id: MessageId::parse(id).unwrap(),
+            since: b.clock.now(),
+            announced,
+            place: Place {
+                namespace: Namespace::parse("ns").unwrap(),
+                host: "h".into(),
+                client: "opencode".into(),
+                project: "/ai".into(),
+            },
+        };
+        *b.store.stopped.lock().unwrap() = vec![told("w1", true)];
+        b.restarts();
+        let back = b.waiting.taken_back();
+        assert_eq!(
+            back.iter().map(MessageId::as_str).collect::<Vec<_>>(),
+            ["w1"]
+        );
+        assert!(b.waiting.taken_back().is_empty(), "once");
+        assert!(b.after(300).is_empty() && b.news().is_empty());
+        assert!(
+            b.store.stopped.lock().unwrap().is_empty(),
+            "nor for the next start"
+        );
     }
 
     #[test]

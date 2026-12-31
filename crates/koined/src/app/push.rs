@@ -98,6 +98,9 @@ impl PushFeed {
     #[must_use]
     pub fn with_waiting(mut self, waiting: Arc<Waiting>) -> Self {
         let ticks = waiting.follow();
+        for id in waiting.taken_back() {
+            self.push(PushNotice::waiting_resolved(id.as_str(), self.clock.now()));
+        }
         self.waiting = Some((waiting, ticks));
         self
     }
