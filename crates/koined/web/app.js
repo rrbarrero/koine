@@ -48,6 +48,7 @@ const state = {
   seenWaits: null,     // ids already shown; null before the first read
   unseen: new Map(),   // "<ns>:<id>" -> confirmations that stayed in its client: { count, first, last }
   proposals: null,     // GET /api/v1/admin/proposals: { open, decided, roles }
+  norms: null,         // GET /api/v1/admin/norms: { groups, review, max_norms, max_length, stale_days }; null with an older koined
   tasks: null,         // GET /api/v1/admin/tasks: { tasks, coordinators, capabilities, capability_names, limits }
 };
 
@@ -120,13 +121,28 @@ function fmtTime(iso) {
   return isNaN(d) ? iso : d.toLocaleString();
 }
 
-function flash(message, isError, undo = null) {
+// Nothing outside the open dialog can be seen or touched: what floats goes in
+// it, and back to its place when it closes.
+const flashHome = $("flash").parentElement;
+const topPlace = () => [...document.querySelectorAll("dialog:modal")].at(-1)?.firstElementChild;
+function placeFlash() {
   const f = $("flash");
-  f.replaceChildren(message, ...(undo ? [" ", el("button", { type: "button", class: "confirm-link", text: "Undo", onclick: () => { f.hidden = true; undo(); } })] : []));
+  (topPlace() || flashHome).append(f);
+  // Over everything, whatever it is in. Moving it had closed it.
+  if (!f.hidden) f.showPopover();
+}
+document.addEventListener("close", (ev) => { if (ev.target.matches("dialog")) placeFlash(); }, true);
+
+// `undo`: what its Undo button does.
+function flash(message, isError, undo) {
+  const f = $("flash");
+  f.replaceChildren(message, ...(undo ? [button("Undo", () => { f.hidden = true; undo(); })] : []));
+  f.dataset.undo = undo ? "true" : "false";
   if (isError) f.dataset.variant = "destructive"; else delete f.dataset.variant;
   f.hidden = false;
+  placeFlash();
   clearTimeout(flash.timer);
-  flash.timer = setTimeout(() => { f.hidden = true; }, 6000);
+  flash.timer = setTimeout(() => { f.hidden = true; }, undo ? 10000 : 6000);
 }
 
 class ApiError extends Error {
@@ -296,7 +312,7 @@ function showView(name) {
   if (name === "activity") { loadSummary(); loadUsage(); }
   if (name === "confirmations") { loadConfirmations(); loadUnseen(); loadUnanswered(); }
   if (name === "connect") loadInvites();
-  if (name === "groups") { loadGroups(); loadTasks(); loadProposals(); }
+  if (name === "groups") { loadGroups(); loadTasks(); loadProposals(); loadNorms(); }
   if (name === "tasks") { loadTasks(); if (!state.groupsLoaded) loadGroups(); }
   if (name === "namespaces") { loadNamespaces(); loadDevices(); loadAudit(); }
 }
@@ -367,6 +383,7 @@ function startFeed() {
   feed.addEventListener("starred", (ev) => onStarred(JSON.parse(ev.data)));
   feed.addEventListener("tasks", () => loadTasks());
   feed.addEventListener("proposals", () => loadProposals());
+  feed.addEventListener("norms", () => { loadNorms(); loadProposals(); });
   feed.addEventListener("confirmations", () => { loadUnseen(); loadUnanswered(); refreshRequestsSoon(); });
   feed.addEventListener("waiting", () => loadWaiting());
   feed.addEventListener("approvals", (ev) => {
@@ -459,6 +476,7 @@ function openMenu(anchor, label, items, head = null) {
       })));
   menuOpener = anchor;
   anchor.setAttribute("aria-expanded", "true");
+  (anchor.closest("dialog")?.firstElementChild || document.body).append(menu);
   menu.showPopover();
   placePopover(menu, anchor);
   menu.querySelector("[role=menuitem]")?.focus();
@@ -3064,6 +3082,7 @@ function messageMenuButton(m, name) {
     const now = state.chat?.entries.get(messageKey(m)) || m;
     openMenu(anchor, "Message actions", [
       { label: now.starred_at ? "Remove star" : "Star message", run: () => setStar(now, !now.starred_at) },
+      now.text?.trim() && normGroups(now).length ? { label: "Save as norm", run: () => saveAsNorm(now) } : null,
     ]);
   });
   btn.classList.add("chat-more");
@@ -3590,6 +3609,7 @@ function renderGroupInfo(g) {
         el("dt", { text: "Mode" }), el("dd", { text: modeLabel(g.mode) }))),
     infoSection("Purpose",
       el("p", { class: `info-text${g.description ? "" : " info-empty"}`, text: g.description || "No description yet." })),
+    state.norms ? el("section", { class: "info-section" }, normSection(g, "info-section-title")) : null,
     infoSection(`Members · ${g.members.length}`,
       members.length
         ? el("ul", { class: "info-list" }, members.map(({ agentId, id, card }) => {
@@ -4000,6 +4020,7 @@ function renderGroups(preferredGroup) {
   updateAgentOptions("groups-namespace", new Map(state.groups.map((g) => [g.namespace, g.namespace])));
   $("groups-namespace").hidden = $("groups-namespace").options.length < 3 && !$("groups-namespace").value;
   filterGroups();
+  renderNormReview();
   const target = preferredGroup ?? focused;
   if (target && !$("view-groups").hidden) {
     const row = groupEntry(target);
@@ -4132,6 +4153,7 @@ function groupDetails(g) {
     el("section", { class: "grid gap-2" },
       el("div", { class: "flex flex-wrap items-center justify-between gap-2" }, el("h3", { class: "text-sm font-semibold", text: "Description" }), edit),
       description, editor),
+    state.norms ? el("section", { class: "grid gap-2 border-t pt-4" }, normSection(g, "text-sm font-semibold")) : null,
     modeSection(g),
     groupTasksSection(g),
     el("section", { class: "grid gap-2 border-t pt-4" },
@@ -6409,9 +6431,7 @@ async function loadProposals() {
     if (e.status !== 401 && e.status !== 404) flash(`Could not load the proposals: ${e.message}`, true);
     return;
   }
-  const waiting = state.proposals.open.length;
-  $("nav-proposals-badge").textContent = waiting;
-  $("nav-proposals-badge").hidden = waiting === 0;
+  countGroupsBadge();
   if (proposalEdit && !state.proposals.open.some((p) => p.id === proposalEdit.id)) proposalEdit = null;
   renderProposals();
   if ($("chat-info-dialog").open) renderChatInfo();
@@ -6440,12 +6460,17 @@ function changeTitle(ns, c) {
     add_members: () => `Add to the group ${group}`,
     remove_members: () => `Take out of the group ${group}`,
     delete_group: () => `Delete the group ${group}`,
-  }[c.kind]();
+    add_norm: () => `New norm for the group ${group}`,
+    reword_norm: () => `Reword a norm of the group ${group}`,
+    remove_norm: () => `Delete a norm of the group ${group}`,
+  }[c.kind]?.() || c.kind;
 }
 
 // The field of a change that is a text, and the same field of what it
 // replaces.
-const changeText = { set_role: "role", describe_group: "description", create_group: "description", rename_group: "shown_name" };
+const changeText = { set_role: "role", describe_group: "description", create_group: "description", rename_group: "shown_name", add_norm: "text", reword_norm: "text" };
+// What a change replaces, as it is now or was when it was proposed.
+const textThere = (kind, at) => (at && at[kind.endsWith("_norm") ? "norm" : changeText[kind]]) || "";
 const memberList = (ns, ids) => (ids.length ? ids.map((m) => agentTag(ns, m)).join(", ") : "nobody");
 const factLine = (label, text) => el("p", { class: "text-sm wrap-anywhere" }, el("span", { class: "text-muted-foreground", text: `${label}: ` }), text);
 
@@ -6456,14 +6481,24 @@ function changeView(ns, item) {
   const parts = [];
   if (item.now?.problem) parts.push(el("p", { class: "proposal-warn", text: `It cannot be applied: ${item.now.problem}.` }));
   if (field) {
-    const was = now[field] || "";
+    const was = textThere(item.kind, now);
     const will = item[field] || "";
-    if (item.out_of_date && item.before?.[field] !== undefined && item.before[field] !== was) {
+    if (item.out_of_date && !item.now?.problem && textThere(item.kind, item.before) !== was) {
       parts.push(el("p", { class: "proposal-warn", text: "It was edited after this was proposed. Below, the text there now against the proposed one." }));
     }
     if (will || was) parts.push(textDiff(was, will), el("p", { class: "text-muted-foreground text-xs tabular-nums", text: sizeChange(was, will) }));
     const hidden = invisibleCount(will);
     if (hidden) parts.push(el("p", { class: "proposal-warn", text: `${plural(hidden, "character")} that cannot be seen, marked with their code.` }));
+  }
+  if (item.kind === "remove_norm") parts.push(textDiff(textThere(item.kind, now), ""));
+  if (item.norms) {
+    // To see at a glance one that says the same.
+    const others = item.norms.filter((n) => n.id !== item.norm);
+    if (others.length) {
+      parts.push(el("div", { class: "grid gap-1 text-xs" },
+        el("p", { class: "text-muted-foreground", text: `The group's other norms now${state.norms ? ` · ${item.norms.length} of ${state.norms.max_norms}` : ""}` }),
+        el("ul", { class: "norm-others" }, others.map((n) => el("li", {}, shownText(n.text))))));
+    }
   }
   if (item.kind === "create_group") parts.push(factLine("Members", memberList(ns, item.members || [])));
   if (item.kind === "add_members" || item.kind === "remove_members") {
@@ -6493,11 +6528,11 @@ function changeEditor(p, item, i) {
     const warn = el("div", {});
     const box = field === "shown_name"
       ? el("input", { id, class: "input", maxlength: "48", value: edit.change[field] || "" })
-      : el("textarea", { id, class: "textarea min-h-32" });
+      : el("textarea", { id, class: `textarea ${item.norms ? "min-h-16" : "min-h-32"}` });
     box.value = edit.change[field] || "";
     const update = () => {
       edit.change[field] = box.value;
-      count.textContent = sizeChange((item.now || {})[field] || "", box.value);
+      count.textContent = item.norms && state.norms ? `${box.value.trim().length} of ${state.norms.max_length} characters` : sizeChange(textThere(item.kind, item.now), box.value);
       invisibleNote(warn, box, update);
     };
     box.addEventListener("input", update);
@@ -6626,6 +6661,204 @@ async function rejectProposal(p) {
   if (reason === null) return;
   await decideProposal(p, "reject", { reason }, "Rejected: nothing changed.");
 }
+
+// ----- norms -----
+
+// A group's short rules. What is written here becomes the operator's
+// instructions for its members, so it always shows whole.
+
+const normsOf = (g) => state.norms?.groups.find((x) => x.group === g.id)?.norms || [];
+const normSame = (a, b) => { const k = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""); return a === b || (k(a) !== "" && k(a) === k(b)); };
+const normFits = (text) => Boolean(text) && text.length <= state.norms.max_length && !/[\n\t]/.test(text) && !invisibleCount(text);
+let normsLoad = 0;
+
+async function loadNorms() {
+  const request = ++normsLoad;
+  try {
+    const all = await api("GET", "/api/v1/admin/norms");
+    if (request !== normsLoad) return;
+    state.norms = all;
+  } catch (e) {
+    if (request !== normsLoad) return;
+    if (e.status !== 404) { if (e.status !== 401) flash(`Could not load the norms: ${e.message}`, true); return; }
+    state.norms = null;
+  }
+  countGroupsBadge();
+  renderNormReview();
+  for (const box of document.querySelectorAll("[data-norms]")) {
+    const g = state.groups.find((x) => x.id === box.dataset.norms);
+    if (g) box.replaceChildren(...normRows(g));
+  }
+  if (state.groupsLoaded && !document.querySelector("#groups-list [data-norms]")) renderGroups();
+}
+
+// What waits in Groups: each proposal, and one for all the old norms.
+function countGroupsBadge() {
+  const waiting = (state.proposals?.open.length || 0) + (state.norms?.review.length ? 1 : 0);
+  $("nav-proposals-badge").textContent = waiting;
+  $("nav-proposals-badge").hidden = waiting === 0;
+}
+
+function normRow(g, n) {
+  const by = n.from_agent ? `${agentTag(...n.from_agent.split(":"))} wrote it · ` : "";
+  return el("li", {}, el("button", {
+    type: "button", class: "norm-row", "aria-haspopup": "menu", "aria-expanded": "false",
+    onclick: (ev) => openMenu(ev.currentTarget, "Norm actions", [
+      { label: "Edit", run: () => openNorm({ group: g, norm: n }) },
+      { label: "Still true", run: () => keepNorms([n]) },
+      { label: "Delete", run: () => deleteNorm(g, n), danger: true },
+    ]),
+  },
+  el("span", { class: "norm-text" }, shownText(n.text)),
+  el("span", { class: "text-muted-foreground text-xs", text: `${by}confirmed ${fmtDurationShort(Date.now() - Date.parse(n.confirmed_at))} ago` })));
+}
+
+function normRows(g) {
+  const norms = normsOf(g);
+  const old = g.members.filter((id) => { const c = state.cards.get(`${g.namespace}:${id}`); return c && !c.norms; });
+  return [
+    norms.length ? el("ul", { class: "grid gap-1" }, norms.map((n) => normRow(g, n)))
+      : el("p", { class: "text-muted-foreground text-sm", text: "None yet. A norm is a short rule its members follow, like “Ask before a deploy”." }),
+    norms.length && old.length ? el("p", { class: "text-destructive text-xs", text: `Their bridge does not give them norms yet (update koine): ${old.map((id) => agentName(g.namespace, id)).join(", ")}.` }) : null,
+    el("div", { class: "flex flex-wrap items-center gap-2" }, button("Add norm", () => openNorm({ group: g })),
+      el("span", { class: "text-muted-foreground text-xs tabular-nums", text: `${norms.length} of ${state.norms.max_norms}` })),
+  ].filter(Boolean);
+}
+
+const normSection = (g, title) => [el("h3", { class: title, text: "Norms" }), el("div", { class: "grid gap-2", "data-norms": g.id }, normRows(g))];
+
+// The norms nobody confirmed for a while: read, then kept all at once.
+function renderNormReview() {
+  const ids = new Set(state.norms?.review || []);
+  const groups = state.groups.map((g) => [g, normsOf(g).filter((n) => ids.has(n.id))]).filter(([, list]) => list.length);
+  const all = groups.flatMap(([, list]) => list);
+  $("norm-review").hidden = !all.length;
+  $("norm-review").replaceChildren(...(all.length ? [
+    el("h2", { id: "norm-review-heading", class: "text-base font-semibold", text: `Norms to confirm · ${all.length}` }),
+    el("p", { class: "text-muted-foreground text-sm", text: `Nobody has confirmed them for ${state.norms.stale_days} days. Tap one to change or delete it, then keep the rest.` }),
+    ...groups.map(([g, list]) => el("section", { class: "grid gap-1" },
+      el("h3", { class: "text-sm font-semibold", text: groupLabel(g) }), el("ul", { class: "grid gap-1" }, list.map((n) => normRow(g, n))))),
+    el("div", { class: "flex justify-end" }, button(all.length === 1 ? "Keep it" : `Keep all ${all.length}`, () => keepNorms(all), "primary")),
+  ] : []));
+}
+
+async function normCall(method, path, body, done, undo) {
+  try {
+    const r = await api(method, `/api/v1/admin/norms${path}`, body);
+    if (done) flash(done, false, undo && (() => undo(r)));
+    await loadNorms();
+    return true;
+  } catch (e) {
+    if (e.status !== 401) flash(`Not done: ${e.message}`, true);
+    loadNorms();
+    return false;
+  }
+}
+
+const normBody = (g, n) => ({ group: g.id, text: n.text, source: n.source || undefined, from_agent: n.from_agent || undefined });
+
+function keepNorms(list) {
+  return normCall("POST", "/confirm", { norms: list.map((n) => ({ id: n.id, text: n.text })) }, list.length === 1 ? "Kept." : `${list.length} norms kept.`);
+}
+
+function deleteNorm(g, n) {
+  return normCall("DELETE", `/${encodeURIComponent(n.id)}`, undefined, "Norm deleted.",
+    () => normCall("POST", "", normBody(g, n), "The norm is back."));
+}
+
+// Adds it, in the place of `old` if given.
+function addNorm(g, n, old) {
+  return normCall("POST", "", { ...normBody(g, n), replaces: old?.id }, `Saved as a norm of ${groupShown(g)}.`, (saved) => (old
+    ? normCall("POST", "", { ...normBody(g, old), replaces: saved.id }, "Undone.")
+    : normCall("DELETE", `/${encodeURIComponent(saved.id)}`, undefined, "Undone.")));
+}
+
+// The groups a message could give a norm to.
+function normGroups(m) {
+  if (!state.norms) return [];
+  const [namespace, id] = m.peer.split(":");
+  if (m.group) return state.groups.filter((g) => g.namespace === namespace && g.name === m.group);
+  return groupsOf(namespace, id);
+}
+
+// One tap when there is nothing to decide: words of the operator's own that
+// fit, for the only group there is, with room. Else the form.
+function saveAsNorm(m) {
+  const groups = normGroups(m);
+  const mine = m.direction === "sent";
+  const text = m.text.trim();
+  const from = { source: m.id, from_agent: mine ? null : `${m.peer.split(":")[0]}:${authorId(m)}` };
+  const [g] = groups;
+  if (mine && groups.length === 1 && normFits(text) && normsOf(g).length < state.norms.max_norms && !normsOf(g).some((n) => normSame(n.text, text))) {
+    addNorm(g, { text, ...from });
+    return;
+  }
+  openNorm({ groups, text: text.replace(/\s+/g, " "), from });
+}
+
+// The form: { group | groups, norm?, text?, from? }.
+let normForm = null;
+
+function openNorm({ group, groups = [group], norm = null, text = norm?.text || "", from = {} }) {
+  normForm = { groups, norm, from, was: norm ? norm.text : text };
+  $("norm-heading").textContent = norm ? "Edit norm" : "New norm";
+  $("norm-from").textContent = from.from_agent ? `${agentTag(...from.from_agent.split(":"))} wrote this. Saved, it becomes your instruction to the group.` : "";
+  $("norm-group").replaceChildren(...groups.map((g) => el("option", { value: g.id, text: groupLabel(g) })));
+  $("norm-group-row").hidden = groups.length < 2;
+  $("norm-text").value = text;
+  $("norm-error").textContent = "";
+  normChoice();
+  $("norm-dialog").showModal();
+  $("norm-text").focus();
+}
+
+const normTarget = () => normForm.groups.find((g) => g.id === $("norm-group").value);
+
+// Which one leaves, if the chosen group is full.
+function normChoice() {
+  const list = normsOf(normTarget());
+  const full = !normForm.norm && list.length >= state.norms.max_norms;
+  $("norm-replace").hidden = !full;
+  $("norm-replace-list").replaceChildren(...(full ? list.map((n) => el("label", { class: "flex items-start gap-2 text-sm" },
+    el("input", { type: "radio", name: "replaces", value: n.id, required: true, class: "input mt-0.5" }), el("span", { class: "wrap-anywhere" }, shownText(n.text)))) : []));
+  countNorm();
+}
+
+function countNorm() {
+  const size = $("norm-text").value.trim().length;
+  $("norm-count").textContent = `${size} of ${state.norms.max_length} characters`;
+  $("norm-count").classList.toggle("text-destructive", size > state.norms.max_length);
+  $("norm-tip").textContent = size > state.norms.max_length ? "Shorten it: one rule, as an order." : "";
+  invisibleNote($("norm-invisible"), $("norm-text"), countNorm);
+}
+
+$("norm-text").addEventListener("input", countNorm);
+$("norm-text").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); $("norm-form").requestSubmit(); } });
+$("norm-group").addEventListener("change", normChoice);
+$("norm-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const g = normTarget();
+  const { norm, from, was } = normForm;
+  const text = $("norm-text").value.trim().replace(/\s*\n\s*/g, " ");
+  const error = !text ? "Write the norm." : text.length > state.norms.max_length ? `At most ${state.norms.max_length} characters.`
+    : normsOf(g).some((n) => n.id !== norm?.id && normSame(n.text, text)) ? "The group already has this norm." : "";
+  $("norm-error").textContent = error;
+  if (error) { $("norm-text").focus(); return; }
+  $("norm-save").disabled = true;
+  const old = $("norm-replace").hidden ? null : normsOf(g).find((n) => n.id === new FormData(ev.target).get("replaces"));
+  let ok = true;
+  if (norm && text !== norm.text) {
+    ok = await normCall("PUT", `/${encodeURIComponent(norm.id)}`, { text }, "Norm changed.",
+      () => normCall("PUT", `/${encodeURIComponent(norm.id)}`, { text: norm.text }, "Undone."));
+  } else if (norm) {
+    ok = await keepNorms([norm]);
+  } else {
+    // Rewritten, the words are the operator's.
+    ok = await addNorm(g, { text, source: from.source, from_agent: text === was ? from.from_agent : null }, old);
+  }
+  $("norm-save").disabled = false;
+  if (ok) $("norm-dialog").close();
+});
 
 // ----- roles -----
 
@@ -8107,6 +8340,7 @@ function refreshAll() {
   loadApprovals();
   loadTasks();
   loadProposals();
+  loadNorms();
   loadUnseen();
   loadUnanswered();
   loadWaiting();

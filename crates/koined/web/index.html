@@ -102,7 +102,7 @@
   </div>
   <div id="menu" class="menu" role="menu" popover></div>
 
-  <div id="flash" class="alert fixed right-4 bottom-4 z-50 w-auto max-w-md shadow-lg max-md:left-4" role="status" hidden></div>
+  <output id="flash" popover="manual" class="alert fixed inset-auto right-4 bottom-4 z-50 m-0 w-auto max-w-md shadow-lg max-md:left-4" hidden></output>
 
   <main id="content" class="content">
     <section id="view-chats" class="chats" aria-labelledby="chats-heading">
@@ -289,6 +289,7 @@
           <button id="group-new" type="button" class="btn" data-size="sm">New group</button>
         </div>
       </div>
+      <section id="norm-review" class="proposal" aria-labelledby="norm-review-heading" hidden></section>
       <section id="proposals" class="grid gap-3" aria-labelledby="proposals-heading" hidden>
         <h2 id="proposals-heading" class="text-base font-semibold outline-none" tabindex="-1">Proposals</h2>
         <div id="proposals-open" class="grid gap-3"></div>
@@ -737,6 +738,37 @@
     </form>
   </div>
 </dialog>
+<dialog id="norm-dialog" class="dialog" aria-labelledby="norm-heading">
+  <div class="w-[min(32rem,calc(100vw-2rem))] max-w-none!">
+    <form id="norm-form" class="grid gap-4">
+      <header>
+        <h2 id="norm-heading">New norm</h2>
+        <p>A short rule that the members follow as your instruction. They get it when they start, and open sessions with their next use of koine.</p>
+      </header>
+      <p id="norm-from" class="text-sm empty:hidden"></p>
+      <section id="norm-group-row" class="grid gap-1.5" hidden>
+        <label class="label" for="norm-group">Group</label>
+        <select id="norm-group" class="select"></select>
+      </section>
+      <section class="grid gap-1.5">
+        <label class="label" for="norm-text">Norm</label>
+        <textarea class="textarea min-h-20" id="norm-text" aria-describedby="norm-count norm-tip norm-error" placeholder="Ask before a deploy." enterkeyhint="done"></textarea>
+        <div class="text-muted-foreground flex flex-wrap justify-between gap-x-4 text-xs"><span id="norm-tip"></span><span id="norm-count" class="tabular-nums"></span></div>
+        <div id="norm-invisible" class="empty:hidden"></div>
+        <p id="norm-error" class="text-destructive text-sm empty:hidden" role="alert"></p>
+      </section>
+      <fieldset id="norm-replace" class="grid gap-2" hidden>
+        <legend class="pb-2 text-sm font-medium">The group is full. Which one does it replace?</legend>
+        <div id="norm-replace-list" class="grid gap-2"></div>
+      </fieldset>
+      <footer class="flex flex-wrap justify-end gap-2">
+        <button class="btn" data-variant="outline" type="button" data-close-dialog>Cancel</button>
+        <button id="norm-save" class="btn" type="submit">Save</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
 <dialog id="group-rename-dialog" class="dialog" aria-labelledby="group-rename-heading">
   <div class="w-[min(28rem,calc(100vw-2rem))] max-w-none!">
     <form id="group-rename-form" class="grid gap-4">

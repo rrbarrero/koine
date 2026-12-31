@@ -306,6 +306,16 @@ impl Mcp {
         text
     }
 
+    /// The whole answer of a tool, with what koine adds to it.
+    async fn tool_all(&mut self, name: &str, args: Value) -> String {
+        let r = self
+            .rpc("tools/call", json!({"name": name, "arguments": args}))
+            .await;
+        let blocks = r["content"].as_array().unwrap().iter();
+        let texts: Vec<&str> = blocks.filter_map(|b| b["text"].as_str()).collect();
+        texts.join("\n")
+    }
+
     async fn wait_for_agent(&mut self, id: &str, public_key: Option<&str>) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -1214,8 +1224,48 @@ async fn a_bridge_proposes_the_operator_approves_and_the_role_outlives_a_restart
     assert!(status.contains("Never codes."), "{status}");
 
     child.kill().await.unwrap();
-    let (_child, mut mcp, text) = start("second.log").await;
+    let (mut child, mut mcp, text) = start("second.log").await;
     assert!(text.contains("Deploys.\nNever codes."), "{text}");
     let mine = mcp.tool("my_proposals", json!({})).await;
     assert!(mine.contains("approved"), "{mine}");
+
+    // A norm reaches the open session with its next answer, without a
+    // message; an undone one is told again without it; and a session that
+    // starts has it in its instructions.
+    let put = format!("{API}/api/v1/admin/groups/{ns}:ops/members/{me}");
+    let member = admin
+        .http
+        .put(put)
+        .header("cookie", &admin.cookie)
+        .header("x-koine-csrf", &admin.csrf)
+        .send();
+    assert!(member.await.unwrap().status().is_success());
+    let save = async |text: &str, replaces: Value| {
+        let body = json!({"group": format!("{ns}:ops"), "text": text, "replaces": replaces});
+        let saved = admin.post("/api/v1/admin/norms", body).await;
+        saved["id"].as_str().unwrap().to_owned()
+    };
+    let first = save("Never deploy on Fridays", Value::Null).await;
+    // The groups arrive over MQTT a moment later.
+    let mut heard = async |what: &str| {
+        for _ in 0..50 {
+            let answer = mcp.tool_all("my_proposals", json!({})).await;
+            if answer.contains(what) {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        panic!("the session never heard {what:?}");
+    };
+    let news = heard("- Never deploy on Fridays").await;
+    assert!(news.contains("[koine]"), "{news}");
+    save("Deploy when you like", json!(first)).await;
+    let news = heard("- Deploy when you like").await;
+    assert!(
+        news.contains("replace the ones before") && !news.contains("Fridays"),
+        "{news}"
+    );
+    child.kill().await.unwrap();
+    let (_child, _mcp, text) = start("third.log").await;
+    assert!(text.contains("- Deploy when you like"), "{text}");
 }

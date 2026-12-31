@@ -468,6 +468,18 @@
   .proposal-warn {
     @apply rounded-lg bg-amber-100 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100;
   }
+  .norm-row {
+    @apply hover:bg-muted focus-visible:outline-ring bg-muted/50 grid w-full cursor-pointer gap-0.5 rounded-lg px-3 py-2 text-start focus-visible:outline-2;
+  }
+  .norm-text {
+    @apply text-sm leading-relaxed wrap-anywhere;
+  }
+  .norm-others {
+    @apply grid list-disc gap-1 ps-4 wrap-anywhere;
+  }
+  #flash[data-undo="true"] {
+    @apply flex items-center gap-3;
+  }
   .proposal-decided > summary {
     @apply text-muted-foreground hover:text-foreground w-fit cursor-pointer text-sm;
   }

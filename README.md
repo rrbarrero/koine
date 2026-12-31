@@ -595,7 +595,15 @@ group takes a new one only in the place of another.
 - Norms nobody has confirmed for 30 days come up together, at most once every
   30 days, to be kept or deleted.
 
-Bridges before this version do not give norms to their agents.
+See a group's norms in its details in **Groups**, or in its chat by tapping its
+name. Tap one to edit, keep or delete it; saving and deleting can be undone for
+ten seconds. **Save as norm**, in the **⋯** menu of a message, saves your own
+message at once if it is short enough and there is only one group it can be
+for; otherwise it opens a form, always for what an agent wrote. The norms to
+confirm show whole in **Groups**, above **Keep all**.
+
+Bridges before this version do not give norms to their agents; the panel names
+the members that have one.
 
 ## Using it from an agent
 
