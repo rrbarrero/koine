@@ -14,6 +14,7 @@ pub mod host_label;
 pub mod invite;
 pub mod janitor;
 pub mod machine;
+pub mod norm;
 pub mod operator;
 pub mod proposal;
 pub mod push;

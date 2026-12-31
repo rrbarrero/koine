@@ -6,7 +6,9 @@ use koine_protocol::{AgentIdentity, Namespace};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::sqlite::{backend, insert_audit, parse_ts, ts};
+use super::sqlite_norms as norms;
 use crate::domain::audit::{AuditAction, AuditEvent};
+use crate::domain::norm::Origin;
 use crate::domain::proposal::{
     Before, Change, KEEP, KEEP_REJECTED, OpenTask, Proposal, Role, State,
 };
@@ -42,7 +44,7 @@ CREATE UNIQUE INDEX notes_group ON notes(namespace, group_name, kind) WHERE grou
 
 const ROLE: &str = "role";
 
-fn begin(c: &mut Connection) -> Result<Transaction<'_>, StoreError> {
+pub(super) fn begin(c: &mut Connection) -> Result<Transaction<'_>, StoreError> {
     c.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(backend)
 }
@@ -154,6 +156,14 @@ fn before(c: &Connection, ns: &Namespace, change: &Change) -> Result<Before, Sto
             }
         }
         Change::DescribeGroup { .. } => out.description = Some(description),
+        // Whether the group can take it depends on the others: `befores`.
+        Change::AddNorm { .. } => {}
+        Change::RewordNorm { norm, .. } | Change::RemoveNorm { norm, .. } => {
+            out.norm = norms::text_of(c, ns, group, norm)?;
+            if out.norm.is_none() {
+                out.problem = Some(format!("{group} has no norm {norm}"));
+            }
+        }
         Change::AddMembers { members: who, .. } | Change::RemoveMembers { members: who, .. } => {
             let mut now = members(c, ns, group)?;
             now.retain(|m| who.contains(m));
@@ -202,7 +212,12 @@ pub(super) fn befores(
     ns: &Namespace,
     changes: &[Change],
 ) -> Result<Vec<Before>, StoreError> {
-    changes.iter().map(|ch| before(c, ns, ch)).collect()
+    let mut out: Vec<Before> = changes
+        .iter()
+        .map(|ch| before(c, ns, ch))
+        .collect::<Result<_, _>>()?;
+    norms::check(c, ns, changes, &mut out)?;
+    Ok(out)
 }
 
 fn decode(doc: &str) -> Result<Proposal, StoreError> {
@@ -351,23 +366,40 @@ pub(super) fn approve(
         done.edited = Some(changes.to_vec());
         save(&tx, &done)?;
     }
+    if let Some(problem) = befores(&tx, ns, changes)?
+        .into_iter()
+        .zip(changes)
+        .find_map(|(b, c)| b.problem.filter(|_| c.is_norm()))
+    {
+        return Err(StoreError::Conflict(problem));
+    }
     for change in changes {
         // An edit may name others: nothing goes in half done.
         let state = before(&tx, ns, change)?;
         if let Some(problem) = state.problem {
             return Err(StoreError::NotFound(problem));
         }
-        apply(&tx, ns, change, audit)?;
+        let origin = Origin {
+            source: Some(p.id.clone()),
+            agent: p
+                .items
+                .iter()
+                .any(|i| &i.change == change)
+                .then(|| p.agent.to_string()),
+        };
+        apply(&tx, ns, change, &origin, audit)?;
     }
     insert_audit(&tx, audit)?;
     tx.commit().map_err(backend)?;
     Ok(Ok(done))
 }
 
-fn apply(
+/// Makes one change; `origin` is where the words of a norm come from.
+pub(super) fn apply(
     c: &Connection,
     ns: &Namespace,
     change: &Change,
+    origin: &Origin,
     audit: &AuditEvent,
 ) -> Result<(), StoreError> {
     let (at, by) = (audit.at, audit.actor.as_str());
@@ -454,6 +486,18 @@ fn apply(
         Change::SetRole { agent, role } => {
             write_role(c, &identity(ns, agent), role, at, by)?;
             log(AuditAction::RoleChanged, identity(ns, agent))
+        }
+        Change::AddNorm { group, text } => {
+            let id = norms::insert(c, ns, group, text, origin, audit)?;
+            log(AuditAction::NormAdded, format!("{ns}:{group} {id}"))
+        }
+        Change::RewordNorm { group, norm, text } => {
+            norms::reword(c, ns, group, norm, text, origin, audit)?;
+            log(AuditAction::NormChanged, format!("{ns}:{group} {norm}"))
+        }
+        Change::RemoveNorm { group, norm } => {
+            norms::remove(c, ns, group, norm)?;
+            log(AuditAction::NormRemoved, format!("{ns}:{group} {norm}"))
         }
     }
 }

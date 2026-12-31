@@ -99,6 +99,11 @@ fn in_words(change: &Change) -> String {
             format!("Removed from group `{group}`: {}", members.join(", "))
         }
         Change::SetRole { agent, role } => format!("Role of `{agent}`: {}", quoted(role)),
+        Change::AddNorm { group, text } => format!("New norm of `{group}`: {text}"),
+        Change::RewordNorm { group, norm, text } => {
+            format!("Norm {norm} of `{group}` now says: {text}")
+        }
+        Change::RemoveNorm { group, norm } => format!("Norm {norm} of `{group}` is deleted"),
     }
 }
 
@@ -271,7 +276,10 @@ impl Proposals {
                     }
                     Change::RenameGroup { group: g, .. }
                     | Change::DescribeGroup { group: g, .. }
-                    | Change::DeleteGroup { group: g } => *g = group(g),
+                    | Change::DeleteGroup { group: g }
+                    | Change::AddNorm { group: g, .. }
+                    | Change::RewordNorm { group: g, .. }
+                    | Change::RemoveNorm { group: g, .. } => *g = group(g),
                     Change::SetRole { agent: a, .. } => *a = agent(a)?,
                 }
                 Ok(c)
@@ -279,13 +287,55 @@ impl Proposals {
             .collect()
     }
 
-    /// Agent `by` proposes `changes`, with `reason`. Returns the proposal
-    /// and the ids of its own that it replaces.
+    /// Refuses a change to norms by an agent that has not read them as they
+    /// are (`read` is the version it did), or that the group cannot take.
+    /// The refusal has them.
+    fn norms_read(
+        &self,
+        ns: &Namespace,
+        change: &Change,
+        before: &Before,
+        read: Option<u64>,
+    ) -> Result<()> {
+        let Some(name) = change.group().filter(|_| change.is_norm()) else {
+            return Ok(());
+        };
+        let groups = self.store.groups()?;
+        let Some((_, group)) = groups
+            .iter()
+            .find(|(n, g)| n == ns && g.name.as_str() == name)
+        else {
+            return Ok(());
+        };
+        let why = match &before.problem {
+            Some(problem) => problem.clone(),
+            None if read == Some(group.norms) => return Ok(()),
+            None => format!("read the norms of {name} before you propose about them"),
+        };
+        let now: String = self
+            .proposals
+            .norms()?
+            .iter()
+            .filter(|n| &n.namespace == ns && n.group == name)
+            .map(|n| format!("\n- {}: {}", n.id, n.text))
+            .collect();
+        Err(ProposalError::Conflict(format!(
+            "{why}. These are its norms now (norms_version {}):{}",
+            group.norms,
+            if now.is_empty() { " none" } else { &now }
+        ))
+        .into())
+    }
+
+    /// Agent `by` proposes `changes`, with `reason`; `read` has, for each,
+    /// the version of the group's norms it read. Returns the proposal and
+    /// the ids of its own that it replaces.
     pub fn propose(
         &self,
         by: &AgentIdentity,
         reason: &str,
         changes: &[Change],
+        read: &[Option<u64>],
     ) -> Result<(Proposal, Vec<String>)> {
         let _one = self
             .proposing
@@ -298,7 +348,8 @@ impl Proposals {
         let ns = by.namespace();
         let changes = proposal::check_changes(&self.resolve(ns, changes)?)?;
         let befores = self.proposals.befores(ns, &changes)?;
-        for (c, b) in changes.iter().zip(&befores) {
+        for (i, (c, b)) in changes.iter().zip(&befores).enumerate() {
+            self.norms_read(ns, c, b, read.get(i).copied().flatten())?;
             if let Some(problem) = &b.problem {
                 return Err(ProposalError::Invalid(problem.clone()).into());
             }
@@ -491,6 +542,7 @@ impl Proposals {
                 .iter()
                 .any(|(n, g)| n == ns && g.name.as_str() == group && g.has(me))
         };
+        let norms = self.proposals.norms()?;
         let items: Vec<Value> = p
             .items
             .iter()
@@ -505,6 +557,17 @@ impl Proposals {
                 let mut v = json!(i);
                 v["now"] = json!(n);
                 v["others"] = json!(others);
+                if i.change.is_norm() {
+                    // The group's, to see one that says the same.
+                    let all: Vec<Value> = norms
+                        .iter()
+                        .filter(|n| {
+                            &n.namespace == ns && Some(n.group.as_str()) == i.change.group()
+                        })
+                        .map(|n| json!({ "id": n.id, "text": n.text }))
+                        .collect();
+                    v["norms"] = json!(all);
+                }
                 v["out_of_date"] = json!(i.before != *n || n.problem.is_some());
                 v
             })
@@ -550,6 +613,13 @@ impl Proposals {
             }
             None => p.changes(),
         };
+        if edited.is_some() {
+            let refused = self.proposals.befores(ns, &changes)?;
+            let mut refused = refused.into_iter().zip(&changes);
+            if let Some(why) = refused.find_map(|(b, c)| b.problem.filter(|_| c.is_norm())) {
+                return Err(ProposalError::Conflict(why).into());
+            }
+        }
         let was_edited = changes != p.changes();
         let audit = self.event(
             AuditAction::ProposalApproved,
@@ -640,8 +710,13 @@ impl Proposals {
                             .await;
                     }
                 }
-                // Seen in list_groups: not worth a turn.
-                Change::RenameGroup { .. } | Change::SetRole { .. } => {}
+                // Seen in list_groups: not worth a turn. Bridges tell of
+                // norms by themselves, without one.
+                Change::RenameGroup { .. }
+                | Change::SetRole { .. }
+                | Change::AddNorm { .. }
+                | Change::RewordNorm { .. }
+                | Change::RemoveNorm { .. } => {}
             }
         }
         let what: Vec<String> = applied.changes.iter().map(in_words).collect();

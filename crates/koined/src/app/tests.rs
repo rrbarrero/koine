@@ -33,6 +33,34 @@ pub(crate) struct CountingStore {
     pub(crate) refuse_remember: AtomicBool,
 }
 
+impl crate::ports::NormStore for CountingStore {
+    fn norms(&self) -> Result<Vec<crate::domain::norm::Norm>, StoreError> {
+        self.inner.norms()
+    }
+    fn change_norms(
+        &self,
+        ns: &Namespace,
+        changes: &[crate::domain::proposal::Change],
+        origin: &crate::domain::norm::Origin,
+        audit: &AuditEvent,
+    ) -> Result<Result<Vec<crate::domain::norm::Norm>, String>, StoreError> {
+        self.inner.change_norms(ns, changes, origin, audit)
+    }
+    fn confirm_norms(
+        &self,
+        seen: &[(String, String)],
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.inner.confirm_norms(seen, audit)
+    }
+    fn norm_review(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, StoreError> {
+        self.inner.norm_review(now)
+    }
+}
+
 impl crate::ports::ProposalStore for CountingStore {
     fn befores(
         &self,

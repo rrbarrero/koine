@@ -28,8 +28,8 @@ use crate::domain::task::{Coordinators, Task};
 use crate::domain::telemetry::{Counters, EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
 use crate::ports::{
-    ConfirmationStore, DeviceStore, EventLog, NamespaceInfo, ProposalStore, ReserveStore, Store,
-    StoreError, TaskStore, UnseenConfirmations,
+    ConfirmationStore, DeviceStore, EventLog, NamespaceInfo, NormStore, ProposalStore,
+    ReserveStore, Store, StoreError, TaskStore, UnseenConfirmations,
 };
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
@@ -40,12 +40,14 @@ use super::sqlite_devices;
 use super::sqlite_events;
 use super::sqlite_favorites;
 use super::sqlite_host_labels;
+use super::sqlite_norms;
 use super::sqlite_proposals;
 use super::sqlite_reserves;
 use super::sqlite_stopped;
 use super::sqlite_tasks;
 use crate::domain::approval::ApprovalStatus;
 use crate::domain::confirmation::{Confirmation, ConfirmationClear, ConfirmationReader};
+use crate::domain::norm::{Norm, Origin};
 use crate::domain::proposal::{Before, Change, Proposal, Role, State};
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 
@@ -230,6 +232,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_stopped::MIGRATION,
     sqlite_confirmations::CLEARS_MIGRATION,
     sqlite_confirmations::TOLD_MIGRATION,
+    sqlite_norms::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -741,6 +744,34 @@ impl crate::ports::WaitStore for SqliteStore {
 
     fn is_agent(&self, agent: &AgentIdentity) -> Result<bool, StoreError> {
         self.with(|c| sqlite_stopped::is_agent(c, agent))
+    }
+}
+
+impl NormStore for SqliteStore {
+    fn norms(&self) -> Result<Vec<Norm>, StoreError> {
+        self.with(|c| sqlite_norms::all(c))
+    }
+
+    fn change_norms(
+        &self,
+        ns: &Namespace,
+        changes: &[Change],
+        origin: &Origin,
+        audit: &AuditEvent,
+    ) -> Result<Result<Vec<Norm>, String>, StoreError> {
+        self.with(|c| sqlite_norms::change(c, ns, changes, origin, audit))
+    }
+
+    fn confirm_norms(
+        &self,
+        seen: &[(String, String)],
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_norms::confirm(c, seen, audit))
+    }
+
+    fn norm_review(&self, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, StoreError> {
+        self.with(|c| sqlite_norms::review(c, now))
     }
 }
 
@@ -1556,8 +1587,10 @@ impl Store for SqliteStore {
             let mut stmt = c
                 .prepare(
                     "SELECT g.namespace, g.name, g.description, m.agent,
-                            g.mentions_only, g.replies_to_group, g.panel_sees_agents, g.alias
+                            g.mentions_only, g.replies_to_group, g.panel_sees_agents, g.alias,
+                            COALESCE(v.version, 0)
                      FROM work_groups g
+                     LEFT JOIN norm_versions v ON v.namespace = g.namespace AND v.group_name = g.name
                      LEFT JOIN work_group_members m ON m.namespace = g.namespace AND m.group_name = g.name
                      ORDER BY g.namespace, g.name, m.agent",
                 )
@@ -1575,12 +1608,13 @@ impl Store for SqliteStore {
                             panel_sees_agents: r.get(6)?,
                         },
                         r.get::<_, Option<String>>(7)?,
+                        r.get::<_, i64>(8)?.unsigned_abs(),
                     ))
                 })
                 .map_err(backend)?;
             let mut out: Vec<(Namespace, Group)> = Vec::new();
             for row in rows {
-                let (ns, name, description, agent, mode, alias) = row.map_err(backend)?;
+                let (ns, name, description, agent, mode, alias, norms) = row.map_err(backend)?;
                 let ns = Namespace::parse(ns).map_err(backend)?;
                 let name = GroupName::parse(name).map_err(backend)?;
                 if !out.last().is_some_and(|(n, g)| *n == ns && g.name == name) {
@@ -1592,6 +1626,7 @@ impl Store for SqliteStore {
                             alias,
                             description,
                             members: Vec::new(),
+                            norms,
                         },
                     ));
                 }

@@ -9,6 +9,8 @@ use koine_protocol::{AgentId, AgentIdentity, GroupName, Namespace};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::norm::norm_text;
+
 /// Longest role, for the operator too: it always reaches the agent whole.
 pub const MAX_ROLE: usize = 1000;
 /// Longest group description an agent proposes, unless the current one is
@@ -45,6 +47,9 @@ pub enum ProposalError {
     /// Nothing with that id (`404`).
     #[error("no proposal {0}")]
     NotFound(String),
+    /// No norm with that id (`404`).
+    #[error("there is no norm {0}")]
+    GoneNorm(String),
     /// Decided already, or out of date (`409`).
     #[error("{0}")]
     Conflict(String),
@@ -109,6 +114,29 @@ pub enum Change {
         /// The new role, whole.
         role: String,
     },
+    /// A new norm of a group.
+    AddNorm {
+        /// The group.
+        group: String,
+        /// The norm.
+        text: String,
+    },
+    /// Another text for a norm.
+    RewordNorm {
+        /// The group.
+        group: String,
+        /// The norm's id.
+        norm: String,
+        /// The new text, whole.
+        text: String,
+    },
+    /// The end of a norm.
+    RemoveNorm {
+        /// The group.
+        group: String,
+        /// The norm's id.
+        norm: String,
+    },
 }
 
 /// Length of a text in characters, as browsers and clients count them
@@ -144,6 +172,10 @@ pub fn text(what: &str, value: &str, max: usize) -> Result<String, ProposalError
         return invalid(format!("{what} has control characters"));
     }
     Ok(value.to_owned())
+}
+
+fn norm_id(id: &str) -> Result<String, ProposalError> {
+    text("the norm's id", id, 64)
 }
 
 fn group_name(name: &str) -> Result<String, ProposalError> {
@@ -231,6 +263,19 @@ impl Change {
                 agent: agents(std::slice::from_ref(agent), true)?.remove(0),
                 role: text("the role", role, MAX_ROLE)?,
             },
+            Self::AddNorm { group, text } => Self::AddNorm {
+                group: group_name(group)?,
+                text: norm_text(text)?,
+            },
+            Self::RewordNorm { group, norm, text } => Self::RewordNorm {
+                group: group_name(group)?,
+                norm: norm_id(norm)?,
+                text: norm_text(text)?,
+            },
+            Self::RemoveNorm { group, norm } => Self::RemoveNorm {
+                group: group_name(group)?,
+                norm: norm_id(norm)?,
+            },
         })
     }
 
@@ -244,10 +289,14 @@ impl Change {
             Self::AddMembers { .. } => "add_members",
             Self::RemoveMembers { .. } => "remove_members",
             Self::SetRole { .. } => "set_role",
+            Self::AddNorm { .. } => "add_norm",
+            Self::RewordNorm { .. } => "reword_norm",
+            Self::RemoveNorm { .. } => "remove_norm",
         }
     }
 
-    /// What it is about: `group:<name>` or `role:<agent>`.
+    /// What it is about: `group:<name>`, `role:<agent>`, `norms:<group>` for
+    /// a new norm or `norm:<group>/<id>`.
     pub fn subject(&self) -> String {
         match self {
             Self::CreateGroup { group, .. }
@@ -257,7 +306,19 @@ impl Change {
             | Self::AddMembers { group, .. }
             | Self::RemoveMembers { group, .. } => format!("group:{group}"),
             Self::SetRole { agent, .. } => format!("role:{agent}"),
+            Self::AddNorm { group, .. } => format!("norms:{group}"),
+            Self::RewordNorm { group, norm, .. } | Self::RemoveNorm { group, norm } => {
+                format!("norm:{group}/{norm}")
+            }
         }
+    }
+
+    /// Whether it is about the norms of a group.
+    pub fn is_norm(&self) -> bool {
+        matches!(
+            self,
+            Self::AddNorm { .. } | Self::RewordNorm { .. } | Self::RemoveNorm { .. }
+        )
     }
 
     /// The group it changes.
@@ -268,7 +329,10 @@ impl Change {
             | Self::DeleteGroup { group }
             | Self::DescribeGroup { group, .. }
             | Self::AddMembers { group, .. }
-            | Self::RemoveMembers { group, .. } => Some(group),
+            | Self::RemoveMembers { group, .. }
+            | Self::AddNorm { group, .. }
+            | Self::RewordNorm { group, .. }
+            | Self::RemoveNorm { group, .. } => Some(group),
             Self::SetRole { .. } => None,
         }
     }
@@ -326,6 +390,13 @@ pub fn check_changes(changes: &[Change]) -> Result<Vec<Change>, ProposalError> {
         for other in &checked[..i] {
             if other.subject() != c.subject() {
                 continue;
+            }
+            // Several norms of a group may be new at once.
+            if matches!(c, Change::AddNorm { .. }) {
+                continue;
+            }
+            if c.is_norm() {
+                return invalid(format!("two changes for {}", c.subject()));
             }
             if other.kind() == c.kind() {
                 return invalid(format!("{} twice for {}", c.kind(), c.subject()));
@@ -389,13 +460,20 @@ pub struct Before {
     /// The agent's role; empty for none (role).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The norm's text (reword, remove).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub norm: Option<String>,
 }
 
 impl Before {
     /// Whether `change` would leave everything as it is.
     pub fn is_already(&self, change: &Change) -> bool {
         match change {
-            Change::CreateGroup { .. } | Change::DeleteGroup { .. } => false,
+            Change::CreateGroup { .. }
+            | Change::DeleteGroup { .. }
+            | Change::AddNorm { .. }
+            | Change::RemoveNorm { .. } => false,
+            Change::RewordNorm { text, .. } => self.norm.as_ref() == Some(text),
             Change::RenameGroup { shown_name, .. } => self.shown_name.as_ref() == Some(shown_name),
             Change::DescribeGroup { description, .. } => {
                 self.description.as_ref() == Some(description)
@@ -520,10 +598,12 @@ impl Proposal {
         self.items.iter().map(|i| i.change.clone()).collect()
     }
 
-    /// Whether it is about something `other` is about.
+    /// Whether it is about something `other` is about. New norms are not:
+    /// one does not take the place of another that waits.
     pub fn overlaps(&self, other: &[Change]) -> bool {
         self.items
             .iter()
+            .filter(|i| !matches!(i.change, Change::AddNorm { .. }))
             .any(|i| other.iter().any(|c| c.subject() == i.change.subject()))
     }
 
@@ -542,11 +622,9 @@ impl Proposal {
     pub fn edit(&self, changes: &[Change]) -> Result<Vec<Change>, ProposalError> {
         let checked = check_changes(changes)?;
         for c in &checked {
-            if !self
-                .items
-                .iter()
-                .any(|i| i.change.kind() == c.kind() && i.change.subject() == c.subject())
-            {
+            let like = |o: &Change| o.kind() == c.kind() && o.subject() == c.subject();
+            let proposed = self.items.iter().filter(|i| like(&i.change)).count();
+            if checked.iter().filter(|o| like(o)).count() > proposed {
                 return invalid(format!(
                     "{} for {} is not in the proposal",
                     c.kind(),

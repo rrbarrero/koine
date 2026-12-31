@@ -187,9 +187,18 @@ pub enum AuditAction {
     ProposalClosed,
     /// An agent's role was set or removed (subject: the agent).
     RoleChanged,
+    /// A group has a new norm (subject: `<group> <norm>`, never the text,
+    /// here and below).
+    NormAdded,
+    /// A norm was rewritten.
+    NormChanged,
+    /// A norm was deleted.
+    NormRemoved,
+    /// An administrator kept norms after reading them (subject: their ids).
+    NormsConfirmed,
 }
 
-const ACTIONS: [(AuditAction, &str); 74] = [
+const ACTIONS: [(AuditAction, &str); 78] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -282,6 +291,10 @@ const ACTIONS: [(AuditAction, &str); 74] = [
     (AuditAction::ProposalRejected, "proposal_rejected"),
     (AuditAction::ProposalClosed, "proposal_closed"),
     (AuditAction::RoleChanged, "role_changed"),
+    (AuditAction::NormAdded, "norm_added"),
+    (AuditAction::NormChanged, "norm_changed"),
+    (AuditAction::NormRemoved, "norm_removed"),
+    (AuditAction::NormsConfirmed, "norms_confirmed"),
 ];
 
 impl AuditAction {

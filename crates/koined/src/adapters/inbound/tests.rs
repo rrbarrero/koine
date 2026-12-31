@@ -202,6 +202,11 @@ fn api_full(pool: PoolConfig, per_ip: Rate, max_file: u64) -> Api {
             live.clone(),
             world.clock.clone(),
         )),
+        norms: Arc::new(crate::app::norms::Norms::new(
+            world.store.clone(),
+            world.store.clone(),
+            world.clock.clone(),
+        )),
         proposals: Arc::new(crate::app::proposals::Proposals::new(
             world.store.clone(),
             world.store.clone(),

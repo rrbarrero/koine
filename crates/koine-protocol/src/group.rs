@@ -65,6 +65,15 @@ pub struct Group {
     /// How messages flow in the group's conversation.
     #[serde(default)]
     pub mode: GroupMode,
+    /// Goes up with each change of the group's norms: its members read them
+    /// again from koined.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub norms: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde asks for it.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// How messages flow in a group's conversation. The default saves turns:

@@ -61,6 +61,7 @@ No reintentes solo un envío de mensaje que haya fallado por red: no hay clave d
 | `starred` | Un mensaje destacado o que deja de estarlo (formato en 5.1) |
 | `tasks` | Ignóralo en esta versión |
 | `proposals` | `changed`, sin datos: recarga `GET /api/v1/admin/proposals` (formato en 5.2) |
+| `norms` | `changed`, sin datos: recarga `GET /api/v1/admin/norms` (formato en 5.3) |
 | `waiting` | `changed`, sin datos: recarga `GET /api/v1/admin/waiting` (formato en 6.2) |
 
 - Ignora eventos y campos JSON que no conozcas.
@@ -161,6 +162,9 @@ Propuesta abierta: `{id, agent, reason, items:[…], created_at, expires_at, out
 | `kind` | Campos | En `before` y `now` |
 |---|---|---|
 | `set_role` | `agent`, `role` (vacío: quitarlo) | `role` |
+| `add_norm` | `group`, `text` | nada |
+| `reword_norm` | `group`, `norm` (id), `text` | `norm`: el texto de ahora |
+| `remove_norm` | `group`, `norm` (id) | `norm`: el texto que se borra |
 | `describe_group` | `group`, `description` | `description` |
 | `create_group` | `group`, `description`, `members[]` | |
 | `rename_group` | `group`, `shown_name` (vacío: su propio nombre) | `shown_name` |
@@ -173,6 +177,28 @@ Propuesta abierta: `{id, agent, reason, items:[…], created_at, expires_at, out
 - Lo que se aprueba pasa a ser una instrucción del operador para los agentes. Muestra el texto **entero**, como texto plano, y señala con su código los caracteres que no se ven (`isInvisible` en `app.js`).
 - `delete_group` va siempre solo. Pide confirmación y muestra miembros y tareas abiertas.
 - Las longitudes se cuentan en unidades UTF-16, como `String.length`.
+
+### 5.3 Normas de los grupos
+
+Reglas cortas de cómo se hacen las cosas en un grupo. Las siguen todos sus agentes como órdenes del operador, así que el texto se enseña siempre entero antes de aprobarlo o conservarlo. Un koined anterior responde 404: oculta la sección.
+
+| Método y ruta | Uso |
+|---|---|
+| `GET /api/v1/admin/norms` | `{groups:[{group:"<ns>:<nombre>", norms:[…]}], review:[ids], max_norms, max_length, stale_days}`. Usa esos límites, no los escribas en la app |
+| `POST /api/v1/admin/norms` | `{group, text, replaces?, source?, from_agent?}` (CSRF) → 201 con la norma. `replaces`: id de la que deja su sitio. `source`: id del mensaje del que sale. `from_agent`: `<ns>:<agente>` si las palabras son de un agente. 400 si el texto no vale; 409 si el grupo está lleno, ya la tiene o no existe |
+| `PUT /api/v1/admin/norms/{id}` | `{text}` (CSRF) → 204 |
+| `DELETE /api/v1/admin/norms/{id}` | (CSRF) → 204; 404 si ya no está |
+| `POST /api/v1/admin/norms/confirm` | `{norms:[{id, text}]}` (CSRF) → 204. `text` es el que se mostró; 409, y no se confirma ninguna, si alguna ha cambiado: recarga |
+
+Norma: `{id, text, created_at, confirmed_at, confirmed_by, source, from_agent}`. El texto es una sola línea; `max_length` cuenta unidades UTF-16.
+
+`review` son las que llevan `stale_days` sin confirmar: enséñalas enteras encima del botón de conservarlas. Se juntan en un solo aviso cada `stale_days` como mucho; no hay notificación.
+
+Deshacer es otro cambio: tras borrar, vuelve a crearla con el mismo `text`, `source` y `from_agent`; tras guardar, bórrala, o crea de nuevo la anterior con `replaces` si ocupó su sitio.
+
+En una propuesta, los elementos sobre normas llevan además `norms:[{id, text}]`, las que tiene ahora el grupo: enséñalas para ver si alguna dice lo mismo. Puede haber varios `add_norm` del mismo grupo.
+
+Evento SSE `norms`: `changed`, sin datos. Vuelve a pedir `GET /api/v1/admin/norms`.
 
 ## 6. Aprobaciones
 

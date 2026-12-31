@@ -36,11 +36,11 @@ pub fn routes() -> Router<Arc<PublicState>> {
         .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
-fn failed(e: &ProposalsError) -> Response {
+pub(super) fn failed(e: &ProposalsError) -> Response {
     let status = match e {
         ProposalsError::Rule(ProposalError::Invalid(_)) => StatusCode::BAD_REQUEST,
         ProposalsError::Rule(ProposalError::TooMany(_)) => StatusCode::TOO_MANY_REQUESTS,
-        ProposalsError::Rule(ProposalError::NotFound(_))
+        ProposalsError::Rule(ProposalError::NotFound(_) | ProposalError::GoneNorm(_))
         | ProposalsError::Store(StoreError::NotFound(_)) => StatusCode::NOT_FOUND,
         ProposalsError::Rule(ProposalError::Conflict(_))
         | ProposalsError::Store(StoreError::Conflict(_)) => StatusCode::CONFLICT,
@@ -52,9 +52,9 @@ fn failed(e: &ProposalsError) -> Response {
     error(status, e)
 }
 
-type Body<T> = Result<Json<T>, JsonRejection>;
+pub(super) type Body<T> = Result<Json<T>, JsonRejection>;
 
-fn body<T>(body: Body<T>) -> Result<T, Box<Response>> {
+pub(super) fn body<T>(body: Body<T>) -> Result<T, Box<Response>> {
     body.map(|Json(b)| b)
         .map_err(|e| Box::new(error(e.status(), e.body_text())))
 }
@@ -63,7 +63,17 @@ fn body<T>(body: Body<T>) -> Result<T, Box<Response>> {
 #[derive(Deserialize)]
 pub struct Propose {
     reason: String,
-    changes: Vec<Change>,
+    changes: Vec<Proposed>,
+}
+
+/// A change an agent asks for.
+#[derive(Deserialize)]
+struct Proposed {
+    #[serde(flatten)]
+    change: Change,
+    /// For norms: the version of the group's it read.
+    #[serde(default)]
+    norms_version: Option<u64>,
 }
 
 async fn propose(
@@ -78,9 +88,14 @@ async fn propose(
         Ok(i) => i,
         Err(r) => return *r,
     };
+    let (changes, read): (Vec<_>, Vec<_>) = input
+        .changes
+        .into_iter()
+        .map(|c| (c.change, c.norms_version))
+        .unzip();
     match state
         .proposals
-        .propose(&agent, &input.reason, &input.changes)
+        .propose(&agent, &input.reason, &changes, &read)
     {
         Ok((p, replaced)) => (
             StatusCode::CREATED,
@@ -172,6 +187,7 @@ async fn approve(
     super::api_groups::publish(&state).await;
     // A deleted group may have been one.
     state.favorites.changed();
+    state.norms.changed();
     state.proposals.tell_approved(&by.username, &applied).await;
     StatusCode::NO_CONTENT.into_response()
 }

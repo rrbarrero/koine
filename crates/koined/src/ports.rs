@@ -23,6 +23,7 @@ use crate::domain::host_label::HostLabel;
 use crate::domain::invite::{Invite, InviteError};
 use crate::domain::janitor::Observation;
 use crate::domain::machine::Machine;
+use crate::domain::norm::{Norm, Origin};
 use crate::domain::operator::{ChatActivity, ChatEntry, GroupActivity, OperatorMessage};
 use crate::domain::proposal::{Before, Change, Proposal, Role, State};
 use crate::domain::push::PushNotice;
@@ -623,8 +624,34 @@ pub trait ConfirmationStore: Send + Sync {
     }
 }
 
+/// Storage of the norms of groups.
+pub trait NormStore: Send + Sync {
+    /// Every norm, by group, oldest first.
+    fn norms(&self) -> Result<Vec<Norm>, StoreError>;
+    /// Makes changes to norms of `ns`, all or none, in the name of the audit
+    /// event's actor, and returns the new norms. `Err` with why the group
+    /// cannot take them.
+    fn change_norms(
+        &self,
+        ns: &Namespace,
+        changes: &[Change],
+        origin: &Origin,
+        audit: &AuditEvent,
+    ) -> Result<Result<Vec<Norm>, String>, StoreError>;
+    /// Marks as confirmed the norms with those ids, all or none: `false` if
+    /// the text of any is not the one given.
+    fn confirm_norms(
+        &self,
+        seen: &[(String, String)],
+        audit: &AuditEvent,
+    ) -> Result<bool, StoreError>;
+    /// When the last notice of norms to confirm was opened. Opens one if it
+    /// is time for it.
+    fn norm_review(&self, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, StoreError>;
+}
+
 /// Storage of what agents propose and of their roles.
-pub trait ProposalStore: Send + Sync {
+pub trait ProposalStore: NormStore {
     /// What each of `changes` would replace now.
     fn befores(&self, ns: &Namespace, changes: &[Change]) -> Result<Vec<Before>, StoreError>;
     /// Every proposal kept, oldest first.

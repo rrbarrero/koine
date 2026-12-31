@@ -11,6 +11,7 @@ pub mod host_labels;
 pub mod janitor;
 pub mod live;
 pub mod mqtt_access;
+pub mod norms;
 pub mod operator;
 pub mod passwords;
 pub mod proposals;

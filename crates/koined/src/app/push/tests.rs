@@ -302,7 +302,11 @@ async fn each_new_proposal_is_announced_once() {
             agent: "ann".into(),
             role: role.into(),
         };
-        proposals.propose(&s.agent, "why", &[change]).unwrap().0.id
+        proposals
+            .propose(&s.agent, "why", &[change], &[])
+            .unwrap()
+            .0
+            .id
     };
     propose("before");
     let (feed, mut rx) = s.feed();

@@ -26,6 +26,7 @@ use koined::app::host_labels::HostLabels;
 use koined::app::janitor::Janitor;
 use koined::app::live::LiveCards;
 use koined::app::mqtt_access::{AccessControl, InternalAccount};
+use koined::app::norms::Norms;
 use koined::app::operator::Operator;
 use koined::app::passwords::{PasswordPool, PoolConfig};
 use koined::app::proposals::Proposals;
@@ -331,6 +332,7 @@ async fn main() -> anyhow::Result<()> {
         reserves: Arc::new(Reserves::new(sqlite.clone(), store.clone(), clock.clone())),
         tasks: tasks.clone(),
         proposals: proposals.clone(),
+        norms: Arc::new(Norms::new(store.clone(), sqlite.clone(), clock.clone())),
         confirmations: confirmations.clone(),
         waiting: waiting.clone(),
     });

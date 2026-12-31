@@ -7,6 +7,8 @@ use koine_protocol::Envelope;
 
 use super::*;
 
+mod norms;
+
 const ADMIN: &str = "/api/v1/admin/proposals";
 
 struct Bus {

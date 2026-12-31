@@ -374,6 +374,7 @@ fn the_summary_adds_up_each_agents_window_by_host_and_group() {
         (
             koine_protocol::Namespace::parse("ns").unwrap(),
             koine_protocol::Group {
+                norms: 0,
                 name: GroupName::parse(name).unwrap(),
                 alias: None,
                 description: String::new(),
@@ -563,6 +564,7 @@ fn usage_reads_every_type_from_storage_and_names_the_groups_of_each_pair() {
     let groups = [(
         koine_protocol::Namespace::parse("ns").unwrap(),
         koine_protocol::Group {
+            norms: 0,
             name: GroupName::parse("docs").unwrap(),
             alias: None,
             description: String::new(),
