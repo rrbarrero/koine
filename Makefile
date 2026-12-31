@@ -117,6 +117,9 @@ test-e2e: dev-up
 	if [ $$status -eq 0 ]; then \
 		cargo test --locked -p koine-e2e --test prompts -- --ignored --nocapture || status=$$?; \
 	fi; \
+	if [ $$status -eq 0 ]; then \
+		cargo test --locked -p koine-e2e --test frequent -- --ignored --nocapture || status=$$?; \
+	fi; \
 	cargo test --locked -p koine-e2e --test cleanup -- --ignored --nocapture || [ $$status -ne 0 ] || status=1; \
 	exit $$status
 
