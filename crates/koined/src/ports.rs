@@ -645,6 +645,11 @@ pub trait WaitStore: Send + Sync {
     fn stopped(&self) -> Result<Vec<Stopped>, StoreError>;
     /// Keeps `now` in their place.
     fn keep_stopped(&self, now: &[Stopped]) -> Result<(), StoreError>;
+    /// The waits whose notification was withdrawn because the agent went
+    /// away, with their agent and whether koine stopped.
+    fn withdrawn_waits(&self) -> Result<Vec<(MessageId, AgentIdentity, bool)>, StoreError>;
+    /// Keeps `now` in their place.
+    fn keep_withdrawn(&self, now: &[(MessageId, AgentIdentity, bool)]) -> Result<(), StoreError>;
     /// The waits whose notice was put away.
     fn hidden_waits(&self) -> Result<Vec<MessageId>, StoreError>;
     /// Puts away the notice of a wait.

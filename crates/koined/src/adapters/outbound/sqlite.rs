@@ -697,6 +697,14 @@ impl crate::ports::WaitStore for SqliteStore {
         self.with(|c| sqlite_stopped::replace(c, now))
     }
 
+    fn withdrawn_waits(&self) -> Result<Vec<(MessageId, AgentIdentity, bool)>, StoreError> {
+        self.with(|c| sqlite_stopped::withdrawn(c))
+    }
+
+    fn keep_withdrawn(&self, now: &[(MessageId, AgentIdentity, bool)]) -> Result<(), StoreError> {
+        self.with(|c| sqlite_stopped::replace_withdrawn(c, now))
+    }
+
     fn hidden_waits(&self) -> Result<Vec<MessageId>, StoreError> {
         self.with(|c| sqlite_stopped::hidden(c))
     }

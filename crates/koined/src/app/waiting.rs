@@ -123,8 +123,25 @@ impl Away {
     }
 }
 
+/// A wait whose notification was taken off the phone because its agent, or
+/// the launcher of its session, went away: as good as never told.
+struct Withdrawn {
+    agent: AgentIdentity,
+    /// koine stopped in the session: its agent is away by nature.
+    stopped: bool,
+    /// Since when it waits again.
+    back: Option<DateTime<Utc>>,
+    /// Since when its agent is connected.
+    online: Option<DateTime<Utc>>,
+}
+
 #[derive(Default)]
 struct State {
+    /// What the phone has: whose it is, and whether koine stopped.
+    phone: HashMap<MessageId, (AgentIdentity, bool)>,
+    withdrawn: HashMap<MessageId, Withdrawn>,
+    /// The withdrawn ones as stored.
+    kept_withdrawn: Vec<(MessageId, AgentIdentity, bool)>,
     away: HashMap<AgentIdentity, Away>,
     /// Who was last in each open session.
     known: HashMap<Place, AgentIdentity>,
@@ -157,6 +174,13 @@ fn open_sessions(cards: &[AgentCard]) -> HashMap<Place, OpenSession> {
         }
     }
     all
+}
+
+impl Withdrawn {
+    /// Whether it is back for good, and not for a moment.
+    fn due(&self, now: DateTime<Utc>) -> bool {
+        self.back.is_some_and(|at| now - at >= AWAY)
+    }
 }
 
 fn new_id() -> MessageId {
@@ -200,6 +224,21 @@ impl Waiting {
                 self.state.get_mut().expect("waiting").away = away.collect();
             }
             Err(e) => tracing::warn!("could not read the stopped sessions: {e}"),
+        }
+        match store.withdrawn_waits() {
+            Ok(gone) => {
+                let withdrawn = gone.into_iter().map(|(id, agent, stopped)| {
+                    let withdrawn = Withdrawn {
+                        agent,
+                        stopped,
+                        back: None,
+                        online: None,
+                    };
+                    (id, withdrawn)
+                });
+                self.state.get_mut().expect("waiting").withdrawn = withdrawn.collect();
+            }
+            Err(e) => tracing::warn!("could not read the withdrawn notices: {e}"),
         }
         match store.hidden_waits() {
             Ok(hidden) => {
@@ -271,7 +310,46 @@ impl Waiting {
             .heard
             .retain(|_, h| now - h.at < Duration::seconds(FORGET_SECS));
         self.look_for_away(&mut state, now);
+        self.look_for_back(&mut state, now);
         self.show(&mut state);
+    }
+
+    /// Follows the withdrawn waits: those that are there again for good are
+    /// told again, and those that ended are forgotten.
+    fn look_for_back(&self, state: &mut State, now: DateTime<Utc>) {
+        if state.withdrawn.is_empty() {
+            return;
+        }
+        let waits: HashSet<MessageId> = self.current(state).into_iter().map(|w| w.id).collect();
+        let State {
+            withdrawn,
+            hidden,
+            away,
+            ..
+        } = &mut *state;
+        withdrawn.retain(|id, w| {
+            if waits.contains(id) {
+                w.back.get_or_insert(now);
+            } else {
+                w.back = None;
+            }
+            if self.live.get(&w.agent).is_some_and(|c| c.online) {
+                w.online.get_or_insert(now);
+            } else {
+                w.online = None;
+            }
+            let ended = if w.stopped {
+                away.get(&w.agent).is_none_or(|a| &a.stopped.id != id)
+            } else {
+                w.back.is_none() && w.online.is_some_and(|at| now - at >= AWAY)
+            };
+            !ended && !hidden.contains(id) && self.is_agent(&w.agent)
+        });
+        if withdrawn.values().any(|w| w.due(now)) {
+            // No receivers is fine: nobody is looking.
+            let _ = self.changes.send(());
+        }
+        self.keep(state);
     }
 
     /// The agents whose client a launcher has open while their bridge is
@@ -353,9 +431,22 @@ impl Waiting {
         })
     }
 
-    /// Keeps the stopped sessions for the next start, if they changed.
+    /// Keeps the stopped sessions and the withdrawn waits for the next
+    /// start, if they changed.
     fn keep(&self, state: &mut State) {
         let Some(store) = &self.store else { return };
+        let mut gone: Vec<(MessageId, AgentIdentity, bool)> = state
+            .withdrawn
+            .iter()
+            .map(|(id, w)| (id.clone(), w.agent.clone(), w.stopped))
+            .collect();
+        gone.sort_by(|a, b| a.0.cmp(&b.0));
+        if gone != state.kept_withdrawn {
+            match store.keep_withdrawn(&gone) {
+                Ok(()) => state.kept_withdrawn = gone,
+                Err(e) => tracing::warn!("could not keep the withdrawn notices: {e}"),
+            }
+        }
         let mut now: Vec<Stopped> = state.away.values().map(|a| a.stopped.clone()).collect();
         now.sort_by(|a, b| a.id.cmp(&b.id));
         if now == state.kept {
@@ -469,17 +560,43 @@ impl Waiting {
     }
 
     /// The ids of what waits now, and those of them nobody was notified
-    /// of: they count as notified from here on, also if the agent goes and
-    /// comes back.
+    /// of: they count as notified from here on. One that stops showing
+    /// because its agent went away does not: it is told again once it is
+    /// back for good.
     pub fn announce(&self) -> (HashSet<MessageId>, Vec<MessageId>) {
         let mut state = self.state.lock().expect("waiting");
-        let now: HashSet<MessageId> = self
+        let shown: HashMap<MessageId, (AgentIdentity, bool)> = self
             .current(&state)
             .into_iter()
             .filter(|w| !w.quiet && !w.hidden)
-            .map(|w| w.id)
+            .map(|w| (w.id, (w.agent, w.kind == WaitKind::Stopped)))
             .collect();
+        let now: HashSet<MessageId> = shown.keys().cloned().collect();
+        for (id, (agent, stopped)) in std::mem::replace(&mut state.phone, shown) {
+            let left = if stopped {
+                state.away.get(&agent).is_some_and(|a| a.stopped.id == id)
+            } else {
+                self.live.get(&agent).is_none_or(|c| !c.online)
+            };
+            if left && !now.contains(&id) && !state.hidden.contains(&id) {
+                let withdrawn = Withdrawn {
+                    agent,
+                    stopped,
+                    back: None,
+                    online: None,
+                };
+                state.withdrawn.insert(id, withdrawn);
+            }
+        }
         let mut new = Vec::new();
+        let at = self.clock.now();
+        state.withdrawn.retain(|id, w| {
+            let again = w.due(at) && now.contains(id);
+            if again {
+                new.push(id.clone());
+            }
+            !again
+        });
         for wait in state.heard.values_mut().flat_map(|h| &mut h.waits) {
             if !wait.announced && now.contains(&wait.id) {
                 wait.announced = true;
@@ -677,6 +794,7 @@ mod tests {
         stopped: Mutex<Vec<Stopped>>,
         deleted: std::sync::atomic::AtomicBool,
         hidden: Mutex<Vec<MessageId>>,
+        withdrawn: Mutex<Vec<(MessageId, AgentIdentity, bool)>>,
     }
 
     impl WaitStore for Kept {
@@ -685,6 +803,18 @@ mod tests {
         }
         fn keep_stopped(&self, now: &[Stopped]) -> Result<(), crate::ports::StoreError> {
             *self.stopped.lock().unwrap() = now.to_vec();
+            Ok(())
+        }
+        fn withdrawn_waits(
+            &self,
+        ) -> Result<Vec<(MessageId, AgentIdentity, bool)>, crate::ports::StoreError> {
+            Ok(self.withdrawn.lock().unwrap().clone())
+        }
+        fn keep_withdrawn(
+            &self,
+            now: &[(MessageId, AgentIdentity, bool)],
+        ) -> Result<(), crate::ports::StoreError> {
+            *self.withdrawn.lock().unwrap() = now.to_vec();
             Ok(())
         }
         fn hidden_waits(&self) -> Result<Vec<MessageId>, crate::ports::StoreError> {
@@ -726,9 +856,12 @@ mod tests {
         assert!(b.after(300) == list && b.news().is_empty());
         // The machine is off: there is no session to go to.
         launcher(&b, false, true);
-        assert!(b.after(150).is_empty());
+        assert!(b.after(150).is_empty() && b.news().is_empty());
         launcher(&b, true, true);
         assert!(b.after(30) == list && b.news().is_empty());
+        // Its notification was taken off meanwhile: it is told again.
+        assert_eq!((b.after(120).len(), b.news().len()), (1, 1));
+        assert!(b.after(600).len() == 1 && b.news().is_empty());
         // With koine back, or its session closed, it is over.
         b.online(true);
         assert!(b.after(0).is_empty());
@@ -769,6 +902,51 @@ mod tests {
         b.restarts();
         assert!(b.after(0).is_empty() && b.after(90).is_empty());
         assert_eq!((b.after(30).len(), b.news().len()), (1, 1));
+    }
+
+    /// A laptop that sleeps with a prompt open.
+    #[test]
+    fn a_wait_withdrawn_because_its_agent_left_is_told_again_once_it_is_back() {
+        let mut b = bench();
+        b.restarts();
+        // The bridge says each minute what waits, and that it was told.
+        let says = |b: &Bench, ids: &[&str], minutes: u32| {
+            let mut news = Vec::new();
+            for _ in 0..minutes {
+                let mut waits: Vec<Wait> = ids.iter().map(|id| b.wait(id)).collect();
+                waits.iter_mut().for_each(|w| w.announced = true);
+                b.say(&waits);
+                b.after(60);
+                news.extend(b.news());
+            }
+            news
+        };
+        b.say(&[b.wait("w1"), b.wait("w2"), b.wait("w3")]);
+        assert_eq!(b.news().len(), 3);
+        assert!(b.waiting.hide("w3").unwrap());
+        b.news();
+
+        b.online(false);
+        assert!(b.after(30).is_empty());
+        assert!(b.waiting.announce().0.is_empty(), "off the phone");
+        b.after(8 * 3600);
+        // A moment of network is not being back.
+        b.online(true);
+        assert!(says(&b, &["w1", "w2", "w3"], 1).is_empty());
+        b.online(false);
+        b.after(300);
+        b.news();
+        // koined restarts while it sleeps.
+        b.restarts();
+        b.online(true);
+        // w2 was answered at the machine on waking; w3 was put away.
+        assert!(says(&b, &["w1", "w3"], 1).is_empty(), "not at once");
+        assert_eq!(says(&b, &["w1", "w3"], 10), ["w1"], "once");
+        assert!(b.store.withdrawn.lock().unwrap().is_empty());
+        // One that ends by itself is not told again.
+        b.say(&[]);
+        assert!(b.news().is_empty() && b.after(300).is_empty());
+        assert!(says(&b, &["w1"], 5).is_empty());
     }
 
     #[test]

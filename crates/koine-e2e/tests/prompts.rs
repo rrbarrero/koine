@@ -582,4 +582,24 @@ async fn no_prompt_is_left_where_the_operator_cannot_answer_it() {
     let out = other.ended(gone, 20).await;
     assert_eq!(out["hook"]["decision"], "deny", "{out}");
     assert!(out["hook"]["reason"].as_str().unwrap().contains("NOT run"));
+
+    step("its notice is put away, and its session closed from there");
+    let wait = other.waiting("stopped").await.expect("still stopped");
+    let id = wait["id"].as_str().unwrap();
+    admin
+        .post(&format!("admin/waiting/{id}/hide"), json!({}))
+        .await;
+    let wait = other.waiting("stopped").await.expect("hidden, not gone");
+    assert_eq!(wait["hidden"], true);
+    let open = &wait["session"];
+    assert_eq!(
+        (&open["launcher"], &open["name"]),
+        (&json!(launcher), &json!(session))
+    );
+    let close = format!("admin/launchers/{launcher}/sessions/{session}");
+    admin.call(reqwest::Method::DELETE, &close, None).await;
+    until("the notice goes with the session", 40, async || {
+        other.waiting("stopped").await.is_none().then_some(())
+    })
+    .await;
 }

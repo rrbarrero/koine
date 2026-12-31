@@ -23,6 +23,11 @@ CREATE TABLE stopped_sessions (
     client      TEXT NOT NULL,
     project     TEXT NOT NULL
 );
+CREATE TABLE withdrawn_waits (
+    id          TEXT PRIMARY KEY,
+    agent       TEXT NOT NULL,
+    stopped     INTEGER NOT NULL
+);
 CREATE TABLE hidden_waits (
     id          TEXT PRIMARY KEY,
     at          TEXT NOT NULL
@@ -91,6 +96,48 @@ pub(super) fn replace(c: &mut Connection, now: &[Stopped]) -> Result<(), StoreEr
                 s.place.client,
                 s.place.project
             ],
+        )
+        .map_err(backend)?;
+    }
+    tx.commit().map_err(backend)
+}
+
+pub(super) fn withdrawn(
+    c: &Connection,
+) -> Result<Vec<(MessageId, AgentIdentity, bool)>, StoreError> {
+    let mut stmt = c
+        .prepare("SELECT id, agent, stopped FROM withdrawn_waits ORDER BY id")
+        .map_err(backend)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })
+        .map_err(backend)?;
+    rows.map(|row| {
+        let (id, agent, stopped) = row.map_err(backend)?;
+        let id = MessageId::parse(id).map_err(backend)?;
+        Ok((id, AgentIdentity::parse(&agent).map_err(backend)?, stopped))
+    })
+    .collect()
+}
+
+pub(super) fn replace_withdrawn(
+    c: &mut Connection,
+    now: &[(MessageId, AgentIdentity, bool)],
+) -> Result<(), StoreError> {
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(backend)?;
+    tx.execute("DELETE FROM withdrawn_waits", [])
+        .map_err(backend)?;
+    for (id, agent, stopped) in now {
+        tx.execute(
+            "INSERT INTO withdrawn_waits (id, agent, stopped) VALUES (?1, ?2, ?3)",
+            params![id.as_str(), agent.to_string(), stopped],
         )
         .map_err(backend)?;
     }
@@ -172,6 +219,10 @@ mod tests {
         s.delete_agent(&ann.agent).unwrap();
         assert!(s.stopped().unwrap().is_empty() && !s.is_agent(&ann.agent).unwrap());
         s.keep_stopped(&[]).unwrap();
+        let gone = [(ann.id.clone(), ann.agent.clone(), true)];
+        s.keep_withdrawn(&gone).unwrap();
+        s.keep_withdrawn(&gone).unwrap();
+        assert_eq!(s.withdrawn_waits().unwrap(), gone);
         let (day, id) = (chrono::Duration::days(1), |i: &str| {
             MessageId::parse(i).unwrap()
         });

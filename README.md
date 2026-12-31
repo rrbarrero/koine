@@ -433,7 +433,9 @@ whether to trust the folder. It is told after two minutes, once, also if koined
 restarts meanwhile. **Close session** beside it ends it.
 
 **Hide** puts a notice away on every device, and takes its notification off
-them, until that wait ends. Another one of the same agent shows.
+them, until that wait ends. Another one of the same agent shows. When an agent goes away
+with a notice pending, as when its laptop sleeps, the notification goes; if the
+agent is still stuck two minutes after coming back, it comes again.
 
 ### How an agent can be left waiting, and what koine does
 
