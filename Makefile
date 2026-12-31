@@ -49,7 +49,7 @@ check-deps:
 check-public:
 	sh scripts/check-public.sh
 
-SHELL_SCRIPTS := deploy/scripts/init-secrets.sh deploy/scripts/set-push-key.sh deploy/scripts/deploy.sh deploy/rustfs/init.sh scripts/check-public.sh scripts/smoke-koined.sh scripts/test-e2e-gitea.sh scripts/tailwind.sh
+SHELL_SCRIPTS := deploy/scripts/init-secrets.sh deploy/scripts/set-push-key.sh deploy/scripts/deploy.sh deploy/rustfs/init.sh scripts/check-public.sh scripts/ci-changes.sh scripts/smoke-koined.sh scripts/test-e2e-gitea.sh scripts/tailwind.sh
 
 shellcheck:
 	@if command -v shellcheck >/dev/null; then shellcheck $(SHELL_SCRIPTS); \

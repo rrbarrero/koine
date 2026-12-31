@@ -16,8 +16,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Only android/, docs/ and Markdown changed: check, image and e2e skip.
+  # Any doubt runs them (scripts/ci-changes.sh); hygiene always runs.
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: sh scripts/ci-changes.sh "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
+
   check:
     name: fmt, clippy, tests, architecture
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +80,8 @@ jobs:
   # e2e job on GitHub runs koined from a binary built outside Docker.
   image:
     name: koined image from source
-    if: github.server_url == 'https://github.com'
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +90,8 @@ jobs:
 
   e2e:
     name: end-to-end (docker compose)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     defaults:
