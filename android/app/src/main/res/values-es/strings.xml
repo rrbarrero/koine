@@ -512,6 +512,8 @@
     <string name="waiting_reason_approved">Lo aprobaste, pero vuelve a preguntar en su terminal (desde las %1$s).</string>
     <string name="waiting_check_machine">La app no tiene terminal: míralo en %1$s.</string>
     <string name="waiting_check_machine_unknown">La app no tiene terminal: míralo en su máquina.</string>
+    <string name="waiting_open_console_below">Ábrela aquí abajo.</string>
+    <string name="waiting_tap_header_for_console">Toca el nombre del agente para abrir su consola.</string>
     <string name="waiting_open_chat">Abrir chat</string>
     <string name="waiting_watch_older_bridge">Bridge anterior: no avisa si se queda atascado.</string>
 
@@ -535,4 +537,25 @@
     <string name="unanswered_dismiss_confirm_body">La quita de tu lista «Sin contestar». No cambia nada de lo que haya hecho el agente.</string>
     <string name="unanswered_toast_retried">Pedido a %1$s que lo reintente.</string>
     <string name="unanswered_error_network_uncertain">Falló la conexión antes de confirmar si se pidió el reintento. Se ha recargado el estado actual.</string>
+
+    <!-- Detalle del agente -->
+    <string name="agent_detail_open_cd">Detalle del agente</string>
+    <string name="agent_detail_offline_since">Desconectado desde %1$s</string>
+    <string name="agent_detail_open_console">Abrir consola</string>
+    <string name="agent_detail_view_console">Ver consola</string>
+    <string name="agent_detail_console_picker_title">Elige una sesión</string>
+    <string name="agent_detail_console_view_only_tag">Solo lectura</string>
+    <string name="agent_detail_console_not_koine">Consola no disponible: la sesión no la abrió koine.</string>
+    <string name="agent_detail_console_launcher_offline">Consola no disponible: el launcher está desconectado.</string>
+    <string name="agent_detail_console_disabled">Consola no disponible: el launcher no enseña terminales.</string>
+    <string name="agent_detail_console_open_failed">No se pudo abrir el navegador.</string>
+    <string name="agent_detail_section_quota">Cuota</string>
+    <string name="agent_detail_label_cwd">Directorio</string>
+    <string name="agent_detail_copy_cwd_cd">Copiar directorio</string>
+    <string name="agent_detail_cwd_copied">Directorio copiado</string>
+    <string name="agent_detail_label_machine">Máquina</string>
+    <string name="agent_detail_label_role">Rol</string>
+    <string name="agent_detail_label_groups">Grupos</string>
+    <string name="agent_detail_label_client">Cliente</string>
+    <string name="agent_detail_label_version">Versión de koine</string>
 </resources>

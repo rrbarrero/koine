@@ -512,6 +512,8 @@
     <string name="waiting_reason_approved">You approved it, but it is asking again in its terminal (since %1$s).</string>
     <string name="waiting_check_machine">No terminal in the mobile app — check it on %1$s.</string>
     <string name="waiting_check_machine_unknown">No terminal in the mobile app — check it on its machine.</string>
+    <string name="waiting_open_console_below">Open it below.</string>
+    <string name="waiting_tap_header_for_console">Tap the agent\'s name to open its console.</string>
     <string name="waiting_open_chat">Open chat</string>
     <string name="waiting_watch_older_bridge">Older bridge: does not alert if it gets stuck.</string>
 
@@ -535,4 +537,25 @@
     <string name="unanswered_dismiss_confirm_body">This removes it from your Unanswered list. It does not change what the agent did.</string>
     <string name="unanswered_toast_retried">Asked %1$s to try again.</string>
     <string name="unanswered_error_network_uncertain">Connection failed before confirming whether retry was sent. Reloaded current state.</string>
+
+    <!-- Agent detail sheet -->
+    <string name="agent_detail_open_cd">Agent details</string>
+    <string name="agent_detail_offline_since">Offline since %1$s</string>
+    <string name="agent_detail_open_console">Open console</string>
+    <string name="agent_detail_view_console">View console</string>
+    <string name="agent_detail_console_picker_title">Choose a session</string>
+    <string name="agent_detail_console_view_only_tag">View only</string>
+    <string name="agent_detail_console_not_koine">Console unavailable: session was not opened by koine.</string>
+    <string name="agent_detail_console_launcher_offline">Console unavailable: the launcher is offline.</string>
+    <string name="agent_detail_console_disabled">Console unavailable: the launcher does not show terminals.</string>
+    <string name="agent_detail_console_open_failed">Could not open browser.</string>
+    <string name="agent_detail_section_quota">Quota</string>
+    <string name="agent_detail_label_cwd">Directory</string>
+    <string name="agent_detail_copy_cwd_cd">Copy directory</string>
+    <string name="agent_detail_cwd_copied">Directory copied</string>
+    <string name="agent_detail_label_machine">Machine</string>
+    <string name="agent_detail_label_role">Role</string>
+    <string name="agent_detail_label_groups">Groups</string>
+    <string name="agent_detail_label_client">Client</string>
+    <string name="agent_detail_label_version">Koine version</string>
 </resources>

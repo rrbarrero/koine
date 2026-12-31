@@ -89,6 +89,7 @@ class SessionStateLogicTest {
             showQuotasScreen = true,
             showCreateGroupScreen = true,
             showGroupDetailSheet = true,
+            showAgentDetailSheet = true,
             groupDetailErrorMessage = "err",
             createGroupDraft = draft,
         )
@@ -101,6 +102,7 @@ class SessionStateLogicTest {
         assertFalse(updated.showQuotasScreen)
         assertFalse(updated.showCreateGroupScreen)
         assertFalse(updated.showGroupDetailSheet)
+        assertFalse(updated.showAgentDetailSheet)
         assertNull(updated.groupDetailErrorMessage)
         assertEquals(draft, updated.createGroupDraft)
     }
@@ -120,6 +122,7 @@ class SessionStateLogicTest {
             showQuotasScreen = true,
             showCreateGroupScreen = true,
             showGroupDetailSheet = true,
+            showAgentDetailSheet = true,
             openChat = ChatTarget.Agent("default:bloom"),
             createGroupDraft = draft,
         )
@@ -131,6 +134,7 @@ class SessionStateLogicTest {
         assertFalse(updated.showQuotasScreen)
         assertFalse(updated.showCreateGroupScreen)
         assertFalse(updated.showGroupDetailSheet)
+        assertFalse(updated.showAgentDetailSheet)
         assertEquals(draft, updated.createGroupDraft)
     }
 }

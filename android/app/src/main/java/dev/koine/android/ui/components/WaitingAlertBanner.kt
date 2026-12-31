@@ -69,6 +69,7 @@ fun WaitingAlertCard(
     agentDisplayName: String?,
     machineLabel: String?,
     onOpenChat: (() -> Unit)? = null,
+    hintOverride: String? = null,
     nowMs: Long = System.currentTimeMillis(),
     modifier: Modifier = Modifier,
 ) {
@@ -81,7 +82,7 @@ fun WaitingAlertCard(
         if (isQuiet) R.string.waiting_quiet_badge_label else R.string.waiting_badge_label,
     )
     val reason = waitingReasonText(alert, nowMs)
-    val machineHint = if (!machineLabel.isNullOrBlank()) {
+    val machineHint = hintOverride ?: if (!machineLabel.isNullOrBlank()) {
         stringResource(R.string.waiting_check_machine, machineLabel)
     } else {
         stringResource(R.string.waiting_check_machine_unknown)
@@ -186,10 +187,16 @@ fun WaitingAlertCard(
 fun ChatWaitingAlertsBar(
     alerts: List<WaitingAlert>,
     machineLabel: String?,
+    hasConsoleAvailable: Boolean = false,
     nowMs: Long = System.currentTimeMillis(),
     modifier: Modifier = Modifier,
 ) {
     if (alerts.isEmpty()) return
+    val hintOverride = if (hasConsoleAvailable) {
+        stringResource(R.string.waiting_tap_header_for_console)
+    } else {
+        null
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -202,6 +209,7 @@ fun ChatWaitingAlertsBar(
                 agentDisplayName = null,
                 machineLabel = machineLabel,
                 onOpenChat = null,
+                hintOverride = hintOverride,
                 nowMs = nowMs,
             )
         }

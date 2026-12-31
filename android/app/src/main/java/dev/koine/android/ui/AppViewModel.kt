@@ -174,6 +174,7 @@ data class AppUiState(
     val createGroupDraft: CreateGroupDraft = CreateGroupDraft(),
     val createGroupState: CreateGroupUiState = CreateGroupUiState(),
     val showGroupDetailSheet: Boolean = false,
+    val showAgentDetailSheet: Boolean = false,
     val groupDetailErrorMessage: String? = null,
     val mutatingGroupMemberIds: Set<String> = emptySet(),
     val isDeletingGroup: Boolean = false,
@@ -1143,6 +1144,35 @@ class AppViewModel internal constructor(
         _uiState.update { it.copy(showGroupDetailSheet = false, groupDetailErrorMessage = null) }
     }
 
+    fun openAgentDetail() {
+        _uiState.update { it.copy(showAgentDetailSheet = true) }
+        refreshAdminAgents()
+        refreshLaunchersSilently()
+        if (_uiState.value.proposalsOverview == null) {
+            viewModelScope.launch { loadProposalsInternal(showLoading = false) }
+        }
+    }
+
+    fun closeAgentDetail() {
+        _uiState.update { it.copy(showAgentDetailSheet = false) }
+    }
+
+    private fun refreshLaunchersSilently() {
+        viewModelScope.launch {
+            when (val res = httpClient.fetchLaunchers()) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(launchers = res.value) }
+                    reevaluatePendingSessionOpen()
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                    }
+                }
+            }
+        }
+    }
+
     fun addMemberToGroup(groupId: String, agentId: String) {
         if (agentId in _uiState.value.mutatingGroupMemberIds) return
         viewModelScope.launch {
@@ -1332,6 +1362,9 @@ class AppViewModel internal constructor(
     fun openChat(target: ChatTarget) {
         _uiState.update { SessionStateLogic.applyOpenChatNavigation(it, target) }
         if (isInForeground) notifications?.showing(target)
+        if (target is ChatTarget.Agent) {
+            refreshLaunchersSilently()
+        }
         viewModelScope.launch {
             loadOpenChatThread(target, markRead = true)
         }
@@ -1350,6 +1383,8 @@ class AppViewModel internal constructor(
                 highlightedMessageKey = null,
                 threadErrorMessage = null,
                 isLoadingThread = false,
+                showGroupDetailSheet = false,
+                showAgentDetailSheet = false,
             )
         }
     }
@@ -2569,6 +2604,9 @@ class AppViewModel internal constructor(
                 (app as? KoineApplication)?.cachedCards = map
                 _uiState.update { it.copy(cards = map) }
                 reevaluatePendingSessionOpen()
+                if (_uiState.value.showAgentDetailSheet) {
+                    refreshLaunchersSilently()
+                }
             }
             is SseEvent.CardUpdated -> {
                 _uiState.update { state ->
@@ -2577,14 +2615,21 @@ class AppViewModel internal constructor(
                     state.copy(cards = updated)
                 }
                 reevaluatePendingSessionOpen()
+                if (_uiState.value.showAgentDetailSheet && event.card.kind == "launcher") {
+                    refreshLaunchersSilently()
+                }
             }
             is SseEvent.CardRemoved -> {
+                val wasLauncher = _uiState.value.cards[event.id]?.kind == "launcher"
                 _uiState.update { state ->
                     val updated = state.cards - event.id
                     (app as? KoineApplication)?.cachedCards = updated
                     state.copy(cards = updated)
                 }
                 reevaluatePendingSessionOpen()
+                if (_uiState.value.showAgentDetailSheet && wasLauncher) {
+                    refreshLaunchersSilently()
+                }
             }
             is SseEvent.Approvals -> {
                 updateApprovalsList(event.items)

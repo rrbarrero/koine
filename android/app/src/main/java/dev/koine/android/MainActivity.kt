@@ -3,6 +3,7 @@ package dev.koine.android
 import android.Manifest
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -47,6 +48,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.koine.android.data.launch.AgentTerminalLogic
+import dev.koine.android.data.launch.TerminalAvailability
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.push.KoineNotificationHelper
 import dev.koine.android.ui.AppScreen
@@ -55,6 +58,7 @@ import dev.koine.android.ui.MainShell
 import dev.koine.android.ui.agents.QuotasScreen
 import dev.koine.android.ui.agents.SessionsScreen
 import dev.koine.android.ui.settings.SettingsScreen
+import dev.koine.android.ui.chats.AgentDetailSheet
 import dev.koine.android.ui.chats.ChatThreadScreen
 import dev.koine.android.ui.chats.CreateGroupScreen
 import dev.koine.android.ui.chats.GroupDetailSheet
@@ -383,6 +387,7 @@ class MainActivity : FragmentActivity() {
                                     onDiscardFailed = { viewModel.discardFailedMessage(openTarget, it) },
                                     onDownloadAttachment = viewModel::downloadAttachment,
                                     onOpenGroupDetail = viewModel::openGroupDetail,
+                                    onOpenAgentDetail = viewModel::openAgentDetail,
                                     favoritesSupported = state.favoritesSupported,
                                     isFavorite = openTarget.key in state.favorites,
                                     onToggleFavorite = { viewModel.toggleFavorite(openTarget) },
@@ -398,6 +403,13 @@ class MainActivity : FragmentActivity() {
                                     onReturnToLatest = viewModel::returnToLatestMessages,
                                     waitingAlerts = state.waitingAlerts,
                                     hostLabels = state.hostLabels,
+                                    hasConsoleAvailable = openTarget is ChatTarget.Agent &&
+                                        AgentTerminalLogic.evaluate(
+                                            card = agentCard,
+                                            cards = state.cards,
+                                            adminAgents = state.adminAgents,
+                                            launchers = state.launchers,
+                                        ) is TerminalAvailability.Available,
                                 )
 
                                 if (state.showGroupDetailSheet && group != null) {
@@ -413,6 +425,45 @@ class MainActivity : FragmentActivity() {
                                         onRemoveMember = { agentId -> viewModel.removeMemberFromGroup(group.id, agentId) },
                                         onDeleteGroup = { viewModel.deleteGroup(group) },
                                         onDismiss = viewModel::closeGroupDetail,
+                                    )
+                                }
+
+                                if (state.showAgentDetailSheet && openTarget is ChatTarget.Agent) {
+                                    val agentRole = state.proposalsOverview?.roles?.firstOrNull {
+                                        it.agent == openTarget.identity
+                                    }
+                                    AgentDetailSheet(
+                                        agentIdentity = openTarget.identity,
+                                        card = agentCard,
+                                        cards = state.cards,
+                                        adminAgents = state.adminAgents,
+                                        hostLabels = state.hostLabels,
+                                        groups = state.groups,
+                                        role = agentRole,
+                                        waitingAlerts = state.waitingAlerts,
+                                        launchers = state.launchers,
+                                        onOpenConsole = { match ->
+                                            val url = AgentTerminalLogic.buildTerminalUrl(
+                                                serverUrl = state.session?.serverUrl.orEmpty(),
+                                                launcherId = match.launcher.id,
+                                                sessionName = match.session.name,
+                                            )
+                                            if (url.isNotEmpty()) {
+                                                val opened = runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(url)),
+                                                    )
+                                                }.isSuccess
+                                                if (!opened) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.agent_detail_console_open_failed),
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                        },
+                                        onDismiss = viewModel::closeAgentDetail,
                                     )
                                 }
                             } else {

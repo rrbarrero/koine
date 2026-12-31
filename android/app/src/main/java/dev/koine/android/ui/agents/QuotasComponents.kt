@@ -597,107 +597,118 @@ fun QuotaDetailSheet(
                 }
             }
 
-            val groups = remember(quota.windows) { QuotaLogic.groupQuotaWindows(quota.windows) }
-            for (group in groups) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (group.name.isNotBlank()) {
-                        Text(
-                            text = group.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                    for (item in group.items) {
-                        val v = QuotaLogic.quotaWindowView(item.window, info.stale, nowMs)
-                        val title = if (group.name.isNotBlank()) {
-                            formatCadenceTitle(item.cadence, v.label)
-                        } else {
-                            v.label
-                        }
-                        val muted = info.stale || v.resetPassed || v.disabled || v.otherModel
+            QuotaWindowsList(info = info, nowMs = nowMs)
+        }
+    }
+}
 
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.cardSubtle,
-                            border = BorderStroke(1.dp, colors.border),
+@Composable
+fun QuotaWindowsList(
+    info: QuotaStateInfo,
+    nowMs: Long = System.currentTimeMillis(),
+) {
+    val colors = KoineTheme.colors
+    val groups = remember(info.quota.windows) { QuotaLogic.groupQuotaWindows(info.quota.windows) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (group in groups) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (group.name.isNotBlank()) {
+                    Text(
+                        text = group.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                for (item in group.items) {
+                    val v = QuotaLogic.quotaWindowView(item.window, info.stale, nowMs)
+                    val title = if (group.name.isNotBlank()) {
+                        formatCadenceTitle(item.cadence, v.label)
+                    } else {
+                        v.label
+                    }
+                    val muted = info.stale || v.resetPassed || v.disabled || v.otherModel
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.cardSubtle,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(if (muted) 0.78f else 1f),
+                    ) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .alpha(if (muted) 0.78f else 1f),
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        val pill: Pair<String, Pair<Color, Color>>? = when {
-                                            v.disabled -> stringResource(R.string.quotas_status_disabled) to (colors.border to colors.mutedForeground)
-                                            v.otherModel -> stringResource(R.string.quotas_status_other_model) to (colors.border to colors.mutedForeground)
-                                            v.resetPassed -> stringResource(R.string.quotas_status_reset_passed) to (colors.amberSoft to colors.amberInk)
-                                            v.exhausted -> stringResource(R.string.quotas_status_exhausted) to (colors.dangerSoft to colors.dangerInk)
-                                            v.tone == QuotaTone.Low -> stringResource(R.string.quotas_status_low) to (colors.dangerSoft to colors.dangerInk)
-                                            v.tone == QuotaTone.Warn -> stringResource(R.string.quotas_status_warn) to (colors.amberSoft to colors.amberInk)
-                                            else -> null
-                                        }
-                                        if (pill != null) {
-                                            QuotaStatusPill(
-                                                text = pill.first,
-                                                containerColor = pill.second.first,
-                                                contentColor = pill.second.second,
-                                            )
-                                        }
-                                        Text(
-                                            text = if (v.disabled) stringResource(R.string.quotas_off) else "${v.pct}%",
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = quotaToneTextColor(v.tone),
-                                        )
-                                    }
-                                }
-
-                                QuotaProgressBar(
-                                    pct = v.pct,
-                                    tone = v.tone,
-                                    label = v.label,
-                                    height = 9.dp,
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
                                 )
-
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text(
-                                        text = formatWindowResetLong(v, nowMs),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (v.resetPassed) colors.amberInk else colors.mutedForeground,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (v.id.isNotBlank() && v.id != title) {
-                                        Spacer(Modifier.size(8.dp))
-                                        Text(
-                                            text = v.id,
-                                            style = KoineCodeSmallStyle,
-                                            color = colors.mutedForeground,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                    val pill: Pair<String, Pair<Color, Color>>? = when {
+                                        v.disabled -> stringResource(R.string.quotas_status_disabled) to (colors.border to colors.mutedForeground)
+                                        v.otherModel -> stringResource(R.string.quotas_status_other_model) to (colors.border to colors.mutedForeground)
+                                        v.resetPassed -> stringResource(R.string.quotas_status_reset_passed) to (colors.amberSoft to colors.amberInk)
+                                        v.exhausted -> stringResource(R.string.quotas_status_exhausted) to (colors.dangerSoft to colors.dangerInk)
+                                        v.tone == QuotaTone.Low -> stringResource(R.string.quotas_status_low) to (colors.dangerSoft to colors.dangerInk)
+                                        v.tone == QuotaTone.Warn -> stringResource(R.string.quotas_status_warn) to (colors.amberSoft to colors.amberInk)
+                                        else -> null
+                                    }
+                                    if (pill != null) {
+                                        QuotaStatusPill(
+                                            text = pill.first,
+                                            containerColor = pill.second.first,
+                                            contentColor = pill.second.second,
                                         )
                                     }
+                                    Text(
+                                        text = if (v.disabled) stringResource(R.string.quotas_off) else "${v.pct}%",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = quotaToneTextColor(v.tone),
+                                    )
+                                }
+                            }
+
+                            QuotaProgressBar(
+                                pct = v.pct,
+                                tone = v.tone,
+                                label = v.label,
+                                height = 9.dp,
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = formatWindowResetLong(v, nowMs),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (v.resetPassed) colors.amberInk else colors.mutedForeground,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (v.id.isNotBlank() && v.id != title) {
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(
+                                        text = v.id,
+                                        style = KoineCodeSmallStyle,
+                                        color = colors.mutedForeground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }

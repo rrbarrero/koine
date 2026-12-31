@@ -128,6 +128,7 @@ fun ChatThreadScreen(
     onDiscardFailed: (String) -> Unit,
     onDownloadAttachment: (MessageAttachment) -> Unit,
     onOpenGroupDetail: () -> Unit = {},
+    onOpenAgentDetail: () -> Unit = {},
     favoritesSupported: Boolean = false,
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
@@ -143,6 +144,7 @@ fun ChatThreadScreen(
     onReturnToLatest: () -> Unit = {},
     waitingAlerts: List<WaitingAlert> = emptyList(),
     hostLabels: Map<String, String> = emptyMap(),
+    hasConsoleAvailable: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
@@ -228,87 +230,108 @@ fun ChatThreadScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (group != null) colors.brandSoft else colors.cardSubtle)
-                        .border(1.dp, colors.border, RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (group != null) {
-                        Icon(
-                            imageVector = Icons.Outlined.Groups,
-                            contentDescription = null,
-                            tint = colors.brandInk,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    } else {
-                        Text(
-                            text = title.firstOrNull()?.uppercaseChar()?.toString() ?: "A",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-
                 val agentKind = if (group == null && target is ChatTarget.Agent) {
                     cards[target.identity]?.kind?.trim()?.takeIf { it.isNotEmpty() }
                 } else {
                     null
                 }
                 val titleRowMinHeight = with(LocalDensity.current) { 22.sp.toDp() }
+                val headerClick: (() -> Unit)? = when {
+                    group != null -> onOpenGroupDetail
+                    target is ChatTarget.Agent -> onOpenAgentDetail
+                    else -> null
+                }
 
-                Column(
+                val headerClickLabel = when {
+                    group != null -> stringResource(R.string.groups_detail_cd)
+                    target is ChatTarget.Agent -> stringResource(R.string.agent_detail_open_cd)
+                    else -> null
+                }
+
+                Row(
                     modifier = Modifier
                         .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
                         .then(
-                            if (group != null) {
-                                Modifier.clickable(onClick = onOpenGroupDetail)
+                            if (headerClick != null) {
+                                Modifier
+                                    .clickable(onClickLabel = headerClickLabel, onClick = headerClick)
+                                    .testTag(
+                                        if (group != null) "group_detail_header" else "agent_detail_header",
+                                    )
                             } else {
                                 Modifier
                             },
-                        ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = titleRowMinHeight),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (agentKind != null) {
-                            ClientIcon(
-                                kind = agentKind,
-                                fallbackTagStyle = ChatTypography.listTag,
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (group != null) colors.brandSoft else colors.cardSubtle)
+                            .border(1.dp, colors.border, RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (group != null) {
+                            Icon(
+                                imageVector = Icons.Outlined.Groups,
+                                contentDescription = null,
+                                tint = colors.brandInk,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        } else {
+                            Text(
+                                text = title.firstOrNull()?.uppercaseChar()?.toString() ?: "A",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
                             modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (isOnline) colors.online else colors.mutedForeground.copy(alpha = 0.5f)),
-                        )
-                        Text(
-                            text = subtitle,
-                            style = ChatTypography.threadMeta,
-                            color = colors.mutedForeground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                                .fillMaxWidth()
+                                .heightIn(min = titleRowMinHeight),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (agentKind != null) {
+                                ClientIcon(
+                                    kind = agentKind,
+                                    fallbackTagStyle = ChatTypography.listTag,
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isOnline) colors.online else colors.mutedForeground.copy(alpha = 0.5f)),
+                            )
+                            Text(
+                                text = subtitle,
+                                style = ChatTypography.threadMeta,
+                                color = colors.mutedForeground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 
@@ -371,6 +394,7 @@ fun ChatThreadScreen(
                     ChatWaitingAlertsBar(
                         alerts = agentWaits,
                         machineLabel = machineLabel,
+                        hasConsoleAvailable = hasConsoleAvailable,
                     )
                 }
             }
