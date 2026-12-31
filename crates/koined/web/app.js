@@ -6713,7 +6713,14 @@ function whyItAsked(c) {
     no_rule: `No rule of ${client} allows this command.`,
     broken_by_form: `A rule of ${client} would allow it, but not written this way.`,
     client_settings: `The settings of ${client} make it ask; koine does not know which one.`,
-  }[c.why] || "koine does not know why it asked.";
+  }[c.why] || unknownWhy(c);
+}
+
+// Bridges older than the reasons send none.
+function unknownWhy(c) {
+  const version = (state.cards.get(c.agent)?.version || "").match(/\d+\.\d+\.\d+/)?.[0];
+  const said = `Its koine${version ? ` (${version})` : ""} is older and does not say why.`;
+  return c.client === "antigravity" ? `${said} Antigravity with no permission mode set asks for every command.` : said;
 }
 
 const secondsBetween = (a, b) => Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 1000));
