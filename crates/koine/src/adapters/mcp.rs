@@ -517,6 +517,19 @@ pub const RECORD_TOOLS: [&str; 1] = ["confirmation_log"];
 /// Tools of roles and proposals, offered only with a koined that has them.
 pub const PROPOSAL_TOOLS: [&str; 2] = ["propose_changes", "my_proposals"];
 
+/// Tools whose answers have nobody else's words. Only these bring the text
+/// of a norm: beside a message, an agent could take a peer's for one.
+const OWN_WORDS: [&str; 8] = [
+    "send",
+    "reply",
+    "broadcast",
+    "bind_session",
+    "set_alias",
+    "list_groups",
+    "propose_changes",
+    "my_proposals",
+];
+
 /// Added to `propose_changes` with a koined that keeps norms.
 const NORMS_HELP: &str = " Norms are a group's few short rules on how things are done, written as \
                           orders: read the group's in list_groups first, and reword the one there \
@@ -1245,18 +1258,23 @@ impl ServerHandler for McpServer {
             .with_instructions(self.service.instructions())
     }
 
-    /// Every answer also brings the norms the agent has not been told.
+    /// Every answer also brings the norms the agent has not been told, or
+    /// where to read them.
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let own = OWN_WORDS.contains(&&*request.name);
         let call = ToolCallContext::new(self, request, context);
         let mut answer = self.tool_router.call(call).await?;
-        if let CallToolResponse::Complete(result) = &mut answer
-            && let Some(news) = self.service.norms_news().await
-        {
-            result.content.push(ContentBlock::text(news));
+        if let CallToolResponse::Complete(result) = &mut answer {
+            let news = if own {
+                self.service.norms_news().await
+            } else {
+                self.service.norms_pointer().await
+            };
+            result.content.extend(news.map(ContentBlock::text));
         }
         Ok(answer)
     }

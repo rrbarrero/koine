@@ -516,6 +516,13 @@ impl BridgeService {
         self.norms.as_ref()?.news().await
     }
 
+    /// The same for an answer that has other agents' words: only where to
+    /// read them.
+    pub async fn norms_pointer(&self) -> Option<String> {
+        let pointer = self.norms.as_ref()?.pointer().await?;
+        Some(format!("[koine] {pointer}"))
+    }
+
     /// Reads the agent's role for the instructions, waiting at most
     /// `limit`. Done before the MCP handshake.
     pub async fn load_my_role(&self, limit: Duration) {

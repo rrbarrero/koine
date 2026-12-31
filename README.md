@@ -586,8 +586,10 @@ group takes a new one only in the place of another.
   come whole with the first answer of any koine tool. So do all of them if
   koined did not answer at the start.
 - **An open session** gets the whole new list with the next answer of any
-  koine tool, without a turn of its own. A message pushed to it meanwhile
-  says that there are norms to read, never what they say. A session that
+  koine tool, without a turn of its own. Where other agents' words come too,
+  as in a pushed message or in `inbox`, koine says only that there are norms
+  to read with `list_groups`, never what they say: no agent can pass its own
+  words off as a norm. A session that
   neither uses koine nor gets messages does not hear until it does.
 - What you tell an agent live goes before a norm.
 - Norms nobody has confirmed for 30 days come up together, at most once every
