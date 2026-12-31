@@ -3,7 +3,10 @@
 // panel from disk in front of koined, so a panel change needs no rebuild,
 // and fails if any call the panel makes gets a 4xx or 5xx.
 //
-//   node scripts/panel-week/check.mjs [--day-after] [--out DIR]
+//   node scripts/panel-week/check.mjs [--day-after] [--out DIR] [--db DIR/koined.db]
+//
+// With --db, a minute after Clear three new requests arrive (one of them a
+// command just cleared), written straight into the database.
 //
 // CHROME picks the browser. Screenshots and the calls go to --out
 // (default: a temporary folder). Data is invented.
@@ -16,6 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 const dayAfter = args.includes("--day-after");
+const DB = args.includes("--db") ? args[args.indexOf("--db") + 1] : null;
 const OUT = args.includes("--out") ? args[args.indexOf("--out") + 1] : mkdtempSync(`${tmpdir()}/panel-week-`);
 mkdirSync(OUT, { recursive: true });
 const WEB = fileURLToPath(new URL("../../crates/koined/web/", import.meta.url));
@@ -39,7 +43,16 @@ const target = await (await fetch(`http://${new URL(wsUrl).host}/json/new?about:
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((ok) => { ws.onopen = ok; });
 let k = 0; const wait = new Map(); const errors = [];
-ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id) { wait.get(m.id)(m); wait.delete(m.id); } else if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); };
+// Every call the panel makes, with its status.
+const methods = new Map(); const calls = [];
+ws.onmessage = (e) => {
+  const m = JSON.parse(e.data);
+  if (m.id) { wait.get(m.id)(m); wait.delete(m.id); return; }
+  if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+  if (m.method === "Network.requestWillBeSent") methods.set(m.params.requestId, m.params.request.method);
+  if (m.method === "Network.responseReceived" && m.params.response.url.includes("/api/")) calls.push([methods.get(m.params.requestId) || "GET", m.params.response.url, m.params.response.status]);
+};
+process.on("exit", () => { try { chrome.kill(); } catch {} });
 const cdp = (method, params = {}) => new Promise((ok) => { wait.set(++k, ok); ws.send(JSON.stringify({ id: k, method, params })); });
 const js = async (expression) => { const r = (await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true })).result; if (r.exceptionDetails) throw new Error(`${expression.slice(0, 80)}: ${r.exceptionDetails.exception?.description}`); return r.result.value; };
 const until = async (c, ms = 10000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(c)) return; await sleep(40); } throw new Error(`never: ${c}`); };
@@ -49,8 +62,8 @@ const press = (text) => js(`[...document.querySelectorAll("#view-confirmations b
 
 await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 await cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
-// Every call the panel makes, with its status.
-await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `window.__calls = []; const f = window.fetch; window.fetch = async (u, o = {}) => { const r = await f(u, o); window.__calls.push([(o.method || "GET"), String(u), r.status]); return r; };` });
+await cdp("Runtime.enable");
+await cdp("Network.enable");
 await cdp("Page.navigate", { url: `http://localhost:${PORT}/` });
 await until(`document.readyState === "complete"`);
 
@@ -96,11 +109,26 @@ await tap(`[data-view="confirmations"]`);
 await until(`document.querySelectorAll("#confirm-list .confirm-row").length > 0 || !document.querySelector("#confirm-none").hidden`, 20000);
 report.open_ms = Date.now() - t0;
 report.today = await facts();
+report.unseen_api = await js(`fetch("/api/v1/admin/confirmations/unseen").then((r) => r.json())`);
+report.unseen_state = await js(`state.unseen.size`);
 await shot(`${dayAfter ? "day-after" : "fresh"}-1-today`);
 report.week_ms = await loaded("7");
 report.week = await facts();
 await shot(`${dayAfter ? "day-after" : "fresh"}-2-week`);
 report.today_ms = await loaded("1");
+// The notice's buttons, where there is a notice.
+if (await js(`!!document.querySelector("#view-confirmations .unseen")`)) {
+  await js(`[...document.querySelectorAll("#view-confirmations .unseen button")].find((b) => b.textContent.startsWith("Send them")).click()`);
+  await until(`document.querySelector("#confirm-dialog").open`);
+  report.send_them_asks = await js(`document.querySelector("#confirm-text").textContent`);
+  await js(`document.querySelector("#confirm-dialog").close()`);
+  await js(`[...document.querySelectorAll("#view-confirmations .unseen button")].find((b) => b.textContent === "Look at them").click()`);
+  await sleep(1200);
+  report.look_at_them = await js(`document.querySelector("#confirm-agent").value`);
+  await js(`document.querySelector("#confirm-agent").value = ""`);
+  await loaded("1");
+}
+
 if (!dayAfter) {
   await press("Clear");
   await until(`document.querySelector("#flash")?.innerText.includes("Undo")`);
@@ -112,6 +140,24 @@ if (!dayAfter) {
   report.undone_rows = (await facts()).rows;
   await press("Clear");
   await sleep(1200);
+  if (DB) {
+    const { execFileSync } = await import("node:child_process");
+    execFileSync("python3", ["-c", `
+import json, sqlite3, uuid
+from datetime import datetime, timezone, timedelta
+c = sqlite3.connect(${JSON.stringify(DB)}); now = datetime.now(timezone.utc)
+for i, (a, cmd) in enumerate([("bluff", "npm run build"), ("lamp", "docker logs --tail 200 koine-koined-1"), ("mesa", "pnpm test")]):
+    at = now - timedelta(seconds=3 - i)
+    d = {"id": "cf-" + uuid.uuid4().hex, "agent": "team:" + a, "at": at.isoformat(), "client": "codex", "host": "station", "cwd": "/srv/work/x",
+         "tool": "Bash", "command": cmd, "group": cmd, "forms": [], "risky": False, "why": "no_rule", "outcome": "approved",
+         "decided_by": "admin", "ended_at": (at + timedelta(seconds=2)).isoformat()}
+    c.execute("INSERT INTO confirmations (id, agent, at, not_managed, doc) VALUES (?, ?, ?, 0, ?)", (d["id"], d["agent"], d["at"], json.dumps(d)))
+c.commit()`]);
+    await js(`loadConfirmations()`);
+    await sleep(1200);
+    report.a_minute_after = await facts();
+    await shot("fresh-3b-a-minute-after");
+  }
   // Done on the newest row that is over, then the cleared ones shown again.
   const done = await js(`(() => { const b = [...document.querySelectorAll("#confirm-list .confirm-row button")].find((x) => x.textContent === "Done"); if (b) b.click(); return !!b; })()`);
   report.done_offered = done;
@@ -121,17 +167,6 @@ if (!dayAfter) {
   await shot("fresh-4-show-cleared");
   await loaded("1");
 }
-// The notice's buttons, where there is a notice.
-if (await js(`!!document.querySelector("#view-confirmations .unseen")`)) {
-  await js(`[...document.querySelectorAll("#view-confirmations .unseen button")].find((b) => b.textContent.startsWith("Send them")).click()`);
-  await until(`document.querySelector("#confirm-dialog").open`);
-  report.send_them_asks = await js(`document.querySelector("#confirm-text").textContent`);
-  await js(`document.querySelector("#confirm-dialog").close()`);
-  await js(`[...document.querySelectorAll("#view-confirmations .unseen button")].find((b) => b.textContent === "Look at them").click()`);
-  await sleep(1200);
-  report.look_at_them = await js(`document.querySelector("#confirm-agent").value`);
-}
-const calls = await js(`window.__calls`);
 const seen = new Map();
 for (const [method, url, status] of calls) {
   const u = new URL(url, "http://x");

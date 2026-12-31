@@ -74,7 +74,8 @@ for a, (client, host, cwd, share, managed_h) in AGENTS.items():
             doc.update(outcome="denied", decided_by="admin", ended_at=(at + timedelta(seconds=random.randint(5, 60))).isoformat(),
                        expires_at=(at + timedelta(minutes=5)).isoformat())
         elif r < 0.85:
-            doc.update(outcome="in_client", left="not_managed" if random.random() < 0.5 else "not_reviewed")
+            # Managed: stayed in its client for another reason.
+            doc.update(outcome="in_client", left=random.choice(["not_reviewed", "too_long", "unavailable"]))
         else:
             # Nobody answered: still recorded as waiting, its time over.
             doc.update(outcome="waiting", expires_at=(at + timedelta(minutes=5)).isoformat(), not_run=random.random() < 0.5)
