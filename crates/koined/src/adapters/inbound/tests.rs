@@ -440,6 +440,26 @@ impl crate::ports::ConfirmationStore for ConfirmationsOf {
     {
         (**self).readers()
     }
+    fn save_clear(
+        &self,
+        clear: &crate::domain::confirmation::ConfirmationClear,
+    ) -> Result<(), crate::ports::StoreError> {
+        (**self).save_clear(clear)
+    }
+    fn remove_clear(&self, id: &str) -> Result<bool, crate::ports::StoreError> {
+        (**self).remove_clear(id)
+    }
+    fn clears(
+        &self,
+    ) -> Result<Vec<crate::domain::confirmation::ConfirmationClear>, crate::ports::StoreError> {
+        (**self).clears()
+    }
+    fn quiet_of(
+        &self,
+        agent: &str,
+    ) -> Result<Option<(chrono::DateTime<chrono::Utc>, bool)>, crate::ports::StoreError> {
+        (**self).quiet_of(agent)
+    }
     fn unseen_confirmations(
         &self,
         since: chrono::DateTime<chrono::Utc>,

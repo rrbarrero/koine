@@ -16,7 +16,7 @@ use crate::app::waiting::Stopped;
 use crate::domain::agent::Agent;
 use crate::domain::attachment::StoredAttachment;
 use crate::domain::audit::AuditEvent;
-use crate::domain::confirmation::{Confirmation, ConfirmationReader};
+use crate::domain::confirmation::{Confirmation, ConfirmationClear, ConfirmationReader};
 use crate::domain::device::Device;
 use crate::domain::favorite::Favorite;
 use crate::domain::host_label::HostLabel;
@@ -590,6 +590,26 @@ pub trait ConfirmationStore: Send + Sync {
     /// The agents that may read the record.
     fn readers(&self) -> Result<Vec<ConfirmationReader>, StoreError> {
         Err(StoreError::Backend("readers are not kept here".into()))
+    }
+    /// Keeps a clear.
+    fn save_clear(&self, clear: &ConfirmationClear) -> Result<(), StoreError> {
+        let _ = clear;
+        Err(StoreError::Backend("clears are not kept here".into()))
+    }
+    /// Undoes one; whether it was there.
+    fn remove_clear(&self, id: &str) -> Result<bool, StoreError> {
+        let _ = id;
+        Err(StoreError::Backend("clears are not kept here".into()))
+    }
+    /// Every clear kept, oldest first.
+    fn clears(&self) -> Result<Vec<ConfirmationClear>, StoreError> {
+        Ok(Vec::new())
+    }
+    /// From when `agent`'s confirmations that stay in its client are told,
+    /// and whether that is hidden.
+    fn quiet_of(&self, agent: &str) -> Result<Option<(DateTime<Utc>, bool)>, StoreError> {
+        let _ = agent;
+        Ok(None)
     }
 }
 

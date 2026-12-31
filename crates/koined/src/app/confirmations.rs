@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use super::live::LiveCards;
-use crate::domain::confirmation::{Confirmation, Keep, Outcome, suggest};
+use crate::domain::confirmation::{Confirmation, ConfirmationClear, Keep, Outcome, suggest};
 use crate::ports::{Clock, ConfirmationStore, StoreError};
 
 /// Most confirmations kept, whatever their age.
@@ -57,6 +57,35 @@ pub struct Filter {
     pub agent: Option<String>,
     /// Client.
     pub client: Option<String>,
+    /// With those the operator cleared, marked.
+    pub cleared: bool,
+}
+
+/// What the operator clears: the list as the screen read it.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ClearInput {
+    /// `mark` of the list read.
+    pub mark: i64,
+    /// `now` of the list read.
+    pub painted: DateTime<Utc>,
+    /// Its filter.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// Start of its period.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+    /// Its search.
+    #[serde(default)]
+    pub search: Option<String>,
+    /// One row: its tool and command, or its request when it has none.
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// The row's command, with `tool`.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// The row's request, for one with no command.
+    #[serde(default)]
+    pub request: Option<String>,
 }
 
 /// The record.
@@ -93,6 +122,10 @@ pub struct LogQuery {
     /// `newest` (default) or `repeated`.
     #[serde(default)]
     pub order: Option<String>,
+    /// With those the operator cleared from the panel (left out by
+    /// default).
+    #[serde(default)]
+    pub cleared: Option<bool>,
     /// Page, from 1.
     #[serde(default)]
     pub page: Option<usize>,
@@ -235,6 +268,7 @@ impl Confirmations {
             again: None,
             asked: None,
             reason: None,
+            seq: 0,
             cut: was_cut || request.truncated,
         };
         // A request sent twice is one, however it stands by now.
@@ -373,6 +407,7 @@ impl Confirmations {
             again: None,
             asked: None,
             reason: None,
+            seq: 0,
         })?;
         self.changed();
         Ok(())
@@ -424,6 +459,7 @@ impl Confirmations {
             again: None,
             asked: None,
             reason: None,
+            seq: 0,
             cut: false,
         };
         match self.save(entry) {
@@ -461,10 +497,81 @@ impl Confirmations {
     /// Agents whose confirmations stay in their client because the panel
     /// does not manage them, in the last day.
     pub fn unseen(&self) -> Result<Value, StoreError> {
-        let list = self
-            .store
-            .unseen_confirmations(self.clock.now() - Duration::days(1))?;
+        let since = self.clock.now() - Duration::days(1);
+        let mut list = self.store.unseen_confirmations(since)?;
+        // Clearing a list silences what it held.
+        let clears: Vec<ConfirmationClear> =
+            self.clears().into_iter().filter(|c| !c.is_row()).collect();
+        if !clears.is_empty() {
+            let mut kept = Vec::new();
+            for mut u in list {
+                if !clears
+                    .iter()
+                    .any(|c| c.agent.as_ref().is_none_or(|a| *a == u.agent))
+                {
+                    kept.push(u);
+                    continue;
+                }
+                let quiet = self.store.quiet_of(&u.agent)?;
+                let left: Vec<DateTime<Utc>> = self
+                    .store
+                    .confirmations(since, Some(&u.agent))?
+                    .into_iter()
+                    .filter(|c| c.left == Some(Left::NotManaged))
+                    .filter(|c| quiet.is_none_or(|(at, hidden)| !hidden && c.at > at))
+                    .filter(|c| !clears.iter().any(|k| k.hides(c)))
+                    .map(|c| c.at)
+                    .collect();
+                if let (Some(first), Some(last)) = (left.iter().min(), left.iter().max()) {
+                    u.count = u32::try_from(left.len()).unwrap_or(u32::MAX);
+                    u.first = *first;
+                    u.last = *last;
+                    kept.push(u);
+                }
+            }
+            list = kept;
+        }
         Ok(json!({ "unseen": list }))
+    }
+
+    /// The clears kept; none if they cannot be read.
+    fn clears(&self) -> Vec<ConfirmationClear> {
+        self.store.clears().unwrap_or_else(|e| {
+            tracing::warn!("could not read what was cleared: {e}");
+            Vec::new()
+        })
+    }
+
+    /// Hides what was over in the list the operator read, within its
+    /// filter, or one row of it. Returns its id, to undo it.
+    pub fn clear(&self, by: &str, input: ClearInput) -> Result<String, StoreError> {
+        let now = self.clock.now();
+        let text = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
+        let clear = ConfirmationClear {
+            id: format!("cc-{}", uuid::Uuid::new_v4().simple()),
+            at: now,
+            by: by.to_owned(),
+            painted: input.painted.min(now),
+            mark: input.mark,
+            agent: text(input.agent),
+            since: input.since,
+            search: text(input.search).map(|s| s.trim().to_owned()),
+            tool: input.tool,
+            command: input.command,
+            request: text(input.request),
+        };
+        self.store.save_clear(&clear)?;
+        self.changed();
+        Ok(clear.id)
+    }
+
+    /// Undoes a clear; whether there was one.
+    pub fn undo_clear(&self, id: &str) -> Result<bool, StoreError> {
+        let removed = self.store.remove_clear(id)?;
+        if removed {
+            self.changed();
+        }
+        Ok(removed)
     }
 
     fn read(&self, filter: &Filter) -> Result<Vec<Confirmation>, StoreError> {
@@ -563,6 +670,10 @@ impl Confirmations {
     /// `search` (any case), at most [`MAX_ALL`]; `total` counts them all.
     pub fn list(&self, filter: &Filter, search: &str) -> Result<Value, StoreError> {
         let mut all = self.read(filter)?;
+        if !filter.cleared {
+            let clears = self.clears();
+            all.retain(|c| !clears.iter().any(|k| k.hides(c)));
+        }
         let search = search.trim().to_lowercase();
         if !search.is_empty() {
             all.retain(|c| c.command.to_lowercase().contains(&search));
@@ -581,21 +692,53 @@ impl Confirmations {
     /// At most [`MAX_DISTINCT`] rows, the most recently asked; `more_rows` and
     /// `more_requests` count what is left out.
     pub fn grouped(&self, filter: &Filter, search: &str) -> Result<Value, StoreError> {
+        let now = self.clock.now();
         let mut all = self.read(filter)?;
+        // What the list could hold when read: clearing it hides no more.
+        let mark = all.iter().map(|c| c.seq).max().unwrap_or(0);
+        let clears = self.clears();
+        let last_clear = clears
+            .iter()
+            .filter(|k| {
+                !k.is_row()
+                    && k.agent
+                        .as_ref()
+                        .is_none_or(|a| filter.agent.as_ref() == Some(a))
+            })
+            .max_by_key(|k| k.at)
+            .map(|k| json!({ "id": k.id, "at": k.at }));
         let search = search.trim().to_lowercase();
         if !search.is_empty() {
             all.retain(|c| c.command.to_lowercase().contains(&search));
         }
         all.sort_by_key(|c| std::cmp::Reverse(c.at));
+        let key_of = |c: &Confirmation| {
+            if c.command.is_empty() {
+                c.id.clone()
+            } else {
+                format!("{}\u{0}{}\u{0}{}", c.agent, c.tool, c.command)
+            }
+        };
+        // Hidden ones, by row: when last cleared, so that one asked again
+        // since says so.
+        let mut cleared_at: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
+        let mut hidden: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for c in &all {
+            if let Some(k) = clears.iter().filter(|k| k.hides(c)).max_by_key(|k| k.at) {
+                hidden.insert(c.id.clone());
+                let e = cleared_at.entry(key_of(c)).or_insert(k.at);
+                *e = (*e).max(k.at);
+            }
+        }
+        let cleared_total = hidden.len();
+        if !filter.cleared {
+            all.retain(|c| !hidden.contains(&c.id));
+        }
         let total = all.len();
         let mut rows: Vec<(String, Vec<Confirmation>)> = Vec::new();
         let mut at: BTreeMap<String, usize> = BTreeMap::new();
         for c in all {
-            let key = if c.command.is_empty() {
-                c.id.clone()
-            } else {
-                format!("{}\u{0}{}\u{0}{}", c.agent, c.tool, c.command)
-            };
+            let key = key_of(&c);
             match at.get(&key) {
                 Some(&i) => rows[i].1.push(c),
                 None => {
@@ -609,7 +752,8 @@ impl Confirmations {
         rows.truncate(MAX_DISTINCT);
         let rows: Vec<Value> = rows
             .into_iter()
-            .map(|(_, times)| {
+            .map(|(key, times)| {
+                let again = cleared_at.get(&key).filter(|_| !filter.cleared);
                 let first = json!(times[0]);
                 let times: Vec<Value> = times
                     .iter()
@@ -620,15 +764,21 @@ impl Confirmations {
                             "cwd": t.cwd, "host": t.host, "asked": t.asked, "cut": t.cut,
                             "reason": t.reason,
                             "expires_at": t.expires_at,
+                            "cleared": hidden.contains(&t.id),
                         })
                     })
                     .collect();
-                json!({ "first": first, "times": times })
+                let mut row = json!({ "first": first, "times": times });
+                if let Some(at) = again {
+                    row["again_since_cleared"] = json!(at);
+                }
+                row
             })
             .collect();
         Ok(json!({
             "keep": self.keep, "days_kept": self.days, "total": total, "rows": rows,
             "more_rows": more_rows, "more_requests": more_requests,
+            "mark": mark, "now": now, "cleared": cleared_total, "last_clear": last_clear,
         }))
     }
 
@@ -726,6 +876,7 @@ impl Confirmations {
             days: Some(days.max(1)),
             agent: agent.clone(),
             client: None,
+            cleared: query.cleared.unwrap_or(false),
         };
         let mut all = self.grouped(&filter, query.text.as_deref().unwrap_or(""))?;
         let rows = all["rows"]
@@ -1230,6 +1381,141 @@ mod tests {
                 .iter()
                 .any(|e| e.action == crate::domain::audit::AuditAction::ConfirmationReaderGranted)
         );
+    }
+
+    #[test]
+    fn clearing_hides_only_what_the_screen_had_and_over_and_can_be_undone() {
+        use crate::adapters::outbound::sqlite::SqliteStore;
+        use crate::ports::Store;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteStore::open(&dir.path().join("k.db")).unwrap());
+        let clock = Arc::new(crate::testing::FakeClock::new());
+        let now = clock.now();
+        store
+            .create_namespace(agent().namespace(), "", now)
+            .unwrap();
+        store
+            .insert_agent(&crate::domain::agent::Agent {
+                identity: agent(),
+                token_id: "t".into(),
+                token_hash: "h".into(),
+                generation: 1,
+                public_key: None,
+                enabled: true,
+                created_at: now,
+                machine: None,
+            })
+            .unwrap();
+        let record = Confirmations::new(store, clock.clone(), Arc::default(), Keep::Full, 30);
+        let id = |s: &str| MessageId::parse(s).unwrap();
+        let commands = |v: &Value| -> Vec<String> {
+            v["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["first"]["command"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        for (i, command) in ["make check", "ls a", "make check"].iter().enumerate() {
+            record.requested(&request(&format!("r{i}"), command));
+            record.decided(&id(&format!("r{i}")), true, "admin", None);
+            clock.advance(Duration::seconds(10));
+        }
+        // Waiting for an answer, for an hour.
+        let waiting = |id: &str, command: &str| ApprovalRequest {
+            expires_at: clock.now() + Duration::hours(1),
+            ..request(id, command)
+        };
+        record.requested(&waiting("w1", "rm -rf build"));
+        clock.advance(Duration::seconds(1));
+        record.requested(&waiting("w2", "cargo publish"));
+        let painted = record.grouped(&Filter::default(), "").unwrap();
+        assert_eq!(
+            commands(&painted),
+            ["cargo publish", "rm -rf build", "make check", "ls a"]
+        );
+        // Between painting and the tap: one ends, a new one comes.
+        clock.advance(Duration::seconds(5));
+        record.decided(&id("w2"), false, "admin", None);
+        record.requested(&request("r9", "git status"));
+        record.decided(&id("r9"), true, "admin", None);
+        let cleared = record
+            .clear(
+                "admin",
+                ClearInput {
+                    mark: painted["mark"].as_i64().unwrap(),
+                    painted: painted["now"].as_str().unwrap().parse().unwrap(),
+                    ..ClearInput::default()
+                },
+            )
+            .unwrap();
+        let after = record.grouped(&Filter::default(), "").unwrap();
+        assert_eq!(
+            commands(&after),
+            ["git status", "cargo publish", "rm -rf build"],
+            "the new one, the one that ended after painting and the waiting one stay"
+        );
+        assert_eq!(after["cleared"], 3);
+        assert_eq!(after["last_clear"]["id"], cleared.as_str());
+        // Shown again on request, marked.
+        let all = record
+            .grouped(
+                &Filter {
+                    cleared: true,
+                    ..Filter::default()
+                },
+                "",
+            )
+            .unwrap();
+        assert_eq!(all["total"], 6);
+        let make = all["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["first"]["command"] == "make check")
+            .unwrap();
+        assert!(
+            make["times"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["cleared"] == true)
+        );
+        // Done on one row; the same asked later is a new row that says so.
+        let list = record.grouped(&Filter::default(), "").unwrap();
+        record
+            .clear(
+                "admin",
+                ClearInput {
+                    mark: list["mark"].as_i64().unwrap(),
+                    painted: list["now"].as_str().unwrap().parse().unwrap(),
+                    tool: Some("run_command".into()),
+                    command: Some("git status".into()),
+                    ..ClearInput::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            commands(&record.grouped(&Filter::default(), "").unwrap()),
+            ["cargo publish", "rm -rf build"]
+        );
+        clock.advance(Duration::seconds(5));
+        record.requested(&request("r10", "make check"));
+        record.decided(&id("r10"), true, "admin", None);
+        let again = record.grouped(&Filter::default(), "").unwrap();
+        let row = &again["rows"][0];
+        assert_eq!(row["first"]["command"], "make check");
+        assert_eq!(
+            row["times"].as_array().unwrap().len(),
+            1,
+            "counted from then"
+        );
+        assert!(row["again_since_cleared"].is_string(), "{row}");
+        // Undo: back as it was.
+        assert!(record.undo_clear(&cleared).unwrap());
+        let undone = record.grouped(&Filter::default(), "").unwrap();
+        assert!(commands(&undone).contains(&"ls a".to_owned()));
+        assert!(!record.undo_clear(&cleared).unwrap());
     }
 
     #[test]

@@ -41,9 +41,11 @@ impl Confirmations {
         let now = self.clock.now();
         let since = now - Duration::days(self.days);
         let mut open = Vec::new();
+        let clears = self.clears();
         for c in self.store.waiting_confirmations(since, agent)? {
             let c = c.at_time(now);
-            if c.outcome != Outcome::Expired {
+            // Cleared: the operator decided about it, its mark goes too.
+            if c.outcome != Outcome::Expired || clears.iter().any(|k| k.hides(&c)) {
                 continue;
             }
             if let Some(again) = &c.again {
@@ -319,6 +321,7 @@ mod tests {
             again: None,
             asked: None,
             reason: None,
+            seq: 0,
             cut: false,
         };
         let text = retry_text(&c);

@@ -46,6 +46,11 @@ pub fn routes() -> Router<Arc<PublicState>> {
             "/api/v1/admin/confirmations/fix",
             post(fix).layer(DefaultBodyLimit::max(MAX_FIX_BODY)),
         )
+        .route("/api/v1/admin/confirmations/clear", post(clear))
+        .route(
+            "/api/v1/admin/confirmations/clear/{id}",
+            axum::routing::delete(undo_clear),
+        )
         .route("/api/v1/admin/confirmations/readers", get(readers))
         .route(
             "/api/v1/admin/confirmations/readers/{agent}",
@@ -117,6 +122,9 @@ pub struct Asked {
     /// `true` or `1`.
     #[serde(default, deserialize_with = "flag")]
     rows: bool,
+    /// With those the operator cleared, marked. `true` or `1`.
+    #[serde(default, deserialize_with = "flag")]
+    cleared: bool,
 }
 
 /// A yes in a query string: `true` or `1`, as a browser may send it.
@@ -137,6 +145,7 @@ impl Asked {
             days: self.days,
             agent: some(&self.agent),
             client: some(&self.client),
+            cleared: self.cleared,
         }
     }
 }
@@ -408,6 +417,42 @@ async fn fix(
         .asked_to_fix(&input.ids, &input.to, &admin.username)
     {
         Ok(_) => no_store(StatusCode::NO_CONTENT),
+        Err(e) => failed(&e),
+    }
+}
+
+/// `POST /api/v1/admin/confirmations/clear`: hides what was over in the
+/// list the operator read, or one row of it.
+async fn clear(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    input: Result<Json<crate::app::confirmations::ClearInput>, JsonRejection>,
+) -> Response {
+    let admin = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    let Json(input) = match input {
+        Ok(i) => i,
+        Err(e) => return error(e.status(), e.body_text()),
+    };
+    match state.confirmations.clear(&admin.username, input) {
+        Ok(id) => no_store(Json(serde_json::json!({ "id": id }))),
+        Err(e) => failed(&e),
+    }
+}
+
+async fn undo_clear(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, true).await {
+        return admin_error(&e);
+    }
+    match state.confirmations.undo_clear(&id) {
+        Ok(true) => no_store(StatusCode::NO_CONTENT),
+        Ok(false) => error(StatusCode::NOT_FOUND, "nothing to undo"),
         Err(e) => failed(&e),
     }
 }

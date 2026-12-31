@@ -6,7 +6,7 @@ use koine_protocol::confirmation::Left;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::sqlite::{backend, parse_ts, ts};
-use crate::domain::confirmation::{Confirmation, ConfirmationReader};
+use crate::domain::confirmation::{Confirmation, ConfirmationClear, ConfirmationReader};
 use crate::ports::{StoreError, UnseenConfirmations};
 
 /// Tables. `confirmation_quiet` says from when an agent's confirmations
@@ -36,6 +36,64 @@ CREATE TABLE confirmation_readers (
     granted_by  TEXT NOT NULL
 );
 ";
+
+/// What the operator cleared from the lists.
+pub(super) const CLEARS_MIGRATION: &str = r"
+CREATE TABLE confirmation_clears (
+    id          TEXT PRIMARY KEY,
+    at          TEXT NOT NULL,
+    doc         TEXT NOT NULL
+);
+";
+
+pub(super) fn save_clear(c: &Connection, clear: &ConfirmationClear) -> Result<(), StoreError> {
+    let doc = serde_json::to_string(clear).map_err(backend)?;
+    c.execute(
+        "INSERT INTO confirmation_clears (id, at, doc) VALUES (?1, ?2, ?3)",
+        params![clear.id, ts(clear.at), doc],
+    )
+    .map_err(backend)?;
+    Ok(())
+}
+
+pub(super) fn remove_clear(c: &Connection, id: &str) -> Result<bool, StoreError> {
+    Ok(
+        c.execute("DELETE FROM confirmation_clears WHERE id = ?1", [id])
+            .map_err(backend)?
+            > 0,
+    )
+}
+
+pub(super) fn clears(c: &Connection) -> Result<Vec<ConfirmationClear>, StoreError> {
+    let mut stmt = c
+        .prepare_cached("SELECT doc FROM confirmation_clears ORDER BY at, id")
+        .map_err(backend)?;
+    let docs = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(backend)?;
+    docs.map(|d| serde_json::from_str(&d.map_err(backend)?).map_err(backend))
+        .collect()
+}
+
+pub(super) fn quiet_of(
+    c: &Connection,
+    agent: &str,
+) -> Result<Option<(DateTime<Utc>, bool)>, StoreError> {
+    c.query_row(
+        "SELECT since, hidden FROM confirmation_quiet WHERE agent = ?1",
+        [agent],
+        |r| Ok((parse_ts(&r.get::<_, String>(0)?)?, r.get::<_, bool>(1)?)),
+    )
+    .optional()
+    .map_err(backend)
+}
+
+/// A confirmation's document, with its place in the order received.
+fn with_seq(seq: i64, doc: &str) -> Result<Confirmation, StoreError> {
+    let mut c: Confirmation = serde_json::from_str(doc).map_err(backend)?;
+    c.seq = seq;
+    Ok(c)
+}
 
 pub(super) fn grant_reader(c: &Connection, r: &ConfirmationReader) -> Result<(), StoreError> {
     c.execute(
@@ -92,12 +150,14 @@ pub(super) fn save(c: &Connection, new: &Confirmation) -> Result<(), StoreError>
 }
 
 pub(super) fn get(c: &Connection, id: &str) -> Result<Option<Confirmation>, StoreError> {
-    c.query_row("SELECT doc FROM confirmations WHERE id = ?1", [id], |r| {
-        r.get::<_, String>(0)
-    })
+    c.query_row(
+        "SELECT rowid, doc FROM confirmations WHERE id = ?1",
+        [id],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+    )
     .optional()
     .map_err(backend)?
-    .map(|doc| serde_json::from_str(&doc).map_err(backend))
+    .map(|(seq, doc)| with_seq(seq, &doc))
     .transpose()
 }
 
@@ -109,23 +169,31 @@ pub(super) fn since(
 ) -> Result<Vec<Confirmation>, StoreError> {
     let mut stmt = c
         .prepare_cached(
-            "SELECT doc FROM confirmations WHERE at >= ?1 AND (?2 IS NULL OR agent = ?2)
+            "SELECT rowid, doc FROM confirmations WHERE at >= ?1 AND (?2 IS NULL OR agent = ?2)
              AND (NOT ?3 OR json_extract(doc, '$.outcome') = 'waiting')
              ORDER BY at DESC, id",
         )
         .map_err(backend)?;
     let docs = stmt
         .query_map(params![ts(since), agent, waiting], |r| {
-            r.get::<_, String>(0)
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })
         .map_err(backend)?;
-    docs.map(|d| serde_json::from_str(&d.map_err(backend)?).map_err(backend))
-        .collect()
+    docs.map(|d| {
+        let (seq, doc) = d.map_err(backend)?;
+        with_seq(seq, &doc)
+    })
+    .collect()
 }
 
 pub(super) fn prune(c: &Connection, before: DateTime<Utc>, max: u32) -> Result<(), StoreError> {
     c.execute("DELETE FROM confirmations WHERE at < ?1", [ts(before)])
         .map_err(backend)?;
+    c.execute(
+        "DELETE FROM confirmation_clears WHERE at < ?1",
+        [ts(before)],
+    )
+    .map_err(backend)?;
     c.execute(
         "DELETE FROM confirmations WHERE id IN
             (SELECT id FROM confirmations ORDER BY at DESC, id LIMIT -1 OFFSET ?1)",

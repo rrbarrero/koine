@@ -45,7 +45,7 @@ use super::sqlite_reserves;
 use super::sqlite_stopped;
 use super::sqlite_tasks;
 use crate::domain::approval::ApprovalStatus;
-use crate::domain::confirmation::{Confirmation, ConfirmationReader};
+use crate::domain::confirmation::{Confirmation, ConfirmationClear, ConfirmationReader};
 use crate::domain::proposal::{Before, Change, Proposal, Role, State};
 use koine_protocol::approval::{ApprovalManagement, ApprovalRequest, SignedApproval};
 
@@ -228,6 +228,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_approvals::CLEARING_MIGRATION,
     sqlite_confirmations::READERS_MIGRATION,
     sqlite_stopped::MIGRATION,
+    sqlite_confirmations::CLEARS_MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -685,6 +686,22 @@ impl ConfirmationStore for SqliteStore {
 
     fn readers(&self) -> Result<Vec<ConfirmationReader>, StoreError> {
         self.with(|c| sqlite_confirmations::readers(c))
+    }
+
+    fn save_clear(&self, clear: &ConfirmationClear) -> Result<(), StoreError> {
+        self.with(|c| sqlite_confirmations::save_clear(c, clear))
+    }
+
+    fn remove_clear(&self, id: &str) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_confirmations::remove_clear(c, id))
+    }
+
+    fn clears(&self) -> Result<Vec<ConfirmationClear>, StoreError> {
+        self.with(|c| sqlite_confirmations::clears(c))
+    }
+
+    fn quiet_of(&self, agent: &str) -> Result<Option<(DateTime<Utc>, bool)>, StoreError> {
+        self.with(|c| sqlite_confirmations::quiet_of(c, agent))
     }
 }
 

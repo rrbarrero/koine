@@ -437,7 +437,7 @@
             <button type="button" data-order="repeated" aria-pressed="false">Most repeated</button>
           </div>
           <div class="confirm-filter-row">
-            <select id="confirm-window" class="select w-auto" aria-label="Period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
+            <select id="confirm-window" class="select w-auto" aria-label="Period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="cleared">Show cleared</option></select>
             <select id="confirm-agent" class="select w-auto min-w-0 max-w-full" aria-label="Agent"><option value="">All agents</option></select>
             <button id="confirm-search-open" type="button" class="btn confirm-search-open" data-variant="outline" aria-label="Search the commands" aria-expanded="false" title="Search the commands"><svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></button>
             <input id="confirm-search" class="input confirm-search" type="search" placeholder="Search the commands" aria-label="Search the commands" autocomplete="off" spellcheck="false">
@@ -446,6 +446,7 @@
         <div class="confirm-list-actions">
           <button id="confirm-unanswered-filter" type="button" class="confirm-filter-line" aria-pressed="false" hidden></button>
           <button id="confirm-send-list" type="button" class="btn" data-variant="outline" data-size="sm">Send this list to an agent</button>
+          <button id="confirm-clear" type="button" class="btn" data-variant="outline" data-size="sm">Clear</button>
           <button id="confirm-copy-list" type="button" class="btn max-md:hidden" data-variant="ghost" data-size="sm">Copy the list</button>
         </div>
         <ul id="confirm-list" class="grid gap-2" aria-label="Requests to confirm"></ul>

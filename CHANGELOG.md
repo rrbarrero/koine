@@ -8,6 +8,19 @@ uses [semantic versioning](https://semver.org/).
 
 ### Added
 
+- Requests: **Clear**, beside "Send this list to an agent", hides what is
+  over in the list as it was painted, within its filter (agent, period,
+  search), in one tap with Undo. What waits stays; what nobody answered
+  goes too, with its mark. A request that arrives or ends after the list
+  was painted is not cleared. **Done** on a row hides that command; asked
+  again later, it comes back as a new row that says "Asked again since you
+  cleared it". Cleared ones stay in the record: "Show cleared" in the
+  period menu brings them back, and the empty list says when it was
+  cleared. Kept in koined, so the phone and the computer show the same.
+  `confirmation_log` leaves the cleared out unless asked (`cleared: true`).
+  The notice of requests that stayed on an agent's machine counts only
+  what was not cleared. One new migration: `confirmation_clears`.
+
 - koined, the panel and the notifications tell you when an agent may be
   stuck: it has left messages unread for 10 minutes (30 if it keeps calling
   koine's tools). The notice says since when and opens the agent's terminal

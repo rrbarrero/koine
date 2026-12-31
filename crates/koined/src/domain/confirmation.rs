@@ -118,6 +118,72 @@ pub struct Confirmation {
     /// The operator asked an agent to make it stop asking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<FixAsked>,
+    /// Its place in the order the record received them; kept by the store,
+    /// not in the document.
+    #[serde(skip)]
+    pub seq: i64,
+}
+
+/// The operator cleared what was over in a list: what the screen showed,
+/// within its filter. Hides, never deletes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmationClear {
+    /// `cc-…`.
+    pub id: String,
+    /// When it was cleared.
+    pub at: DateTime<Utc>,
+    /// Administrator.
+    pub by: String,
+    /// When the list it cleared was read.
+    pub painted: DateTime<Utc>,
+    /// The last confirmation that list could hold ([`Confirmation::seq`]).
+    pub mark: i64,
+    /// Only this agent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Only those asked from then (the period on screen).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<DateTime<Utc>>,
+    /// Only those whose command holds this (any case).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    /// One row: this tool and command exactly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// With `tool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// One row with no command: this request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+}
+
+impl ConfirmationClear {
+    /// Whether it is one row's ("Done"), not a whole list's.
+    pub fn is_row(&self) -> bool {
+        self.command.is_some() || self.request.is_some()
+    }
+
+    /// Whether it hides `c`: one the list could show, over by the time it
+    /// was read, within its filter. What waits never goes.
+    pub fn hides(&self, c: &Confirmation) -> bool {
+        if c.seq > self.mark || c.outcome == Outcome::Waiting {
+            return false;
+        }
+        let over = c
+            .ended_at
+            .or(c.expires_at)
+            .is_none_or(|end| end <= self.painted);
+        over && self.agent.as_ref().is_none_or(|a| *a == c.agent)
+            && self.since.is_none_or(|s| c.at >= s)
+            && self
+                .search
+                .as_ref()
+                .is_none_or(|q| c.command.to_lowercase().contains(&q.to_lowercase()))
+            && self.tool.as_ref().is_none_or(|t| *t == c.tool)
+            && self.command.as_ref().is_none_or(|k| *k == c.command)
+            && self.request.as_ref().is_none_or(|r| *r == c.id)
+    }
 }
 
 /// An agent the operator let read the whole record, since when and by
@@ -334,6 +400,7 @@ mod tests {
             again: None,
             asked: None,
             reason: None,
+            seq: 0,
             cut: false,
         }
     }

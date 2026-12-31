@@ -120,9 +120,9 @@ function fmtTime(iso) {
   return isNaN(d) ? iso : d.toLocaleString();
 }
 
-function flash(message, isError) {
+function flash(message, isError, undo = null) {
   const f = $("flash");
-  f.textContent = message;
+  f.replaceChildren(message, ...(undo ? [" ", el("button", { type: "button", class: "confirm-link", text: "Undo", onclick: () => { f.hidden = true; undo(); } })] : []));
   if (isError) f.dataset.variant = "destructive"; else delete f.dataset.variant;
   f.hidden = false;
   clearTimeout(flash.timer);
@@ -6852,7 +6852,9 @@ let confirmOnlyUnanswered = false;
 
 function confirmationsQuery() {
   // Counted over the whole period by koined (an older one sends the list).
-  const q = new URLSearchParams({ days: $("confirm-window").value, rows: "true" });
+  const showCleared = $("confirm-window").value === "cleared";
+  const q = new URLSearchParams({ days: showCleared ? "30" : $("confirm-window").value, rows: "true" });
+  if (showCleared) q.set("cleared", "true");
   if ($("confirm-agent").value) q.set("agent", $("confirm-agent").value);
   if ($("confirm-search").value.trim()) q.set("q", $("confirm-search").value.trim());
   return q;
@@ -6909,7 +6911,7 @@ function renderConfirmations() {
   const all = confirmAll;
   if (!all) return;
   // Each time keeps what the row's newest has, with what was its own.
-  const grouped = all.rows ? all.rows.map((r) => ({ first: r.first, times: r.times.map((t) => ({ ...r.first, ...t })) })) : null;
+  const grouped = all.rows ? all.rows.map((r) => ({ first: r.first, again: r.again_since_cleared, times: r.times.map((t) => ({ ...r.first, ...t })) })) : null;
   const list = grouped ? grouped.flatMap((r) => r.times) : all.confirmations || [];
   // Those nobody answered are in the list too, even if older than the period.
   const ids = new Set(list.map((c) => c.id));
@@ -6942,7 +6944,15 @@ function renderConfirmations() {
   $("confirm-list").replaceChildren(...items);
   const searching = $("confirm-search").value.trim();
   $("confirm-none").hidden = rows.length > 0 || all.keep === "off";
-  $("confirm-none").textContent = searching ? "No request in this time has that in its command." : "Nobody asked you to confirm anything in this time.";
+  $("confirm-none").replaceChildren(searching ? "No request in this time has that in its command."
+    : all.last_clear && $("confirm-window").value !== "cleared"
+      ? `Nothing new since you cleared the list ${atTime(all.last_clear.at)}. `
+      : "Nobody asked you to confirm anything in this time.",
+    ...(!searching && all.last_clear && $("confirm-window").value !== "cleared"
+      ? [el("button", { type: "button", class: "confirm-link", text: "Show cleared", onclick: () => { $("confirm-window").value = "cleared"; loadConfirmations(); } })] : []));
+  // What is over and could go; the waiting stay.
+  $("confirm-clear").hidden = $("confirm-window").value === "cleared" || !all.rows;
+  $("confirm-clear").disabled = !rows.some((r) => r.times.some((t) => t.outcome !== "waiting"));
   $("confirm-off").hidden = all.keep !== "off";
   $("confirm-gaps").textContent = `Not in this list: ${notInRecord()}`;
   $("confirm-send-list").disabled = rows.length === 0;
@@ -7063,6 +7073,8 @@ function confirmRow(row) {
       el("p", { class: "text-sm", "data-outcome": c.outcome, text: ended }),
       commandBlock(c),
       el("p", { class: "text-muted-foreground text-sm", text: whyItAsked(c) }),
+      row.again ? el("p", { class: "confirm-asked", text: `Asked again since you cleared it ${atTime(row.again)}.` }) : null,
+      row.times.every((t) => t.cleared) ? el("p", { class: "text-muted-foreground text-xs", text: "Cleared." }) : null,
       asked ? el("p", { class: "confirm-asked" },
         `You asked ${agentLabel(asked.to)} to fix this at ${whenShort(asked.at)}. `,
         el("button", { type: "button", class: "confirm-link", text: "Open the chat", onclick: () => { showView("chats"); openChat(asked.to); } })) : null,
@@ -7072,6 +7084,7 @@ function confirmRow(row) {
         copyButton(c),
         // Next to Approve and Deny it would be one choice too many.
         c.outcome === "waiting" ? null : button(asked ? "Ask again" : "Ask an agent to fix it", () => openFix([row])),
+        c.outcome === "waiting" || row.times.every((t) => t.cleared) || !confirmAll?.rows ? null : button("Done", () => doneWithRow(row), "ghost"),
         repeat || null),
       timesList || null));
 }
@@ -7299,6 +7312,46 @@ async function sendList(to, btn) {
 }
 
 $("confirm-send-list").addEventListener("click", openSendList);
+
+// Hides what is over in the list as it was painted, within its filter:
+// one that came or ended after that stays. Kept in koined; Undo puts it
+// back, and "Show cleared" shows it.
+async function clearRequests(scope, done) {
+  const all = confirmAll;
+  if (!all?.rows) return;
+  let id;
+  try {
+    ({ id } = await api("POST", "/api/v1/admin/confirmations/clear", { mark: all.mark, painted: all.now, ...scope }));
+  } catch (e) { if (e.status !== 401) flash(`Not done: ${e.message}`, true); return; }
+  flash(done, false, async () => {
+    try { await api("DELETE", `/api/v1/admin/confirmations/clear/${encodeURIComponent(id)}`); } catch (e) { if (e.status !== 401) flash(`Not undone: ${e.message}`, true); }
+    afterClear();
+  });
+  afterClear();
+}
+
+function afterClear() {
+  loadConfirmations();
+  loadUnanswered();
+  loadUnseen();
+}
+
+$("confirm-clear").addEventListener("click", () => {
+  const days = Number($("confirm-window").value) || 1;
+  const agent = $("confirm-agent").value || null;
+  clearRequests({
+    agent,
+    since: new Date(Date.parse(confirmAll.now) - days * 86400000).toISOString(),
+    search: $("confirm-search").value.trim() || null,
+  }, `Cleared${agent ? ` ${agentLabel(agent)}'s` : ""}: what is over is hidden.`);
+});
+
+// "Done" on one row: that command, up to now. Asked again, it comes back.
+function doneWithRow(row) {
+  const c = row.first;
+  clearRequests(c.command ? { agent: c.agent, tool: c.tool, command: c.command } : { agent: c.agent, request: c.id },
+    "Done: hidden until it is asked again.");
+}
 $("confirm-copy-list").addEventListener("click", () => copyMessage(requestsLog(confirmRows, logScope())));
 $("confirm-send-copy").addEventListener("click", () => copyMessage(requestsLog(confirmRows, logScope())));
 
@@ -7370,6 +7423,13 @@ async function loadUnseen() {
   } catch { return; }
   renderAgents();
   renderConfirmations();
+}
+
+// "at 09:08", "yesterday at 18:40", "on 28 Dec at 18:40".
+function atTime(iso, now = Date.now()) {
+  if (sameDay(iso, now)) return `at ${clock(iso)}`;
+  if (sameDay(iso, now - 86400000)) return `yesterday at ${clock(iso)}`;
+  return `on ${new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" })} at ${clock(iso)}`;
 }
 
 // Says that an agent's confirmations stay in its terminal; null when they
