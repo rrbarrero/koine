@@ -22,6 +22,13 @@ use crate::app::confirmations::{ConfirmationError, Filter};
 use crate::ports::StoreError;
 
 const MAX_BODY: usize = 16 * 1024;
+/// `fix` carries what the screen sends: up to 20,000 ids, the message and
+/// the log of a whole period as a file, which the file store bounds
+/// (25 MiB by default, `KOINED_MAX_ATTACHMENT_BYTES`); room for that, its
+/// JSON escaping and the rest.
+const MAX_FIX_BODY: usize = 64 * 1024 * 1024;
+/// At most this many messages for a log when the bus keeps no files.
+const MAX_LOG_PARTS: usize = 10;
 
 /// The routes, for bridges and for the operator.
 pub fn routes() -> Router<Arc<PublicState>> {
@@ -35,7 +42,10 @@ pub fn routes() -> Router<Arc<PublicState>> {
             post(hide),
         )
         .route("/api/v1/admin/confirmations/unanswered", get(unanswered))
-        .route("/api/v1/admin/confirmations/fix", post(fix))
+        .route(
+            "/api/v1/admin/confirmations/fix",
+            post(fix).layer(DefaultBodyLimit::max(MAX_FIX_BODY)),
+        )
         .route("/api/v1/admin/confirmations/readers", get(readers))
         .route(
             "/api/v1/admin/confirmations/readers/{agent}",
@@ -312,12 +322,39 @@ async fn fix(
         );
     }
     let to = input.to.to_string();
-    let fits = |f: &LogFile| {
-        state
-            .operator
-            .max_file_bytes()
-            .is_some_and(|max| f.text.len() as u64 <= max)
-    };
+    let max_file = state.operator.max_file_bytes();
+    let fits = |f: &LogFile| max_file.is_some_and(|max| f.text.len() as u64 <= max);
+    let mb = |b: u64| format!("{:.1} MB", b as f64 / 1_048_576.0);
+    if let (Some(f), Some(max)) = (&input.file, max_file)
+        && f.text.len() as u64 > max
+    {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "The log is {} and this bus takes files up to {}. Choose a shorter period or one agent, or use Copy the list.",
+                mb(f.text.len() as u64),
+                mb(max)
+            ),
+        );
+    }
+    if let Some(f) = &input.file
+        && max_file.is_none()
+        && f.text.len() > LOG_PART * MAX_LOG_PARTS
+    {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "This bus keeps no files, and the log ({}) would take more than {MAX_LOG_PARTS} messages. Choose a shorter period or one agent, or use Copy the list.",
+                mb(f.text.len() as u64)
+            ),
+        );
+    }
+    if input.text.len() > koine_protocol::envelope::MAX_ENVELOPE_BYTES / 2 {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The message is too long for one message. Shorten it: the log goes in the file.",
+        );
+    }
     // A file when the bus has a file store; else the log in the text, in
     // parts, saying so.
     let (text, files, rest) = match input.file {

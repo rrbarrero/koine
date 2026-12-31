@@ -6808,6 +6808,16 @@ const askedOf = (row) => row.times.map((t) => t.asked).filter(Boolean).sort((a, 
 // The message that asks an agent to fix one request or several.
 function fixMessage(rows, now = Date.now()) {
   const one = rows.length === 1;
+  // Several go with the file: one line each here, the detail there.
+  if (!one) {
+    const lines = rows.map(({ first: c, times }, i) => {
+      const line = (c.command || c.tool).replace(/\s+/g, " ");
+      return `${i + 1}. ${line.length > 160 ? `${line.slice(0, 159)}…` : line} (${agentLabel(c.agent)}, ${times.length === 1 ? "once" : `${times.length} times`})`;
+    });
+    return [`These ${rows.length} requests to confirm keep coming to me:`, "", ...lines, "",
+      "The attached file has each one whole: who asked, where, when and why.", "",
+      "Find a way of doing these that does not ask each time: another way of writing it, a fixed script, or a rule. If it takes a rule, give me the exact line and what it allows; do not add it yourself."].join("\n");
+  }
   const parts = [one ? "This request to confirm keeps coming to me:" : `These ${rows.length} requests to confirm keep coming to me:`, ""];
   rows.forEach(({ first: c, times }, i) => {
     if (!one) parts.push(`${i + 1}.`);
@@ -7239,9 +7249,15 @@ const logName = () => `requests-${new Date().toISOString().slice(0, 10)}.md`;
 
 // Sends a message with the log attached (or in parts, said by koined).
 async function sendWithLog(to, text, rows, ids, scope) {
-  return api("POST", "/api/v1/admin/confirmations/fix", {
-    to, text, ids, file: { name: logName(), text: requestsLog(rows, scope) },
-  });
+  try {
+    return await api("POST", "/api/v1/admin/confirmations/fix", {
+      to, text, ids, file: { name: logName(), text: requestsLog(rows, scope) },
+    });
+  } catch (e) {
+    // Too much for one send: what to do, not a status.
+    if (e.status === 413 && !e.data?.error) e.message = "It is too much to send at once. Choose a shorter period or one agent, or use Copy the list.";
+    throw e;
+  }
 }
 
 // "Send this list to an agent": one tap opens it, one tap on an agent sends.

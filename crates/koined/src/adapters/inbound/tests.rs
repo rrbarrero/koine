@@ -76,6 +76,11 @@ fn cheap_pool() -> PoolConfig {
 }
 
 fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
+    api_full(pool, per_ip, 1024)
+}
+
+/// With a file store that takes files up to `max_file` bytes.
+fn api_full(pool: PoolConfig, per_ip: Rate, max_file: u64) -> Api {
     let world = World::new();
     let pool = Arc::new(PasswordPool::new(pool));
     let random = Arc::new(CountingRandom::default());
@@ -99,7 +104,7 @@ fn api_with(pool: PoolConfig, per_ip: Rate) -> Api {
         world.store.clone(),
         objects.clone(),
         world.clock.clone(),
-        1024,
+        max_file,
         chrono::Duration::days(7),
     ));
     let operator_bus = Arc::new(crate::testing::FakeOperatorBus::new(live.clone()));
@@ -1272,6 +1277,102 @@ async fn post(api: &Api, s: &Session, uri: &str, body: Value) -> Resp {
 
 async fn delete(api: &Api, headers: &[(&str, &str)], uri: &str) -> Resp {
     call(&api.public, "DELETE", uri, PANEL_PEER, headers, Value::Null).await
+}
+
+/// What the screen sends to an agent goes whole: 20,000 requests and the
+/// log of a full period as a file; past the file store's maximum, the
+/// operator is told what to do.
+#[tokio::test]
+async fn a_whole_period_goes_to_an_agent_as_one_file() {
+    use crate::app::live::CardChange;
+    use koine_protocol::{AgentCard, AgentId, AgentKind};
+    let api = api_full(
+        cheap_pool(),
+        super::rate_limit::DEFAULT_PER_IP,
+        8 * 1024 * 1024,
+    );
+    let s = login(&api).await;
+    assert_eq!(
+        post(&api, &s, "/api/v1/admin/namespaces", json!({"name": "obs"}))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    let (_, _, machine) = enroll_machine(&api, &s, "obs", "host").await;
+    assert_eq!(
+        provision(&api, &machine, "host-codex", 21).await.status,
+        StatusCode::CREATED
+    );
+    api.live.apply(CardChange::Updated(Box::new(AgentCard {
+        id: AgentId::parse("host-codex").unwrap(),
+        alias: None,
+        namespace: koine_protocol::Namespace::parse("obs").unwrap(),
+        kind: AgentKind::Codex,
+        host: "host".into(),
+        cwd: "/w".into(),
+        description: String::new(),
+        online: true,
+        since: chrono::DateTime::UNIX_EPOCH,
+        version: String::new(),
+        public_key: None,
+        wake: false,
+        group_modes: false,
+        approvals: Vec::new(),
+        launcher: None,
+        quota: None,
+        os: None,
+        arch: None,
+        last_failure: None,
+        quota_pause: None,
+        watches: Vec::new(),
+    })));
+    // A week's log: 6 MB of lines, as the panel writes it.
+    let log: String = (0..60_000).map(|i| format!("- {i:05} `cargo test -q -p koine --lib update -- --test-threads=4` at 10:42, approved\n")).collect();
+    assert!(log.len() > 5_000_000, "{}", log.len());
+    let ids: Vec<String> = (0..20_000).map(|i| format!("cf-{i:032x}")).collect();
+    let body = json!({"to": "obs:host-codex", "text": "These 20000 requests keep coming to me.", "ids": ids,
+        "file": {"name": "requests-2026-12-31.md", "text": log}});
+    let sent = post(&api, &s, "/api/v1/admin/confirmations/fix", body).await;
+    assert_eq!(sent.status, StatusCode::NO_CONTENT, "{}", sent.body);
+    let delivered = api.operator_bus.delivered.lock().unwrap().clone();
+    let (_, env) = delivered.last().expect("the agent got a message");
+    assert_eq!(env.attachments.len(), 1, "one file");
+    let whole = api
+        .objects
+        .objects
+        .lock()
+        .unwrap()
+        .values()
+        .any(|o| o.len() == log.len());
+    assert!(whole, "the whole file is in the store");
+    // Past the store's maximum: what to do, not a status.
+    let big: String = "x".repeat(9 * 1024 * 1024);
+    let refused = post(
+        &api,
+        &s,
+        "/api/v1/admin/confirmations/fix",
+        json!({"to": "obs:host-codex", "text": "t", "file": {"name": "r.md", "text": big}}),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let said = refused.body["error"].as_str().unwrap();
+    assert!(
+        said.contains("Choose a shorter period or one agent"),
+        "{said}"
+    );
+    // A bridge's report keeps the router's small limit.
+    let enrolled = provision(&api, &machine, "host-two", 22).await;
+    let bearer = format!("Bearer {}", enrolled.body["token"].as_str().unwrap());
+    let report = call(
+        &api.public,
+        "POST",
+        "/api/v1/confirmations",
+        "198.51.100.2",
+        &[("authorization", bearer.as_str())],
+        json!({"pad": "y".repeat(64 * 1024)}),
+    )
+    .await;
+    assert_eq!(report.status, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]
