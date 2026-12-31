@@ -1720,19 +1720,33 @@ function hostRuns(host, all) {
   return runs;
 }
 
-// What started on an older koine after the machine already ran a newer one:
-// not a restart still to do, but a second koine binary in use, as when the
-// launcher's service names an old file. Versions alone say nothing: after an
-// update every machine runs two until its sessions start again.
+// The sessions a launcher started on an older koine after the machine
+// already ran a newer one: not a restart still to do, but a second koine
+// binary in use, as when the launcher's service names an old file. Only
+// sessions a launcher lists, by their start, which does not move: a card's
+// `since` is when its bridge last connected, late after every reconnection,
+// so it is trusted only for the newer one (it can be late, never early).
+// Versions alone say nothing: after an update every machine runs two until
+// its sessions start again.
 function startedOld(host, all) {
   const runs = hostRuns(host, all);
   const newest = runs.map((r) => r.version).reduce((a, b) => (!a || newerRelease(b, a) ? b : a), null);
   if (!newest) return [];
   const since = runs.filter((r) => r.version === newest && r.since).map((r) => Date.parse(r.since));
   if (!since.length) return [];
-  const first = Math.min(...since);
-  return runs.filter((r) => r.version !== newest && r.since && Date.parse(r.since) > first)
-    .map((r) => ({ ...r, newer: newest }));
+  const running = Math.min(...since);
+  const late = [];
+  for (const l of state.launchers) {
+    if (l.host !== host) continue;
+    for (const session of l.sessions || []) {
+      const card = all.map((r) => r.card).find((c) => c && c.online && c.host === host && c.kind === session.client && c.cwd === session.project);
+      const version = releaseOf(card?.version);
+      if (version && version !== newest && newerRelease(newest, version) && Date.parse(session.started_at) > running) {
+        late.push({ who: card.alias || card.id, version, newer: newest });
+      }
+    }
+  }
+  return late;
 }
 
 function renderHost(section, showNamespace, filtered) {

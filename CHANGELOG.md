@@ -27,7 +27,7 @@ uses [semantic versioning](https://semver.org/).
   version and who uses it. `koine update --unify` makes each a link to this
   one, the old file kept beside it as `<file>.<version>`. In the panel, a
   machine's menu says which koine version each of its agents and its
-  launcher runs, and a machine is marked only when something started on an
+  launcher runs, and a machine is marked only when a session its launcher started on an
   older koine after it already ran a newer one, the sign of a second binary
   in use ("bluff started on 0.28.0").
 

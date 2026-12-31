@@ -149,8 +149,9 @@ one, keeping the old file beside it as `<file>.<version>`. It restarts
 nothing: restart the launcher and the sessions afterwards. In the panel, a machine's
 menu says which version each of its agents and its launcher runs; after an
 update every machine runs two until its sessions start again, so the machine
-is marked only when something started on an older koine after it already ran
-a newer one.
+is marked only when a session its launcher started (by the launcher's start
+date, which reconnections do not move) runs an older koine than what already
+ran there.
 
 The first time, from 0.33.2 or earlier, there is no `koine update` yet. Do
 that step by hand with plain commands, no `curl | sh` (`t` is
