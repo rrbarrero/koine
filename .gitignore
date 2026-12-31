@@ -4,5 +4,6 @@
 deploy/.env
 deploy/secrets/
 deploy/.dev-certs/
+deploy/.koined-bin/
 .private-patterns
 /.tools

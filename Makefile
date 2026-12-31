@@ -1,7 +1,7 @@
 # Crates the pure domain must never depend on (see the architecture rules).
 FORBIDDEN_DOMAIN_DEPS := tokio rmcp rumqttc reqwest axum hyper rusqlite sqlx
 
-.PHONY: css check-css check fmt clippy test test-tmux smoke-koined check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-prompts test-e2e deploy update deploy-logs admin-password reset-totp push-key
+.PHONY: koined-bin css check-css check fmt clippy test test-tmux smoke-koined check-deps check-public shellcheck dev-certs dev-up dev-down dev-logs test-prompts test-e2e deploy update deploy-logs admin-password reset-totp push-key
 
 check: fmt clippy test check-deps
 
@@ -57,10 +57,28 @@ shellcheck:
 
 COMPOSE_DEV := docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --env-file deploy/dev.env
 
+# E2E_IMAGES=prebuilt (CI): koined's image from a static binary built here
+# with cargo zigbuild, not compiled inside Docker; see
+# deploy/docker-compose.prebuilt.yml.
+E2E_IMAGES ?= source
+KOINED_ARCH := $(if $(filter x86_64 amd64,$(shell uname -m)),amd64,arm64)
+KOINED_MUSL := $(if $(filter amd64,$(KOINED_ARCH)),x86_64,aarch64)-unknown-linux-musl
+ifeq ($(E2E_IMAGES),prebuilt)
+COMPOSE_DEV += -f deploy/docker-compose.prebuilt.yml
+DEV_UP_NEEDS := koined-bin
+endif
+
+# The static koined of the prebuilt image, where Dockerfile.release takes
+# it from (deploy/.koined-bin/<arch>/koined). Needs zig and cargo-zigbuild.
+koined-bin:
+	cargo zigbuild --release --locked -p koined --target $(KOINED_MUSL)
+	mkdir -p deploy/.koined-bin/$(KOINED_ARCH)
+	cp "$${CARGO_TARGET_DIR:-target}/$(KOINED_MUSL)/release/koined" deploy/.koined-bin/$(KOINED_ARCH)/koined
+
 dev-certs:
 	cargo run --quiet -p koine-e2e --bin gen-dev-certs -- deploy/.dev-certs
 
-dev-up: dev-certs
+dev-up: dev-certs $(DEV_UP_NEEDS)
 ifeq ($(DEV_BUILD_NETWORK),host)
 	bash -o pipefail -c '$(COMPOSE_DEV) build --print | docker buildx bake -f - -f deploy/docker-bake.ci.hcl --allow=network.host --load'
 	$(COMPOSE_DEV) up -d --no-build --wait

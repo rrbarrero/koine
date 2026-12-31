@@ -1,0 +1,18 @@
+# CI override of the development stack (make dev-up E2E_IMAGES=prebuilt):
+# - koined's image from the static binary `make koined-bin` builds outside
+#   Docker (cargo zigbuild, musl, as the release does), on the same Alpine
+#   image the release publishes (Dockerfile.release), instead of compiling
+#   it from zero inside Docker. deploy/koined/Dockerfile is still built by
+#   CI's image job and by `make deploy`.
+# - mosquitto may reuse the layers the release workflow leaves in the
+#   registry. Read only; without them it compiles, as before.
+services:
+  koined:
+    build:
+      context: .koined-bin
+      dockerfile: ../koined/Dockerfile.release
+
+  mosquitto:
+    build:
+      cache_from:
+        - type=registry,ref=${KOINE_MOSQUITTO_CACHE:-ghcr.io/rrbarrero/koine-mosquitto:buildcache}

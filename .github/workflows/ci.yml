@@ -57,6 +57,17 @@ jobs:
             make check-public
           fi
 
+  # deploy/koined/Dockerfile, which `make deploy` builds on the server: the
+  # e2e job on GitHub runs koined from a binary built outside Docker.
+  image:
+    name: koined image from source
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/koined/Dockerfile -t koined:ci .
+      - run: docker run --rm --entrypoint /usr/local/bin/koined koined:ci --version
+
   e2e:
     name: end-to-end (docker compose)
     needs: check
@@ -75,6 +86,8 @@ jobs:
           echo "CARGO_HOME=$GITHUB_WORKSPACE/.cargo" >> "$GITHUB_ENV"
           echo "RUSTUP_HOME=$GITHUB_WORKSPACE/.rustup" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ github.server_url == 'https://github.com' && 'x86_64-unknown-linux-musl' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: source
@@ -87,7 +100,14 @@ jobs:
       - name: tmux, for the prompts test
         if: github.server_url == 'https://github.com'
         run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
-      - run: make test-e2e
+      # koined's image from a static binary built here, as the release
+      # builds it, instead of compiling it from zero inside Docker.
+      - name: Install zig and cargo-zigbuild
+        if: github.server_url == 'https://github.com'
+        run: |
+          pip3 install --user ziglang
+          cargo install --locked cargo-zigbuild
+      - run: make test-e2e E2E_IMAGES=prebuilt
         if: github.server_url == 'https://github.com'
         env:
           # The machine and the stack's volume go away: the cleanup deletes
