@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-31
+
 ### Added
 
 - Claude Code: answer its prompts, plans and questions from the panel, while
