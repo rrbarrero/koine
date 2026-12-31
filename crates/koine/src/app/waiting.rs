@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::calls::Calls;
-use super::inbox::Inbox;
+use super::inbox::{Inbox, LeftUnread};
 use crate::ports::TaskApiError;
 
 /// How long messages wait to be read before it is worth telling.
@@ -86,8 +86,10 @@ impl Waits {
 /// What the agent does while it does not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Doing {
-    /// Nothing that koine sees.
+    /// Nothing that koine sees: at rest, most likely.
     Nothing,
+    /// It is in a call that nothing explains: it may be the prompt.
+    InCall,
     /// It keeps calling tools.
     Calling,
     /// A call explains it: it runs, or the operator knows of it already.
@@ -121,7 +123,7 @@ impl UnreadWatch {
     /// `now` does not: after a sleep, what was not late yet counts again.
     fn look(
         &mut self,
-        unread: &[String],
+        unread: &[LeftUnread],
         doing: Doing,
         at: Instant,
         now: DateTime<Utc>,
@@ -135,10 +137,16 @@ impl UnreadWatch {
             self.seen.clear();
             self.wait = None;
         }
-        self.seen.retain(|id, _| unread.contains(id));
-        for id in unread {
-            self.seen.entry(id.clone()).or_insert(at);
+        self.seen.retain(|id, _| unread.iter().any(|m| &m.id == id));
+        for m in unread {
+            self.seen.entry(m.id.clone()).or_insert(at);
         }
+        // An agent at rest with another agent's message in its queue is
+        // nobody's emergency. One of the user's is, and so is an agent that
+        // stands in the middle of something.
+        let rings = |id: &String| {
+            doing == Doing::InCall || unread.iter().any(|m| &m.id == id && m.from_user)
+        };
         let explained = doing == Doing::Explained;
         if explained {
             self.explained = Some(at);
@@ -156,20 +164,19 @@ impl UnreadWatch {
         // What ran while a message waited does not count against the agent:
         // it gets its time to read it afterwards.
         let alone = |seen: Instant| at - self.explained.map_or(seen, |e| e.max(seen));
-        let ages = |late: &dyn Fn(Instant) -> bool| -> Vec<Duration> {
-            let seen = self.seen.values().filter(|s| late(**s));
-            seen.map(|s| at - *s).collect()
+        let ages = |late: &dyn Fn(&String, Instant) -> bool| -> Vec<Duration> {
+            let seen = self.seen.iter().filter(|(id, s)| late(id, **s));
+            seen.map(|(_, s)| at - *s).collect()
         };
-        let mut late = ages(&|seen| alone(seen) >= after);
+        let mut late = ages(&|id, seen| rings(id) && alone(seen) >= after);
         let quiet = late.is_empty();
         if quiet {
             if told(&self.wait) {
                 self.wait = None;
             }
-            // Said in the panel while something explains it and until the
-            // agent has had its time.
-            if explained || self.wait.is_some() {
-                late = ages(&|seen| at - seen >= self.after);
+            // Said in the panel, unless it is still working its way to them.
+            if explained || self.wait.is_some() || doing == Doing::Nothing {
+                late = ages(&|_, seen| at - seen >= self.after);
             }
         }
         let Some(oldest) = late.iter().max() else {
@@ -210,6 +217,8 @@ pub async fn watch_unread(inbox: Inbox, waits: Waits, calls: Calls, after: Durat
             && (inbox.called_within(BUSY_WITHIN) || calls.keep_ending(BUSY_WITHIN))
         {
             Doing::Calling
+        } else if calls.any_open() {
+            Doing::InCall
         } else {
             Doing::Nothing
         };
@@ -268,8 +277,14 @@ mod tests {
 
     const MINUTE: Duration = Duration::from_secs(60);
 
-    fn ids(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| (*s).to_owned()).collect()
+    /// Unread messages by id; those that begin with `peer` are not the
+    /// user's.
+    fn ids(list: &[&str]) -> Vec<LeftUnread> {
+        let list = list.iter().map(|id| LeftUnread {
+            id: (*id).to_owned(),
+            from_user: !id.starts_with("peer"),
+        });
+        list.collect()
     }
 
     /// Looks every ten seconds, as the bridge does.
@@ -341,6 +356,23 @@ mod tests {
             told.id,
             "still true"
         );
+    }
+
+    #[test]
+    fn an_agent_at_rest_rings_only_for_the_users_message() {
+        let mut c = Clock::new();
+        assert_eq!(c.run(&["peer1"], Doing::Nothing, 10), None);
+        let quiet = c.run(&["peer1", "peer2"], Doing::Nothing, 60).unwrap();
+        assert!(quiet.quiet && quiet.count == 2, "a line in the panel");
+        // The user writes: ten minutes later, it rings.
+        assert!(c.run(&["peer1", "mine"], Doing::Nothing, 10).unwrap().quiet);
+        let told = c.run(&["peer1", "mine"], Doing::Nothing, 1).unwrap();
+        assert!(!told.quiet);
+        // It read that one; the other waits in silence again.
+        assert!(c.run(&["peer1"], Doing::Nothing, 1).is_none_or(|w| w.quiet));
+        assert!(c.run(&["peer1"], Doing::Nothing, 1).unwrap().quiet);
+        // In the middle of a call that nothing explains, it may be stuck.
+        assert!(!c.run(&["peer1"], Doing::InCall, 1).unwrap().quiet);
     }
 
     #[test]

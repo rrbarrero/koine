@@ -145,6 +145,15 @@ impl InboxState {
     }
 }
 
+/// A message the agent could have read and has not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftUnread {
+    /// Its id.
+    pub id: String,
+    /// The user wrote it.
+    pub from_user: bool,
+}
+
 /// Snapshot of the delivery target, for `session_status`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct InboxStatus {
@@ -594,7 +603,7 @@ impl Inbox {
     /// that wait for the turn limit or a quota pause. A client that takes
     /// messages through its channel does not say whether it read them, so
     /// only failed deliveries count there.
-    pub async fn left_unread(&self, now: DateTime<Utc>) -> Vec<String> {
+    pub async fn left_unread(&self, now: DateTime<Utc>) -> Vec<LeftUnread> {
         if self.quota.as_ref().and_then(QuotaGate::pause).is_some() {
             return Vec::new();
         }
@@ -610,9 +619,14 @@ impl Inbox {
             .iter()
             .filter(|m| !m.envelope.fyi)
             .filter(|m| !self.keeps_copy() || !m.ack.is_settled())
-            .map(|m| m.envelope.id.as_str())
-            .filter(|id| st.held.get(*id).is_none_or(|until| *until <= now))
-            .map(str::to_owned)
+            .filter(|m| {
+                let until = st.held.get(m.envelope.id.as_str());
+                until.is_none_or(|until| *until <= now)
+            })
+            .map(|m| LeftUnread {
+                id: m.envelope.id.to_string(),
+                from_user: m.from_user,
+            })
             .collect()
     }
 
@@ -1041,7 +1055,11 @@ mod tests {
         let mut copy = inbound("m2", "peer", None);
         copy.envelope.fyi = true;
         pull.receive(copy).await;
-        assert_eq!(pull.left_unread(now).await, ["m1"]);
+        let left = pull.left_unread(now).await;
+        assert_eq!(
+            (left.len(), left[0].id.as_str(), left[0].from_user),
+            (1, "m1", false)
+        );
         pull.take_pending(None).await;
         assert!(pull.left_unread(now).await.is_empty());
 

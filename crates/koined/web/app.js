@@ -7989,9 +7989,9 @@ function waitText(w) {
   const where = card?.host ? `its terminal on ${hostName(card.host)}` : "its terminal";
   const ago = fmtDurationShort(Date.now() - Date.parse(w.since));
   if (w.kind === "stopped") return `koine stopped in its session${host ? ` on ${hostName(host)}` : ""} ${ago} ago. It can neither ask you anything nor read messages: close the session and start it again.`;
-  if (w.quiet && w.kind === "unread") return `It has ${w.count === 1 ? "a message" : `${w.count} messages`} to read, for ${ago}: it is busy.`;
+  if (w.quiet && w.kind === "unread") return `It has ${w.count === 1 ? "a message" : `${w.count} messages`} it has not read, for ${ago}. It is busy, or at rest until its session is used.`;
   if (w.quiet) return `Busy with this for ${ago}.`;
-  if (w.kind === "unread") return `It has not read ${w.count === 1 ? "a message" : `${w.count} messages`} for ${ago}. It may be waiting for an answer in ${where}.`;
+  if (w.kind === "unread") return `It has not read ${w.count === 1 ? "a message" : `${w.count} messages`} for ${ago}. It may be waiting for an answer in ${where}, or at rest there.`;
   if (w.approved) return `You approved this ${ago} ago, but ${client} may be asking again in ${where}.`;
   return `${client} may be waiting for your answer in ${where}, for ${ago}.`;
 }

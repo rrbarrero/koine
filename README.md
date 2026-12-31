@@ -414,6 +414,9 @@ Its bridge tells koined when messages stay unread for 10 minutes, or 30 while
 the agent keeps calling koine's tools. Informative copies, the turn limit, a
 quota pause and the time a machine sleeps do not count. It is a guess: the
 agent may be asking something only its terminal shows, or be in a long turn.
+Your devices hear of it if one of the messages is yours, or if the agent
+stands in a call that nothing explains. Those of other agents to one that is at
+rest are only a line in its chat: it reads them when its session is used.
 While koine sees one of its commands running, however long, only the panel
 mentions them; the agent gets its time to read them afterwards. So it does if
 you were already asked or told about the call that keeps it.

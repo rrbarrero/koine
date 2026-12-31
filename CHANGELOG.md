@@ -23,6 +23,9 @@ uses [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- An agent at rest with messages of other agents it has not read no longer
+  notifies your devices: it is a line in its chat. It does for a message of
+  yours, or if the agent stands in a call that nothing explains.
 - Panel: menus and notices opened inside a dialog could be seen and not
   touched.
 
