@@ -1715,6 +1715,14 @@ function renderHost(section, showNamespace, filtered) {
   const listId = `host-${host || "unknown"}`.replace(/[^\w-]/g, "_");
   const disabledMachine = [...entry.machines].some((m) => !m.enabled);
   const sameMachine = [...entry.alsoOn].map((h) => hostName(h) || "an unknown host");
+  // A machine whose launcher or sessions run another koine than the rest:
+  // a second binary in use, or a restart still to do.
+  const release = (v) => (v || "").match(/\d+\.\d+\.\d+/)?.[0];
+  const runs = new Map();
+  const ran = (v, who) => { const r = release(v); if (r) runs.set(r, [...(runs.get(r) || []), who]); };
+  for (const r of all) if (r.status === "online" && r.card) ran(r.card.version, r.card.alias || r.card.id);
+  for (const l of state.launchers) if (l.host === host) ran(l.version, "its launcher");
+  const versions = [...runs.keys()].sort();
   const summary = [
     online ? `${online} online` : "Nothing online",
     offline ? `${offline} offline` : "",
@@ -1744,6 +1752,9 @@ function renderHost(section, showNamespace, filtered) {
         hostSystem(hostPlatform(section)),
         el("span", { class: "host-summary", text: dormant && filtered ? "No matches" : summary }),
         disabledMachine ? el("span", { class: "flag", "data-tone": "danger", text: "Machine disabled" }) : null,
+        versions.length > 1 ? el("span", { class: "flag", "data-tone": "warning",
+          title: `${versions.map((v) => `${v}: ${runs.get(v).join(", ")}`).join("; ")}. On that machine, \`koine update --hooks\` says which koine each one runs, and \`koine update --unify\` leaves one.`,
+          text: `Runs ${versions.join(" and ")}` }) : null,
         sameMachine.length ? el("span", { class: "flag", title: "Agents of its machine are connected under both names at once: more than one computer may be using its enrolment, or some have not restarted since the hostname changed.",
           text: `Same machine as ${sameMachine.join(", ")}` }) : null,
         pending && !open ? el("span", { class: "host-approval-badge tabular-nums" },

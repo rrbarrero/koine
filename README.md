@@ -138,6 +138,17 @@ in the client hooks already configured (Codex's and Antigravity's), never
 permissions or allow lists, and lists the koine processes of this host that
 still run another version: it restarts nothing.
 
+A machine can have more than one koine: an old `~/.cargo/bin/koine` that the
+launcher's service and the clients' settings name by its full path, beside the
+`~/.local/bin/koine` on the PATH that `koine update` replaces. Then the update
+says nothing changed for them. `koine update` and `koine update --hooks` list
+every other koine file in use (by the service, by Antigravity's, Codex's,
+OpenCode's or Claude Code's settings, or by a running process) with its
+version and who uses it, and `koine update --unify` makes each a link to this
+one, keeping the old file beside it as `<file>.<version>`. It restarts
+nothing: restart the launcher and the sessions afterwards. The panel marks a
+machine whose launcher or agents run different versions.
+
 The first time, from 0.33.2 or earlier, there is no `koine update` yet. Do
 that step by hand with plain commands, no `curl | sh` (`t` is
 `aarch64-unknown-linux-musl` on 64-bit ARM Linux, `aarch64-apple-darwin` on

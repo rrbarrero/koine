@@ -20,6 +20,14 @@ uses [semantic versioning](https://semver.org/).
 
 - Panel: in Tool approvals, while a request waits, the earlier ones nobody
   answered are under one line with their number.
+- `koine update` and `koine update --hooks` say which other koine files are
+  in use on the machine, by the launcher's service (systemd or launchd), by
+  the clients' settings koine writes and by the koine processes running,
+  comparing files, not names (a link to this one is fine), with each one's
+  version and who uses it. `koine update --unify` makes each a link to this
+  one, the old file kept beside it as `<file>.<version>`. The panel marks a
+  machine whose launcher or agents run different versions ("Runs 0.28.0 and
+  0.35.0").
 
 ## [0.35.0] - 2026-12-31
 

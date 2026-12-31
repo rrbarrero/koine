@@ -83,6 +83,11 @@ pub struct UpdateArgs {
     /// configured here (koine runs this after a change).
     #[arg(long, conflicts_with_all = ["version", "check"])]
     pub hooks: bool,
+    /// Make every other koine file the launcher's service, the clients'
+    /// settings or a running process use a link to this one, the old file
+    /// kept beside it as `<file>.<version>`.
+    #[arg(long, conflicts_with_all = ["version", "check", "hooks"])]
+    pub unify: bool,
 }
 
 /// Options of `koine downgrade`.

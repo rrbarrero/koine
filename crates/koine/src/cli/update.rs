@@ -567,6 +567,9 @@ fn refresh_hooks(out: &mut dyn Write) -> anyhow::Result<()> {
     for file in changed {
         writeln!(out, "Refreshed koine's hooks in {}", file.display())?;
     }
+    // Hooks up to date say nothing of what else runs another koine.
+    let this = this_binary()?;
+    inuse::tell(&inuse::others(&home, &this), &this, &home, out)?;
     Ok(())
 }
 
@@ -604,6 +607,22 @@ fn target_platform() -> anyhow::Result<&'static str> {
 pub async fn run(args: &UpdateArgs, out: &mut dyn Write) -> anyhow::Result<()> {
     if args.hooks {
         return refresh_hooks(out);
+    }
+    if args.unify {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .context("HOME is not set")?;
+        let (binary, _, _) = places()?;
+        let others = inuse::others(&home, &binary);
+        if others.is_empty() {
+            writeln!(
+                out,
+                "Everything here runs this koine ({}).",
+                inuse::shown(&binary, &home)
+            )?;
+            return Ok(());
+        }
+        return inuse::unify(&others, &binary, &home, out);
     }
     let (binary, dir, previous) = places()?;
     let current = current()?;
@@ -753,6 +772,8 @@ fn after(
     }
     Ok(())
 }
+
+pub mod inuse;
 
 #[cfg(test)]
 mod tests;
