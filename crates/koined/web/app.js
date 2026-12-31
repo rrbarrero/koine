@@ -135,9 +135,9 @@ function placeFlash() {
 document.addEventListener("close", (ev) => { if (ev.target.matches("dialog")) placeFlash(); }, true);
 
 // `undo`: what its Undo button does.
-function flash(message, isError, undo) {
+function flash(message, isError, undo, label = "Undo") {
   const f = $("flash");
-  f.replaceChildren(message, ...(undo ? [button("Undo", () => { f.hidden = true; undo(); })] : []));
+  f.replaceChildren(message, ...(undo ? [button(label, () => { f.hidden = true; undo(); })] : []));
   f.dataset.undo = undo ? "true" : "false";
   if (isError) f.dataset.variant = "destructive"; else delete f.dataset.variant;
   f.hidden = false;
@@ -5313,6 +5313,7 @@ async function loadLaunchers() {
     if (startDialog.open) renderStart();
     renderOpenSessions();
     renderAgents();
+    loadFrequent();
   }
   checkTerminal();
   return true;
@@ -5368,6 +5369,116 @@ function drawSessions(list, keep, none) {
   if (!focused) return;
   const row = [...list.children].find((li) => li.dataset.session === focused);
   row?.querySelector(onMenu ? ".icon-btn" : ".session-open")?.focus({ preventScroll: true });
+}
+
+// ----- the sessions opened most -----
+
+state.frequent = { spots: [], since: null, counting: false };
+let frequentMore = false;
+const frequentOpening = new Set();
+const spotKey = (s) => `${s.launcher} ${s.client} ${s.project}`;
+
+async function loadFrequent() {
+  try {
+    state.frequent = await api("GET", "/api/v1/admin/launchers/frequent");
+  } catch { return; } // an older koined has none
+  renderFrequent();
+}
+
+// One row: the agent's name large; machine, client and folder small.
+function frequentItem(s, inDialog) {
+  const client = clientNames.get(s.client) || s.client;
+  const host = hostName(s.host) || s.host || s.launcher.split(":").pop();
+  const opening = frequentOpening.has(spotKey(s));
+  const where = `${s.online ? host : `${host} is not connected`} · ${client} · ${projectName(s.project)}`;
+  const state_ = s.session ? `open ${fmtDurationShort(Date.now() - Date.parse(s.session.started_at))}` : opening ? "opening…" : "";
+  const inner = [
+    clientIcon(s.client, client),
+    el("span", { class: "grid min-w-0 flex-1" },
+      el("span", { class: "frequent-name truncate", text: s.name }),
+      el("span", { class: "text-muted-foreground truncate text-xs", title: s.project, text: where })),
+    state_ ? el("span", { class: "flag", text: state_ }) : null,
+  ];
+  return el("li", { class: `session-row${s.online ? "" : " frequent-off"}`, "data-spot": spotKey(s) },
+    el("button", { type: "button", class: "session-open", disabled: opening,
+      "aria-label": `${s.name}: ${client} in ${projectName(s.project)} on ${host}${s.session ? ", open" : ""}`,
+      onclick: () => openSpot(s, inDialog) }, inner),
+    moreButton(`Actions for ${s.name}`, (btn) => openMenu(btn, `Actions for ${s.name}`, [
+      s.online ? { label: "Open with a first message…", run: () => { if (!inDialog) openStart(s.launcher); $("session-host").value = s.launcher; renderStart(); $("session-client").value = s.client; $("session-project").value = s.project; $("session-first").focus(); } } : null,
+      { label: s.pinned ? "Unpin" : "Pin to the top", run: () => changeSpot(s, { pinned: !s.pinned }) },
+      { label: "Take off the list", run: () => changeSpot(s, { hidden: true }) },
+    ], el("p", { class: "text-muted-foreground font-mono text-xs wrap-anywhere", text: `${s.project} · ${client} · ${host}` }))));
+}
+
+function renderFrequent() {
+  const spots = state.frequent.spots || [];
+  $("frequent").hidden = spots.length === 0 && !state.frequent.counting;
+  // On a phone four, and the rest on a tap: who is connected stays in view.
+  const room = phoneWidth.matches && !frequentMore ? 4 : 6;
+  const shown = spots.slice(0, room);
+  $("frequent-list").replaceChildren(...shown.map((s) => frequentItem(s, false)),
+    ...(spots.length > room ? [el("li", {}, el("button", { type: "button", class: "frequent-more", text: `${spots.length - room} more`,
+      onclick: () => { frequentMore = true; renderFrequent(); } }))] : []),
+    ...(spots.length === 0 ? [el("li", { class: "session-none", text: "Sessions you open here show up here, to open them again in one tap." })] : []));
+  $("frequent-note").textContent = state.frequent.counting ? "Counting from today."
+    : state.frequent.since ? `From the sessions you opened since ${new Date(state.frequent.since).toLocaleDateString([], { day: "numeric", month: "short" })}.` : "";
+  $("start-frequent").replaceChildren(...spots.filter((s) => s.online && !s.session).slice(0, 6).map((s) => frequentItem(s, true)));
+}
+
+// One tap: its terminal if it is open, else start it, with a way back.
+async function openSpot(s, inDialog) {
+  const key = spotKey(s);
+  const host = hostName(s.host) || s.host;
+  if (s.session) {
+    const launcher = state.launchers.find((l) => l.id === s.launcher);
+    const session = launcher?.sessions.find((x) => x.name === s.session.name);
+    if (launcher && session && canView(launcher)) { if (inDialog) startDialog.close(); openTerminal(launcher, session); return; }
+    if (s.agent) { if (inDialog) startDialog.close(); showView("chats"); openChat(s.agent); return; }
+  }
+  if (!s.online) { flash(`${host} is not connected.`, true); return; }
+  if (frequentOpening.has(key)) return;
+  frequentOpening.add(key);
+  renderFrequent();
+  const asked = Date.now();
+  const client = clientNames.get(s.client) || s.client;
+  try {
+    await api("POST", `/api/v1/admin/launchers/${encodeURIComponent(s.launcher)}/sessions`, { client: s.client, project: s.project, first_message: null });
+  } catch (e) {
+    frequentOpening.delete(key);
+    renderFrequent();
+    if (e.status !== 401) flash(`Not opened: ${e.message}`, true);
+    return;
+  }
+  if (inDialog) startDialog.close();
+  // A wrong tap is cheap: Close it while the notice shows.
+  flash(`Opening ${client} in ${projectName(s.project)} on ${host}…`, false, () => closeOpened(s, asked), "Close it");
+  setTimeout(async () => { await loadLaunchers(); frequentOpening.delete(key); loadFrequent(); }, 3000);
+}
+
+// Closes the session a tap just opened, once its launcher lists it.
+async function closeOpened(s, asked) {
+  for (let i = 0; i < 20; i++) {
+    await loadLaunchers();
+    const launcher = state.launchers.find((l) => l.id === s.launcher);
+    const session = launcher?.sessions.find((x) => x.client === s.client && x.project === s.project && Date.parse(x.started_at) >= asked - 5000);
+    if (session) {
+      try {
+        await api("DELETE", `/api/v1/admin/launchers/${encodeURIComponent(s.launcher)}/sessions/${encodeURIComponent(session.name)}`);
+        flash(`Closed ${projectName(s.project)} on ${hostName(s.host) || s.host}.`);
+      } catch (e) { if (e.status !== 401) flash(`Could not close: ${e.message}`, true); }
+      setTimeout(() => { loadLaunchers(); loadFrequent(); }, 2000);
+      return;
+    }
+    await new Promise((z) => setTimeout(z, 500));
+  }
+  flash("It did not open in time, so there is nothing to close.", true);
+}
+
+async function changeSpot(s, change) {
+  try {
+    await api("PUT", "/api/v1/admin/launchers/frequent", { launcher: s.launcher, client: s.client, project: s.project, ...change });
+  } catch (e) { if (e.status !== 401) flash(`Not done: ${e.message}`, true); return; }
+  loadFrequent();
 }
 
 function renderOpenSessions() {

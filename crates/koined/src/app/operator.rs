@@ -4,6 +4,7 @@
 //! each conversation.
 
 mod approvals;
+pub mod frequent;
 mod launch;
 mod terminal;
 

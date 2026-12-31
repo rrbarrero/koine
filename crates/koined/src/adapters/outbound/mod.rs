@@ -15,6 +15,7 @@ mod sqlite_host_labels;
 mod sqlite_norms;
 mod sqlite_proposals;
 mod sqlite_reserves;
+mod sqlite_sessions;
 mod sqlite_stopped;
 mod sqlite_tasks;
 

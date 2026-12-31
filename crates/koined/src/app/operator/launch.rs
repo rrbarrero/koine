@@ -127,8 +127,15 @@ impl Operator {
         };
         self.ensure_card(to.namespace()).await?;
         let mut env = self.envelope(new_message_id(), None, text, Vec::new());
+        let started = match &command {
+            LaunchCommand::Start { client, project } => Some((client.clone(), project.clone())),
+            _ => None,
+        };
         env.launch = Some(command);
         let message = self.deliver(by, to.namespace(), env, to.agent_id()).await?;
+        if let Some((client, project)) = started {
+            self.session_launched(&to.to_string(), &card.host, &client, &project);
+        }
         super::record(
             &*self.store,
             &AuditEvent::new(message.at, action, subject, by),

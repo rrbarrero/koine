@@ -195,6 +195,12 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         )
         .route("/api/v1/admin/launchers", get(api_launch::list))
         .route(
+            "/api/v1/admin/launchers/frequent",
+            get(api_launch::frequent)
+                .put(api_launch::change_frequent)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/api/v1/admin/launchers/{id}/sessions",
             post(api_launch::start),
         )

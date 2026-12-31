@@ -85,6 +85,17 @@ Opcionales: `alias, version, approvals[], group_modes, wake, quota, quota_pause,
   - `quota_override_until` en `GET /api/v1/admin/agents`: muestra aviso informativo mientras la fecha sea futura.
   - Umbrales y reglas alineados con `crates/koined/web/app.js`: `<20 %` rojo, `<=50 %` ámbar, `>=15 min` o desconectado atenuado con texto, `resets_at` pasado indicado explícitamente; las ventanas `disabled` y `other_model` no cuentan para la ventana más ajustada.
 
+### 4.1 Sesiones que más se abren
+
+`GET /api/v1/admin/launchers/frequent` → `{spots:[…], since, counting}`, hasta 6, primero las fijadas y luego las más abiertas (cada apertura pesa la mitad a los 14 días; cuentan 90). Cada una: `{launcher, host, client, project, name, agent, online, session, pinned, opened, last_at}`.
+
+- Muéstralas arriba de Agentes, el `name` grande (alias del agente que estuvo ahí, o su id, o el nombre de la carpeta) y debajo, pequeño, `host · cliente · carpeta`. En el móvil, cuatro y "N más".
+- Un toque: si `session` no es `null`, está abierta (`{name, client, project, started_at}`): abre su terminal (la del lanzador `launcher`, si deja verla) o el chat de `agent`. Si no, ábrela con `POST /api/v1/admin/launchers/{launcher}/sessions` `{client, project}`, sin formulario; mientras se abre la fila no se vuelve a tocar, y el aviso "Abriendo <cliente> en <carpeta> en <máquina>…" lleva **Cerrarla** (busca en el lanzador la sesión de ese `client` y `project` recién abierta y ciérrala con `DELETE …/sessions/{name}`).
+- `online: false`: la fila sigue en su sitio, atenuada, "<máquina> no está conectada"; no se abre.
+- Menú de la fila: "Abrir con un primer mensaje…" (el formulario de siempre, ya rellenado), "Fijar arriba"/"Quitar de arriba" y "Quitar de la lista": `PUT /api/v1/admin/launchers/frequent` (CSRF) `{launcher, client, project, pinned?: bool, hidden?: true}` → 204. Una quitada vuelve solo si se abre otra vez.
+- `since` (solo con menos de dos semanas de historia): "Desde las sesiones que abriste desde el <fecha>". `counting: true`: aún no hay ninguna; "Las sesiones que abras aquí aparecerán aquí".
+- Un koined anterior responde 404: no muestres la sección.
+
 ## 5. Conversaciones
 
 | Método y ruta | Uso |

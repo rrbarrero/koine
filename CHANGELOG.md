@@ -20,6 +20,15 @@ uses [semantic versioning](https://semver.org/).
   each is a question, an answer or a note, and notes stay silent. A chat with
   a question is marked until you answer. Needs koined and bridges of this
   version; the messages of older ones ring as before.
+- Agents and Start a session: **Open again**, the sessions opened most from
+  the panel (pinned first, then by how often, an opening counting half
+  after 14 days; 90 days kept), named by the agent last seen there
+  ("isle") with its machine, client and folder small. One tap opens it
+  with no form, or its terminal if it is open; the notice carries **Close
+  it**. A machine that is not connected keeps its row, greyed. Pin to the
+  top and Take off the list from the row's menu. Kept in koined (tables
+  `session_launches`, filled from the audit trail at first, and
+  `session_spots`): `GET` and `PUT /api/v1/admin/launchers/frequent`.
 
 ### Fixed
 

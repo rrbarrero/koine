@@ -29,7 +29,7 @@ use crate::domain::telemetry::{Counters, EventQuery, StoredEvent};
 use crate::domain::totp::TotpSecret;
 use crate::ports::{
     ConfirmationStore, DeviceStore, EventLog, NamespaceInfo, NormStore, ProposalStore,
-    ReserveStore, Store, StoreError, TaskStore, UnseenConfirmations,
+    ReserveStore, SessionLaunch, SessionSpot, Store, StoreError, TaskStore, UnseenConfirmations,
 };
 
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
@@ -43,6 +43,7 @@ use super::sqlite_host_labels;
 use super::sqlite_norms;
 use super::sqlite_proposals;
 use super::sqlite_reserves;
+use super::sqlite_sessions;
 use super::sqlite_stopped;
 use super::sqlite_tasks;
 use crate::domain::approval::ApprovalStatus;
@@ -234,6 +235,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_confirmations::TOLD_MIGRATION,
     sqlite_norms::MIGRATION,
     sqlite_chats::QUESTIONS_MIGRATION,
+    sqlite_sessions::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -989,6 +991,26 @@ impl EventLog for SqliteStore {
 }
 
 impl Store for SqliteStore {
+    fn record_session_launch(
+        &self,
+        launch: &SessionLaunch,
+        keep_after: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        self.with(|c| sqlite_sessions::record(c, launch, keep_after))
+    }
+
+    fn session_launches(&self, since: DateTime<Utc>) -> Result<Vec<SessionLaunch>, StoreError> {
+        self.with(|c| sqlite_sessions::since(c, since))
+    }
+
+    fn session_spots(&self) -> Result<Vec<SessionSpot>, StoreError> {
+        self.with(|c| sqlite_sessions::spots(c))
+    }
+
+    fn save_session_spot(&self, spot: &SessionSpot) -> Result<(), StoreError> {
+        self.with(|c| sqlite_sessions::save_spot(c, spot))
+    }
+
     fn create_namespace(
         &self,
         ns: &Namespace,

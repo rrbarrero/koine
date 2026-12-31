@@ -45,6 +45,34 @@ pub async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> 
     Json(launchers).into_response()
 }
 
+/// `GET /api/v1/admin/launchers/frequent`: the sessions opened most from
+/// the panel, to open again in one tap.
+pub async fn frequent(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    match state.operator.frequent_sessions() {
+        Ok(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// `PUT /api/v1/admin/launchers/frequent`: pins one, or takes it off the
+/// list until it is opened again.
+pub async fn change_frequent(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Json(change): Json<crate::app::operator::frequent::SpotChange>,
+) -> Response {
+    if let Err(e) = session(&state, &headers, true).await {
+        return admin_error(&e);
+    }
+    match state.operator.change_session_spot(&change) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 /// `POST /api/v1/admin/launchers/{id}/sessions` body.
 #[derive(Deserialize)]
 pub struct StartRequest {

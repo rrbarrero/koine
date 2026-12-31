@@ -116,6 +116,25 @@ impl crate::ports::ProposalStore for CountingStore {
 }
 
 impl Store for CountingStore {
+    fn record_session_launch(
+        &self,
+        launch: &crate::ports::SessionLaunch,
+        keep_after: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), StoreError> {
+        self.inner.record_session_launch(launch, keep_after)
+    }
+    fn session_launches(
+        &self,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<crate::ports::SessionLaunch>, StoreError> {
+        self.inner.session_launches(since)
+    }
+    fn session_spots(&self) -> Result<Vec<crate::ports::SessionSpot>, StoreError> {
+        self.inner.session_spots()
+    }
+    fn save_session_spot(&self, spot: &crate::ports::SessionSpot) -> Result<(), StoreError> {
+        self.inner.save_session_spot(spot)
+    }
     fn create_namespace(
         &self,
         ns: &Namespace,

@@ -4355,6 +4355,179 @@ async fn approval_submissions_are_limited_per_authenticated_agent() {
     assert_eq!(submit(&a, 30, false).await.status, StatusCode::ACCEPTED);
 }
 
+/// What the panel opens most comes back first, named by its agent, and
+/// keeps its place when its machine goes away.
+#[tokio::test]
+async fn the_sessions_opened_most_come_back_named_by_their_agent() {
+    use koine_protocol::launch::{LaunchedSession, LauncherInfo};
+    use koine_protocol::{AgentCard, AgentId, AgentKind, Alias};
+
+    use crate::app::live::CardChange;
+
+    let api = api();
+    let s = login(&api).await;
+    let card =
+        |id: &str, kind: AgentKind, cwd: &str, launcher: Option<LauncherInfo>, online: bool| {
+            AgentCard {
+                id: AgentId::parse(id).unwrap(),
+                alias: None,
+                namespace: koine_protocol::Namespace::parse("default").unwrap(),
+                kind,
+                host: "station".into(),
+                cwd: cwd.into(),
+                description: String::new(),
+                online,
+                since: api.world.clock.now(),
+                version: String::new(),
+                public_key: None,
+                wake: false,
+                group_modes: false,
+                approvals: Vec::new(),
+                launcher,
+                quota: None,
+                os: None,
+                arch: None,
+                last_failure: None,
+                quota_pause: None,
+                watches: Vec::new(),
+            }
+        };
+    let info = |open: bool| LauncherInfo {
+        clients: vec!["codex".into(), "opencode".into()],
+        projects: vec!["/srv/work/koine".into(), "/srv/work/mesa".into()],
+        sessions: if open {
+            vec![LaunchedSession {
+                name: "koine-codex-koine-1".into(),
+                client: "codex".into(),
+                project: "/srv/work/koine".into(),
+                started_at: chrono::DateTime::UNIX_EPOCH,
+            }]
+        } else {
+            Vec::new()
+        },
+        ..Default::default()
+    };
+    api.live.apply(CardChange::Updated(Box::new(card(
+        "station-launcher",
+        AgentKind::Other("launcher".into()),
+        "/srv/work",
+        Some(info(false)),
+        true,
+    ))));
+    let empty = get(&api, &s, "/api/v1/admin/launchers/frequent").await;
+    assert_eq!(empty.body["counting"], true, "{}", empty.body);
+    let uri = "/api/v1/admin/launchers/default:station-launcher/sessions";
+    // koine with Codex three times, mesa with OpenCode once.
+    let open = |client: &str, project: &str| json!({"client": client, "project": project});
+    assert_eq!(
+        post(&api, &s, uri, open("opencode", "/srv/work/mesa"))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            post(&api, &s, uri, open("codex", "/srv/work/koine"))
+                .await
+                .status,
+            StatusCode::CREATED
+        );
+        api.world.clock.advance(chrono::Duration::minutes(10));
+    }
+    let mut isle = card("isle", AgentKind::Codex, "/srv/work/koine", None, true);
+    isle.alias = Some(Alias::parse("isle").unwrap());
+    api.live.apply(CardChange::Updated(Box::new(isle)));
+    api.live.apply(CardChange::Updated(Box::new(card(
+        "station-launcher",
+        AgentKind::Other("launcher".into()),
+        "/srv/work",
+        Some(info(true)),
+        true,
+    ))));
+    let listed = get(&api, &s, "/api/v1/admin/launchers/frequent").await;
+    let spots = listed.body["spots"].as_array().unwrap().clone();
+    assert_eq!(spots.len(), 2, "{}", listed.body);
+    assert_eq!(spots[0]["name"], "isle");
+    assert_eq!(spots[0]["host"], "station");
+    assert_eq!(spots[0]["opened"], 3);
+    assert_eq!(
+        spots[0]["session"]["name"], "koine-codex-koine-1",
+        "open now"
+    );
+    assert_eq!(spots[1]["name"], "mesa", "no agent known: the folder");
+    assert!(
+        listed.body["since"].is_string(),
+        "a young history says since when"
+    );
+    // Pinned first; taken off, back once opened again.
+    let change = |body: Value| {
+        let public = api.public.clone();
+        let w = s.write();
+        async move {
+            call(
+                &public,
+                "PUT",
+                "/api/v1/admin/launchers/frequent",
+                PANEL_PEER,
+                &w,
+                body,
+            )
+            .await
+        }
+    };
+    let mesa = json!({"launcher": "default:station-launcher", "client": "opencode", "project": "/srv/work/mesa"});
+    let mut pin = mesa.clone();
+    pin["pinned"] = json!(true);
+    assert_eq!(change(pin).await.status, StatusCode::NO_CONTENT);
+    let listed = get(&api, &s, "/api/v1/admin/launchers/frequent").await;
+    assert_eq!(listed.body["spots"][0]["name"], "mesa");
+    let mut off = mesa.clone();
+    off["hidden"] = json!(true);
+    assert_eq!(change(off).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        get(&api, &s, "/api/v1/admin/launchers/frequent").await.body["spots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    api.world.clock.advance(chrono::Duration::minutes(1));
+    assert_eq!(
+        post(&api, &s, uri, open("opencode", "/srv/work/mesa"))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        get(&api, &s, "/api/v1/admin/launchers/frequent").await.body["spots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    // The machine goes away: the row stays, named, not connected.
+    api.live.apply(CardChange::Updated(Box::new(card(
+        "station-launcher",
+        AgentKind::Other("launcher".into()),
+        "/srv/work",
+        Some(info(true)),
+        false,
+    ))));
+    let listed = get(&api, &s, "/api/v1/admin/launchers/frequent").await;
+    let isle = listed.body["spots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["client"] == "codex")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (isle["name"].as_str(), isle["online"].as_bool()),
+        (Some("isle"), Some(false))
+    );
+    assert!(isle["session"].is_null());
+}
+
 #[tokio::test]
 async fn the_panel_opens_and_closes_sessions_only_as_a_launcher_offers() {
     use koine_protocol::launch::{LaunchCommand, LaunchedSession, LauncherInfo};

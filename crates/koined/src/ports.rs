@@ -152,8 +152,67 @@ pub struct NamespaceInfo {
     pub enabled_agents: u64,
 }
 
+/// A session opened from the panel: where, which client, which folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionLaunch {
+    /// The launcher's identity.
+    pub launcher: String,
+    /// Its machine, as its card said; empty when not known.
+    pub host: String,
+    /// Client.
+    pub client: String,
+    /// Project folder.
+    pub project: String,
+    /// When.
+    pub at: DateTime<Utc>,
+}
+
+/// What the operator chose about one of the sessions opened often, and
+/// the agent last seen in it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionSpot {
+    /// The launcher's identity.
+    pub launcher: String,
+    /// Client.
+    pub client: String,
+    /// Project folder.
+    pub project: String,
+    /// Pinned to the top, since then.
+    pub pinned_at: Option<DateTime<Utc>>,
+    /// Taken off the list then; back once opened again after it.
+    pub hidden_at: Option<DateTime<Utc>>,
+    /// `<namespace>:<agent>` last seen there.
+    pub agent: Option<String>,
+    /// Its alias then.
+    pub alias: Option<String>,
+}
+
 /// Persistent state of the control plane.
 pub trait Store: Send + Sync {
+    /// Keeps a session opened from the panel; forgets those older than
+    /// `keep_after`.
+    fn record_session_launch(
+        &self,
+        launch: &SessionLaunch,
+        keep_after: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        let _ = (launch, keep_after);
+        Ok(())
+    }
+    /// Those kept from `since` on.
+    fn session_launches(&self, since: DateTime<Utc>) -> Result<Vec<SessionLaunch>, StoreError> {
+        let _ = since;
+        Ok(Vec::new())
+    }
+    /// The choices kept about sessions opened often.
+    fn session_spots(&self) -> Result<Vec<SessionSpot>, StoreError> {
+        Ok(Vec::new())
+    }
+    /// Keeps one.
+    fn save_session_spot(&self, spot: &SessionSpot) -> Result<(), StoreError> {
+        let _ = spot;
+        Ok(())
+    }
     /// Creates a namespace.
     fn create_namespace(
         &self,

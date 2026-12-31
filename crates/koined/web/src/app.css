@@ -1671,6 +1671,18 @@
   .open-sessions-head + .session-list {
     @apply border-t;
   }
+  .frequent-name {
+    @apply text-base font-semibold;
+  }
+  .frequent-off {
+    @apply opacity-60;
+  }
+  .frequent-note {
+    @apply text-muted-foreground px-3 pb-2 text-xs;
+  }
+  .frequent-more {
+    @apply text-primary w-full px-3 py-2 text-left text-sm;
+  }
   .session-row {
     @apply flex items-center pe-2;
   }

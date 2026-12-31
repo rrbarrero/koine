@@ -250,6 +250,14 @@
         </div>
       </div>
 
+      <section id="frequent" class="host" aria-labelledby="frequent-heading" hidden>
+        <header class="open-sessions-head">
+          <h2 id="frequent-heading" class="host-name">Open again</h2>
+        </header>
+        <ul id="frequent-list" class="session-list"></ul>
+        <p id="frequent-note" class="frequent-note empty:hidden"></p>
+      </section>
+
       <section id="open-sessions" class="host" aria-labelledby="open-sessions-heading" hidden>
         <header class="open-sessions-head">
           <h2 id="open-sessions-heading" class="host-name">Open sessions</h2>
@@ -926,6 +934,7 @@
       <p>Open a client in a project of a host that runs <code>koine launcher</code>. It runs in tmux; its agent appears in the list once it connects.</p>
     </header>
     <section class="max-h-[60dvh] overflow-y-auto">
+      <ul id="start-frequent" class="session-list mb-3 rounded-lg border empty:hidden" aria-label="Open again"></ul>
       <form id="session-start" class="grid gap-3">
         <div class="grid gap-3 sm:grid-cols-2">
           <label class="label grid gap-1.5">Host
