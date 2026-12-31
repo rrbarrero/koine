@@ -1356,6 +1356,7 @@ async fn a_whole_period_goes_to_an_agent_as_one_file() {
         public_key: None,
         wake: false,
         group_modes: false,
+        norms: false,
         approvals: Vec::new(),
         launcher: None,
         quota: None,

@@ -984,6 +984,9 @@ impl Roles {
 #[async_trait::async_trait]
 impl crate::ports::TaskApi for Roles {
     async fn get(&self, path: &[&str]) -> Result<Value, crate::ports::TaskApiError> {
+        if path == ["norms"] {
+            return Err(crate::ports::TaskApiError::Unsupported);
+        }
         assert_eq!(path, ["roles"]);
         if self.hangs {
             std::future::pending::<()>().await;
@@ -1112,4 +1115,154 @@ async fn proposals_go_to_koined_as_they_are() {
     for tool in super::PROPOSAL_TOOLS {
         assert!(!names.contains(&json!(tool)), "no koined, no {tool}");
     }
+}
+
+/// A client of a bridge already made.
+async fn client(server: McpServer, bus: Arc<FakeBus>) -> Client {
+    let initialized = server.initialized();
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let handle = tokio::spawn(async move {
+        let running = server.serve(server_io).await.unwrap();
+        let _ = running.waiting().await;
+    });
+    let (r, w) = tokio::io::split(client_io);
+    let mut client = Client {
+        reader: BufReader::new(r),
+        writer: w,
+        next_id: 0,
+        bus,
+        blobs: Arc::default(),
+        incoming: mpsc::channel(1).0,
+        _server: handle,
+        initialized,
+    };
+    client.handshake().await;
+    client
+}
+
+/// koined with a role for `me` and the norms of `ops`.
+struct WithNorms(std::sync::Mutex<Value>);
+
+#[async_trait::async_trait]
+impl crate::ports::TaskApi for WithNorms {
+    async fn get(&self, path: &[&str]) -> Result<Value, crate::ports::TaskApiError> {
+        Ok(match path {
+            ["roles"] => json!({"roles": {"me": role(&"r".repeat(1000))}}),
+            ["norms"] => json!({"groups": {"ops": self.0.lock().unwrap().clone()}}),
+            _ => json!({}),
+        })
+    }
+    async fn post(&self, _: &[&str], _: Value) -> Result<Value, crate::ports::TaskApiError> {
+        Ok(json!({}))
+    }
+}
+
+fn norms(version: u64, texts: &[String]) -> Value {
+    let list: Vec<Value> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| json!({"id": format!("n-{i}"), "text": t, "confirmed_at": "2026-12-30T10:00:00Z"}))
+        .collect();
+    json!({"norms_version": version, "norms": list})
+}
+
+fn ops(version: u64) -> koine_protocol::Groups {
+    let ops = json!({"name": "ops", "description": "Deploys", "members": ["me"], "norms": version});
+    serde_json::from_value(json!({ "groups": [ops] })).unwrap()
+}
+
+#[tokio::test]
+async fn any_answer_brings_the_norms_that_did_not_fit_or_changed() {
+    let full: Vec<String> = (0..6).map(|i| format!("{i}{}", "n".repeat(119))).collect();
+    let koined = Arc::new(WithNorms(std::sync::Mutex::new(norms(6, &full))));
+    let bus = Arc::new(FakeBus::new("me", vec![card("me")]));
+    *bus.groups.lock().unwrap() = ops(6);
+    // The client with the least room, with the longest role.
+    let target: Arc<dyn TargetAdapter> =
+        Arc::new(crate::adapters::targets::claude::ClaudeTarget::new());
+    let inbox = Inbox::new(target.clone(), None, None);
+    let svc = BridgeService::new(bus.clone(), inbox, target, None, None, None)
+        .with_wait_command(true)
+        .with_tasks(Some(koined.clone()));
+    svc.load_my_groups(Duration::ZERO).await;
+    svc.load_my_role(Duration::from_secs(1)).await;
+    svc.load_my_norms(Duration::from_secs(1)).await;
+    let text = svc.instructions();
+    assert!(crate::app::instructions::units(&text) <= crate::app::instructions::BUDGET);
+    assert!(text.contains("of `ops`"), "some did not fit: {text}");
+    assert!(text.contains("offer to propose it with propose_changes"));
+
+    let mut c = client(McpServer::new(svc), bus.clone()).await;
+    let said = |v: &Value| v["result"]["content"].to_string();
+    let first = c.call("my_proposals", json!({})).await;
+    assert!(full.iter().all(|n| said(&first).contains(n)), "{first}");
+    assert!(!said(&c.call("my_proposals", json!({})).await).contains("[koine]"));
+
+    *koined.0.lock().unwrap() = norms(7, &["Tests first".to_owned()]);
+    *bus.groups.lock().unwrap() = ops(7);
+    let news = said(&c.call("list_agents", json!({})).await);
+    assert!(
+        news.contains("replace the ones before:\\n- Tests first"),
+        "{news}"
+    );
+    // Reading the groups says it by itself, once.
+    *koined.0.lock().unwrap() = norms(8, &["Tests last".to_owned()]);
+    *bus.groups.lock().unwrap() = ops(8);
+    let read = said(&c.call("list_groups", json!({})).await);
+    assert_eq!(read.matches("Tests last").count(), 1, "{read}");
+    assert!(read.contains("norms_version"), "{read}");
+}
+
+#[tokio::test]
+async fn norms_are_proposed_only_to_a_koined_that_keeps_them() {
+    let proposing = async |supported: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = if supported {
+            let bus = Arc::new(FakeBus::new("me", vec![card("me")]));
+            let target: Arc<dyn TargetAdapter> = Arc::new(generic::GenericTarget);
+            let koined = Arc::new(WithNorms(std::sync::Mutex::new(norms(0, &[]))));
+            BridgeService::new(
+                bus,
+                Inbox::new(target.clone(), None, None),
+                target,
+                None,
+                None,
+                None,
+            )
+            .with_tasks(Some(koined))
+        } else {
+            starting(Roles::new(Ok(json!({}))), dir.path()).await
+        };
+        svc.load_my_norms(Duration::from_secs(1)).await;
+        assert_eq!(svc.has_norms(), supported);
+        let mut c = client(McpServer::new(svc), Arc::new(FakeBus::new("me", vec![]))).await;
+        let tools = c.tools().await;
+        let tool = tools.iter().find(|t| t["name"] == "propose_changes");
+        tool.unwrap().to_string()
+    };
+    let (new, old) = (proposing(true).await, proposing(false).await);
+    for word in [
+        "add_norm",
+        "reword_norm",
+        "remove_norm",
+        "norms_version",
+        "similar one. Norms",
+        "\"text\"",
+    ] {
+        assert!(!old.contains(word), "{word}: {old}");
+    }
+    for word in [
+        "add_norm",
+        "reword_norm",
+        "remove_norm",
+        "norms_version",
+        "Norms are",
+        "\"text\"",
+    ] {
+        assert!(new.contains(word), "{word}: {new}");
+    }
+    assert!(
+        old.contains("set_role") && old.contains("delete_group"),
+        "{old}"
+    );
 }

@@ -491,6 +491,7 @@ async fn bridge(
         public_key: signer.as_ref().map(SigningKey::public_key),
         wake: wake.is_some(),
         group_modes: true,
+        norms: api_url.is_some() && token.is_some(),
         approvals,
         launcher: None,
         quota: None,
@@ -809,6 +810,7 @@ async fn bridge(
     tokio::join!(
         service.load_my_groups(GROUPS_WAIT),
         service.load_my_role(GROUPS_WAIT),
+        service.load_my_norms(GROUPS_WAIT),
     );
     let server = McpServer::new(service);
     match args.http_listen {

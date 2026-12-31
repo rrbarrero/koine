@@ -110,8 +110,18 @@ fn groups_part(groups: &[MyGroup], room: usize) -> String {
     text
 }
 
-/// What the instructions are made of, in the order they go.
-#[derive(Debug, Default)]
+/// The least the groups take: their names.
+fn names(groups: &[MyGroup]) -> usize {
+    if groups.is_empty() {
+        return 0;
+    }
+    let lines = groups.iter().map(|g| units(&g.line(Detail::Name)));
+    units(GROUPS) + lines.sum::<usize>()
+}
+
+/// What the instructions are made of, in the order they go. The norms take
+/// their room before the descriptions of the groups: those can be looked up.
+#[derive(Default)]
 pub struct Parts<'a> {
     /// Who the agent is, whom to obey and how to answer.
     pub identity: String,
@@ -119,6 +129,9 @@ pub struct Parts<'a> {
     pub delivery: String,
     /// The agent's role, with its leading blank line; empty without one.
     pub role: String,
+    /// The norms of its groups within the room given, with their leading
+    /// blank line.
+    pub norms: Option<&'a dyn Fn(usize) -> String>,
     /// The agent's groups.
     pub groups: &'a [MyGroup],
     /// How group tasks work; empty without them.
@@ -133,7 +146,11 @@ pub fn build(parts: &Parts<'_>) -> String {
         t => format!("\n\n{t}"),
     };
     let room = BUDGET.saturating_sub(units(&text) + units(&tasks));
-    text.push_str(&groups_part(parts.groups, room));
+    let norms = parts.norms.map_or_else(String::new, |norms| {
+        norms(room.saturating_sub(names(parts.groups)))
+    });
+    text.push_str(&norms);
+    text.push_str(&groups_part(parts.groups, room - units(&norms)));
     text.push_str(&tasks);
     text
 }

@@ -17,6 +17,14 @@ use crate::ports::{Inbound, PushError, Verification};
 
 /// Plain-text form for clients without a structured channel.
 pub fn render(msg: &Inbound) -> String {
+    let mut text = message(msg);
+    if let Some(note) = &msg.note {
+        let _ = write!(text, "\n\n({note})");
+    }
+    text
+}
+
+fn message(msg: &Inbound) -> String {
     let env = &msg.envelope;
     let mut head = if msg.from_user {
         format!(
@@ -240,6 +248,15 @@ mod tests {
         assert!(text.contains("\n\nhi\n\n"));
         assert!(!text.contains("Attachments:"));
         assert!(!text.contains("group"));
+    }
+
+    #[test]
+    fn a_note_of_koine_goes_after_the_message() {
+        let mut msg = inbound("m1", "alice", None);
+        msg.note = Some("Read this".into());
+        assert!(render(&msg).ends_with("\n\n(Read this)"));
+        let claude = super::claude::channel_params(&msg);
+        assert_eq!(claude["content"], "hi\n\n(Read this)");
     }
 
     #[test]

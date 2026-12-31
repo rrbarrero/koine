@@ -302,6 +302,9 @@ pub struct Inbound {
     /// `operator` id with a verified signature.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub from_user: bool,
+    /// A line of koine's own to push with it; not part of the message.
+    #[serde(skip)]
+    pub note: Option<String>,
     /// Settles the message when the bridge no longer needs the broker to keep it.
     #[serde(skip)]
     pub ack: Ack,

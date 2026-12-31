@@ -84,6 +84,9 @@ pub struct AgentCard {
     /// asks, and takes informative (`fyi`) copies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub group_modes: bool,
+    /// Whether this bridge gives its agent the norms of its groups.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub norms: bool,
     /// Client hooks for which this bridge is accepting approval requests.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvals: Vec<String>,

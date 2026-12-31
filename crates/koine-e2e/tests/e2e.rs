@@ -231,6 +231,7 @@ fn connect_agent_with_wake(
         public_key: Some(key.public_key()),
         wake,
         group_modes,
+        norms: false,
         approvals: Vec::new(),
         launcher: None,
         quota: None,
@@ -2570,6 +2571,7 @@ async fn the_panel_opens_and_closes_a_session_through_a_launcher() {
         public_key: Some(key.public_key()),
         wake: false,
         group_modes: false,
+        norms: false,
         approvals: Vec::new(),
         launcher: Some(LauncherInfo {
             clients: vec!["codex".into()],
@@ -2798,6 +2800,7 @@ async fn the_panel_sees_and_types_into_a_launcher_sessions_terminal() {
         public_key: Some(key.public_key()),
         wake: false,
         group_modes: false,
+        norms: false,
         approvals: Vec::new(),
         launcher: Some(LauncherInfo {
             clients: vec!["codex".into()],
@@ -3030,6 +3033,7 @@ async fn the_panel_fits_a_session_reads_its_history_and_types_each_request_once(
         public_key: Some(key.public_key()),
         wake: false,
         group_modes: false,
+        norms: false,
         approvals: Vec::new(),
         // As `koine launcher` does: the first card already says what it
         // offers (serve only republishes it when that changes).

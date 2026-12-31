@@ -481,6 +481,7 @@ impl Wake {
             from_user: envelope.from.is_operator(),
             envelope,
             verified: Verification::Verified,
+            note: None,
             ack: Ack::default(),
         };
         next.prune(Utc::now());

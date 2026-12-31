@@ -466,6 +466,7 @@ fn card(id: &str, host: &str, version: &str, online: bool) -> AgentCard {
         public_key: None,
         wake: false,
         group_modes: false,
+        norms: false,
         approvals: Vec::new(),
         launcher: None,
         quota: None,

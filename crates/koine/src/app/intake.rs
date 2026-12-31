@@ -97,6 +97,7 @@ impl Intake {
             envelope: env,
             verified,
             from_user,
+            note: None,
             ack: Ack::default(),
         })
     }

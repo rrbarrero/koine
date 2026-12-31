@@ -5,10 +5,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
+use rmcp::handler::server::{router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters};
 use rmcp::model::{
-    CallToolResult, ContentBlock, ExperimentalCapabilities, Implementation, JsonObject,
-    ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+    ExperimentalCapabilities, Implementation, JsonObject, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{NotificationContext, RequestContext, RoleServer};
 use rmcp::{ErrorData as McpError, ServerHandler, schemars, tool, tool_handler, tool_router};
@@ -198,6 +198,12 @@ pub enum ChangeKind {
     RemoveMembers,
     /// Delete `group`: alone in its proposal.
     DeleteGroup,
+    /// Add the norm `text` to `group`.
+    AddNorm,
+    /// Have norm `norm` of `group` say `text` instead.
+    RewordNorm,
+    /// Remove norm `norm` of `group`.
+    RemoveNorm,
 }
 
 /// One change of a proposal.
@@ -224,6 +230,15 @@ pub struct ChangeArg {
     /// The name the panel shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown_name: Option<String>,
+    /// Id of a norm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub norm: Option<String>,
+    /// The norm, whole: one line, at most 120 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// For norms: the group's `norms_version` as list_groups gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub norms_version: Option<u64>,
 }
 
 /// Arguments of `propose_changes`.
@@ -502,6 +517,36 @@ pub const RECORD_TOOLS: [&str; 1] = ["confirmation_log"];
 /// Tools of roles and proposals, offered only with a koined that has them.
 pub const PROPOSAL_TOOLS: [&str; 2] = ["propose_changes", "my_proposals"];
 
+/// Added to `propose_changes` with a koined that keeps norms.
+const NORMS_HELP: &str = " Norms are a group's few short rules on how things are done, written as \
+                          orders: read the group's in list_groups first, and reword the one there \
+                          is instead of adding a similar one.";
+
+/// Fits `propose_changes` to whether koined keeps norms.
+fn offer_norms(router: &mut ToolRouter<McpServer>, norms: bool) {
+    let Some(route) = router.map.get_mut("propose_changes") else {
+        return;
+    };
+    if norms {
+        let base = route.attr.description.take().unwrap_or_default();
+        route.attr.description = Some(format!("{base}{NORMS_HELP}").into());
+        return;
+    }
+    let mut schema = Value::Object((*route.attr.input_schema).clone());
+    let change = &mut schema["properties"]["changes"]["items"];
+    if let Some(fields) = change["properties"].as_object_mut() {
+        for field in ["norm", "text", "norms_version"] {
+            fields.remove(field);
+        }
+    }
+    if let Some(kinds) = change["properties"]["kind"]["oneOf"].as_array_mut() {
+        kinds.retain(|k| !k["const"].as_str().is_some_and(|k| k.ends_with("_norm")));
+    }
+    if let Value::Object(schema) = schema {
+        route.attr.input_schema = Arc::new(schema);
+    }
+}
+
 fn filter_tools(
     router: &mut ToolRouter<McpServer>,
     tools: ToolSet,
@@ -556,6 +601,7 @@ impl McpServer {
             service.has_tasks(),
             service.has_roles(),
         );
+        offer_norms(&mut tool_router, service.has_norms());
         Self {
             service,
             tool_router,
@@ -589,7 +635,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "List the working groups of this namespace: what each works on (description), its members (alias, id, online), whether you are one of them and, as alias, the name the panel shows for it when the operator gave it one (the operator may call the group by it). A group is a set of agents working on the same initiative; write to all its members with broadcast and `group`."
+        description = "List the working groups of this namespace: what each works on (description), its members (alias, id, online), whether you are one of them, its norms (the user's rules, for its members) and, as alias, the name the panel shows for it when the operator gave it one (the operator may call the group by it). A group is a set of agents working on the same initiative; write to all its members with broadcast and `group`."
     )]
     async fn list_groups(
         &self,
@@ -1197,6 +1243,22 @@ impl ServerHandler for McpServer {
         ServerConfig::new(caps)
             .with_server_info(Implementation::new("koine", crate::config::VERSION))
             .with_instructions(self.service.instructions())
+    }
+
+    /// Every answer also brings the norms the agent has not been told.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let call = ToolCallContext::new(self, request, context);
+        let mut answer = self.tool_router.call(call).await?;
+        if let CallToolResponse::Complete(result) = &mut answer
+            && let Some(news) = self.service.norms_news().await
+        {
+            result.content.push(ContentBlock::text(news));
+        }
+        Ok(answer)
     }
 
     async fn on_initialized(&self, _context: NotificationContext<RoleServer>) {

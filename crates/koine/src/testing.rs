@@ -50,6 +50,7 @@ pub fn card(id: &str) -> AgentCard {
         public_key: None,
         wake: false,
         group_modes: false,
+        norms: false,
         approvals: Vec::new(),
         launcher: None,
         quota: None,
@@ -88,6 +89,7 @@ pub fn inbound(id: &str, from: &str, in_reply_to: Option<&str>) -> Inbound {
         envelope: env,
         verified: Verification::Unchecked,
         from_user: false,
+        note: None,
         ack: crate::ports::Ack::default(),
     }
 }

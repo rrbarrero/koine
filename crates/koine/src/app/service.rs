@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::app::guard::{DEFAULT_SENDS_PER_MIN, OutboundGuard, Outgoing};
 use crate::app::inbox::{Inbox, InboxStatus, TimeoutOutOfRange, WaitMessageOutcome};
 use crate::app::instructions::{self, MyGroup, Parts};
+use crate::app::norms::MyNorms;
 use crate::app::reserve::QuotaGate;
 use crate::app::role::{MyRole, Role, SavedRole};
 use crate::app::wake::{Claim, Wake};
@@ -184,6 +185,8 @@ pub struct BridgeService {
     quota: Option<QuotaGate>,
     /// Group tasks in koined; `None` without koined.
     tasks: Option<Arc<dyn TaskApi>>,
+    /// The norms of the agent's groups; `None` without koined.
+    norms: Option<Arc<MyNorms>>,
     /// Work that moves between agents (git, bundles, the push).
     work: Option<Arc<crate::app::task_work::TaskWork>>,
 }
@@ -217,6 +220,7 @@ impl BridgeService {
             ))),
             quota: None,
             tasks: None,
+            norms: None,
             work: None,
         }
     }
@@ -224,6 +228,12 @@ impl BridgeService {
     /// Lets the agent work on group tasks through koined.
     #[must_use]
     pub fn with_tasks(mut self, tasks: Option<Arc<dyn TaskApi>>) -> Self {
+        self.norms = tasks
+            .clone()
+            .map(|api| Arc::new(MyNorms::new(self.bus.clone(), api)));
+        if let Some(norms) = &self.norms {
+            self.inbox.set_norms(norms.clone());
+        }
         self.tasks = tasks;
         self
     }
@@ -488,6 +498,24 @@ impl BridgeService {
         roles
     }
 
+    /// Whether koined keeps norms.
+    pub fn has_norms(&self) -> bool {
+        self.has_roles() && self.norms.as_ref().is_some_and(|n| n.supported())
+    }
+
+    /// Reads the norms of the agent's groups for the instructions. Done
+    /// before the MCP handshake.
+    pub async fn load_my_norms(&self, limit: Duration) {
+        if let Some(norms) = &self.norms {
+            norms.load(limit).await;
+        }
+    }
+
+    /// What to add to a tool's answer about the norms of the agent's groups.
+    pub async fn norms_news(&self) -> Option<String> {
+        self.norms.as_ref()?.news().await
+    }
+
     /// Reads the agent's role for the instructions, waiting at most
     /// `limit`. Done before the MCP handshake.
     pub async fn load_my_role(&self, limit: Duration) {
@@ -606,6 +634,10 @@ impl BridgeService {
         let cards = self.bus.agents().await;
         let me = self.bus.identity().agent_id();
         let groups = self.bus.groups().await;
+        let norms = match &self.norms {
+            Some(norms) => norms.all().await,
+            None => BTreeMap::new(),
+        };
         let list: Vec<Value> = groups
             .groups
             .iter()
@@ -628,6 +660,10 @@ impl BridgeService {
                 });
                 if let Some(alias) = &g.alias {
                     v["alias"] = json!(alias);
+                }
+                if let Some(norms) = norms.get(g.name.as_str()) {
+                    v["norms"] = norms["norms"].clone();
+                    v["norms_version"] = norms["norms_version"].clone();
                 }
                 v
             })
@@ -1342,14 +1378,23 @@ impl BridgeService {
             alias = self.bus.alias(),
             ns = me.namespace(),
         );
+        let norms = |room: usize| {
+            let mine = self.norms.as_ref();
+            mine.map_or_else(String::new, |n| n.instructions(room))
+        };
         instructions::build(&Parts {
             identity,
             delivery: format!("{}{}", self.target.instructions(), self.wait_instructions()),
             role: format!(
                 "{}{}",
                 self.my_role.read().expect("my role").instructions(),
-                if self.has_roles() { PROPOSE } else { "" }
+                match (self.has_roles(), self.has_norms()) {
+                    (_, true) => PROPOSE_NORMS,
+                    (true, _) => PROPOSE,
+                    _ => "",
+                }
             ),
+            norms: Some(&norms),
             groups: &self.my_groups.read().expect("my groups"),
             tasks: if self.has_tasks() { TASKS } else { "" },
         })
@@ -1363,6 +1408,11 @@ const ROLES_WAIT: Duration = Duration::from_secs(3);
 /// instructions name the one that proposes.
 const PROPOSE: &str = "\n\nWhen the user says something lasting about who does what, offer to \
                        propose it with propose_changes.";
+
+/// With a koined that keeps norms.
+const PROPOSE_NORMS: &str = "\n\nWhen the user corrects how something is done, or says something \
+                             lasting about who does what, offer to propose it with \
+                             propose_changes.";
 
 /// How group tasks work, for the instructions; the tools say the rest.
 pub(crate) const TASKS: &str = "A group may have tasks the user wrote in the panel: list_tasks shows them. Its \

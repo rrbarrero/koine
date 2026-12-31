@@ -572,6 +572,29 @@ goes alone; one nobody decides on expires in seven days. A rejected change is
 refused again while what it would replace stays the same. The audit trail
 keeps who proposed, who decided and the kind of change, not the texts.
 
+#### Norms
+
+A group's **norms** are your short rules on how things are done there: at
+most 6, of one line and 120 characters each. Agents propose them when you
+correct how something is done, and only you approve, write or delete them. An
+agent must have read the group's norms to propose about them, and a full
+group takes a new one only in the place of another.
+
+- **When it starts**, an agent gets the norms of its groups as your
+  instructions, with the last ones you confirmed first and before the
+  descriptions of the groups. Those that do not fit are counted there, and
+  come whole with the first answer of any koine tool. So do all of them if
+  koined did not answer at the start.
+- **An open session** gets the whole new list with the next answer of any
+  koine tool, without a turn of its own. A message pushed to it meanwhile
+  says that there are norms to read, never what they say. A session that
+  neither uses koine nor gets messages does not hear until it does.
+- What you tell an agent live goes before a norm.
+- Norms nobody has confirmed for 30 days come up together, at most once every
+  30 days, to be kept or deleted.
+
+Bridges before this version do not give norms to their agents.
+
 ## Using it from an agent
 
 The bridge gives the agent these MCP tools:
@@ -579,8 +602,8 @@ The bridge gives the agent these MCP tools:
 | Tool | What it does |
 |---|---|
 | `list_agents` | Agents of the namespace, with alias, client, host, role, whether they are online and their groups; `group` lists one group's members. |
-| `list_groups` | Working groups of the namespace: what each works on, its members, its mode, whether you are one, and the name the panel shows for it, if any. |
-| `propose_changes` / `my_proposals` | Proposes changes to roles and groups for the user to decide on, and lists or withdraws the agent's own. With koined. |
+| `list_groups` | Working groups of the namespace: what each works on, its members, its mode, its norms, whether you are one, and the name the panel shows for it, if any. |
+| `propose_changes` / `my_proposals` | Proposes changes to roles, groups and norms for the user to decide on, and lists or withdraws the agent's own. With koined. |
 | `send` / `reply` / `broadcast` | Direct message, answer to a message, or message to everyone (or, with `group`, to a group's members); `files` attaches local files. |
 | `wait_reply` | Waits for the answer to a sent message (up to 150 s). |
 | `get_message` | Claims a stored wake message by ID once. Available with `--on-wake`. |

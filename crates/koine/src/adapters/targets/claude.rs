@@ -65,6 +65,9 @@ pub fn channel_params(msg: &Inbound) -> serde_json::Value {
              it needs an answer, send it with reply.)",
         );
     }
+    if let Some(note) = &msg.note {
+        content.push_str(&format!("\n\n({note})"));
+    }
     json!({ "content": content, "meta": meta })
 }
 

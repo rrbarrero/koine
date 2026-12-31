@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::app::guard::{DEFAULT_TURNS_PER_HOUR, TurnBudget};
+use crate::app::norms::MyNorms;
 use crate::app::reserve::{QuotaGate, describe};
 use crate::app::telemetry::Telemetry;
 use crate::app::wake::{Admission, Wake};
@@ -182,6 +183,8 @@ pub struct Inbox {
     quota: Option<QuotaGate>,
     /// Where `koine wait` sees what is unread.
     unread: Option<Arc<dyn UnreadSignal>>,
+    /// The norms of the agent's groups, to say when it has some to read.
+    norms: Arc<std::sync::OnceLock<Arc<MyNorms>>>,
     /// When the agent last called a tool of koine.
     last_call: Arc<std::sync::Mutex<Option<Instant>>>,
 }
@@ -249,6 +252,7 @@ impl Inbox {
             last_refusal: Arc::default(),
             quota: None,
             unread: None,
+            norms: Arc::default(),
             last_call: Arc::default(),
         }
     }
@@ -281,6 +285,26 @@ impl Inbox {
         st.held.clear();
         self.announce(st);
         messages
+    }
+
+    /// Has pushed messages say when the agent has `norms` to read.
+    pub fn set_norms(&self, norms: Arc<MyNorms>) {
+        let _ = self.norms.set(norms);
+    }
+
+    async fn push(&self, msg: &Inbound, session: Option<&str>) -> Result<Delivered, PushError> {
+        let note = match self.norms.get() {
+            Some(norms) if !msg.envelope.fyi => norms.pointer().await,
+            _ => None,
+        };
+        if note.is_none() {
+            return self.target.push(msg, session).await;
+        }
+        let msg = Inbound {
+            note,
+            ..msg.clone()
+        };
+        self.target.push(&msg, session).await
     }
 
     /// Reports deliveries and turns to `telemetry`.
@@ -500,7 +524,7 @@ impl Inbox {
         }
         let session = self.state.lock().await.session.clone();
         let started = Instant::now();
-        let result = tokio::time::timeout(PUSH_TIMEOUT, self.target.push(&msg, session.as_deref()))
+        let result = tokio::time::timeout(PUSH_TIMEOUT, self.push(&msg, session.as_deref()))
             .await
             .unwrap_or_else(|_| Err(timed_out(PUSH_TIMEOUT)));
         self.report_push(started, &result, session.is_some());
@@ -530,7 +554,7 @@ impl Inbox {
             st.held.insert(msg.envelope.id.to_string(), wait.until());
         } else {
             let started = Instant::now();
-            let result = self.target.push(&msg, None).await;
+            let result = self.push(&msg, None).await;
             self.report_push(started, &result, true);
             match result {
                 Ok(_) => msg.ack.settle(),
@@ -867,7 +891,7 @@ impl Inbox {
                 .collect();
             for msg in &pending {
                 let started = Instant::now();
-                let result = self.target.push(msg, None).await;
+                let result = self.push(msg, None).await;
                 self.report_push(started, &result, true);
                 match result {
                     Ok(_) => msg.ack.settle(),
@@ -904,7 +928,7 @@ impl Inbox {
             }
             let budget = left.min(PUSH_TIMEOUT);
             let pushed_at = Instant::now();
-            let result = tokio::time::timeout(budget, self.target.push(msg, session.as_deref()))
+            let result = tokio::time::timeout(budget, self.push(msg, session.as_deref()))
                 .await
                 .unwrap_or_else(|_| Err(timed_out(budget)));
             self.report_push(pushed_at, &result, session.is_some());
