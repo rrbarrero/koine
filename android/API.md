@@ -89,9 +89,10 @@ Opcionales: `alias, version, approvals[], group_modes, wake, quota, quota_pause,
 
 `GET /api/v1/admin/launchers/frequent` → `{spots:[…], since, counting}`, hasta 6, primero las fijadas y luego las más abiertas (cada apertura pesa la mitad a los 14 días; cuentan 90). Cada una: `{launcher, host, client, project, name, agent, online, session, pinned, opened, last_at}`.
 
-- Muéstralas arriba de Agentes, el `name` grande (alias del agente que estuvo ahí, o su id, o el nombre de la carpeta) y debajo, pequeño, `host · cliente · carpeta`. En el móvil, cuatro y "N más".
+- Muéstralas arriba de Agentes, el `name` grande (alias del agente que estuvo ahí, o su id, o el nombre de la carpeta) y debajo, pequeño, `carpeta · cliente · máquina` (lo que se corta es la máquina). A la derecha, donde ningún nombre lo empuje, cómo está: "abierta 2 h", "abriendo…" o "no conectada". En el móvil, cuatro y "N más".
 - Un toque: si `session` no es `null`, está abierta (`{name, client, project, started_at}`): abre su terminal (la del lanzador `launcher`, si deja verla) o el chat de `agent`. Si no, ábrela con `POST /api/v1/admin/launchers/{launcher}/sessions` `{client, project}`, sin formulario; mientras se abre la fila no se vuelve a tocar, y el aviso "Abriendo <cliente> en <carpeta> en <máquina>…" lleva **Cerrarla** (busca en el lanzador la sesión de ese `client` y `project` recién abierta y ciérrala con `DELETE …/sessions/{name}`).
-- `online: false`: la fila sigue en su sitio, atenuada, "<máquina> no está conectada"; no se abre.
+- `online: false`: la fila sigue en su sitio, atenuada, "no conectada" a la derecha; al tocarla, "<máquina> no está conectada"; no se abre.
+- La respuesta del lanzador (un mensaje de la tarjeta con `kind: "launcher"`, con `in_reply_to` el `id` que devolvió el `POST`) no es un chat: no la anuncies. Si empieza por "Not done:", di en palabras llanas que <nombre> no se abrió y por qué. koined no manda notificación de los mensajes de lanzadores.
 - Menú de la fila: "Abrir con un primer mensaje…" (el formulario de siempre, ya rellenado), "Fijar arriba"/"Quitar de arriba" y "Quitar de la lista": `PUT /api/v1/admin/launchers/frequent` (CSRF) `{launcher, client, project, pinned?: bool, hidden?: true}` → 204. Una quitada vuelve solo si se abre otra vez.
 - `since` (solo con menos de dos semanas de historia): "Desde las sesiones que abriste desde el <fecha>". `counting: true`: aún no hay ninguna; "Las sesiones que abras aquí aparecerán aquí".
 - Un koined anterior responde 404: no muestres la sección.

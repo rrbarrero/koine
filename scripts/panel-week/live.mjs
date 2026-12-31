@@ -124,6 +124,8 @@ for (let i = 0; ; i++) {
 await cdp("Page.navigate", { url: `${API}/` });
 await until(`typeof state !== "undefined" && !!document.querySelector('[data-view="agents"]')`);
 await sleep(1500);
+// Every notice shown, to see that no launcher reply is announced.
+await js(`window.__notices = []; new MutationObserver(() => { const f = document.querySelector("#flash"); if (!f.hidden) window.__notices.push(f.innerText); }).observe(document.querySelector("#flash"), { childList: true, subtree: true, attributes: true })`);
 const report = {};
 const row = `#frequent-list [data-spot^="${launcher} antigravity "] .session-open`;
 
@@ -173,9 +175,12 @@ await until(`document.querySelector("#terminal-dialog")?.open && location.hash.s
 report.taps_to_terminal = taps;
 report.terminal_hash = await js(`location.hash`);
 await shot("live-4-terminal");
+report.notices = [...new Set(await js(`window.__notices`))];
+report.launcher_announced = report.notices.some((n) => n.startsWith("New message from"));
+report.row_line_open = await js(`document.querySelector(${JSON.stringify(row)}).innerText.replace(/\\n+/g, " | ")`);
 report.page_errors = errors;
 writeFileSync(`${OUT}/live.json`, JSON.stringify(report, null, 1));
 console.log(JSON.stringify(report, null, 1));
 console.log(`screenshots: ${OUT}`);
-const ok = report.sessions_after_close === 0 && report.taps_to_open === 2 && report.taps_to_terminal === 1 && !errors.length;
+const ok = report.sessions_after_close === 0 && report.taps_to_open === 2 && report.taps_to_terminal === 1 && !report.launcher_announced && !errors.length;
 process.exit(ok ? 0 : 1);

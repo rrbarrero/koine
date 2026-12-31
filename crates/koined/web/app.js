@@ -3043,7 +3043,26 @@ function noteActivity(m) {
   state.lastMessage.set(key, { sent: m.direction === "sent", from: agentId, text: m.text, files: m.attachments?.length || 0 });
 }
 
+// What the panel asked launchers and waits for: the command's message id,
+// and how to say it to the operator if it fails.
+const launchWaits = new Map();
+
+// A launcher's reply is the result of what the panel asked, not a chat:
+// no notice, and an error for something waited for in plain words.
+function launcherReply(m) {
+  if (m.direction !== "received" || state.cards.get(m.peer)?.kind !== "launcher") return false;
+  const wait = m.in_reply_to && launchWaits.get(m.in_reply_to);
+  if (wait) {
+    launchWaits.delete(m.in_reply_to);
+    if (m.text.startsWith("Not done:")) flash(`${wait}: ${m.text.replace(/^Not done:\s*/, "")}`, true);
+  }
+  noteActivity(m);
+  renderChats();
+  return true;
+}
+
 function onMessage(m) {
+  if (launcherReply(m)) return;
   noteActivity(m);
   if (m.question && !state.questions.has(messageChat(m))) state.questions.set(messageChat(m), { at: Date.parse(m.at) || Date.now(), from: authorId(m), text: m.text });
   const open = liveChat();
@@ -5396,8 +5415,10 @@ function frequentItem(s, inDialog) {
   // Opening until its launcher lists it; then a tap opens its terminal.
   if (s.session) frequentOpening.delete(spotKey(s));
   const opening = frequentOpening.has(spotKey(s));
-  const where = `${s.online ? host : `${host} is not connected`} · ${client} · ${projectName(s.project)}`;
-  const state_ = s.session ? `open ${fmtDurationShort(Date.now() - Date.parse(s.session.started_at))}` : opening ? "opening…" : "";
+  // The machine is what gets cut; how it is goes to the right, where no
+  // name can push it out.
+  const where = `${projectName(s.project)} · ${client} · ${host}`;
+  const state_ = !s.online ? "not connected" : s.session ? `open ${fmtDurationShort(Date.now() - Date.parse(s.session.started_at))}` : opening ? "opening…" : "";
   const inner = [
     clientIcon(s.client, client),
     el("span", { class: "grid min-w-0 flex-1" },
@@ -5450,7 +5471,8 @@ async function openSpot(s, inDialog) {
   const before = new Set((state.launchers.find((l) => l.id === s.launcher)?.sessions || []).map((x) => x.name));
   const client = clientNames.get(s.client) || s.client;
   try {
-    await api("POST", `/api/v1/admin/launchers/${encodeURIComponent(s.launcher)}/sessions`, { client: s.client, project: s.project, first_message: null });
+    const sent = await api("POST", `/api/v1/admin/launchers/${encodeURIComponent(s.launcher)}/sessions`, { client: s.client, project: s.project, first_message: null });
+    if (sent?.id) launchWaits.set(sent.id, `${s.name} did not open`);
   } catch (e) {
     frequentOpening.delete(key);
     renderFrequent();
@@ -5471,7 +5493,8 @@ async function closeOpened(s, before) {
     const session = launcher?.sessions.find((x) => x.client === s.client && x.project === s.project && !before.has(x.name));
     if (session) {
       try {
-        await api("DELETE", `/api/v1/admin/launchers/${encodeURIComponent(s.launcher)}/sessions/${encodeURIComponent(session.name)}`);
+        const sent = await api("DELETE", `/api/v1/admin/launchers/${encodeURIComponent(s.launcher)}/sessions/${encodeURIComponent(session.name)}`);
+        if (sent?.id) launchWaits.set(sent.id, `${s.name} did not close`);
         flash(`Closed ${projectName(s.project)} on ${hostName(s.host) || s.host}.`);
       } catch (e) { if (e.status !== 401) flash(`Could not close: ${e.message}`, true); }
       setTimeout(() => { loadLaunchers(); loadFrequent(); }, 2000);
@@ -5512,7 +5535,8 @@ async function closeSession(launcher, session) {
   if (!await ask(`Close ${session.name} on ${hostName(launcher.host)}?`,
     "The client stops and its agent goes offline. Unsaved work in that session is lost.", "Close session")) return;
   try {
-    await api("DELETE", `/api/v1/admin/launchers/${encodeURIComponent(launcher.id)}/sessions/${encodeURIComponent(session.name)}`);
+    const sent = await api("DELETE", `/api/v1/admin/launchers/${encodeURIComponent(launcher.id)}/sessions/${encodeURIComponent(session.name)}`);
+    if (sent?.id) launchWaits.set(sent.id, `${projectName(session.project)} on ${hostName(launcher.host)} did not close`);
     flash(`Asked ${hostName(launcher.host)} to close ${session.name}.`);
   } catch (e) {
     flash(`Could not close: ${e.message}`, true);
@@ -5545,11 +5569,12 @@ $("session-start").addEventListener("submit", async (ev) => {
   $("session-submit").disabled = true;
   $("session-error").textContent = "";
   try {
-    await api("POST", `/api/v1/admin/launchers/${encodeURIComponent(id)}/sessions`, {
+    const sent = await api("POST", `/api/v1/admin/launchers/${encodeURIComponent(id)}/sessions`, {
       client: $("session-client").value,
       project: $("session-project").value,
       first_message: $("session-first").value.trim() || null,
     });
+    if (sent?.id) launchWaits.set(sent.id, `${clientNames.get($("session-client").value) || $("session-client").value} in ${projectName($("session-project").value)} on ${host} did not open`);
     $("session-first").value = "";
     startDialog.close();
     flash(`Asked ${host} to open the session. It shows under Open sessions in a moment.`);

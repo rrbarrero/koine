@@ -228,7 +228,12 @@ impl PushFeed {
     /// Announces a message an agent wrote to the operator; not its own, nor
     /// what asks nothing: the informative copies and the notes.
     fn message(&self, m: &OperatorMessage) {
-        if m.direction == Direction::Received && !m.envelope.fyi && !m.is_note() {
+        // A launcher answers what the panel asked; nobody chats with it.
+        if m.direction == Direction::Received
+            && !m.envelope.fyi
+            && !m.is_note()
+            && !self.operator.is_launcher(&m.peer)
+        {
             self.push(PushNotice::message(
                 m.envelope.id.as_str(),
                 self.clock.now(),

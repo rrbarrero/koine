@@ -42,6 +42,7 @@ struct Setup {
     operator: Arc<Operator>,
     agent: AgentIdentity,
     key: SigningKey,
+    live: Arc<LiveCards>,
 }
 
 async fn setup() -> Setup {
@@ -96,6 +97,7 @@ async fn setup() -> Setup {
         operator,
         agent,
         key,
+        live,
     }
 }
 
@@ -211,6 +213,25 @@ async fn approvals_are_announced_once_and_again_when_they_stop_waiting() {
             .map(|id| (PushKind::ApprovalResolved, id.to_owned()))
             .to_vec()
     );
+}
+
+/// A launcher answers what the panel asked: its replies ring nobody's phone.
+#[tokio::test]
+async fn a_launchers_replies_are_not_announced() {
+    let s = setup().await;
+    let card = serde_json::from_value(serde_json::json!({
+        "id": "ann", "namespace": "ns", "kind": "launcher", "host": "h", "cwd": "/w",
+        "online": true, "since": "2026-01-01T00:00:00Z", "public_key": s.key.public_key(),
+        "launcher": {"clients": ["codex"], "projects": ["/w"]},
+    }));
+    s.live
+        .apply(crate::app::live::CardChange::Updated(Box::new(card.unwrap())));
+    let (feed, mut rx) = s.feed();
+    let running = tokio::spawn(feed.run());
+    s.write("opened", false);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(rx.try_recv().is_err(), "nothing for a launcher's reply");
+    running.abort();
 }
 
 #[tokio::test(start_paused = true)]

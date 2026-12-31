@@ -41,6 +41,12 @@ pub(super) fn is_launcher(card: &AgentCard) -> bool {
 }
 
 impl Operator {
+    /// Whether `agent` is a launcher, as its card says: its messages are
+    /// replies to what the panel asked, not a chat.
+    pub fn is_launcher(&self, agent: &koine_protocol::AgentIdentity) -> bool {
+        self.live.get(agent).is_some_and(|c| is_launcher(&c))
+    }
+
     /// Online launchers, for the panel.
     pub fn launchers(&self) -> Vec<AgentCard> {
         self.live
