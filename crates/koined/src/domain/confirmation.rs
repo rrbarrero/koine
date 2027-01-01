@@ -210,6 +210,13 @@ pub struct FixAsked {
 }
 
 impl Confirmation {
+    /// Whether the operator said No with a reason to a prompt in a terminal,
+    /// where only the No arrives.
+    #[must_use]
+    pub fn owes_reason(&self) -> bool {
+        self.prompt && self.outcome == Outcome::Denied && self.reason.is_some()
+    }
+
     /// How it stands at `now`: what nobody answered in time expired then.
     #[must_use]
     pub fn at_time(mut self, now: DateTime<Utc>) -> Self {

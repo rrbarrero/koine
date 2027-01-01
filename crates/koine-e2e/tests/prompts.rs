@@ -442,7 +442,12 @@ async fn no_prompt_is_left_where_the_operator_cannot_answer_it() {
     s.answer(&id, false, Some("use the mirror")).await;
     assert_eq!(s.ended(no, 15).await["chosen"], "No, cancel");
     assert!(!s.made("no"));
-    assert!(s.said().await.contains("Reason: use the mirror"));
+    // It waits for the bridge to have told that it is a prompt.
+    until("the reason is written", 10, async || {
+        let said = s.said().await;
+        said.contains("Reason: use the mirror").then_some(())
+    })
+    .await;
 
     step("nobody answers: it is not run, and it is listed");
     let late = s.call("run_command", "touch late", &["asks"]);

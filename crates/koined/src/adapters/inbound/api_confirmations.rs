@@ -99,7 +99,14 @@ async fn report(
         Err(e) => return error(e.status(), e.body_text()),
     };
     match state.confirmations.report(&agent, &input) {
-        Ok(()) => no_store(StatusCode::NO_CONTENT),
+        Ok(owed) => {
+            if let Some(c) = owed {
+                let by = c.decided_by.as_deref().unwrap_or_default();
+                let reason = c.reason.as_deref().unwrap_or_default();
+                super::api_approvals::write_reason(&state, by, &c, reason).await;
+            }
+            no_store(StatusCode::NO_CONTENT)
+        }
         Err(e @ ConfirmationError::Invalid(_)) => error(StatusCode::BAD_REQUEST, e),
         Err(ConfirmationError::Store(e)) => failed(&e),
     }

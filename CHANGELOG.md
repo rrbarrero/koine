@@ -26,6 +26,8 @@ uses [semantic versioning](https://semver.org/).
 
 - Turning Tool approvals off with a request open left it as waiting in
   Requests. It now says its client decides.
+- The reason of a No to a prompt in a terminal could be lost if the answer
+  came before the bridge had told it was one.
 - A file the bus no longer keeps says "not kept" in a chat, not "expired":
   it may have been deleted.
 

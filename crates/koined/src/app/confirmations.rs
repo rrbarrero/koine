@@ -103,6 +103,8 @@ pub struct Confirmations {
     heard: Mutex<HashMap<AgentIdentity, DateTime<Utc>>>,
     /// The unanswered ones last told of.
     shown: Mutex<Vec<String>>,
+    /// Held while a request kept is read, changed and saved.
+    changing: Mutex<()>,
     /// Where reading the record and who may read it are audited.
     audit: Option<Arc<dyn crate::ports::Store>>,
 }
@@ -188,6 +190,7 @@ impl Confirmations {
             audit: None,
             heard: Mutex::default(),
             shown: Mutex::default(),
+            changing: Mutex::default(),
         }
     }
 
@@ -285,16 +288,23 @@ impl Confirmations {
         }
     }
 
-    fn end(&self, id: &MessageId, outcome: Outcome, by: Option<&str>, reason: Option<&str>) {
+    fn end(
+        &self,
+        id: &MessageId,
+        outcome: Outcome,
+        by: Option<&str>,
+        reason: Option<&str>,
+    ) -> Option<Confirmation> {
         if self.off() {
-            return;
+            return None;
         }
+        let _one = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         let done = self.store.confirmation(id.as_str()).and_then(|found| {
             let Some(mut c) = found.filter(|c| c.outcome == Outcome::Waiting) else {
-                return Ok(());
+                return Ok(None);
             };
             if outcome == Outcome::InClient && self.gave_up(&c) {
-                return Ok(());
+                return Ok(None);
             }
             c.outcome = outcome;
             c.decided_by = by.map(str::to_owned);
@@ -304,11 +314,13 @@ impl Confirmations {
                 .filter(|r| !r.is_empty())
                 .map(|r| cover_whole(r, MAX_REASON).0);
             c.ended_at = Some(self.clock.now());
-            self.store.save_confirmation(&c)
+            self.store.save_confirmation(&c)?;
+            Ok(Some(c))
         });
-        if let Err(e) = done {
+        done.unwrap_or_else(|e| {
             tracing::warn!("could not record how a confirmation ended: {e}");
-        }
+            None
+        })
     }
 
     /// Whether to notify that one more request went unanswered: only the
@@ -338,29 +350,43 @@ impl Confirmations {
         }
     }
 
-    /// Administrator `by` answered the request `id`, saying `reason`.
-    pub fn decided(&self, id: &MessageId, approved: bool, by: &str, reason: Option<&str>) {
+    /// Administrator `by` answered the request `id`, saying `reason`. Gives
+    /// it back if its reason is to be written to the agent: see
+    /// [`Self::report`].
+    pub fn decided(
+        &self,
+        id: &MessageId,
+        approved: bool,
+        by: &str,
+        reason: Option<&str>,
+    ) -> Option<Confirmation> {
         self.seen_unanswered();
         let outcome = if approved {
             Outcome::Approved
         } else {
             Outcome::Denied
         };
-        self.end(id, outcome, Some(by), reason);
+        self.end(id, outcome, Some(by), reason)
+            .filter(Confirmation::owes_reason)
     }
 
     /// The client settled the request `id` by itself.
     pub fn withdrawn(&self, id: &MessageId) {
-        self.end(id, Outcome::InClient, None, None);
+        let _ = self.end(id, Outcome::InClient, None, None);
     }
 
     /// What the bridge of `agent` tells: more about a request, or a
     /// confirmation that stayed in its client.
+    ///
+    /// That a request is a prompt comes here, apart from the request, and
+    /// the operator may have said No by then. Whichever of the two comes
+    /// last, this or [`Self::decided`], gives back the request whose reason
+    /// is to be written to the agent: once, and never lost.
     pub fn report(
         &self,
         agent: &AgentIdentity,
         report: &ConfirmationReport,
-    ) -> Result<(), ConfirmationError> {
+    ) -> Result<Option<Confirmation>, ConfirmationError> {
         let short =
             |s: &str, max: usize| s.chars().count() <= max && !s.chars().any(char::is_control);
         if !short(&report.tool, MAX_IDENTIFIER)
@@ -381,14 +407,17 @@ impl Confirmations {
         }
         self.hear(agent);
         if self.off() {
-            return Ok(());
+            return Ok(None);
         }
         if let Some(id) = &report.request {
+            let _one = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(mut c) = self.store.confirmation(id.as_str())? else {
-                return Ok(());
+                return Ok(None);
             };
+            let mut owed = None;
             // Another agent's request says nothing.
             if c.agent == agent.to_string() {
+                let known = c.prompt;
                 c.why = report.why;
                 c.client.clone_from(&report.client);
                 c.call.clone_from(&report.call);
@@ -401,12 +430,13 @@ impl Confirmations {
                     }
                     _ => {}
                 }
-                self.save(c)?;
+                self.save(c.clone())?;
                 if report.unanswered.is_some() {
                     self.changed();
                 }
+                owed = Some(c).filter(|c| !known && c.owes_reason());
             }
-            return Ok(());
+            return Ok(owed);
         }
         let now = self.clock.now();
         let (_, host) = self.where_is(agent);
@@ -442,13 +472,7 @@ impl Confirmations {
             seq: 0,
         })?;
         self.changed();
-        Ok(())
-    }
-
-    /// The request `id`, if it is a prompt that takes only a Yes or a No.
-    pub fn prompt(&self, id: &MessageId) -> Option<Confirmation> {
-        let found = self.store.confirmation(id.as_str()).ok().flatten();
-        found.filter(|c| c.prompt)
+        Ok(None)
     }
 
     /// Whether `agent` sent nothing since `asked`, when its bridge asked

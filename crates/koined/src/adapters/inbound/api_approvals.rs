@@ -20,6 +20,7 @@ use crate::app::confirmations::unanswered::denial_text;
 use crate::app::operator::OperatorError;
 use crate::app::operator::Read;
 use crate::domain::approval::ApprovalStatus;
+use crate::domain::confirmation::Confirmation;
 use crate::ports::StoreError;
 
 fn no_store(body: impl IntoResponse) -> Response {
@@ -169,24 +170,27 @@ pub async fn decide(
         },
     ) {
         Ok(true) => {
-            state
-                .confirmations
-                .decided(&id, input.approved, &actor, input.reason.as_deref());
-            // A prompt in a terminal hears only the No.
-            let reason = input
-                .reason
-                .filter(|r| !input.approved && !r.trim().is_empty());
-            if let Some((c, reason)) = state.confirmations.prompt(&id).zip(reason) {
-                let text = denial_text(&c, &reason);
-                let sent = state.operator.send(&actor, &c.agent, text, Vec::new());
-                if let Err(e) = sent.await {
-                    tracing::warn!("the reason of a denial did not reach the agent: {e}");
-                }
+            let owed =
+                state
+                    .confirmations
+                    .decided(&id, input.approved, &actor, input.reason.as_deref());
+            if let Some(c) = owed {
+                let reason = input.reason.as_deref().unwrap_or_default();
+                write_reason(&state, &actor, &c, reason).await;
             }
             no_store(StatusCode::NO_CONTENT)
         }
         Ok(false) => error(StatusCode::CONFLICT, "approval is no longer pending"),
         Err(e) => operator_error(&e),
+    }
+}
+
+/// Writes to the agent why the operator said No: a prompt in a terminal
+/// hears only the No.
+pub(super) async fn write_reason(state: &PublicState, by: &str, c: &Confirmation, reason: &str) {
+    let text = denial_text(c, reason);
+    if let Err(e) = state.operator.send(by, &c.agent, text, Vec::new()).await {
+        tracing::warn!("the reason of a denial did not reach the agent: {e}");
     }
 }
 

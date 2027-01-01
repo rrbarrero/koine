@@ -454,10 +454,26 @@ async fn the_reason_of_a_no_to_a_prompt_goes_in_a_message() {
     let told = b.told();
     assert_eq!(told.len(), 1);
     assert!(told[0].contains("Reason: use the mirror") && told[0].contains("\nls\n"));
+    // The same when the No is quicker than the bridge, and only once.
+    let id = b.ask(3, "pwd").await;
+    let uri = format!("/api/v1/admin/approvals/{id}");
+    let no = json!({"approved": false, "reason": "use the other"});
+    post(&b.api, &b.s, &uri, no).await;
+    assert_eq!(b.told().len(), 1, "not known to be a prompt yet");
+    let more = json!({
+        "request": id, "at": b.api.world.clock.now(), "tool": "run_command",
+        "client": "antigravity", "cwd": "", "why": "unknown", "call": "t3", "prompt": true,
+    });
+    for _ in 0..2 {
+        b.agent("POST", "/api/v1/confirmations", more.clone()).await;
+    }
+    let told = b.told();
+    assert_eq!(told.len(), 2);
+    assert!(told[1].contains("Reason: use the other") && told[1].contains("\npwd\n"));
     // Any other client gets it with the answer.
     let id = b.ask(2, "ls").await;
     let uri = format!("/api/v1/admin/approvals/{id}");
     let no = json!({"approved": false, "reason": "no"});
     post(&b.api, &b.s, &uri, no).await;
-    assert_eq!(b.told().len(), 1);
+    assert_eq!(b.told().len(), 2);
 }
