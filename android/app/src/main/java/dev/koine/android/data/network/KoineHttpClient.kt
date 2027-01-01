@@ -688,7 +688,7 @@ class KoineHttpClient(
                 .url("${session.serverUrl}/api/v1/admin/waiting/$encoded/hide")
                 .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
                 .header(CSRF_HEADER, session.csrf)
-                .post(ByteArray(0).toRequestBody(null))
+                .post(EMPTY_JSON_BODY)
                 .build()
         }
     }

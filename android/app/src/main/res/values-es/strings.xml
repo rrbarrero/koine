@@ -449,13 +449,13 @@
     <string name="proposals_edit_what_will_be">Cómo quedará</string>
     <string name="proposals_edit_nothing_kept">Deja al menos un cambio para aprobar o rechaza la propuesta.</string>
     <string name="proposals_edit_unknown_kept">Quita los cambios no soportados antes de aprobar.</string>
-    <string name="proposals_edit_version_changed">Esta propuesta cambió en el servidor mientras editabas. Tus cambios siguen aquí; revísala frente a cómo está ahora antes de aprobar.</string>
+    <string name="proposals_edit_version_changed">Cambió mientras editabas. Lo que escribiste sigue aquí.</string>
     <string name="proposals_edit_review_current">Revisar frente a lo actual</string>
     <string name="proposals_edit_discard_title">¿Descartar los cambios?</string>
     <string name="proposals_edit_discard_body">Tienes cambios sin enviar en esta propuesta. Si vuelves atrás se perderán.</string>
     <string name="proposals_edit_discard_confirm">Descartar</string>
     <string name="proposals_edit_keep_editing">Seguir editando</string>
-    <string name="proposals_edit_gone">Esta propuesta ya no está abierta en el servidor. Tus cambios se conservan como referencia.</string>
+    <string name="proposals_edit_gone">Ya no está abierta. Lo que escribiste sigue aquí.</string>
     <string name="proposals_length_chars">%1$d / %2$d caracteres</string>
     <string name="proposals_length_chars_bytes">%1$d / %2$d caracteres · %3$d / %4$d bytes UTF-8</string>
     <string name="proposals_reject_title">Rechazar propuesta</string>

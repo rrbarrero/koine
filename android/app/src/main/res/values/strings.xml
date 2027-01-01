@@ -449,13 +449,13 @@
     <string name="proposals_edit_what_will_be">What will be set</string>
     <string name="proposals_edit_nothing_kept">Select at least one change to approve, or reject the proposal.</string>
     <string name="proposals_edit_unknown_kept">Remove unsupported change types before approving.</string>
-    <string name="proposals_edit_version_changed">This proposal changed on the server while you were editing. Your edits were kept; review against the current state before approving.</string>
+    <string name="proposals_edit_version_changed">It changed while you were editing. What you wrote is still here.</string>
     <string name="proposals_edit_review_current">Review against current</string>
     <string name="proposals_edit_discard_title">Discard changes?</string>
     <string name="proposals_edit_discard_body">You have unsent edits to this proposal. Going back will discard them.</string>
     <string name="proposals_edit_discard_confirm">Discard</string>
     <string name="proposals_edit_keep_editing">Keep editing</string>
-    <string name="proposals_edit_gone">This proposal is no longer open on the server. Your edits were kept for reference.</string>
+    <string name="proposals_edit_gone">It is no longer open. What you wrote is still here.</string>
     <string name="proposals_length_chars">%1$d / %2$d characters</string>
     <string name="proposals_length_chars_bytes">%1$d / %2$d characters · %3$d / %4$d UTF-8 bytes</string>
     <string name="proposals_reject_title">Reject proposal</string>

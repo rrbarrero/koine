@@ -145,6 +145,31 @@ fun ProposalEditScreen(
             )
         }
 
+        // Above the list and not in it: a list keeps its place when something is put before
+        // what it shows, so the reason why Approve is off would be out of sight. Only the one
+        // that matters now, and short: with the keyboard open there is little room left.
+        val noticeModifier = Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp)
+        if (serverGone) {
+            ProposalWarningBanner(
+                text = stringResource(R.string.proposals_edit_gone),
+                modifier = noticeModifier,
+                isDanger = true,
+            )
+        } else if (serverVersionChanged) {
+            ProposalWarningBanner(
+                text = stringResource(R.string.proposals_edit_version_changed),
+                modifier = noticeModifier.testTag("proposal_edit_version_banner"),
+                actionLabel = stringResource(R.string.proposals_edit_review_current),
+                onAction = { onRebaseToLatest(latestServerProposal) },
+            )
+        } else if (!errorMessage.isNullOrBlank()) {
+            ProposalWarningBanner(
+                text = errorMessage,
+                modifier = noticeModifier,
+                isDanger = true,
+            )
+        }
+
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -152,33 +177,6 @@ fun ProposalEditScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (serverGone) {
-                item(key = "edit_server_gone") {
-                    ProposalWarningBanner(
-                        text = stringResource(R.string.proposals_edit_gone),
-                        isDanger = true,
-                    )
-                }
-            } else if (serverVersionChanged) {
-                item(key = "edit_version_changed") {
-                    ProposalWarningBanner(
-                        text = stringResource(R.string.proposals_edit_version_changed),
-                        actionLabel = stringResource(R.string.proposals_edit_review_current),
-                        onAction = { onRebaseToLatest(latestServerProposal) },
-                        modifier = Modifier.testTag("proposal_edit_version_banner"),
-                    )
-                }
-            }
-
-            if (!errorMessage.isNullOrBlank()) {
-                item(key = "edit_error") {
-                    ProposalWarningBanner(
-                        text = errorMessage,
-                        isDanger = true,
-                    )
-                }
-            }
-
             items(draft.items, key = { it.index }) { item ->
                 EditableProposalItemCard(
                     namespace = namespace,
