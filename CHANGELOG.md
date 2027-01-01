@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.39.0] - 2027-01-01
+
 ### Added
 
 - Panel: **Open the N offline…**, in a group's info and in Groups, opens at
