@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.36.1] - 2027-01-01
+
 ### Fixed
 
 - `koine update --unify`, and the notice of other koines in use, took a
