@@ -2488,6 +2488,8 @@ const writerName = (m) => m.direction === "sent" ? (m.by && m.by !== state.usern
 
 const coarsePointer = window.matchMedia("(pointer: coarse)");
 const phoneWidth = window.matchMedia("(width < 48rem)");
+// A phone, also on its side: the terminal fills it.
+const phoneScreen = window.matchMedia("(width < 48rem), ((height < 32rem) and (pointer: coarse))");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 // White text passes 4.5:1 on each of these.
@@ -6527,14 +6529,14 @@ new ResizeObserver(() => {
 function fitTerminal() {
   const box = terminalDialog.firstElementChild;
   const vv = window.visualViewport;
-  const fits = terminalDialog.open && phoneWidth.matches && vv;
+  const fits = terminalDialog.open && phoneScreen.matches && vv;
   box.style.height = fits ? `${vv.height}px` : "";
   box.style.top = fits ? `${vv.offsetTop}px` : "";
-  $("terminal-controls").dataset.keyboard = String(Boolean(fits && window.innerHeight - vv.height > 100));
+  $("terminal-controls").dataset.keyboard = String(Boolean(fits && (window.innerHeight - vv.height > 100 || window.innerHeight < 210)));
 }
 window.visualViewport?.addEventListener("resize", fitTerminal);
 window.visualViewport?.addEventListener("scroll", fitTerminal);
-phoneWidth.addEventListener("change", fitTerminal);
+phoneScreen.addEventListener("change", fitTerminal);
 
 // ---------- terminal: typing ----------
 

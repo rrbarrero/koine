@@ -2233,7 +2233,8 @@
     @apply bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300;
   }
 
-  @media (width < 48rem) {
+  /* A phone, also on its side. */
+  @media (width < 48rem), ((height < 32rem) and (pointer: coarse)) {
     /* Its height and top follow the space the keyboard leaves. */
     .dialog > .term {
       @apply inset-0 h-dvh max-h-none w-full translate-none rounded-none ring-0;
@@ -2266,6 +2267,26 @@
     .term-key[data-key="ctrl_c"] {
       @apply me-2 text-xs;
     }
+  }
+  /* On its side with the keyboard open little is left: for the last lines
+     and the keys. An app's page shrinks with the keyboard, a browser's
+     does not. */
+  @media ((orientation: landscape) and (pointer: coarse) and (height < 32rem)) {
+    .term:has(.term-controls[data-keyboard="true"]) .term-head {
+      @apply hidden;
+    }
+    .term-controls[data-keyboard="true"] {
+      @apply gap-0.5 py-0.5;
+    }
+    .term-controls[data-keyboard="true"] :is(.term-key, .term-page, .term-send, .term-write) {
+      @apply h-8;
+    }
+    .term-controls[data-keyboard="true"] .term-input {
+      @apply max-h-8 min-h-8 py-0.5;
+    }
+  }
+
+  @media (width < 48rem) {
     :is(#chat-info-dialog, #starred-dialog, #files-dialog) > div {
       @apply inset-0 h-dvh max-h-none w-full translate-none rounded-none ring-0;
     }
