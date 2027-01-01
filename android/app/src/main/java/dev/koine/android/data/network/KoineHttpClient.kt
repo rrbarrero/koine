@@ -28,6 +28,9 @@ import dev.koine.android.data.approvals.UnseenResponse
 import dev.koine.android.data.files.BusFilesResponse
 import dev.koine.android.data.files.DeleteFilesRequest
 import dev.koine.android.data.files.DeleteFilesResponse
+import dev.koine.android.data.groups.GroupSessionsResponse
+import dev.koine.android.data.groups.OpenGroupRequest
+import dev.koine.android.data.groups.OpenGroupResponse
 import dev.koine.android.data.launch.FrequentChange
 import dev.koine.android.data.launch.FrequentSessions
 import dev.koine.android.data.record.ClearRequest
@@ -154,6 +157,9 @@ interface KoineApi {
     suspend fun hideUnseen(agent: String): ApiResult<Unit>
     suspend fun fetchBusFiles(): ApiResult<BusFilesResponse>
     suspend fun deleteBusFiles(keys: List<String>): ApiResult<DeleteFilesResponse>
+    suspend fun fetchGroupSessions(groupId: String): ApiResult<GroupSessionsResponse>
+    suspend fun openGroupSessions(groupId: String, request: OpenGroupRequest): ApiResult<OpenGroupResponse>
+
     suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse>
     suspend fun retryUnanswered(id: String): ApiResult<Unit>
     suspend fun dismissUnanswered(id: String): ApiResult<Unit>
@@ -929,6 +935,31 @@ class KoineHttpClient(
                     .build()
             },
             parse = { _, rawBody -> KoineJson.decodeFromString<DeleteFilesResponse>(rawBody) },
+        )
+    }
+
+    override suspend fun fetchGroupSessions(groupId: String): ApiResult<GroupSessionsResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/groups/${encodePathSegment(groupId)}/sessions")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody -> KoineJson.decodeFromString<GroupSessionsResponse>(rawBody) }
+    }
+
+    override suspend fun openGroupSessions(groupId: String, request: OpenGroupRequest): ApiResult<OpenGroupResponse> {
+        val payload = KoineJson.encodeToString(request)
+        return executeJsonMutationWithCsrfRetry(
+            buildRequest = { session ->
+                Request.Builder()
+                    .url("${session.serverUrl}/api/v1/admin/groups/${encodePathSegment(groupId)}/sessions")
+                    .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                    .header(CSRF_HEADER, session.csrf)
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+            },
+            parse = { _, rawBody -> KoineJson.decodeFromString<OpenGroupResponse>(rawBody) },
         )
     }
 

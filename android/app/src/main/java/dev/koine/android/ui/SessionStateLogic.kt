@@ -1,6 +1,7 @@
 package dev.koine.android.ui
 
 import dev.koine.android.ui.files.FilesState
+import dev.koine.android.ui.groups.GroupOpenState
 import dev.koine.android.ui.record.RecordState
 import dev.koine.android.data.model.ActiveSession
 import dev.koine.android.data.model.ApiError
@@ -84,6 +85,7 @@ object SessionStateLogic {
             showQuotasScreen = false,
             record = RecordState(),
             files = FilesState(),
+            groupOpen = GroupOpenState(),
             showSessionsScreen = false,
             showSettingsScreen = false,
             showStarredScreen = false,
@@ -117,6 +119,7 @@ object SessionStateLogic {
             showQuotasScreen = false,
             record = RecordState(),
             files = FilesState(),
+            groupOpen = GroupOpenState(),
             showSessionsScreen = false,
             showSettingsScreen = false,
             showStarredScreen = false,

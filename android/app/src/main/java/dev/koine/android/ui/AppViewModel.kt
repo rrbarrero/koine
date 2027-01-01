@@ -27,6 +27,8 @@ import dev.koine.android.ui.approvals.ManagementState
 import dev.koine.android.data.files.FilesLogic
 import dev.koine.android.ui.files.FilesController
 import dev.koine.android.ui.files.FilesState
+import dev.koine.android.ui.groups.GroupOpenController
+import dev.koine.android.ui.groups.GroupOpenState
 import dev.koine.android.ui.record.RecordController
 import dev.koine.android.ui.terminal.TerminalData
 import dev.koine.android.ui.record.RecordState
@@ -199,6 +201,7 @@ data class AppUiState(
     val frequent: FrequentState = FrequentState(),
     val record: RecordState = RecordState(),
     val files: FilesState = FilesState(),
+    val groupOpen: GroupOpenState = GroupOpenState(),
     /** The session's terminal over everything else, or none. */
     val terminalUrl: String? = null,
     val management: ManagementState = ManagementState(),
@@ -318,6 +321,17 @@ class AppViewModel internal constructor(
         update = { change -> _uiState.update { it.copy(files = change(it.files)) } },
     )
 
+    val groupOpen = GroupOpenController(
+        context = application,
+        api = httpClient,
+        scope = viewModelScope,
+        state = { _uiState.value.groupOpen },
+        describe = ::formatGeneralError,
+        onUnauthorized = ::handleSessionExpired,
+        say = { text -> _uiState.update { it.copy(toastMessage = text) } },
+        update = { change -> _uiState.update { it.copy(groupOpen = change(it.groupOpen)) } },
+    )
+
     val record = RecordController(
         context = application,
         api = httpClient,
@@ -392,6 +406,7 @@ class AppViewModel internal constructor(
         frequent.reset()
         record.reset()
         files.reset()
+        groupOpen.reset()
         TerminalData.clear(app)
         management.reset()
         unansweredLoadSeq.incrementAndGet()
@@ -1302,6 +1317,9 @@ class AppViewModel internal constructor(
     fun openGroupDetail() {
         _uiState.update { it.copy(showGroupDetailSheet = true, groupDetailErrorMessage = null) }
         refreshAdminAgents()
+        val target = _uiState.value.openChat as? ChatTarget.Group ?: return
+        val name = _uiState.value.groups.firstOrNull { it.id == target.groupId }?.displayName ?: target.name
+        groupOpen.look(target.groupId, name)
     }
 
     fun closeGroupDetail() {
@@ -1533,6 +1551,7 @@ class AppViewModel internal constructor(
                     showQuotasScreen = false,
                     record = RecordState(),
                     files = FilesState(),
+                    groupOpen = GroupOpenState(),
                     showSessionsScreen = false,
                     showCreateGroupScreen = false,
                 )
@@ -2659,6 +2678,7 @@ class AppViewModel internal constructor(
         frequent.reset()
         record.reset()
         files.reset()
+        groupOpen.reset()
         TerminalData.clear(app)
         management.reset()
         stopLiveLoops()
@@ -3026,6 +3046,7 @@ class AppViewModel internal constructor(
             }
             is SseEvent.Message -> {
                 frequent.onMessage(event.message)
+                groupOpen.onMessage(event.message)
                 val pending = pendingSessionOpen
                 if (pending != null &&
                     event.message.direction == "received" &&
@@ -3404,6 +3425,7 @@ class AppViewModel internal constructor(
         frequent.reset()
         record.reset()
         files.reset()
+        groupOpen.reset()
         TerminalData.clear(app)
         management.reset()
         unansweredLoadSeq.incrementAndGet()

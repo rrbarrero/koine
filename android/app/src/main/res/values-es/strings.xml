@@ -781,4 +781,28 @@
     <!-- 0.12.0: the terminal inside the app -->
     <string name="terminal_failed">No se pudo abrir la terminal.</string>
     <string name="terminal_outside">Abrir en el navegador</string>
+    <!-- 0.13.0: opening a group's offline agents -->
+    <plurals name="group_open_button"><item quantity="one">Abrir el desconectado…</item><item quantity="many">Abrir los %1$d desconectados…</item><item quantity="other">Abrir los %1$d desconectados…</item></plurals>
+    <string name="group_open_send">Abrir %1$d</string>
+    <string name="group_open_send_none">Abrir</string>
+    <string name="group_open_done">Hecho</string>
+    <string name="group_open_note">Cada uno abre una sesión nueva en su carpeta, con su nombre, rol, grupos y normas, pero sin su última conversación.</string>
+    <string name="group_open_first">Primer mensaje para todos (opcional)</string>
+    <string name="group_open_first_hint">Empiezan de cero: di con qué deben seguir</string>
+    <string name="group_open_none">Ninguno de los desconectados se puede abrir desde aquí.</string>
+    <string name="group_open_all_online">Todos sus agentes están conectados.</string>
+    <string name="group_open_rest">Desde aquí no se pueden abrir</string>
+    <string name="group_open_opening">Abriendo…</string>
+    <string name="group_open_online">Conectado</string>
+    <string name="group_open_no_answer">Aún no se ha conectado. Mira su sesión en su máquina.</string>
+    <string name="group_open_refused">No se abrió: %1$s</string>
+    <string name="group_open_refused_one">%1$s no se abrió: %2$s</string>
+    <string name="group_open_still_open">Su sesión en %1$s sigue abierta, pero koine se paró en ella: cierra antes esa sesión.</string>
+    <string name="group_open_no_launcher">%1$s no tiene lanzador: ábrelo allí.</string>
+    <string name="group_open_not_connected">%1$s no está conectada.</string>
+    <string name="group_open_no_client">El lanzador de %1$s no encuentra %2$s.</string>
+    <string name="group_open_no_project">El lanzador de %1$s no ofrece %2$s.</string>
+    <string name="group_open_unknown">Hace tiempo que no se conecta: nadie sabe dónde corre.</string>
+    <string name="group_open_disabled">Deshabilitado.</string>
+    <string name="group_open_other">No se puede abrir desde aquí.</string>
 </resources>

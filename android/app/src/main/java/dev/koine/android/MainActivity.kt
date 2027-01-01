@@ -58,6 +58,8 @@ import dev.koine.android.ui.files.DeleteFilesDialog
 import dev.koine.android.ui.files.FilesActions
 import dev.koine.android.ui.files.FilesScreen
 import dev.koine.android.ui.files.LocalDeleteFiles
+import dev.koine.android.ui.groups.GroupOpenActions
+import dev.koine.android.ui.groups.GroupOpenScreen
 import dev.koine.android.ui.frequent.FrequentActions
 import dev.koine.android.ui.frequent.LocalFrequentActions
 import dev.koine.android.ui.record.RecordActions
@@ -393,6 +395,20 @@ class MainActivity : FragmentActivity() {
                                     onAsk = viewModel.files::ask,
                                 ),
                             )
+                        } else if (state.groupOpen.open) {
+                            BackHandler { viewModel.groupOpen.close() }
+                            GroupOpenScreen(
+                                state = state.groupOpen,
+                                cards = state.cards,
+                                hostLabels = state.hostLabels,
+                                actions = GroupOpenActions(
+                                    onBack = viewModel.groupOpen::close,
+                                    onRefresh = viewModel.groupOpen::load,
+                                    onChoose = viewModel.groupOpen::choose,
+                                    onWrite = viewModel.groupOpen::write,
+                                    onSend = viewModel.groupOpen::send,
+                                ),
+                            )
                         } else if (state.record.open) {
                             BackHandler { viewModel.record.reset() }
                             RecordScreen(
@@ -564,6 +580,8 @@ class MainActivity : FragmentActivity() {
                                         onAddMember = { agentId -> viewModel.addMemberToGroup(group.id, agentId) },
                                         onRemoveMember = { agentId -> viewModel.removeMemberFromGroup(group.id, agentId) },
                                         onDeleteGroup = { viewModel.deleteGroup(group) },
+                                        onOpenOffline = viewModel.groupOpen::open
+                                            .takeIf { state.groupOpen.supported && state.groupOpen.groupId == group.id },
                                         onDismiss = viewModel::closeGroupDetail,
                                     )
                                 }

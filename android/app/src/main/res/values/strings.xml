@@ -781,4 +781,28 @@
     <!-- 0.12.0: the terminal inside the app -->
     <string name="terminal_failed">The terminal could not be opened.</string>
     <string name="terminal_outside">Open in the browser</string>
+    <!-- 0.13.0: opening a group's offline agents -->
+    <plurals name="group_open_button"><item quantity="one">Open the one offline…</item><item quantity="other">Open the %1$d offline…</item></plurals>
+    <string name="group_open_send">Open %1$d</string>
+    <string name="group_open_send_none">Open</string>
+    <string name="group_open_done">Done</string>
+    <string name="group_open_note">Each opens a new session in its folder, with its name, role, groups and norms, but not its last conversation.</string>
+    <string name="group_open_first">First message for each (optional)</string>
+    <string name="group_open_first_hint">They start anew: say what to go on with</string>
+    <string name="group_open_none">None of those offline can be opened from here.</string>
+    <string name="group_open_all_online">All its agents are online.</string>
+    <string name="group_open_rest">Not from here</string>
+    <string name="group_open_opening">Opening…</string>
+    <string name="group_open_online">Online</string>
+    <string name="group_open_no_answer">It has not connected yet. See its session on its machine.</string>
+    <string name="group_open_refused">Not opened: %1$s</string>
+    <string name="group_open_refused_one">%1$s was not opened: %2$s</string>
+    <string name="group_open_still_open">Its session on %1$s is open, but koine stopped in it: close that session first.</string>
+    <string name="group_open_no_launcher">%1$s has no launcher: open it there.</string>
+    <string name="group_open_not_connected">%1$s is not connected.</string>
+    <string name="group_open_no_client">The launcher of %1$s does not find %2$s.</string>
+    <string name="group_open_no_project">The launcher of %1$s does not offer %2$s.</string>
+    <string name="group_open_unknown">It has not connected for a while: nobody knows where it runs.</string>
+    <string name="group_open_disabled">Disabled.</string>
+    <string name="group_open_other">It cannot be opened from here.</string>
 </resources>

@@ -2,6 +2,7 @@ package dev.koine.android.data.network
 
 import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
+import dev.koine.android.data.groups.OpenGroupRequest
 import dev.koine.android.data.launch.FrequentChange
 import dev.koine.android.data.record.ClearRequest
 import dev.koine.android.data.record.FixRequest
@@ -99,6 +100,24 @@ class KoineHttpClientRecordTest {
         assertEquals("POST /api/v1/admin/attachments/delete HTTP/1.1", post.requestLine)
         assertEquals("csrf1", post.getHeader("x-koine-csrf"))
         assertEquals("""{"keys":["koine/team/m-1/x/a.txt"]}""", post.body.readUtf8())
+    }
+
+    @Test
+    fun aGroupsOfflineAgentsAreReadAndOpened() = runTest {
+        authenticate()
+        server.enqueue(MockResponse().setBody("""{"members":2,"offline":[{"agent":"team:m-1","name":"ann","client":"claude","host":"box","project":"/w/web","state":"ready","launcher":"team:l-box"},{"agent":"team:m-2","name":"m-2","client":null,"host":null,"project":null,"state":"unknown"}]}"""))
+        val offline = (client.fetchGroupSessions("team:ops") as ApiResult.Success).value.offline
+        assertEquals("/api/v1/admin/groups/team%3Aops/sessions", server.takeRequest().path)
+        assertEquals(listOf(true, false), offline.map { it.ready })
+
+        server.enqueue(MockResponse().setBody("""{"opened":[{"agent":"team:m-1","launcher":"team:l-box","command":"c-1"}],"failed":[{"agent":"team:m-2","error":"why"}]}"""))
+        val done = (client.openGroupSessions("team:ops", OpenGroupRequest(listOf("m-1", "m-2"), "Go on")) as ApiResult.Success).value
+        assertEquals("c-1", done.opened.single().command)
+        assertEquals("why", done.failed.single().error)
+        val post = server.takeRequest()
+        assertEquals("POST", post.method)
+        assertEquals("csrf1", post.getHeader("x-koine-csrf"))
+        assertEquals("""{"agents":["m-1","m-2"],"first_message":"Go on"}""", post.body.readUtf8())
     }
 
     @Test

@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,6 +78,8 @@ fun GroupDetailSheet(
     onAddMember: (agentId: String) -> Unit,
     onRemoveMember: (agentId: String) -> Unit,
     onDeleteGroup: () -> Unit,
+    /** Null where koined cannot open them. */
+    onOpenOffline: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = KoineTheme.colors
@@ -325,6 +328,17 @@ fun GroupDetailSheet(
                             }
                         }
                     }
+                }
+            }
+
+            val offline = group.members.count { cards["${group.namespace}:$it"]?.online != true }
+            if (onOpenOffline != null && offline > 0) {
+                OutlinedButton(
+                    onClick = onOpenOffline,
+                    modifier = Modifier.fillMaxWidth().testTag("group_open_offline"),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text(pluralStringResource(R.plurals.group_open_button, offline, offline))
                 }
             }
 
