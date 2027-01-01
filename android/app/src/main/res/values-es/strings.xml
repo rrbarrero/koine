@@ -590,4 +590,19 @@
     <string name="notif_approval_answer">Abre Koine para responder</string>
     <string name="message_copy">Copiar texto</string>
     <string name="message_select">Seleccionar texto</string>
+    <string name="waiting_reason_stopped">koine se paró en su sesión de %1$s (desde %2$s). Hasta que se cierre y se abra otra vez no puede preguntarte nada ni leer mensajes.</string>
+    <string name="waiting_reason_stopped_unknown">koine se paró en su sesión (desde %1$s). Hasta que se cierre y se abra otra vez no puede preguntarte nada ni leer mensajes.</string>
+    <string name="waiting_stopped_badge_label">koine se paró</string>
+    <string name="notif_stopped_title">koine se paró en %1$s</string>
+    <string name="waiting_close_session">Cerrar sesión</string>
+    <string name="waiting_close_title">¿Cerrar la sesión?</string>
+    <string name="waiting_close_body">Se cierra en su máquina y se para lo que esté haciendo. Después ábrela otra vez para seguir.</string>
+    <string name="waiting_session_closed">Sesión cerrada.</string>
+    <string name="waiting_session_gone">Esa sesión ya no está abierta.</string>
+    <string name="waiting_open_terminal">Abrir su terminal</string>
+    <string name="waiting_hide">Quitar aviso</string>
+    <plurals name="waiting_reason_unread_quiet">
+        <item quantity="one">No ha leído %1$d mensaje; está ocupado, o en reposo hasta que se use su sesión.</item>
+        <item quantity="other">No ha leído %1$d mensajes; está ocupado, o en reposo hasta que se use su sesión.</item>
+    </plurals>
 </resources>

@@ -318,12 +318,25 @@ object KoineNotificationHelper {
                 }
             }
             "terminal" -> context.getString(R.string.waiting_reason_terminal, since)
+            "stopped" -> {
+                val host = alert.session?.host.orEmpty()
+                if (host.isBlank()) {
+                    context.getString(R.string.waiting_reason_stopped_unknown, since)
+                } else {
+                    context.getString(R.string.waiting_reason_stopped, host, since)
+                }
+            }
             else -> context.getString(R.string.waiting_reason_generic, since)
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_WAITING)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(context.getString(R.string.notif_waiting_title, agentName))
+            .setContentTitle(
+                context.getString(
+                    if (alert.kind == "stopped") R.string.notif_stopped_title else R.string.notif_waiting_title,
+                    agentName,
+                ),
+            )
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)

@@ -169,7 +169,7 @@ fun ApprovalsScreen(
 
     LaunchedEffect(focusUnansweredSection, unansweredConfirmations.size) {
         if (focusUnansweredSection && unansweredConfirmations.isNotEmpty()) {
-            val activeWaitingCount = waitingAlerts.count { !it.quiet }
+            val activeWaitingCount = waitingAlerts.count { it.calls }
             val waitingHeaderSlots = if (activeWaitingCount > 0) 1 else 0
             val idx = 1 +
                 (if (errorMessage != null) 1 else 0) +
@@ -1051,7 +1051,7 @@ private fun LazyListScope.waitingAlertsSection(
     nowMs: Long,
     onOpenChat: (ChatTarget.Agent) -> Unit,
 ) {
-    val activeCount = waitingAlerts.count { !it.quiet }
+    val activeCount = waitingAlerts.count { it.calls }
     if (activeCount > 0) {
         item(key = "waiting_section_header") {
             val colors = KoineTheme.colors
@@ -1065,11 +1065,11 @@ private fun LazyListScope.waitingAlertsSection(
             )
         }
     }
-    val ordered = waitingAlerts.filterNot { it.quiet } + waitingAlerts.filter { it.quiet }
+    val ordered = waitingAlerts.filter { it.calls } + waitingAlerts.filterNot { it.calls }
     items(ordered, key = { "waiting_${it.id}" }) { alert ->
         val card = cards[alert.agent]
         val agentName = card?.displayName ?: alert.agent.substringAfter(':', alert.agent)
-        val machineLabel = WaitingLogic.resolveMachineLabel(alert.agent, cards, hostLabels)
+        val machineLabel = WaitingLogic.resolveMachineLabel(alert.agent, cards, hostLabels, alert.session?.host)
         WaitingAlertCard(
             alert = alert,
             agentDisplayName = agentName,

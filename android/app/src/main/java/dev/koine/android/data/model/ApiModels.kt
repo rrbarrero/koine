@@ -540,6 +540,20 @@ data class WaitingAlert(
     val count: Int = 0,
     val quiet: Boolean = false,
     val approved: Boolean = false,
+    val hidden: Boolean = false,
+    /** Of a `stopped` one: the session still open where koine stopped. */
+    val session: WaitingSession? = null,
+) {
+    /** Whether it is marked and counted; the others are only told where the agent is. */
+    val calls: Boolean
+        get() = !quiet && !hidden
+}
+
+@Serializable
+data class WaitingSession(
+    val launcher: String,
+    val name: String,
+    val host: String = "",
 )
 
 @Serializable

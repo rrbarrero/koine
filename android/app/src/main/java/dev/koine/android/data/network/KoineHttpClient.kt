@@ -115,6 +115,8 @@ interface KoineApi {
     suspend fun rejectProposal(id: String, reason: String = ""): ApiResult<Unit>
     suspend fun setAgentRole(agentId: String, role: String, notify: Boolean): ApiResult<Unit>
     suspend fun fetchWaiting(): ApiResult<WaitingListResponse>
+    suspend fun hideWaiting(id: String): ApiResult<Unit>
+    suspend fun closeLauncherSession(launcherId: String, name: String): ApiResult<Unit>
     suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse>
     suspend fun retryUnanswered(id: String): ApiResult<Unit>
     suspend fun dismissUnanswered(id: String): ApiResult<Unit>
@@ -676,6 +678,31 @@ class KoineHttpClient(
             .build()
         return execute(request) { _, rawBody ->
             KoineJson.decodeFromString<WaitingListResponse>(rawBody)
+        }
+    }
+
+    override suspend fun hideWaiting(id: String): ApiResult<Unit> {
+        val encoded = encodePathSegment(id)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/waiting/$encoded/hide")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .post(ByteArray(0).toRequestBody(null))
+                .build()
+        }
+    }
+
+    override suspend fun closeLauncherSession(launcherId: String, name: String): ApiResult<Unit> {
+        val launcher = encodePathSegment(launcherId)
+        val encodedName = encodePathSegment(name)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/launchers/$launcher/sessions/$encodedName")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .delete()
+                .build()
         }
     }
 

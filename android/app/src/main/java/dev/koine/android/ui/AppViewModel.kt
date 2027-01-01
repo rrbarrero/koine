@@ -143,6 +143,7 @@ data class AppUiState(
     // Waiting-agent alerts (in-memory only, never persisted)
     val waitingAlerts: List<WaitingAlert> = emptyList(),
     val waitingSupported: Boolean = false,
+    val busyWaitingIds: Set<String> = emptySet(),
     // Unanswered confirmations (in-memory only, never persisted)
     val unansweredConfirmations: List<UnansweredConfirmation> = emptyList(),
     val unansweredTotal: Int = 0,
@@ -1507,6 +1508,55 @@ class AppViewModel internal constructor(
 
     fun refreshWaiting() {
         viewModelScope.launch {
+            loadWaitingInternal()
+        }
+    }
+
+    fun hideWaiting(alert: WaitingAlert) = actOnWaiting(
+        alert,
+        done = null,
+        gone = null,
+    ) { httpClient.hideWaiting(alert.id) }
+
+    fun closeStoppedSession(alert: WaitingAlert) {
+        val session = alert.session ?: return
+        actOnWaiting(
+            alert,
+            done = R.string.waiting_session_closed,
+            gone = R.string.waiting_session_gone,
+        ) { httpClient.closeLauncherSession(session.launcher, session.name) }
+    }
+
+    /** One action at a time for each alert; on a 404 it was already over, and the list is asked again. */
+    private fun actOnWaiting(
+        alert: WaitingAlert,
+        done: Int?,
+        gone: Int?,
+        act: suspend () -> ApiResult<Unit>,
+    ) {
+        if (alert.id in _uiState.value.busyWaitingIds) return
+        _uiState.update { it.copy(busyWaitingIds = it.busyWaitingIds + alert.id) }
+        viewModelScope.launch {
+            val error = (act() as? ApiResult.Failure)?.error
+            val over = error == null || error is ApiError.NotFound
+            val message = when {
+                error == null -> done?.let { app.getString(it) }
+                error is ApiError.NotFound -> gone?.let { app.getString(it) }
+                error is ApiError.Unauthorized -> null
+                else -> formatGeneralError(error)
+            }
+            _uiState.update {
+                it.copy(
+                    busyWaitingIds = it.busyWaitingIds - alert.id,
+                    waitingAlerts = if (over) it.waitingAlerts.filterNot { w -> w.id == alert.id } else it.waitingAlerts,
+                    toastMessage = message ?: it.toastMessage,
+                )
+            }
+            if (error is ApiError.Unauthorized) {
+                handleSessionExpired()
+                return@launch
+            }
+            if (over) runCatching { KoineNotificationHelper.cancelWaitingNotification(app, alert.id) }
             loadWaitingInternal()
         }
     }

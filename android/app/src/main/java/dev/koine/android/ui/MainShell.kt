@@ -287,7 +287,7 @@ fun MainShell(
                         unselectedTextColor = colors.mutedForeground,
                     )
 
-                    val pendingCount = approvals.size + waitingAlerts.count { !it.quiet } + unansweredConfirmations.size
+                    val pendingCount = approvals.size + waitingAlerts.count { it.calls } + unansweredConfirmations.size
                     val badgeCd = if (pendingCount > 0) {
                         stringResource(R.string.nav_approvals_badge_cd, pendingCount)
                     } else {

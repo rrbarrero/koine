@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,16 +16,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.HourglassTop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,9 +48,21 @@ import dev.koine.android.ui.theme.KoineTheme
 @Composable
 fun waitingReasonText(
     alert: WaitingAlert,
+    machineLabel: String? = null,
     nowMs: Long = System.currentTimeMillis(),
 ): String {
     val since = WaitingLogic.formatSince(alert.since, nowMs = nowMs)
+    if (alert.kind == "stopped") {
+        return if (machineLabel.isNullOrBlank()) {
+            stringResource(R.string.waiting_reason_stopped_unknown, since)
+        } else {
+            stringResource(R.string.waiting_reason_stopped, machineLabel, since)
+        }
+    }
+    if (alert.quiet && alert.kind == "unread") {
+        val count = alert.count.coerceAtLeast(1)
+        return pluralStringResource(R.plurals.waiting_reason_unread_quiet, count, count)
+    }
     if (alert.quiet) {
         return stringResource(R.string.waiting_reason_quiet, since)
     }
@@ -74,14 +94,44 @@ fun WaitingAlertCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
-    val isQuiet = alert.quiet
+    val isQuiet = !alert.calls
+    val stopped = alert.kind == "stopped"
+    val actions = LocalWaitingActions.current
+    val busy = alert.id in actions.busyIds
+    val openTerminal = actions.terminalOf(alert)
+    val closeSession = actions.onCloseSession?.takeIf { stopped && alert.session != null }
+    val hide = actions.onHide?.takeIf { alert.calls }
+    var confirmClose by rememberSaveable(alert.id) { mutableStateOf(false) }
+    if (confirmClose && closeSession != null) {
+        AlertDialog(
+            onDismissRequest = { confirmClose = false },
+            title = { Text(stringResource(R.string.waiting_close_title)) },
+            text = { Text(stringResource(R.string.waiting_close_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClose = false
+                        closeSession(alert)
+                    },
+                    modifier = Modifier.testTag("waiting_close_confirm"),
+                ) { Text(stringResource(R.string.waiting_close_session), color = colors.dangerInk) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClose = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
     val cardBg = if (isQuiet) colors.cardSubtle else colors.amberSoft
     val cardBorder = if (isQuiet) colors.border else colors.amberBorder
     val cardInk = if (isQuiet) colors.mutedForeground else colors.amberInk
     val badgeLabel = stringResource(
-        if (isQuiet) R.string.waiting_quiet_badge_label else R.string.waiting_badge_label,
+        when {
+            stopped -> R.string.waiting_stopped_badge_label
+            isQuiet -> R.string.waiting_quiet_badge_label
+            else -> R.string.waiting_badge_label
+        },
     )
-    val reason = waitingReasonText(alert, nowMs)
+    val reason = waitingReasonText(alert, machineLabel, nowMs)
     val machineHint = hintOverride ?: if (!machineLabel.isNullOrBlank()) {
         stringResource(R.string.waiting_check_machine, machineLabel)
     } else {
@@ -174,11 +224,45 @@ fun WaitingAlertCard(
                 )
             }
 
-            Text(
-                text = machineHint,
-                style = MaterialTheme.typography.labelSmall,
-                color = cardInk.copy(alpha = 0.85f),
-            )
+            if (!stopped && openTerminal == null) {
+                Text(
+                    text = machineHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cardInk.copy(alpha = 0.85f),
+                )
+            }
+
+            if (openTerminal != null || closeSession != null || hide != null) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (closeSession != null) {
+                        OutlinedButton(
+                            onClick = { confirmClose = true },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, cardBorder),
+                            modifier = Modifier.testTag("waiting_close_${alert.id}"),
+                        ) { Text(stringResource(R.string.waiting_close_session), color = cardInk) }
+                    }
+                    if (openTerminal != null) {
+                        OutlinedButton(
+                            onClick = openTerminal,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, cardBorder),
+                            modifier = Modifier.testTag("waiting_terminal_${alert.id}"),
+                        ) { Text(stringResource(R.string.waiting_open_terminal), color = cardInk) }
+                    }
+                    if (hide != null) {
+                        TextButton(
+                            onClick = { hide(alert) },
+                            enabled = !busy,
+                            modifier = Modifier.testTag("waiting_hide_${alert.id}"),
+                        ) { Text(stringResource(R.string.waiting_hide), color = cardInk) }
+                    }
+                }
+            }
         }
     }
 }
@@ -207,7 +291,7 @@ fun ChatWaitingAlertsBar(
             WaitingAlertCard(
                 alert = alert,
                 agentDisplayName = null,
-                machineLabel = machineLabel,
+                machineLabel = machineLabel ?: alert.session?.host,
                 onOpenChat = null,
                 hintOverride = hintOverride,
                 nowMs = nowMs,

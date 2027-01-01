@@ -33,6 +33,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,23 +53,26 @@ import dev.koine.android.data.launch.AgentTerminalLogic
 import dev.koine.android.data.launch.TerminalAvailability
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.push.KoineNotificationHelper
-import dev.koine.android.ui.approvals.ApprovalReviewScreen
+import dev.koine.android.data.waiting.WaitingLogic
 import dev.koine.android.ui.AppScreen
 import dev.koine.android.ui.AppViewModel
 import dev.koine.android.ui.MainShell
 import dev.koine.android.ui.agents.QuotasScreen
 import dev.koine.android.ui.agents.SessionsScreen
-import dev.koine.android.ui.settings.SettingsScreen
+import dev.koine.android.ui.approvals.ApprovalReviewScreen
 import dev.koine.android.ui.chats.AgentDetailSheet
 import dev.koine.android.ui.chats.ChatThreadScreen
 import dev.koine.android.ui.chats.CreateGroupScreen
 import dev.koine.android.ui.chats.GroupDetailSheet
 import dev.koine.android.ui.chats.StarredMessagesScreen
 import dev.koine.android.ui.components.KoineBrandMark
+import dev.koine.android.ui.components.LocalWaitingActions
+import dev.koine.android.ui.components.WaitingActions
 import dev.koine.android.ui.devices.BiometricEnrollmentOfferDialog
 import dev.koine.android.ui.devices.DevicesScreen
 import dev.koine.android.ui.login.LoginScreen
 import dev.koine.android.ui.proposals.ProposalsScreen
+import dev.koine.android.ui.settings.SettingsScreen
 import dev.koine.android.ui.theme.KoineTheme
 
 class MainActivity : FragmentActivity() {
@@ -151,6 +155,33 @@ class MainActivity : FragmentActivity() {
                 BiometricManager.BIOMETRIC_SUCCESS
 
             KoineTheme(darkTheme = darkTheme) {
+                val openPanelTerminal: (String, String) -> Unit = { launcherId, sessionName ->
+                    val url = AgentTerminalLogic.buildTerminalUrl(
+                        serverUrl = state.session?.serverUrl.orEmpty(),
+                        launcherId = launcherId,
+                        sessionName = sessionName,
+                    )
+                    val opened = url.isEmpty() || runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }.isSuccess
+                    if (!opened) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.agent_detail_console_open_failed),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+                val waitingActions = WaitingActions(
+                    onHide = viewModel::hideWaiting,
+                    onCloseSession = viewModel::closeStoppedSession,
+                    terminalOf = { alert ->
+                        WaitingLogic.terminalOf(alert, state.cards, state.adminAgents, state.launchers)
+                            ?.let { (launcher, name) -> { openPanelTerminal(launcher, name) } }
+                    },
+                    busyIds = state.busyWaitingIds,
+                )
+                CompositionLocalProvider(LocalWaitingActions provides waitingActions) {
                 when (state.screen) {
                     AppScreen.Splash -> {
                         Box(
@@ -461,27 +492,7 @@ class MainActivity : FragmentActivity() {
                                         role = agentRole,
                                         waitingAlerts = state.waitingAlerts,
                                         launchers = state.launchers,
-                                        onOpenConsole = { match ->
-                                            val url = AgentTerminalLogic.buildTerminalUrl(
-                                                serverUrl = state.session?.serverUrl.orEmpty(),
-                                                launcherId = match.launcher.id,
-                                                sessionName = match.session.name,
-                                            )
-                                            if (url.isNotEmpty()) {
-                                                val opened = runCatching {
-                                                    context.startActivity(
-                                                        Intent(Intent.ACTION_VIEW, Uri.parse(url)),
-                                                    )
-                                                }.isSuccess
-                                                if (!opened) {
-                                                    Toast.makeText(
-                                                        context,
-                                                        context.getString(R.string.agent_detail_console_open_failed),
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                }
-                                            }
-                                        },
+                                        onOpenConsole = { openPanelTerminal(it.launcher.id, it.session.name) },
                                         onDismiss = viewModel::closeAgentDetail,
                                     )
                                 }
@@ -552,6 +563,7 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                     }
+                }
                 }
             }
         }
