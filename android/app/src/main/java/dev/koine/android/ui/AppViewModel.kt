@@ -1586,6 +1586,8 @@ class AppViewModel internal constructor(
                         waitingSupported = true,
                     )
                 }
+                // Which terminals can be opened is known from the launchers.
+                if (res.value.waiting.isNotEmpty()) refreshLaunchersSilently()
             }
             is ApiResult.Failure -> {
                 if (waitingLoadSeq.get() != seq) return

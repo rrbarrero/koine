@@ -102,6 +102,24 @@ class Android080ProposalsFixesTest {
         assertTrue("Condition not met within ${timeoutMs}ms", predicate())
     }
 
+    /** Its alert can only offer the terminal if the launchers are known, with no chat opened before. */
+    @Test
+    fun aStuckAgentBringsTheLaunchers() = runBlocking {
+        val vm = createViewModel { _, path ->
+            when (path) {
+                "/api/v1/auth/session" -> 200 to
+                    """{"username":"admin","csrf":"csrf1","expires_at":"2026-12-31T00:00:00Z"}"""
+                "/api/v1/admin/approvals", "/api/v1/admin/groups", "/api/v1/admin/agents" -> 200 to "[]"
+                "/api/v1/admin/conversations" -> 200 to """{"agents":[],"groups":[],"favorites":[]}"""
+                "/api/v1/admin/waiting" -> 200 to
+                    """{"waiting":[{"agent":"team:m-1","id":"w1","kind":"stopped","since":"2027-01-01T09:00:00Z"}]}"""
+                "/api/v1/admin/launchers" -> 200 to """[{"id":"team:l-box","host":"box","terminal":"view"}]"""
+                else -> 404 to "{}"
+            }
+        }
+        waitUntil { vm.uiState.value.launchers.map { it.id } == listOf("team:l-box") }
+    }
+
     @Test
     fun outOfOrderProposalLoadsKeepOnlyLatestResponse() = runBlocking {
         val calls = AtomicInteger(0)
