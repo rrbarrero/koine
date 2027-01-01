@@ -1862,7 +1862,7 @@ function renderAgents() {
   };
   const matching = rows.filter(matches);
   // An agent waiting for an approval always shows.
-  const shown = matching.filter((r) => agentView.showOffline || r.status === "online" || activeApprovalsForAgent(r.id).length)
+  const shown = matching.filter((r) => agentView.showOffline || r.status === "online" || asleepIn(r.id) || activeApprovalsForAgent(r.id).length)
     .sort((x, y) => (x.card?.alias || x.agentId).localeCompare(y.card?.alias || y.agentId) || x.id.localeCompare(y.id));
   // With several namespaces, name the ones outside the busiest.
   const perNamespace = new Map();

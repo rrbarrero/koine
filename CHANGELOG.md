@@ -6,6 +6,11 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Panel: an OpenCode agent that is asleep shows in Agents even with those
+  offline hidden, as in the app.
+
 ## [0.40.0] - 2027-01-01
 
 ### Added
