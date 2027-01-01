@@ -28,6 +28,7 @@ import dev.koine.android.data.files.FilesLogic
 import dev.koine.android.ui.files.FilesController
 import dev.koine.android.ui.files.FilesState
 import dev.koine.android.ui.record.RecordController
+import dev.koine.android.ui.terminal.TerminalData
 import dev.koine.android.ui.record.RecordState
 import dev.koine.android.data.launch.PendingSessionOpen
 import dev.koine.android.data.launch.SessionOpenStatus
@@ -198,6 +199,8 @@ data class AppUiState(
     val frequent: FrequentState = FrequentState(),
     val record: RecordState = RecordState(),
     val files: FilesState = FilesState(),
+    /** The session's terminal over everything else, or none. */
+    val terminalUrl: String? = null,
     val management: ManagementState = ManagementState(),
     val unseen: List<UnseenRequests> = emptyList(),
     val sessionPrefill: SessionPrefill? = null,
@@ -389,6 +392,7 @@ class AppViewModel internal constructor(
         frequent.reset()
         record.reset()
         files.reset()
+        TerminalData.clear(app)
         management.reset()
         unansweredLoadSeq.incrementAndGet()
         ReadAloud.stop()
@@ -1308,6 +1312,24 @@ class AppViewModel internal constructor(
     fun openManagement(agent: String) {
         openChat(ChatTarget.Agent(agent))
         openAgentDetail()
+    }
+
+    fun openTerminal(url: String) {
+        if (url.isNotEmpty()) _uiState.update { it.copy(terminalUrl = url) }
+    }
+
+    fun closeTerminal() {
+        if (_uiState.value.terminalUrl == null) return
+        _uiState.update { it.copy(terminalUrl = null) }
+        refreshLaunchersSilently()
+    }
+
+    /** koined refused something of the terminal's page: if the session is over, the app signs in again. */
+    fun terminalUnauthorized() {
+        viewModelScope.launch {
+            val res = httpClient.refreshSession()
+            if (res is ApiResult.Failure && res.error is ApiError.Unauthorized) handleSessionExpired()
+        }
     }
 
     fun openAgentDetail() {
@@ -2637,6 +2659,7 @@ class AppViewModel internal constructor(
         frequent.reset()
         record.reset()
         files.reset()
+        TerminalData.clear(app)
         management.reset()
         stopLiveLoops()
         cancelAndResetChatSync()
@@ -3381,6 +3404,7 @@ class AppViewModel internal constructor(
         frequent.reset()
         record.reset()
         files.reset()
+        TerminalData.clear(app)
         management.reset()
         unansweredLoadSeq.incrementAndGet()
         stopLiveLoops()

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug builds only: the terminal's page on a development koined, whose CA one installs by hand. -->
+    <application android:networkSecurityConfig="@xml/debug_network" />
+</manifest>

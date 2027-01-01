@@ -89,6 +89,7 @@ import dev.koine.android.ui.norms.NormActions
 import dev.koine.android.ui.norms.NormEditorDialog
 import dev.koine.android.ui.proposals.ProposalsScreen
 import dev.koine.android.ui.settings.SettingsScreen
+import dev.koine.android.ui.terminal.TerminalScreen
 import dev.koine.android.ui.theme.KoineTheme
 
 class MainActivity : FragmentActivity() {
@@ -171,22 +172,18 @@ class MainActivity : FragmentActivity() {
                 BiometricManager.BIOMETRIC_SUCCESS
 
             KoineTheme(darkTheme = darkTheme) {
+                val openOutside: (String) -> Unit = { url ->
+                    if (runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isFailure) {
+                        Toast.makeText(context, context.getString(R.string.agent_detail_console_open_failed), Toast.LENGTH_SHORT).show()
+                    }
+                }
                 val openPanelTerminal: (String, String) -> Unit = { launcherId, sessionName ->
                     val url = AgentTerminalLogic.buildTerminalUrl(
                         serverUrl = state.session?.serverUrl.orEmpty(),
                         launcherId = launcherId,
                         sessionName = sessionName,
                     )
-                    val opened = url.isEmpty() || runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    }.isSuccess
-                    if (!opened) {
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.agent_detail_console_open_failed),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
+                    viewModel.openTerminal(url)
                 }
                 val waitingActions = WaitingActions(
                     onHide = viewModel::hideWaiting,
@@ -382,6 +379,7 @@ class MainActivity : FragmentActivity() {
                                 onOpenChat = viewModel::openChatFromSessions,
                                 onDismissStatus = viewModel::dismissSessionOpenStatus,
                                 prefill = state.sessionPrefill,
+                                onOpenTerminal = openPanelTerminal,
                             )
                         } else if (state.files.open) {
                             BackHandler { viewModel.files.close() }
@@ -570,7 +568,8 @@ class MainActivity : FragmentActivity() {
                                     )
                                 }
 
-                                if (state.showAgentDetailSheet && openTarget is ChatTarget.Agent) {
+                                // A window of its own, over the terminal: it comes back when that closes.
+                                if (state.showAgentDetailSheet && state.terminalUrl == null && openTarget is ChatTarget.Agent) {
                                     val agentRole = state.proposalsOverview?.roles?.firstOrNull {
                                         it.agent == openTarget.identity
                                     }
@@ -658,6 +657,17 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                     }
+                }
+                // Over what was on screen, which is still there when it closes.
+                val terminalCookie = state.session?.cookie
+                if (state.terminalUrl != null && terminalCookie != null) {
+                    TerminalScreen(
+                        url = state.terminalUrl.orEmpty(),
+                        cookie = terminalCookie,
+                        onClose = viewModel::closeTerminal,
+                        onUnauthorized = viewModel::terminalUnauthorized,
+                        onOpenOutside = openOutside,
+                    )
                 }
                 state.normDraft?.let { draft ->
                     NormEditorDialog(draft, state.groups, state.cards, onDismiss = viewModel::closeNorm)

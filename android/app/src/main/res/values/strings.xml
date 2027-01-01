@@ -778,4 +778,7 @@
     <plurals name="files_deleted"><item quantity="one">File deleted.</item><item quantity="many">%1$d files deleted.</item><item quantity="other">%1$d files deleted.</item></plurals>
     <plurals name="files_not_deleted"><item quantity="one">%1$d file could not be deleted.</item><item quantity="many">%1$d files could not be deleted.</item><item quantity="other">%1$d files could not be deleted.</item></plurals>
     <plurals name="files_delete_menu"><item quantity="one">Delete file</item><item quantity="many">Delete %1$d files</item><item quantity="other">Delete %1$d files</item></plurals>
+    <!-- 0.12.0: the terminal inside the app -->
+    <string name="terminal_failed">The terminal could not be opened.</string>
+    <string name="terminal_outside">Open in the browser</string>
 </resources>

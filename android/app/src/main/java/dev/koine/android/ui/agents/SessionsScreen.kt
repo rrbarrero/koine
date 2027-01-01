@@ -49,6 +49,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +59,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -92,6 +94,7 @@ fun SessionsScreen(
     onDismissStatus: () -> Unit,
     modifier: Modifier = Modifier,
     prefill: SessionPrefill? = null,
+    onOpenTerminal: (launcherId: String, session: String) -> Unit = { _, _ -> },
 ) {
     val colors = KoineTheme.colors
     val sortedLaunchers = remember(launchers, hostLabels, prefill) {
@@ -530,7 +533,16 @@ fun SessionsScreen(
                     }
                 } else {
                     items(activeLauncher.sessions, key = { "${activeLauncher.id}:${it.name}" }) { session ->
-                        OpenSessionCard(session = session)
+                        val shows = activeLauncher.terminal
+                        OpenSessionCard(
+                            session = session,
+                            viewOnly = shows == "view",
+                            onOpen = if (shows == "view" || shows == "control") {
+                                { onOpenTerminal(activeLauncher.id, session.name) }
+                            } else {
+                                null
+                            },
+                        )
                     }
                 }
             }
@@ -656,7 +668,7 @@ private fun SessionOpenStatusCard(
 }
 
 @Composable
-private fun OpenSessionCard(session: LauncherSession) {
+private fun OpenSessionCard(session: LauncherSession, viewOnly: Boolean, onOpen: (() -> Unit)?) {
     val colors = KoineTheme.colors
     val clientLabel = resolveClientIconKind(session.client)?.displayName ?: session.client
     Surface(
@@ -698,6 +710,13 @@ private fun OpenSessionCard(session: LauncherSession) {
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (onOpen != null) {
+                TextButton(onClick = onOpen, modifier = Modifier.align(Alignment.End).testTag("session_terminal_${session.name}")) {
+                    Icon(Icons.Outlined.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(if (viewOnly) R.string.agent_detail_view_console else R.string.agent_detail_open_console))
+                }
             }
         }
     }

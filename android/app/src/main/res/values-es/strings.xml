@@ -778,4 +778,7 @@
     <plurals name="files_deleted"><item quantity="one">Fichero borrado.</item><item quantity="many">%1$d ficheros borrados.</item><item quantity="other">%1$d ficheros borrados.</item></plurals>
     <plurals name="files_not_deleted"><item quantity="one">No se pudo borrar %1$d fichero.</item><item quantity="many">No se pudieron borrar %1$d ficheros.</item><item quantity="other">No se pudieron borrar %1$d ficheros.</item></plurals>
     <plurals name="files_delete_menu"><item quantity="one">Borrar fichero</item><item quantity="many">Borrar %1$d ficheros</item><item quantity="other">Borrar %1$d ficheros</item></plurals>
+    <!-- 0.12.0: the terminal inside the app -->
+    <string name="terminal_failed">No se pudo abrir la terminal.</string>
+    <string name="terminal_outside">Abrir en el navegador</string>
 </resources>
