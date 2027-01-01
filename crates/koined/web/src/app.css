@@ -1855,6 +1855,17 @@
   .chat-person > .chat-avatar-emoji {
     @apply text-[1.75rem] leading-none font-normal;
   }
+  .idle-notice {
+    @apply text-muted-foreground flex items-center gap-3 px-3 py-2 text-xs;
+  }
+
+  .idle-notice > p {
+    @apply min-w-0 flex-1;
+  }
+
+  .idle-notice > button {
+    @apply shrink-0;
+  }
   .client-badge {
     @apply bg-background ring-background absolute -end-1 -bottom-1 grid size-[1.375rem] place-items-center rounded-full ring-2;
   }

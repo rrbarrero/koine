@@ -158,7 +158,7 @@ Mensaje: `{id, peer, direction:"sent"|"received", from, to, text, attachments:[{
 | `GET /api/v1/admin/groups/{id}/sessions` | `{members: n, offline:[{agent, name, client, host, project, state, launcher?, session?}]}`. `client`, `host` y `project` son `null` si nadie sabe dónde corre |
 | `POST /api/v1/admin/groups/{id}/sessions` | `{agents:[ids sin el namespace], first_message?}` (CSRF) → `{opened:[{agent, launcher, command}], failed:[{agent, error}]}`. Cuenta como una sola apertura; 429 con `Retry-After` |
 
-- `state`: `ready` (se puede abrir), `still_open` (su sesión sigue abierta, koine se paró en ella: hay que cerrarla antes; `launcher` y `session` dicen cuál), `no_launcher`, `not_connected`, `no_client`, `no_project`, `unknown`, `disabled`. Uno que no conozcas: "no se puede abrir desde aquí".
+- `state`: `ready` (se puede abrir), `asleep` (koined 0.40.0, §5.7: se marca y se abre igual que los `ready`, pero solo se despierta y conserva su conversación; dilo en su fila), `opening` (koined 0.40.0: recién abierto, aún sin conectar; sin casilla), `still_open` (su sesión sigue abierta, koine se paró en ella: hay que cerrarla antes; `launcher` y `session` dicen cuál), `no_launcher`, `not_connected`, `no_client`, `no_project`, `unknown`, `disabled`. Uno que no conozcas: "no se puede abrir desde aquí".
 - En la ficha del grupo, solo si hay alguno desconectado: "Abrir los N desconectados…". Antes de abrir, la lista: los `ready` marcados, para quitar alguno; los demás debajo, sin casilla, con el motivo en palabras llanas.
 - Di que la sesión empieza de cero: conserva nombre, rol, grupos y normas, no la última conversación. Por eso hay un primer mensaje, opcional y el mismo para todos.
 - `command` es el `id` del mensaje al lanzador: si su respuesta (`in_reply_to`) empieza por "Not done:", di que ese agente no se abrió y por qué (§4.1).
@@ -185,6 +185,17 @@ Sustituye a la inicial, en todos los sitios donde sale. Por orden:
 - Si el móvil no sabe dibujar un emoji (`Paint.hasGlyph`), usa el patrón.
 - "Cambiar dibujo" en la ficha del agente: unos cuantos para elegir de un toque, y un campo para escribir cualquiera.
 - Guarda la última respuesta en memoria y vuelve a pedirla al abrir la app y al refrescar. Con un koined anterior (404), usa el patrón para todos.
+
+### 5.7 Despertar un OpenCode dormido (koined 0.40.0)
+
+| Método y ruta | Uso |
+|---|---|
+| `POST /api/v1/admin/launchers/{id}/sessions/{name}/wake` | Sin cuerpo (CSRF) → 201 con el mensaje al lanzador. 400 si esa sesión no está abierta o el lanzador no sabe; 409 si el lanzador no está conectado; 429 con `Retry-After` |
+
+- OpenCode apaga koine tras una hora sin usar la sesión. **Dormido** es: un agente `opencode` sin conexión, y un lanzador de su mismo namespace y máquina (`host`) con una sesión abierta de `client` `opencode` y `project` igual a su `cwd`, abierta hace más de un minuto (`started_at`). Di "Dormido", no "Desconectado", en la lista, el chat y la ficha.
+- Botón "Despertar" en su chat y en su ficha, solo si ese lanzador trae `wake` en `features`. Si no: "Para despertarlo, escribe algo en su terminal. Actualizando koine en esa máquina, lo hará un botón".
+- Al tocarlo: "Despertando…", sin poder repetir, hasta que se conecte. Si la respuesta del lanzador (`in_reply_to` = `id`) empieza por "Not done:", di por qué y devuelve el botón. Al minuto sin conectarse, dilo también.
+- Lo escrito en el cuadro de texto se conserva, para enviarlo en cuanto despierte.
 
 ### 5.1 Mensajes destacados
 

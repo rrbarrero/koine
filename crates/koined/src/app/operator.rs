@@ -739,6 +739,11 @@ impl Operator {
         else {
             return;
         };
+        if message.verified
+            && let Some(command) = &message.envelope.in_reply_to
+        {
+            self.launcher_answered(&message.peer, command, &message.envelope.text);
+        }
         // A message names its group only if it is genuine and its sender
         // is a member: anyone else could slip into a group's conversation.
         if let Some(name) = message.group.take()

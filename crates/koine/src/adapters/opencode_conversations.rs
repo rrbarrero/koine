@@ -149,6 +149,17 @@ impl Conversations for OpencodeConversations {
         tracing::info!(conversation = %id, project = %project.display(), "created an OpenCode conversation");
         Ok(Some(id))
     }
+
+    /// Asking for a directory's MCP servers loads them, if OpenCode had
+    /// unloaded them for being idle.
+    fn wake(&self, argv: &[String], project: &Path) -> anyhow::Result<()> {
+        if !is_v2(&self.run(argv, &["--version"], project)?) {
+            bail!("it needs OpenCode 2 or later");
+        }
+        let dir = project.to_str().context("project path is not UTF-8")?;
+        self.get(argv, "/api/mcp", &[("location[directory]", dir)], project)?;
+        Ok(())
+    }
 }
 
 /// Whether `opencode --version` (`opencode v2.4.1`, or `1.1.0`) is 2 or later.
@@ -244,6 +255,7 @@ case "$1 $2 $3" in
     s="{\"id\":\"ses_new\",\"location\":{\"directory\":\"$(pwd -P)\"},\"time\":{\"created\":5,\"updated\":5}}"
     printf '[%s]' "$s" > "$here/sessions"
     printf '{"data":%s}' "$s" ;;
+  "api get /api/mcp?"*) echo '{"data":[]}' ;;
   "api get /api/config?"*) echo '[{"type":"document","info":{}}]' ;;
   "api get /api/agent?"*) echo '{"data":[{"id":"build","mode":"primary","hidden":false}]}' ;;
   "api get /api/model?"*) echo '{"data":[{"providerID":"p","id":"m2","enabled":true,"variants":[]}]}' ;;
@@ -377,6 +389,23 @@ esac
         assert_eq!(*prompts.lock().unwrap(), ["ses_new"], "once");
         let opened = sessions.0.lock().unwrap()[0].clone();
         assert_eq!(opened[2..], ["-s", "ses_new"], "the window shows it");
+    }
+
+    #[test]
+    fn waking_loads_the_directory_and_writes_in_no_conversation() {
+        let fake = Fake::new("opencode v2.6.7", &json!([]));
+        let wake = |f: &Fake| f.conversations().wake(&f.argv(), &f.project);
+        wake(&fake).unwrap();
+        assert!(fake.created().is_empty());
+        let calls = std::fs::read_to_string(fake.dir.path().join("calls")).unwrap();
+        let asked = calls.lines().last().unwrap();
+        let name = fake.project.file_name().unwrap().to_str().unwrap();
+        assert!(
+            asked.starts_with("api get /api/mcp?location%5Bdirectory%5D=") && asked.ends_with(name),
+            "{asked}"
+        );
+        // Version 1 would open its window instead.
+        assert!(wake(&Fake::new("1.1.0", &json!([]))).is_err());
     }
 
     #[test]

@@ -33,6 +33,12 @@ pub enum LaunchCommand {
         /// Session name, one of [`LauncherInfo::sessions`].
         session: String,
     },
+    /// Have the client of an open session load koine again, after it
+    /// unloaded it for being idle. Needs [`FEATURE_WAKE`].
+    Wake {
+        /// Session name, one of [`LauncherInfo::sessions`].
+        session: String,
+    },
     /// Publish the screen of a session on the launcher's screen topic for
     /// [`WATCH_LEASE_SECS`], while it changes. The panel sends it again to
     /// keep watching. Needs [`TerminalAccess::View`] or more; not answered.
@@ -87,6 +93,8 @@ pub const FEATURE_HISTORY: &str = "history";
 pub const FEATURE_NEWLINE: &str = "newline";
 /// The launcher types [`NamedKey::PageUp`] and [`NamedKey::PageDown`].
 pub const FEATURE_PAGE_KEYS: &str = "page_keys";
+/// The launcher wakes idle OpenCode sessions ([`LaunchCommand::Wake`]).
+pub const FEATURE_WAKE: &str = "wake";
 
 /// Fewest columns a session is fitted to.
 pub const FIT_MIN_COLS: u16 = 40;
@@ -364,9 +372,9 @@ pub struct LauncherInfo {
     #[serde(default)]
     pub terminal: TerminalAccess,
     /// What this launcher does beyond watching and typing: [`FEATURE_FIT`],
-    /// [`FEATURE_HISTORY`], [`FEATURE_NEWLINE`], [`FEATURE_PAGE_KEYS`]. An
-    /// older launcher announces none and refuses the commands and keys
-    /// they name.
+    /// [`FEATURE_HISTORY`], [`FEATURE_NEWLINE`], [`FEATURE_PAGE_KEYS`],
+    /// [`FEATURE_WAKE`]. An older launcher announces none and refuses the
+    /// commands and keys they name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     /// Clients where [`NamedKey::Newline`] writes a line break without

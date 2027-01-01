@@ -120,6 +120,41 @@ pub async fn start(
     }
 }
 
+/// `POST /api/v1/admin/launchers/{id}/sessions/{name}/wake`: has an idle
+/// OpenCode session load koine again. Its agent connects by itself.
+pub async fn wake(
+    State(state): State<Arc<PublicState>>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    if let Err(retry) = state.limits.check_launch(&by.username) {
+        return (
+            [(header::RETRY_AFTER, retry.to_string())],
+            error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many sessions woken; wait a moment",
+            ),
+        )
+            .into_response();
+    }
+    let command = LaunchCommand::Wake { session: name };
+    match state
+        .operator
+        .launch(&by.username, &id, command, None)
+        .await
+    {
+        Ok(m) => {
+            state.limits.record_launch(&by.username);
+            (StatusCode::CREATED, Json(message_json(&m))).into_response()
+        }
+        Err(e) => operator_error(&e),
+    }
+}
+
 /// `DELETE /api/v1/admin/launchers/{id}/sessions/{name}`: closes a session.
 pub async fn stop(
     State(state): State<Arc<PublicState>>,

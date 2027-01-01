@@ -215,6 +215,10 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             delete(api_launch::stop),
         )
         .route(
+            "/api/v1/admin/launchers/{id}/sessions/{name}/wake",
+            post(api_launch::wake),
+        )
+        .route(
             "/api/v1/admin/launchers/{id}/sessions/{name}/screen",
             get(api_launch::screen),
         )

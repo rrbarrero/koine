@@ -347,6 +347,7 @@ async fn terminal_command(
         }
         LaunchCommand::Start { .. }
         | LaunchCommand::Stop { .. }
+        | LaunchCommand::Wake { .. }
         | LaunchCommand::Watch { .. }
         | LaunchCommand::Keys { .. } => {}
     }

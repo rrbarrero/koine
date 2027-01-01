@@ -2,8 +2,9 @@
 //! connected, where a launcher can. The same rules for the panel and the
 //! app: what can be opened, and why the rest cannot.
 
-use koine_protocol::launch::LaunchCommand;
-use koine_protocol::{AgentCard, AgentId, AgentIdentity, Group, Namespace};
+use chrono::{DateTime, Duration, Utc};
+use koine_protocol::launch::{FEATURE_WAKE, LaunchCommand};
+use koine_protocol::{AgentCard, AgentId, AgentIdentity, AgentKind, Group, Namespace};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -19,6 +20,16 @@ pub enum Way {
     Ready {
         /// Its identity.
         launcher: String,
+    },
+    /// Its session was just opened: it has yet to connect.
+    Opening,
+    /// Its session is still open, where OpenCode unloaded koine for being
+    /// idle: it is woken, and keeps its conversation.
+    Asleep {
+        /// The launcher that has it.
+        launcher: String,
+        /// The session's name.
+        session: String,
     },
     /// Its session is still open, where koine stopped: closing it comes
     /// first.
@@ -42,9 +53,13 @@ pub enum Way {
     Disabled,
 }
 
+/// How long a session just opened has for its agent to connect, before
+/// koine is taken for stopped in it.
+const OPENING: Duration = Duration::minutes(1);
+
 /// How the session of the agent that `card` describes can be opened, given
 /// every card.
-pub fn way(card: &AgentCard, all: &[AgentCard]) -> Way {
+pub fn way(card: &AgentCard, all: &[AgentCard], now: DateTime<Utc>) -> Way {
     let here: Vec<_> = all
         .iter()
         .filter(|l| is_launcher(l) && l.namespace == card.namespace && l.host == card.host)
@@ -68,9 +83,14 @@ pub fn way(card: &AgentCard, all: &[AgentCard]) -> Way {
             .iter()
             .find(|s| s.client == client && s.project == card.cwd);
         if let Some(s) = open {
-            return Way::StillOpen {
-                launcher: launcher.clone(),
-                session: s.name.clone(),
+            if now - s.started_at < OPENING {
+                return Way::Opening;
+            }
+            let (launcher, session) = (launcher.clone(), s.name.clone());
+            return if card.kind == AgentKind::Opencode && info.has(FEATURE_WAKE) {
+                Way::Asleep { launcher, session }
+            } else {
+                Way::StillOpen { launcher, session }
             };
         }
     }
@@ -103,7 +123,7 @@ impl Operator {
         }
         let way = match card {
             _ if self.store.agent(id)?.is_some_and(|a| !a.enabled) => Way::Disabled,
-            Some(card) => way(card, all),
+            Some(card) => way(card, all, self.clock.now()),
             None => Way::Unknown,
         };
         Ok(Some((card.cloned(), way)))
@@ -136,7 +156,7 @@ impl Operator {
         Ok(json!({ "members": group.members.len(), "offline": offline }))
     }
 
-    /// Opens the sessions of `agents`, members of `group`, as they can be
+    /// Opens, or wakes, the sessions of `agents`, members of `group`, as they can be
     /// now, each with `first_message` once it connects. Says of each what
     /// was asked of its launcher, or why not.
     pub async fn open_group_sessions(
@@ -156,13 +176,23 @@ impl Operator {
             } else {
                 None
             };
-            let Some((Some(card), Way::Ready { launcher })) = found else {
-                failed.push(json!({ "agent": id.to_string(), "error": "it cannot be opened now" }));
-                continue;
-            };
-            let command = LaunchCommand::Start {
-                client: card.kind.as_str().to_owned(),
-                project: card.cwd.clone(),
+            let (launcher, command) = match found {
+                Some((Some(card), Way::Ready { launcher })) => (
+                    launcher,
+                    LaunchCommand::Start {
+                        client: card.kind.as_str().to_owned(),
+                        project: card.cwd,
+                    },
+                ),
+                Some((_, Way::Asleep { launcher, session })) => {
+                    (launcher, LaunchCommand::Wake { session })
+                }
+                _ => {
+                    failed.push(
+                        json!({ "agent": id.to_string(), "error": "it cannot be opened now" }),
+                    );
+                    continue;
+                }
             };
             let first = first_message.map(str::to_owned);
             match self.launch(by, &launcher, command, first).await {

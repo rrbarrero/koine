@@ -91,6 +91,9 @@ pub enum AuditAction {
     /// An administrator closed a launcher's session (subject:
     /// `<launcher> <session>`).
     SessionClosed,
+    /// An administrator woke a launcher's idle session (subject:
+    /// `<launcher> <session>`).
+    SessionWoken,
     /// A bridge withdrew its open tool review because the client settled it
     /// (subject: `<agent> <request>`).
     ToolApprovalCancelled,
@@ -204,7 +207,7 @@ pub enum AuditAction {
     NormsConfirmed,
 }
 
-const ACTIONS: [(AuditAction, &str); 80] = [
+const ACTIONS: [(AuditAction, &str); 81] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -247,6 +250,7 @@ const ACTIONS: [(AuditAction, &str); 80] = [
     (AuditAction::GroupModeChanged, "group_mode_changed"),
     (AuditAction::SessionLaunched, "session_launched"),
     (AuditAction::SessionClosed, "session_closed"),
+    (AuditAction::SessionWoken, "session_woken"),
     (
         AuditAction::ToolApprovalCancelled,
         "tool_approval_cancelled",

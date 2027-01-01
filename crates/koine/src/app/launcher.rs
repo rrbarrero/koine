@@ -8,9 +8,9 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use koine_protocol::envelope::MAX_ENVELOPE_BYTES;
 use koine_protocol::launch::{
-    FEATURE_FIT, FEATURE_HISTORY, FEATURE_NEWLINE, FEATURE_PAGE_KEYS, Input, LaunchCommand,
-    LaunchedSession, LauncherInfo, MAX_HISTORY_LINES, MAX_PROJECTS, SESSION_PREFIX, Screen,
-    ScreenHistory, TerminalAccess, check_fit, check_input, check_request,
+    FEATURE_FIT, FEATURE_HISTORY, FEATURE_NEWLINE, FEATURE_PAGE_KEYS, FEATURE_WAKE, Input,
+    LaunchCommand, LaunchedSession, LauncherInfo, MAX_HISTORY_LINES, MAX_PROJECTS, SESSION_PREFIX,
+    Screen, ScreenHistory, TerminalAccess, check_fit, check_input, check_request,
 };
 use sha2::{Digest, Sha256};
 
@@ -90,6 +90,10 @@ pub trait Conversations: Send + Sync {
     /// The conversation the client `argv` must open in `project`: a new one
     /// when the project has none. `None` opens the client as it is.
     fn ready(&self, argv: &[String], project: &Path) -> anyhow::Result<Option<String>>;
+
+    /// Has the client `argv` load what it runs in `project`, koine's bridge
+    /// included, without writing in any conversation.
+    fn wake(&self, argv: &[String], project: &Path) -> anyhow::Result<()>;
 }
 
 /// The client [`Conversations`] apply to.
@@ -385,10 +389,13 @@ impl Launcher {
 
     /// What this launcher does beyond watching and typing.
     fn features(&self) -> Vec<String> {
-        let Some(terminals) = &self.terminals else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
+        if self.conversations.is_some() && self.clients.iter().any(|c| c.name == OPENCODE) {
+            out.push(FEATURE_WAKE);
+        }
+        let Some(terminals) = &self.terminals else {
+            return out.into_iter().map(str::to_owned).collect();
+        };
         if self.terminal.can_view() {
             out.push(FEATURE_HISTORY);
         }
@@ -576,6 +583,7 @@ impl Launcher {
         match command {
             LaunchCommand::Start { client, project } => self.start(client, project),
             LaunchCommand::Stop { session } => self.stop(session),
+            LaunchCommand::Wake { session } => self.wake(session),
             LaunchCommand::Watch { session } => self.may_watch(session).map(|()| String::new()),
             LaunchCommand::Keys { session, input } => {
                 self.type_into(session, input).map(|()| String::new())
@@ -594,6 +602,31 @@ impl Launcher {
                 .history(session, request, *lines)
                 .map(|_| String::new()),
         }
+    }
+
+    fn wake(&self, session: &str) -> Result<String, String> {
+        self.own(session)?;
+        let client = self
+            .clients
+            .iter()
+            .find(|c| c.name == OPENCODE && self.client_of(session).as_ref() == Some(&c.name))
+            .ok_or("only OpenCode sessions are woken")?;
+        let conversations = self
+            .conversations
+            .as_ref()
+            .ok_or("this launcher does not wake sessions")?;
+        let open = self.sessions.list().map_err(|e| format!("{e:#}"))?;
+        let found = open
+            .iter()
+            .find(|s| s.name == session)
+            .ok_or_else(|| format!("{session} is not open"))?;
+        conversations
+            .wake(&client.argv, Path::new(&found.project))
+            .map_err(|e| format!("could not wake {session}: {e:#}"))?;
+        tracing::info!(%session, "woke a session");
+        Ok(format!(
+            "Woke {session}. Its agent appears in the panel once it connects."
+        ))
     }
 
     fn start(&self, client: &str, project: &str) -> Result<String, String> {
@@ -867,6 +900,45 @@ mod tests {
         fn ready(&self, _: &[String], _: &Path) -> anyhow::Result<Option<String>> {
             self.0.clone().map_err(anyhow::Error::msg)
         }
+        fn wake(&self, argv: &[String], project: &Path) -> anyhow::Result<()> {
+            assert_eq!(argv, ["exe"]);
+            assert!(project.is_dir());
+            self.0.clone().map(|_| ()).map_err(anyhow::Error::msg)
+        }
+    }
+
+    #[test]
+    fn wakes_only_its_own_opencode_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let with = |ready| {
+            let sessions = Arc::new(FakeSessions::default());
+            let clients = ["opencode", "codex"].map(|name| Client {
+                name: name.into(),
+                argv: vec!["exe".into()],
+            });
+            for name in ["koine-opencode-a-1", "koine-codex-a-1", "opencode-mine"] {
+                sessions.open.lock().unwrap().push(OpenSession {
+                    name: name.into(),
+                    project: dir.path().display().to_string(),
+                    started_at: DateTime::UNIX_EPOCH,
+                });
+            }
+            Launcher::new(
+                sessions,
+                Arc::new(Fixed(vec![dir.path().canonicalize().unwrap()])),
+                clients.into(),
+            )
+            .with_conversations(Arc::new(Readied(ready)))
+        };
+        let wake = |l: &Launcher, s: &str| l.handle(&LaunchCommand::Wake { session: s.into() });
+        let launcher = with(Ok(None));
+        assert_eq!(launcher.info().features, [FEATURE_WAKE]);
+        assert!(wake(&launcher, "koine-opencode-a-1").is_ok());
+        for other in ["koine-codex-a-1", "opencode-mine", "koine-opencode-gone-1"] {
+            assert!(wake(&launcher, other).is_err(), "{other}");
+        }
+        let failed = wake(&with(Err("no service")), "koine-opencode-a-1").unwrap_err();
+        assert!(failed.contains("no service"), "{failed}");
     }
 
     #[test]

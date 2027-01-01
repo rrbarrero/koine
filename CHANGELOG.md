@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.40.0] - 2027-01-01
+
 ### Added
 
 - Panel: each agent has a picture, in the chats, the agents and the groups:
@@ -13,6 +15,24 @@ uses [semantic versioning](https://semver.org/).
   from its id when there is none. **Change picture**, in its info, chooses
   any emoji. Kept in koined (table `agent_pictures`), for the app too: `GET
   /api/v1/admin/pictures` and `PUT /api/v1/admin/pictures/{agent}`.
+- **Wake** for an OpenCode agent that OpenCode unloaded for being idle, with
+  its session still open: in its chat, its menu and the list of a group's
+  offline agents. It loads koine again and keeps the conversation, without
+  writing in it or using the model. The panel says **Asleep**, not Offline.
+  Needs this version in the host's launcher, and OpenCode 2. For the app:
+  `POST /api/v1/admin/launchers/{id}/sessions/{name}/wake`, the launcher
+  feature `wake` and the state `asleep` in a group's sessions.
+
+### Fixed
+
+- The panel said OpenCode had to be restarted after `koine configure
+  opencode`. It reads the setting by itself; a session already idle has to
+  be woken once.
+- A first message whose session the launcher refused to open, as when it
+  was open already, waited up to ten minutes and went to the next session
+  opened there, in place of its own.
+- An agent whose session was just opened showed in its group's list as one
+  where koine had stopped, until it connected.
 
 ## [0.39.0] - 2027-01-01
 

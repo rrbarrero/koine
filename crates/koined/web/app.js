@@ -1213,7 +1213,7 @@ function agentFacts(row) {
     ["Access", agent ? (agent.enabled ? `Enabled, token generation ${agent.generation}` : "Disabled") : "Not enrolled"],
     card && ["Signature", key.text],
     card?.online && !card.launcher && ["If it gets stuck", watchText(card)],
-    idleText(id) && ["Offline because", idleText(id)],
+    idleText(id) && ["Asleep", idleText(id)],
     card?.last_failure && ["Last failure", `${fmtAge(Date.now() - Date.parse(card.last_failure.at))}: ${card.last_failure.error}`, fmtTime(card.last_failure.at)],
   ].filter(Boolean);
 }
@@ -1228,6 +1228,7 @@ function agentMenu(anchor, row) {
   const canManageApprovals = agent?.enabled && card?.approvals?.includes(kind);
   openMenu(anchor, `Actions for ${name}`, [
     card && { label: "Open conversation", run: () => openChat(id) },
+    asleepIn(id) && canWake(asleepIn(id).launcher) && { label: "Wake", run: () => wakeAgent(id) },
     quotaState(card) && { label: "Quota details", run: () => openQuota(id) },
     agent && { label: "Role", run: () => openRole(id) },
     { label: "Activity", run: () => openActivity(id) },
@@ -2826,7 +2827,7 @@ function renderChatHeader() {
   $("chat-avatar").replaceChildren(agentAvatar(name, id, card?.kind));
   $("chat-avatar").setAttribute("aria-label", `Info about ${name}`);
   $("chat-where").replaceChildren(...(card
-    ? [el("span", { class: "chat-presence", "data-on": String(online), text: online ? "Online" : "Offline" }),
+    ? [el("span", { class: "chat-presence", "data-on": String(online), text: online ? "Online" : offlineWord(id) }),
       clientIcon(card.kind, client),
       el("span", { class: "truncate", text: [client, hostName(card.host)].filter(Boolean).join(" on ") })]
     : ["No card"]));
@@ -2839,7 +2840,8 @@ function renderChatHeader() {
   $("chat-recipients").hidden = true;
   renderChatNote(...(online
     ? [sendKeys(), "The agent treats it as your instructions."]
-    : ["Offline: messages only reach connected agents."]));
+    : asleepIn(id) ? ["Asleep: wake it to send. What you write here stays."]
+      : ["Offline: messages only reach connected agents."]));
 }
 
 function renderChatQuota(id, card) {
@@ -3198,6 +3200,7 @@ function launcherReply(m) {
   const wait = m.in_reply_to && launchWaits.get(m.in_reply_to);
   if (wait) {
     launchWaits.delete(m.in_reply_to);
+    if (m.text.startsWith("Not done:")) for (const [id, w] of waking) if (w.sent === m.in_reply_to) stopWaking(id);
     if (m.text.startsWith("Not done:")) flash(`${wait}: ${m.text.replace(/^Not done:\s*/, "")}`, true);
   }
   noteActivity(m);
@@ -3982,7 +3985,8 @@ function agentLine(row) {
   if (agent && !agent.enabled) return { tone: "danger", text: "Disabled", note: "Disabled" };
   if (card?.online && card.quota_pause) return { tone: "wait", text: "Paused: quota reserve reached", note: "Quota pause" };
   if (card?.online) return { tone: "on", text: project ? `Online · ${project}` : "Online" };
-  return { tone: "off", text: project ? `Offline · ${project}` : "Offline" };
+  const off = offlineWord(row.id);
+  return { tone: "off", text: project ? `${off} · ${project}` : off };
 }
 
 const capitalize = (text) => text.charAt(0).toLocaleUpperCase() + text.slice(1);
@@ -5965,7 +5969,9 @@ function openWay(row) {
   const client = clientNames.get(row.client) || row.client;
   return {
     ready: () => `${client} · ${projectName(row.project)} · ${host}`,
-    still_open: () => `Its session on ${host} is open, but koine stopped in it: close it first, from Open sessions.`,
+    opening: () => "Opening: it has yet to connect.",
+    asleep: () => `${client} · ${projectName(row.project)} · ${host}. Asleep: it wakes up and keeps its conversation.`,
+    still_open: () => row.client === "opencode" ? `Asleep: its session on ${host} is open, but OpenCode closed koine in it. Write something in its terminal to wake it, or update koine there.` : `Its session on ${host} is open, but koine stopped in it: close it first, from Open sessions.`,
     no_launcher: () => `${host} has no launcher: open it there.`,
     not_connected: () => `${host} is not connected.`,
     no_client: () => `The launcher of ${host} does not find ${client}.`,
@@ -5991,14 +5997,18 @@ async function openGroupOpen(g) {
     return;
   }
   if (!rows.length) { flash("All its agents are online."); return; }
-  const ready = rows.filter((r) => r.state === "ready");
+  const opens = (r) => r.state === "ready" || r.state === "asleep";
+  const ready = rows.filter(opens);
   groupOpen.dataset.group = g.id;
   $("group-open-title").textContent = `Open the agents of ${groupShown(g)}`;
-  $("group-open-note").textContent = ready.length
-    ? "Each opens a new session in its folder, with its name, role, groups and norms, but not its last conversation."
+  const anew = ready.some((r) => r.state === "ready");
+  $("group-open-first").placeholder = anew ? "They start anew: say what to go on with" : "Say what to go on with";
+  $("group-open-note").textContent = ready.length && !anew
+    ? "Those asleep wake up, and keep their conversation."
+    : ready.length ? `Each opens a new session in its folder, with its name, role, groups and norms, but not its last conversation.${ready.some((r) => r.state === "asleep") ? " Those asleep only wake up." : ""}`
     : "None of those offline can be opened from here.";
-  $("group-open-list").replaceChildren(...[...ready, ...rows.filter((r) => r.state !== "ready")].map((r) => {
-    const can = r.state === "ready";
+  $("group-open-list").replaceChildren(...[...ready, ...rows.filter((r) => !opens(r))].map((r) => {
+    const can = opens(r);
     return el("li", {}, el(can ? "label" : "div", { class: "group-open-row", "data-off": String(!can) },
       can ? el("input", { type: "checkbox", class: "input", checked: true, value: r.agent.slice(r.agent.indexOf(":") + 1), onchange: countGroupOpen }) : null,
       el("span", { class: "grid min-w-0 flex-1" },
@@ -8682,14 +8692,70 @@ function notifyNewWaits() {
 
 // OpenCode closes koine when a session is idle, with its window open. Nobody
 // waits: it is said where one looks at that agent, and nowhere else.
-function idleText(id) {
+// The launcher and the open session of an agent that is asleep, or null.
+function asleepIn(id) {
   const card = state.cards.get(id);
-  if (!card || card.online || card.kind !== "opencode") return "";
-  const open = state.launchers.some((l) => l.host === card.host && l.id.split(":")[0] === card.namespace && l.sessions.some((s) => s.client === card.kind && s.project === card.cwd));
-  return open ? `OpenCode closes koine after an hour without using the session. It gets no messages until someone uses it. To avoid it, run on ${hostName(card.host)}: koine configure opencode, and restart OpenCode.` : "";
+  if (!card || card.online || card.kind !== "opencode") return null;
+  for (const launcher of state.launchers) {
+    if (launcher.host !== card.host || launcher.id.split(":")[0] !== card.namespace) continue;
+    const session = launcher.sessions.find((s) => s.client === card.kind && s.project === card.cwd);
+    // One just opened has yet to connect.
+    if (session && Date.now() - Date.parse(session.started_at) >= 60_000) return { launcher, session };
+  }
+  return null;
 }
 
-const idleNotice = (id) => (idleText(id) ? el("div", { class: "text-muted-foreground px-3 py-2 text-xs" }, el("p", { text: idleText(id) })) : null);
+const offlineWord = (id) => (asleepIn(id) ? "Asleep" : "Offline");
+const canWake = (launcher) => Boolean(launcher.features?.includes("wake"));
+
+function idleText(id) {
+  const at = asleepIn(id);
+  if (!at) return "";
+  const host = hostName(at.launcher.host);
+  return `OpenCode closes koine after an hour without using the session. ${canWake(at.launcher)
+    ? "Waking it keeps its conversation."
+    : `To wake it, write something in its terminal. With koine updated on ${host}, a button does it.`} To keep it awake, run on ${host}: koine configure opencode.`;
+}
+
+// Agents asked to wake, until they connect or the time is up.
+const waking = new Map();
+const WAKE_WAIT = 60_000;
+
+function stopWaking(id) {
+  clearTimeout(waking.get(id)?.timer);
+  waking.delete(id);
+  if (state.chat?.id === id) renderChatHeader();
+}
+
+async function wakeAgent(id) {
+  const at = asleepIn(id);
+  if (!at || waking.has(id)) return;
+  const name = agentName(...splitKey(id));
+  const wait = { sent: null, timer: setTimeout(() => {
+    const late = asleepIn(id);
+    stopWaking(id);
+    if (late) flash(`${name} has not connected yet. Look at its terminal, or close its session and open it again.`, true);
+  }, WAKE_WAIT) };
+  waking.set(id, wait);
+  if (state.chat?.id === id) renderChatHeader();
+  try {
+    const sent = await api("POST", `/api/v1/admin/launchers/${encodeURIComponent(at.launcher.id)}/sessions/${encodeURIComponent(at.session.name)}/wake`);
+    wait.sent = sent?.id;
+    if (sent?.id) launchWaits.set(sent.id, `${name} did not wake`);
+    flash(`Waking ${name}. It shows as online once it connects.`);
+  } catch (e) {
+    stopWaking(id);
+    if (e.status !== 401) flash(`Could not wake ${name}: ${e.message}`, true);
+  }
+}
+
+function idleNotice(id) {
+  const at = asleepIn(id);
+  if (!at) return null;
+  const wake = canWake(at.launcher) ? button(waking.has(id) ? "Waking…" : "Wake", () => wakeAgent(id), "primary") : null;
+  if (wake) wake.disabled = waking.has(id);
+  return el("div", { class: "idle-notice" }, el("p", { text: idleText(id) }), wake);
+}
 
 // What koine would notice if this agent got stuck, for its details.
 function watchText(card) {

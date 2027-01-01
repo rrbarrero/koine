@@ -255,7 +255,11 @@ opened, koine's or not, so their MCP servers and other services keep their
 memory until the OpenCode service restarts. A value you set yourself (a
 duration such as `"8 hours"`) is kept, with a warning: the bridge then
 stops after that long without activity. The setting needs OpenCode 2.1.2
-or later.
+or later, and applies without restarting it; a session already unloaded has
+to be woken once.
+
+**Wake**, in the panel, loads koine again in an unloaded session that a
+launcher has open. The conversation stays, and nothing is written in it.
 
 OpenCode reads both `opencode.json` and `opencode.jsonc`, the second
 overriding the first, from its configuration directory: `$OPENCODE_CONFIG_DIR`,
