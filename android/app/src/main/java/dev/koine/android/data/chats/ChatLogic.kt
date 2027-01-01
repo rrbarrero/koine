@@ -117,6 +117,8 @@ object ChatLogic {
         favorites: Set<String> = emptySet(),
         query: String = "",
         showOfflineAgents: Boolean = true,
+        /** Offline, but it can be woken: never hidden. */
+        asleep: Set<String> = emptySet(),
         nowMs: Long = System.currentTimeMillis(),
     ): ChatListSections {
         val q = query.trim().lowercase(Locale.ROOT)
@@ -228,7 +230,7 @@ object ChatLogic {
                     unreadCount = unreadCount,
                     pendingApprovalsCount = if (approval != null || summary?.asked != null) 1 else 0,
                     isFavorite = isFav,
-                    showOfflineAgents = showOfflineAgents,
+                    showOfflineAgents = showOfflineAgents || identity in asleep,
                     hasSearchQuery = searching,
                 )
             ) {

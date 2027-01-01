@@ -287,9 +287,16 @@ fun ChatThreadScreen(
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (group != null) colors.brandSoft else colors.cardSubtle)
-                            .border(1.dp, colors.border, RoundedCornerShape(12.dp)),
+                            .then(
+                                if (group != null) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.brandSoft)
+                                        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (group != null) {

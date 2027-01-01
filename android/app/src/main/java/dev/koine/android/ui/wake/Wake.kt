@@ -31,6 +31,13 @@ class WakeActions(
 
 val LocalWakeActions = staticCompositionLocalOf { WakeActions() }
 
+/** Those of [agents] that are asleep. */
+@Composable
+fun asleepAmong(agents: Collection<String>): Set<String> {
+    val actions = LocalWakeActions.current
+    return agents.filterTo(mutableSetOf()) { actions.sleeping(it) != null }
+}
+
 @Composable
 fun presenceWord(agent: String, online: Boolean): String = stringResource(
     when {

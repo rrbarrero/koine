@@ -76,6 +76,7 @@ import dev.koine.android.data.waiting.WaitingLogic
 import dev.koine.android.data.waiting.WatchCapability
 import dev.koine.android.ui.components.AgentPicture
 import dev.koine.android.ui.components.ClientIcon
+import dev.koine.android.ui.wake.asleepAmong
 import dev.koine.android.ui.wake.presenceWord
 import dev.koine.android.ui.components.WaitingAlertCard
 import dev.koine.android.ui.frequent.FrequentSection
@@ -142,14 +143,15 @@ fun AgentsScreen(
         buildAgentEntries(cards, adminAgents, hostLabels, approvals, unassignedLabel, nowMs, activeWaiting)
     }
 
-    val filtered = remember(entries, query, showOfflineAgents) {
+    val asleep = asleepAmong(cards.keys)
+    val filtered = remember(entries, query, showOfflineAgents, asleep) {
         val q = query.trim().lowercase()
         val searching = q.isNotEmpty()
         entries.filter { e ->
             OfflineVisibilityLogic.shouldShowAgent(
                 online = e.online,
                 pendingApprovalsCount = e.pendingApprovalsCount,
-                showOfflineAgents = showOfflineAgents,
+                showOfflineAgents = showOfflineAgents || e.identity in asleep,
                 hasSearchQuery = searching,
                 hasWaitingAlert = e.waitingAlerts.isNotEmpty(),
             ) &&

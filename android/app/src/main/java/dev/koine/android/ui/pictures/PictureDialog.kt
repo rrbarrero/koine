@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -29,8 +31,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.koine.android.R
 import dev.koine.android.data.pictures.PictureLogic
@@ -47,19 +51,30 @@ fun PictureDialog(state: PicturesState, name: String, onSave: (String?) -> Unit,
     val offered = remember { PictureLogic.OFFERED.filter(::canDraw) }
     AlertDialog(
         onDismissRequest = onCancel,
+        containerColor = KoineTheme.colors.card,
         title = { Text(stringResource(R.string.picture_title, name)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = written,
-                    onValueChange = { written = it.take(32) },
-                    enabled = !state.saving,
-                    label = { Text(stringResource(R.string.picture_any)) },
-                    singleLine = true,
-                    isError = state.error != null,
-                    supportingText = state.error?.let { { Text(it) } },
-                    modifier = Modifier.fillMaxWidth().testTag("picture_any"),
-                )
+                // Beside the field, where the keyboard does not hide it.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = written,
+                        onValueChange = { written = it.take(32) },
+                        enabled = !state.saving,
+                        label = { Text(stringResource(R.string.picture_any)) },
+                        singleLine = true,
+                        isError = state.error != null,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { if (written.isNotBlank()) onSave(written) }),
+                        modifier = Modifier.weight(1f).testTag("picture_any"),
+                    )
+                    TextButton(
+                        onClick = { onSave(written) },
+                        enabled = !state.saving && written.isNotBlank(),
+                        modifier = Modifier.testTag("picture_save"),
+                    ) { Text(stringResource(R.string.picture_save)) }
+                }
+                state.error?.let { Text(it, color = KoineTheme.colors.dangerInk, style = MaterialTheme.typography.bodySmall) }
                 FlowRow {
                     for (emoji in offered) {
                         val label = stringResource(R.string.picture_choose_cd, emoji)
@@ -71,7 +86,7 @@ fun PictureDialog(state: PicturesState, name: String, onSave: (String?) -> Unit,
                                 .semantics { contentDescription = label }
                                 .testTag("picture_$emoji"),
                             contentAlignment = Alignment.Center,
-                        ) { Text(emoji, fontSize = with(LocalDensity.current) { 26.dp.toSp() }) }
+                        ) { Text(emoji, fontSize = with(LocalDensity.current) { 26.dp.toSp() }, modifier = Modifier.clearAndSetSemantics {}) }
                     }
                 }
                 if (chosen != null) {
@@ -81,11 +96,6 @@ fun PictureDialog(state: PicturesState, name: String, onSave: (String?) -> Unit,
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = { onSave(written) }, enabled = !state.saving && written.isNotBlank(), modifier = Modifier.testTag("picture_save")) {
-                Text(stringResource(R.string.picture_save))
-            }
-        },
-        dismissButton = { TextButton(onClick = onCancel, enabled = !state.saving) { Text(stringResource(R.string.action_cancel)) } },
+        confirmButton = { TextButton(onClick = onCancel, enabled = !state.saving) { Text(stringResource(R.string.action_cancel)) } },
     )
 }

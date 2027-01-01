@@ -308,4 +308,19 @@ class ChatRecencyAndFavoritesTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun oneAsleepIsNeverHidden() {
+        fun shown(asleep: Set<String>) = ChatLogic.buildChatListSections(
+            agentSummaries = listOf(AgentConversationSummary(peer = "team:ann", lastAt = "2026-12-01T10:00:00Z")),
+            groupSummaries = emptyList(),
+            groups = emptyList(),
+            cards = mapOf("team:ann" to AgentCard(id = "ann", namespace = "team", kind = "opencode")),
+            hostLabels = emptyMap(),
+            showOfflineAgents = false,
+            asleep = asleep,
+        )
+        assertTrue(shown(emptySet()).isEmpty)
+        assertFalse(shown(setOf("team:ann")).isEmpty)
+    }
 }

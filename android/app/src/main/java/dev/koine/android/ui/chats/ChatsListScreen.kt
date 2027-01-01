@@ -84,6 +84,8 @@ import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.ui.components.AgentPicture
 import dev.koine.android.ui.components.ClientIcon
+import dev.koine.android.ui.wake.LocalWakeActions
+import dev.koine.android.ui.wake.asleepAmong
 import dev.koine.android.ui.wake.presenceWord
 import dev.koine.android.ui.theme.KoineTheme
 import kotlinx.coroutines.delay
@@ -145,7 +147,9 @@ fun ChatsListScreen(
     }
 
     val effectiveFavorites = if (favoritesSupported) favorites else emptySet()
+    val asleep = asleepAmong(cards.keys)
     val sections = remember(
+        asleep,
         agentSummaries,
         groupSummaries,
         groups,
@@ -167,6 +171,7 @@ fun ChatsListScreen(
             favorites = effectiveFavorites,
             query = query,
             showOfflineAgents = showOfflineAgents,
+            asleep = asleep,
             nowMs = liveNowMs,
         )
     }
@@ -543,6 +548,7 @@ private fun ChatRowCard(
     val isWaiting = row.waitingApproval != null
     val hasUnread = row.unreadCount > 0
     val asked = row.asked?.takeIf { !isWaiting }
+    val asleep = (row.target as? ChatTarget.Agent)?.let { LocalWakeActions.current.sleeping(it.identity) } != null
 
     Box {
         Surface(
@@ -581,9 +587,16 @@ private fun ChatRowCard(
                     Box(
                         modifier = Modifier
                             .matchParentSize()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (row.isGroup) colors.brandSoft else colors.cardSubtle)
-                            .border(1.dp, colors.border, RoundedCornerShape(14.dp)),
+                            .then(
+                                if (row.isGroup) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(colors.brandSoft)
+                                        .border(1.dp, colors.border, RoundedCornerShape(14.dp))
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (row.isGroup) {
@@ -602,6 +615,7 @@ private fun ChatRowCard(
                             .align(Alignment.BottomEnd)
                             .size(12.dp)
                             .clip(CircleShape)
+                            .background(colors.card)
                             .background(
                                 when {
                                     isWaiting -> colors.amber
@@ -669,6 +683,17 @@ private fun ChatRowCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        // With nothing written yet, the text beside it says so.
+                        if (asleep && (!row.lastTextPreview.isNullOrBlank() || row.lastFilesCount > 0)) {
+                            Text(
+                                text = stringResource(R.string.agents_status_asleep),
+                                style = ChatTypography.listTag.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.mutedForeground,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.testTag("chat_asleep_${row.target.key}"),
+                            )
+                        }
                         if (!isWaiting && row.quotaPause != null) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
