@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.37.0] - 2027-01-01
+
 ### Added
 
 - Panel: **Files**, in the account menu, lists every file the bus keeps,
