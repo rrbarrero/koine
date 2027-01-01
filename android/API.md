@@ -138,6 +138,19 @@ Mensaje: `{id, peer, direction:"sent"|"received", from, to, text, attachments:[{
 - Deja de esperar cuando el operador escribe en ese chat (a ese agente, en un grupo), no al leerlo. Para quitarla: `DELETE /api/v1/admin/messages/{peer}/received/{id}/question` (CSRF) → 204.
 - Evento SSE `questions`: `changed`, sin datos. Vuelve a pedir la lista de chats y el chat abierto.
 
+### 5.4 Ficheros del bus (koined 0.37.0)
+
+| Método y ruta | Uso |
+|---|---|
+| `GET /api/v1/admin/attachments` | `{files:[{key, name, namespace, from, to, group, message_id, size, sent_at, expires_at, in_task}]}`, el último primero. Todos, también los que se mandan los agentes entre ellos. `to`: `null` si fue a un grupo (`group`) o a todos |
+| `POST /api/v1/admin/attachments/delete` | `{keys:[…]}` (CSRF) → `{deleted: n, failed:[claves]}`. Las que ya no estaban no cuentan en ninguno |
+
+- No hay vuelta atrás: pregunta antes, con los nombres. Di que las copias ya descargadas siguen en sus máquinas.
+- `in_task: true`: es el trabajo de una tarea sin terminar; avísalo en la pregunta.
+- Con un filtro por agente (`from` o `to`) y "borrar estos N". Si se borran todos los suyos, no cambies el filtro solo: el botón pasaría a borrar los de los demás.
+- En los mensajes, `attachments[].available: false` es que ya no está: caducó o se borró.
+- Un koined anterior responde 404: no muestres la lista.
+
 ### 5.1 Mensajes destacados
 
 Los comparten el panel y la app. koined no borra un mensaje destacado mientras tenga la estrella.

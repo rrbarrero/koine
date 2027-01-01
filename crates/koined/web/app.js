@@ -2568,7 +2568,7 @@ function fileNode(a) {
   const inside = [clipIcon(), el("span", { class: "chat-file-name truncate", text: a.name })];
   if (a.available === false) {
     return el("span", { class: "chat-file", "data-expired": "", title: "The bus no longer keeps this file" },
-      ...inside, el("span", { class: "shrink-0", text: "expired" }));
+      ...inside, el("span", { class: "shrink-0", text: "not kept" }));
   }
   return el("a", { href: fileUrl(a.key), download: a.name, class: "chat-file" },
     ...inside, el("span", { class: "text-muted-foreground shrink-0", text: fmtSize(a.size) }));
@@ -3187,10 +3187,12 @@ function messageMenuButton(m, name) {
   const btn = moreButton(`Actions for the message from ${name === "You" ? "you" : name}`, (anchor) => {
     // As it is now: the star may have changed since it was drawn.
     const now = state.chat?.entries.get(messageKey(m)) || m;
+    const kept = (now.attachments || []).filter((a) => a.available !== false);
     openMenu(anchor, "Message actions", [
       { label: now.starred_at ? "Remove star" : "Star message", run: () => setStar(now, !now.starred_at) },
       now.text?.trim() && normGroups(now).length ? { label: "Save as norm", run: () => saveAsNorm(now) } : null,
       now.question ? { label: "No answer needed", run: () => putQuestionAway(now) } : null,
+      kept.length ? { label: kept.length === 1 ? "Delete file" : `Delete ${kept.length} files`, run: () => deleteFiles(kept), danger: true } : null,
     ], now.for_user === "note" ? el("p", { class: "text-muted-foreground text-xs", text: "Silent: it asks nothing of you." }) : null);
   });
   btn.classList.add("chat-more");
@@ -3327,6 +3329,111 @@ function starredNode(m, withChat) {
         loadStarred();
       } }, chatIcon([starPath], "size-4")));
 }
+
+// ----- files -----
+
+// Every file the bus keeps, whoever sent it: also those between agents, whose
+// messages do not come to the panel.
+const files = { list: null, agent: "", reads: 0, failed: false };
+
+const fileEnds = (f) => [`${f.namespace}:${f.from}`, f.to && `${f.namespace}:${f.to}`].filter(Boolean);
+const fileEndName = (id) => (splitKey(id)[1] === "operator" ? "You" : agentName(...splitKey(id)));
+const filesShown = () => (files.list || []).filter((f) => !files.agent || fileEnds(f).includes(files.agent));
+
+function openFiles() {
+  Object.assign(files, { list: null, agent: "", failed: false });
+  renderFiles();
+  if (!$("files-dialog").open) $("files-dialog").showModal();
+  $("files-heading").focus();
+  loadFiles();
+}
+
+async function loadFiles() {
+  const read = ++files.reads;
+  try {
+    const r = await api("GET", "/api/v1/admin/attachments");
+    if (read !== files.reads) return;
+    files.list = r.files;
+    files.failed = false;
+  } catch (e) {
+    if (e.status === 401 || read !== files.reads) return;
+    files.failed = files.list === null;
+    flash(`Could not load the files: ${e.message}`, true);
+  }
+  renderFiles();
+}
+
+function renderFiles() {
+  // The chosen agent stays when its last file goes: the button must not turn
+  // into deleting everyone else's.
+  const ends = [...new Set([...(files.list || []).flatMap(fileEnds), files.agent].filter(Boolean))].map((id) => [id, fileEndName(id)])
+    .sort((a, b) => a[1].localeCompare(b[1]));
+  const select = $("files-agent");
+  select.replaceChildren(el("option", { value: "", text: "Every agent" }), ...ends.map(([id, name]) => el("option", { value: id, text: name })));
+  select.value = files.agent;
+  const shown = filesShown();
+  const all = $("files-delete");
+  all.hidden = shown.length < 2;
+  all.textContent = `Delete ${files.agent ? "these" : "all"} ${shown.length}`;
+  const body = $("files-body");
+  const scroll = body.scrollTop;
+  const empty = (text) => body.replaceChildren(el("p", { class: "starred-empty", text }));
+  if (!files.list) empty(files.failed ? "The files could not be loaded. Close this and try again." : "Loading…");
+  else if (!shown.length) empty(files.agent ? `No files of ${fileEndName(files.agent)}.` : "No files. Those agents send each other, and you, are kept a few days and show here.");
+  else body.replaceChildren(el("ul", { class: "grid gap-2" }, shown.map(fileItem)));
+  body.scrollTop = scroll;
+}
+
+function fileItem(f) {
+  const [from, to] = fileEnds(f);
+  const where = f.group ? `group ${f.group}` : to ? fileEndName(to) : "everyone";
+  return el("li", { class: "file-item" },
+    el("strong", { dir: "auto", text: f.name }),
+    el("span", { text: `${fileEndName(from)} to ${where} · ${fmtSize(f.size)}` }),
+    el("span", { text: `Sent ${fmtTime(f.sent_at)} · kept until ${fmtDay(f.expires_at)}` }),
+    f.in_task ? el("span", { text: "The work of a task that is not over." }) : null,
+    el("button", { type: "button", class: "icon-btn file-delete", title: "Delete", "aria-label": `Delete ${f.name}, from ${fileEndName(from)}`,
+      onclick: () => deleteFiles([f]) }, chatIcon(["M3 6h18", "M8 6V4h8v2", "M19 6l-1 14H6L5 6", "M10 11v5", "M14 11v5"], "size-4")));
+}
+
+// Deletes `list` from the bus, once confirmed: there is no way back.
+async function deleteFiles(list) {
+  const one = list.length === 1;
+  const inTask = list.filter((f) => f.in_task).length;
+  const sure = await ask(one ? "Delete this file?" : `Delete ${list.length} files?`,
+    `Nobody will be able to download ${one ? "it" : "them"} again. Copies already downloaded stay on their machines: delete those there.${
+      inTask ? ` ${one ? "It is" : `${inTask} of them ${inTask === 1 ? "is" : "are"}`} the work of a task that is not over: whoever takes it over will not have it.` : ""}`,
+    one ? "Delete file" : `Delete ${list.length} files`, true,
+    el("ul", { class: "grid gap-1 text-sm" }, list.slice(0, 5).map((f) => el("li", { class: "wrap-anywhere", text: f.name })),
+      list.length > 5 ? el("li", { class: "text-muted-foreground", text: `and ${list.length - 5} more` }) : null));
+  if (!sure) return;
+  try {
+    const r = await api("POST", "/api/v1/admin/attachments/delete", { keys: list.map((f) => f.key) });
+    const left = new Set(r.failed);
+    markDeleted(new Set(list.map((f) => f.key).filter((key) => !left.has(key))));
+    if (left.size) flash(`${plural(left.size, "file")} could not be deleted. Try again.`, true);
+    else flash(one ? "File deleted." : `${list.length} files deleted.`);
+  } catch (e) {
+    if (e.status !== 401) flash(`Could not delete: ${e.message}`, true);
+  }
+  if ($("files-dialog").open) loadFiles();
+}
+
+// The open chat and the starred messages no longer offer them.
+function markDeleted(keys) {
+  for (const a of [...(state.chat?.entries.values() || []), ...(starred.list || [])].flatMap((m) => m.attachments || [])) {
+    if (keys.has(a.key)) a.available = false;
+  }
+  for (const link of document.querySelectorAll("a.chat-file")) {
+    const key = [...keys].find((k) => link.getAttribute("href") === fileUrl(k));
+    if (key) link.replaceWith(fileNode({ key, name: link.download, available: false }));
+  }
+}
+
+$("files-open").addEventListener("click", openFiles);
+$("files-agent").addEventListener("change", (ev) => { files.agent = ev.target.value; renderFiles(); });
+$("files-delete").addEventListener("click", () => deleteFiles(filesShown()));
+for (const id of ["files-back", "files-close"]) $(id).addEventListener("click", () => $("files-dialog").close());
 
 $("starred-open").addEventListener("click", () => openStarred());
 $("starred-chat").addEventListener("change", (ev) => { starred.chat = ev.target.value; renderStarred(); });

@@ -277,6 +277,11 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             "/api/v1/admin/operator/files/{*key}",
             get(api_operator::download),
         )
+        .route("/api/v1/admin/attachments", get(api_attachments::list))
+        .route(
+            "/api/v1/admin/attachments/delete",
+            post(api_attachments::delete).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
         .route(
             "/api/v1/admin/machines/{id}/disable",
             post(api_admin::disable_machine),

@@ -389,6 +389,17 @@ impl Tasks {
         Ok(())
     }
 
+    /// The keys of the bundles of tasks not yet over.
+    pub fn bundles_in_use(&self) -> Result<std::collections::HashSet<String>> {
+        let world = self.world()?;
+        let open = world.all.iter().filter(|t| !t.state.is_final());
+        Ok(open
+            .flat_map(|t| &t.subtasks)
+            .filter_map(|s| s.bundle.as_ref())
+            .map(|b| b.key.clone())
+            .collect())
+    }
+
     /// Keeps the bundles of tasks not yet over from expiring.
     pub(super) fn renew_bundles(&self, world: &World) {
         let now = self.clock.now();

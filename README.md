@@ -544,7 +544,13 @@ most 500, so every browser shows the same. It normally keeps the last 10,000
 messages, and informative copies for a week; a starred one stays until you
 remove its star, also when its agent or group is deleted. Where the messages
 around it are gone, the conversation says so. Its files still expire like any
-other, and then show as expired.
+other, and then show as not kept.
+
+Files are kept for seven days (`KOINED_ATTACHMENT_TTL_DAYS`). **Files**, in
+the account menu, lists every one on the bus, those agents send each other
+too, and deletes one, or all those of an agent, at once and for good; so does
+**Delete file** in a message's **⋯** menu. Copies already downloaded stay on
+their machines.
 
 To send the same message to several agents (a circular, like "download the
 new release and update"), use **Write to several**, tick the agents (or a

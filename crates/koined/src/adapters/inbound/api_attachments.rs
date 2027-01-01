@@ -1,5 +1,6 @@
 //! `PUT /api/v1/attachments` and `GET /api/v1/attachments/{*key}`, both
-//! authenticated with the agent's bearer token.
+//! authenticated with the agent's bearer token, and the administrator's list
+//! of every file, to delete them before they expire.
 
 use std::sync::Arc;
 
@@ -10,9 +11,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::TryStreamExt;
 use koine_protocol::AgentIdentity;
+use serde::Deserialize;
 use serde_json::json;
 
 use super::PublicState;
+use super::api_admin::{admin_error, session};
 use crate::app::attachments::{DownloadError, UploadError, UploadRequest};
 
 fn error(status: StatusCode, msg: impl std::fmt::Display) -> Response {
@@ -118,4 +121,80 @@ pub async fn download(
             error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
     }
+}
+
+/// `GET /api/v1/admin/attachments`: every file the bus keeps, whoever sent
+/// it and to whom, the latest first. Their names and sizes, not their
+/// content: `in_task`, the work of a task that is not over.
+pub async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    let Some(attachments) = &state.attachments else {
+        return Json(json!({ "files": [] })).into_response();
+    };
+    let in_tasks = state.tasks.bundles_in_use().map_err(|e| e.to_string());
+    match (attachments.list().map_err(|e| e.to_string()), in_tasks) {
+        (Ok(files), Ok(in_tasks)) => {
+            let files: Vec<_> = files
+                .iter()
+                .map(|a| {
+                    let key = a.key.to_string();
+                    json!({
+                        "in_task": in_tasks.contains(&key),
+                        "key": key,
+                        "name": a.name(),
+                        "namespace": a.key.namespace(),
+                        "from": a.key.owner(),
+                        "to": a.recipient,
+                        "group": a.group,
+                        "message_id": a.key.message_id(),
+                        "size": a.size,
+                        "sent_at": a.created_at,
+                        "expires_at": a.expires_at,
+                    })
+                })
+                .collect();
+            Json(json!({ "files": files })).into_response()
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::error!("cannot list the attachments: {e}");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
+    }
+}
+
+/// Body of `POST /api/v1/admin/attachments/delete`.
+#[derive(Deserialize)]
+pub struct DeleteFiles {
+    keys: Vec<String>,
+}
+
+/// `POST /api/v1/admin/attachments/delete`: deletes those files now.
+/// `deleted`: how many; `failed`: the keys still there.
+pub async fn delete(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Json(body): Json<DeleteFiles>,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    let Some(attachments) = &state.attachments else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "attachments are disabled");
+    };
+    let mut deleted = 0;
+    let mut failed = Vec::new();
+    for key in body.keys {
+        match attachments.delete(&key, &by.username).await {
+            Ok(true) => deleted += 1,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::error!("cannot delete an attachment: {e}");
+                failed.push(key);
+            }
+        }
+    }
+    Json(json!({ "deleted": deleted, "failed": failed })).into_response()
 }

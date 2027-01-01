@@ -97,6 +97,7 @@
     <button type="button" role="menuitem" class="menu-item md:hidden" data-view="connect">Connect a machine</button>
     <button type="button" role="menuitem" class="menu-item" data-view="namespaces">Namespaces and audit</button>
     <button id="reserves-open" type="button" role="menuitem" class="menu-item">Quota reserve</button>
+    <button id="files-open" type="button" role="menuitem" class="menu-item">Files</button>
     <hr role="separator" class="menu-sep">
     <button id="logout" type="button" role="menuitem" class="menu-item">Sign out</button>
   </div>
@@ -1054,6 +1055,26 @@
       <span id="starred-count" class="text-muted-foreground shrink-0 text-xs" role="status"></span>
     </div>
     <section id="starred-body" class="info-body" aria-label="Messages"></section>
+  </div>
+</dialog>
+
+<dialog id="files-dialog" class="dialog" aria-labelledby="files-heading">
+  <div>
+    <header class="info-head">
+      <button id="files-back" type="button" class="btn info-icon-btn md:hidden" data-variant="ghost" aria-label="Back">
+        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <h2 id="files-heading" class="min-w-0 flex-1 truncate outline-none" tabindex="-1">Files</h2>
+      <button id="files-close" type="button" class="btn info-icon-btn max-md:hidden" data-variant="ghost" aria-label="Close">
+        <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </header>
+    <div class="starred-filter">
+      <label class="sr-only" for="files-agent">Show the files of</label>
+      <select id="files-agent" class="select min-w-0 flex-1"></select>
+      <button id="files-delete" type="button" class="btn shrink-0" data-variant="outline" data-size="sm" hidden></button>
+    </div>
+    <section id="files-body" class="info-body" aria-label="Files"></section>
   </div>
 </dialog>
 

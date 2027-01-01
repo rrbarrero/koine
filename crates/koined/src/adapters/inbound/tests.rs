@@ -1841,6 +1841,69 @@ async fn enroll_errors_carry_a_code_clients_can_act_on() {
 }
 
 #[tokio::test]
+async fn the_operator_sees_the_files_between_agents_and_deletes_them() {
+    use sha2::Digest;
+    let api = api();
+    let s = login(&api).await;
+    let a = api.world.agent("ns", "a").await;
+    let b = api.world.agent("ns", "b").await;
+    let sha = hex::encode(sha2::Sha256::digest(b"hola"));
+    for who in [&a, &b] {
+        assert_eq!(
+            put_attachment(&api, &who.token, "4", &sha, b"hola").await,
+            StatusCode::CREATED
+        );
+    }
+    let list = "/api/v1/admin/attachments";
+    let r = call(&api.public, "GET", list, PANEL_PEER, &[], Value::Null).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let from = || async {
+        let files = get(&api, &s, list).await.body["files"].clone();
+        let files = files.as_array().unwrap().iter();
+        files
+            .map(|f| f["from"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(from().await, ["a", "b"]);
+    let file = get(&api, &s, list).await.body["files"][0].clone();
+    assert_eq!(
+        (&file["name"], &file["size"], &file["in_task"]),
+        (&json!("f.bin"), &json!(4), &json!(false))
+    );
+
+    let delete = "/api/v1/admin/attachments/delete";
+    let keys = json!({ "keys": [file["key"], "koine/ns/a/m1/none", "what"] });
+    let r = call(
+        &api.public,
+        "POST",
+        delete,
+        PANEL_PEER,
+        &s.read(),
+        keys.clone(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "CSRF is required");
+    assert_eq!(from().await.len(), 2);
+    let r = post(&api, &s, delete, keys).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body, json!({ "deleted": 1, "failed": [] }));
+    assert_eq!(from().await, ["b"]);
+    let url = format!("/api/v1/attachments/{}", file["key"].as_str().unwrap());
+    let bearer = format!("Bearer {}", a.token);
+    let auth = [("authorization", bearer.as_str())];
+    let (status, _, _) = call_raw(
+        &api.public,
+        "GET",
+        &url,
+        &auth,
+        "application/json",
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nor its own sender");
+}
+
+#[tokio::test]
 async fn attachment_names_arrive_percent_encoded() {
     use sha2::Digest;
     let api = api();
@@ -3935,6 +3998,18 @@ async fn approvals_require_signatures_and_admin_session_and_are_decided_once() {
         .status,
         StatusCode::NO_CONTENT
     );
+    // Given back to its client, the record no longer says it waits.
+    let record = get(&api, &session, "/api/v1/admin/confirmations")
+        .await
+        .body;
+    let row = record["confirmations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "two")
+        .unwrap();
+    assert_eq!(row["outcome"], "in_client", "{row}");
+    assert!(row["ended_at"].is_string());
     assert_eq!(
         post(
             &api,

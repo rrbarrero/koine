@@ -1744,6 +1744,19 @@ impl Store for SqliteStore {
         })
     }
 
+    fn attachments(&self, now: DateTime<Utc>) -> Result<Vec<StoredAttachment>, StoreError> {
+        self.with(|c| {
+            let mut stmt = c
+                .prepare(&format!(
+                    "SELECT {ATTACHMENT_COLUMNS} FROM attachments WHERE expires_at > ?1
+                     ORDER BY created_at DESC, object_key"
+                ))
+                .map_err(backend)?;
+            let rows = stmt.query_map([ts(now)], attachment_row).map_err(backend)?;
+            rows.collect::<Result<_, _>>().map_err(backend)
+        })
+    }
+
     fn expired_attachments(&self, now: DateTime<Utc>) -> Result<Vec<AttachmentKey>, StoreError> {
         self.with(|c| {
             let mut stmt = c

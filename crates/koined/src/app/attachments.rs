@@ -12,6 +12,7 @@ use koine_protocol::{
 use sha2::Digest;
 
 use crate::domain::attachment::StoredAttachment;
+use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::ports::{ByteStream, Clock, ObjectStore, Store, StoreError};
 
 /// Default largest attachment (25 MiB).
@@ -253,6 +254,46 @@ impl Attachments {
             .await
             .map_err(|e| DownloadError::Backend(format!("{e:#}")))?;
         Ok((stored, body))
+    }
+
+    /// Every file that can still be downloaded, the latest first.
+    pub fn list(&self) -> Result<Vec<StoredAttachment>, StoreError> {
+        self.store.attachments(self.clock.now())
+    }
+
+    /// Deletes the file at `key` now, for the administrator `by`; `false`
+    /// if there was none. The copies already downloaded stay where they are.
+    pub async fn delete(&self, key: &str, by: &str) -> Result<bool, DownloadError> {
+        let backend = |e: StoreError| DownloadError::Backend(e.to_string());
+        let Ok(key) = AttachmentKey::parse(key) else {
+            return Ok(false);
+        };
+        if self.store.attachment(&key).map_err(backend)?.is_none() {
+            return Ok(false);
+        }
+        // The object first: with its record left, it can be tried again.
+        self.objects
+            .delete(&key.to_string())
+            .await
+            .map_err(|e| DownloadError::Backend(format!("{e:#}")))?;
+        self.store.delete_attachment(&key).map_err(backend)?;
+        let subject = format!(
+            "{}:{} {} {}",
+            key.namespace(),
+            key.owner(),
+            key.message_id(),
+            key.name()
+        );
+        super::audit::record(
+            self.store.as_ref(),
+            &AuditEvent::new(
+                self.clock.now(),
+                AuditAction::AttachmentDeleted,
+                subject,
+                by,
+            ),
+        );
+        Ok(true)
     }
 
     /// Deletes expired attachments (object first, then record). Returns how

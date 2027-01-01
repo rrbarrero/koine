@@ -382,6 +382,8 @@ pub trait Store: Send + Sync {
     fn insert_attachment(&self, attachment: &StoredAttachment) -> Result<(), StoreError>;
     /// An attachment by key.
     fn attachment(&self, key: &AttachmentKey) -> Result<Option<StoredAttachment>, StoreError>;
+    /// Every attachment not expired at `now`, the latest first.
+    fn attachments(&self, now: DateTime<Utc>) -> Result<Vec<StoredAttachment>, StoreError>;
     /// Attachments expired at `now`.
     fn expired_attachments(&self, now: DateTime<Utc>) -> Result<Vec<AttachmentKey>, StoreError>;
     /// Removes an attachment record.

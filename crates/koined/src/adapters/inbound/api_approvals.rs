@@ -223,6 +223,19 @@ pub async fn set_management(
         Ok(s) => s.username,
         Err(e) => return admin_error(&e),
     };
+    // Turning it off gives what was open back to its client.
+    let open: Vec<MessageId> = if input.managed {
+        Vec::new()
+    } else {
+        let all = state.operator.pending_approvals().unwrap_or_default();
+        let conversation = input.conversation.as_deref();
+        all.into_iter()
+            .filter(|r| {
+                r.agent == agent && conversation.is_none_or(|c| r.conversation.as_str() == c)
+            })
+            .map(|r| r.id)
+            .collect()
+    };
     match state
         .operator
         .set_approval_management(&actor, &agent, input.conversation.as_deref(), input.managed)
@@ -232,6 +245,7 @@ pub async fn set_management(
             state
                 .confirmations
                 .management_changed(&agent, input.conversation.as_deref());
+            open.iter().for_each(|id| state.confirmations.withdrawn(id));
             no_store(StatusCode::NO_CONTENT)
         }
         Err(e @ OperatorError::Store(StoreError::Conflict(_))) => error(StatusCode::CONFLICT, e),

@@ -502,6 +502,12 @@ impl Store for CountingStore {
     fn attachment(&self, k: &AttachmentKey) -> Result<Option<StoredAttachment>, StoreError> {
         self.inner.attachment(k)
     }
+    fn attachments(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<StoredAttachment>, StoreError> {
+        self.inner.attachments(now)
+    }
     fn expired_attachments(
         &self,
         now: chrono::DateTime<chrono::Utc>,
@@ -1410,6 +1416,53 @@ mod attachments {
         assert_eq!(s.att.sweep_expired().await.unwrap(), 1);
         assert!(s.objects.objects.lock().unwrap().is_empty());
         assert!(s.w.store.attachment(&a.key).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_operator_lists_every_file_and_deletes_one_before_it_expires() {
+        let s = setup().await;
+        let data = b"x".to_vec();
+        let alice = who("ns:alice");
+        let send = |name: &'static str| {
+            s.att
+                .upload(&alice, req(name, &data, 1, Some("bob")), body(&data))
+        };
+        let old = send("old").await.unwrap();
+        s.w.clock.advance(Duration::days(6));
+        let new = send("new").await.unwrap();
+        let names = || -> Vec<String> {
+            let list = s.att.list().unwrap();
+            list.iter().map(|a| a.name().to_string()).collect()
+        };
+        assert_eq!(names(), ["new", "old"]);
+
+        let key = new.key.to_string();
+        assert!(s.att.delete(&key, "admin").await.unwrap());
+        assert!(!s.att.delete(&key, "admin").await.unwrap(), "gone already");
+        assert!(!s.objects.objects.lock().unwrap().contains_key(&key));
+        for reader in ["ns:alice", "ns:bob"] {
+            assert!(matches!(
+                s.att.download(&who(reader), &key).await,
+                Err(DownloadError::NotFound)
+            ));
+        }
+        let audit = s.w.store.recent_events(10).unwrap();
+        let deleted: Vec<_> = audit
+            .iter()
+            .filter(|e| e.action == crate::domain::audit::AuditAction::AttachmentDeleted)
+            .map(|e| (e.subject.as_str(), e.actor.as_str()))
+            .collect();
+        assert_eq!(deleted, [("ns:alice m1 new", "admin")]);
+
+        // The other one is untouched until its time.
+        assert!(
+            s.att
+                .download(&who("ns:bob"), &old.key.to_string())
+                .await
+                .is_ok()
+        );
+        s.w.clock.advance(Duration::days(1));
+        assert!(names().is_empty(), "expired, not swept yet");
     }
 
     #[tokio::test]

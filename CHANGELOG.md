@@ -6,6 +6,27 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Panel: **Files**, in the account menu, lists every file the bus keeps,
+  those between agents too, and deletes one, or all those of an agent,
+  before they expire. Also **Delete file** in a message's **⋯** menu. Copies
+  already downloaded stay on their machines. `GET
+  /api/v1/admin/attachments` and `POST /api/v1/admin/attachments/delete`;
+  the audit trail records each (`attachment_deleted`).
+- Android app 0.11.0: answers Claude Code's plans and questions; copies a
+  message's text, whole or a part; hides what may be waiting and closes a
+  session where koine stopped; the messages that wait for your answer first;
+  norms; the sessions opened most; the record of requests; and each agent's
+  Tool approvals.
+
+### Fixed
+
+- Turning Tool approvals off with a request open left it as waiting in
+  Requests. It now says its client decides.
+- A file the bus no longer keeps says "not kept" in a chat, not "expired":
+  it may have been deleted.
+
 ## [0.36.1] - 2027-01-01
 
 ### Fixed
