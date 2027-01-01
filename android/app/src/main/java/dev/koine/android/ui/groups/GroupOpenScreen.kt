@@ -124,13 +124,20 @@ fun GroupOpenScreen(
                 offline.isEmpty() -> Note(stringResource(R.string.group_open_all_online))
                 ready.isEmpty() -> Note(stringResource(R.string.group_open_none))
                 else -> {
-                    Note(stringResource(R.string.group_open_note))
+                    val asleep = ready.any { it.asleep }
+                    val anew = ready.any { !it.asleep }
+                    Note(
+                        listOfNotNull(
+                            if (anew) stringResource(R.string.group_open_note) else null,
+                            if (asleep) stringResource(if (anew) R.string.group_open_note_asleep_too else R.string.group_open_note_asleep) else null,
+                        ).joinToString(" "),
+                    )
                     OutlinedTextField(
                         value = state.firstMessage,
                         onValueChange = actions.onWrite,
                         enabled = !state.sending,
                         label = { Text(stringResource(R.string.group_open_first)) },
-                        placeholder = { Text(stringResource(R.string.group_open_first_hint)) },
+                        placeholder = { Text(stringResource(if (anew) R.string.group_open_first_hint else R.string.group_open_first_hint_asleep)) },
                         maxLines = 4,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().testTag("group_open_first"),
@@ -186,9 +193,12 @@ private fun way(member: OfflineMember, hostLabels: Map<String, String>): String 
     val host = member.host?.let { hostLabels[it]?.trim()?.ifEmpty { null } ?: it }.orEmpty()
     val client = member.client?.let { resolveClientIconKind(it)?.displayName ?: it }.orEmpty()
     val project = member.project.orEmpty()
+    val where = listOf(client, FrequentLogic.projectName(project), host).filter { it.isNotBlank() }.joinToString(" · ")
     return when (member.state) {
-        "ready" -> listOf(client, FrequentLogic.projectName(project), host).filter { it.isNotBlank() }.joinToString(" · ")
-        "still_open" -> stringResource(R.string.group_open_still_open, host)
+        "ready" -> where
+        "asleep" -> stringResource(R.string.group_open_asleep, where)
+        "opening" -> stringResource(R.string.group_open_just_opened)
+        "still_open" -> stringResource(if (member.client == "opencode") R.string.group_open_asleep_by_hand else R.string.group_open_still_open, host)
         "no_launcher" -> stringResource(R.string.group_open_no_launcher, host)
         "not_connected" -> stringResource(R.string.group_open_not_connected, host)
         "no_client" -> stringResource(R.string.group_open_no_client, host, client)

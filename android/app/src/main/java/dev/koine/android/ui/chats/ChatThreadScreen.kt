@@ -99,7 +99,10 @@ import dev.koine.android.data.model.WaitingAlert
 import dev.koine.android.data.starred.StarredLogic
 import dev.koine.android.data.waiting.WaitingLogic
 import dev.koine.android.ui.components.ChatWaitingAlertsBar
+import dev.koine.android.ui.components.AgentPicture
 import dev.koine.android.ui.components.ClientIcon
+import dev.koine.android.ui.wake.AsleepBar
+import dev.koine.android.ui.wake.LocalWakeActions
 import dev.koine.android.ui.speech.ReadAloudButton
 import dev.koine.android.ui.norms.NormNoticeBar
 import dev.koine.android.ui.theme.KoineTheme
@@ -296,12 +299,8 @@ fun ChatThreadScreen(
                                 tint = colors.brandInk,
                                 modifier = Modifier.size(20.dp),
                             )
-                        } else {
-                            Text(
-                                text = title.firstOrNull()?.uppercaseChar()?.toString() ?: "A",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                        } else if (target is ChatTarget.Agent) {
+                            AgentPicture(target.identity, title, size = 38.dp)
                         }
                     }
 
@@ -413,7 +412,16 @@ fun ChatThreadScreen(
                 }
             }
 
-            if (group == null && !isOnline) {
+            val asleep = target is ChatTarget.Agent && LocalWakeActions.current.sleeping(target.identity) != null
+            if (asleep) {
+                AsleepBar(
+                    (target as ChatTarget.Agent).identity,
+                    title,
+                    Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    note = stringResource(R.string.wake_draft_stays),
+                )
+            }
+            if (group == null && !isOnline && !asleep) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

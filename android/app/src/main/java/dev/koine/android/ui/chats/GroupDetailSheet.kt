@@ -59,6 +59,7 @@ import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.ui.components.ClientIcon
+import dev.koine.android.ui.wake.presenceWord
 import dev.koine.android.ui.norms.GroupNormsSection
 import dev.koine.android.ui.norms.LocalNormActions
 import dev.koine.android.ui.norms.NormNoticeBar
@@ -397,9 +398,7 @@ fun GroupDetailSheet(
                                                 ClientIcon(kind = card?.kind)
                                             }
                                         }
-                                        val statusText = stringResource(
-                                            if (online) R.string.agents_status_online else R.string.agents_status_offline,
-                                        )
+                                        val statusText = presenceWord("${group.namespace}:$memberId", online)
                                         val machine = card?.host?.takeIf { it.isNotBlank() }?.let { hostLabels[it] ?: it }
                                         Text(
                                             text = listOfNotNull(statusText, machine).joinToString(" · "),

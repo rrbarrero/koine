@@ -37,6 +37,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -60,6 +64,12 @@ import dev.koine.android.ui.files.FilesScreen
 import dev.koine.android.ui.files.LocalDeleteFiles
 import dev.koine.android.ui.groups.GroupOpenActions
 import dev.koine.android.ui.groups.GroupOpenScreen
+import dev.koine.android.data.launch.SleepLogic
+import dev.koine.android.ui.components.LocalPictures
+import dev.koine.android.ui.pictures.PictureDialog
+import dev.koine.android.ui.wake.LocalWakeActions
+import dev.koine.android.ui.wake.WakeActions
+import dev.koine.android.ui.wake.presenceWord
 import dev.koine.android.ui.frequent.FrequentActions
 import dev.koine.android.ui.frequent.LocalFrequentActions
 import dev.koine.android.ui.record.RecordActions
@@ -231,13 +241,36 @@ class MainActivity : FragmentActivity() {
                     onClose = viewModel.frequent::close,
                     onDismissNotice = viewModel.frequent::dismissNotice,
                 )
+                // One falls asleep with nothing else happening.
+                var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(state.cards, state.launchers) {
+                    while (true) {
+                        now = System.currentTimeMillis()
+                        delay(15_000)
+                    }
+                }
+                val wakeActions = WakeActions(
+                    sleeping = { SleepLogic.sleeping(state.cards[it], state.launchers, now) },
+                    waking = state.waking,
+                    onWake = viewModel.waker::wake,
+                )
                 CompositionLocalProvider(
+                    LocalPictures provides state.pictures.pictures,
+                    LocalWakeActions provides wakeActions,
                     LocalFrequentActions provides frequentActions,
                     LocalManagementActions provides managementActions,
                     LocalDeleteFiles provides viewModel.files::askFor,
                     LocalWaitingActions provides waitingActions,
                     LocalNormActions provides normActions,
                 ) {
+                state.pictures.choosing?.let { agent ->
+                    PictureDialog(
+                        state = state.pictures,
+                        name = state.cards[agent]?.displayName ?: agent.substringAfter(':'),
+                        onSave = viewModel.pictures::save,
+                        onCancel = viewModel.pictures::cancel,
+                    )
+                }
                 DeleteFilesDialog(state.files.asking, onDelete = viewModel.files::delete, onCancel = viewModel.files::cancel)
                 when (state.screen) {
                     AppScreen.Splash -> {
@@ -510,9 +543,7 @@ class MainActivity : FragmentActivity() {
                                         val machine = agentCard?.host?.takeIf { it.isNotBlank() }?.let {
                                             state.hostLabels[it] ?: it
                                         }
-                                        val status = stringResource(
-                                            if (isOnline) R.string.chats_agent_online else R.string.chats_agent_offline,
-                                        )
+                                        val status = presenceWord(openTarget.identity, isOnline)
                                         if (machine != null) "$status · $machine" else status
                                     }
                                 }
@@ -602,6 +633,8 @@ class MainActivity : FragmentActivity() {
                                         waitingAlerts = state.waitingAlerts,
                                         launchers = state.launchers,
                                         onOpenConsole = { openPanelTerminal(it.launcher.id, it.session.name) },
+                                        onChoosePicture = { viewModel.pictures.choose(openTarget.identity) }
+                                            .takeIf { state.pictures.supported },
                                         onDismiss = viewModel::closeAgentDetail,
                                     )
                                 }

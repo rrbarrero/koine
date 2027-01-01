@@ -431,6 +431,8 @@ data class LauncherInfo(
     val projects: List<String> = emptyList(),
     val sessions: List<LauncherSession> = emptyList(),
     val terminal: String? = null,
+    /** What it does beyond that, such as `wake`. */
+    val features: List<String> = emptyList(),
 )
 
 @Serializable

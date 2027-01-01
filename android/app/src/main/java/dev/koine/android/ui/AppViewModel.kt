@@ -29,6 +29,10 @@ import dev.koine.android.ui.files.FilesController
 import dev.koine.android.ui.files.FilesState
 import dev.koine.android.ui.groups.GroupOpenController
 import dev.koine.android.ui.groups.GroupOpenState
+import dev.koine.android.ui.pictures.PicturesController
+import dev.koine.android.ui.pictures.PicturesState
+import dev.koine.android.ui.wake.WakeController
+import dev.koine.android.data.launch.SleepLogic
 import dev.koine.android.ui.record.RecordController
 import dev.koine.android.ui.terminal.TerminalData
 import dev.koine.android.ui.record.RecordState
@@ -202,6 +206,9 @@ data class AppUiState(
     val record: RecordState = RecordState(),
     val files: FilesState = FilesState(),
     val groupOpen: GroupOpenState = GroupOpenState(),
+    val pictures: PicturesState = PicturesState(),
+    /** Agents asked to wake that have yet to connect. */
+    val waking: Set<String> = emptySet(),
     /** The session's terminal over everything else, or none. */
     val terminalUrl: String? = null,
     val management: ManagementState = ManagementState(),
@@ -332,6 +339,29 @@ class AppViewModel internal constructor(
         update = { change -> _uiState.update { it.copy(groupOpen = change(it.groupOpen)) } },
     )
 
+    val pictures = PicturesController(
+        api = httpClient,
+        scope = viewModelScope,
+        state = { _uiState.value.pictures },
+        describe = ::formatGeneralError,
+        onUnauthorized = ::handleSessionExpired,
+        update = { change -> _uiState.update { it.copy(pictures = change(it.pictures)) } },
+    )
+
+    val waker = WakeController(
+        context = application,
+        api = httpClient,
+        scope = viewModelScope,
+        sleeping = { agent ->
+            _uiState.value.let { SleepLogic.sleeping(it.cards[agent], it.launchers, System.currentTimeMillis()) }
+        },
+        isOnline = { agent -> _uiState.value.cards[agent]?.online == true },
+        describe = ::formatGeneralError,
+        onUnauthorized = ::handleSessionExpired,
+        say = { text -> _uiState.update { it.copy(toastMessage = text) } },
+        update = { waking -> _uiState.update { it.copy(waking = waking) } },
+    )
+
     val record = RecordController(
         context = application,
         api = httpClient,
@@ -407,6 +437,8 @@ class AppViewModel internal constructor(
         record.reset()
         files.reset()
         groupOpen.reset()
+        pictures.reset()
+        waker.reset()
         TerminalData.clear(app)
         management.reset()
         unansweredLoadSeq.incrementAndGet()
@@ -843,12 +875,16 @@ class AppViewModel internal constructor(
     // ---- Chats ----
 
     fun refreshChatsList() {
+        pictures.load()
+        refreshLaunchersSilently()
         viewModelScope.launch {
             fetchConversationsAndGroups(showLoadingIfEmpty = true)
         }
     }
 
     fun refreshAgents() {
+        pictures.load()
+        refreshLaunchersSilently()
         refreshAdminAgents()
         frequent.load()
     }
@@ -2679,6 +2715,8 @@ class AppViewModel internal constructor(
         record.reset()
         files.reset()
         groupOpen.reset()
+        pictures.reset()
+        waker.reset()
         TerminalData.clear(app)
         management.reset()
         stopLiveLoops()
@@ -2940,6 +2978,7 @@ class AppViewModel internal constructor(
                 // Contract section 3: on every reconnect reload GET /conversations and the open chat.
                 // In history view, keep the historical window intact and only resync stars.
                 frequent.load()
+                pictures.load()
                 management.refreshUnseen()
                 viewModelScope.launch {
                     fetchConversationsAndGroups(showLoadingIfEmpty = false)
@@ -2966,9 +3005,7 @@ class AppViewModel internal constructor(
                 (app as? KoineApplication)?.cachedCards = map
                 _uiState.update { it.copy(cards = map) }
                 reevaluatePendingSessionOpen()
-                if (_uiState.value.showAgentDetailSheet) {
-                    refreshLaunchersSilently()
-                }
+                refreshLaunchersSilently()
             }
             is SseEvent.CardUpdated -> {
                 if (_uiState.value.selectedTab == MainTab.Agents) frequent.loadSoon()
@@ -2978,7 +3015,8 @@ class AppViewModel internal constructor(
                     state.copy(cards = updated)
                 }
                 reevaluatePendingSessionOpen()
-                if (_uiState.value.showAgentDetailSheet && event.card.kind == "launcher") {
+                // Which sessions are open says who is asleep.
+                if (event.card.kind == "launcher" || (event.card.kind == "opencode" && !event.card.online)) {
                     refreshLaunchersSilently()
                 }
             }
@@ -3047,6 +3085,7 @@ class AppViewModel internal constructor(
             is SseEvent.Message -> {
                 frequent.onMessage(event.message)
                 groupOpen.onMessage(event.message)
+                waker.onMessage(event.message)
                 val pending = pendingSessionOpen
                 if (pending != null &&
                     event.message.direction == "received" &&
@@ -3426,6 +3465,8 @@ class AppViewModel internal constructor(
         record.reset()
         files.reset()
         groupOpen.reset()
+        pictures.reset()
+        waker.reset()
         TerminalData.clear(app)
         management.reset()
         unansweredLoadSeq.incrementAndGet()

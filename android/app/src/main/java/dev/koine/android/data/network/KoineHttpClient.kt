@@ -58,6 +58,8 @@ import dev.koine.android.data.model.SetRoleRequest
 import dev.koine.android.data.model.ShownNorm
 import dev.koine.android.data.model.StarredListResponse
 import dev.koine.android.data.model.StartSessionRequest
+import dev.koine.android.data.pictures.ChosenPicture
+import dev.koine.android.data.pictures.Pictures
 import dev.koine.android.data.model.TotpRequest
 import dev.koine.android.data.model.UnansweredListResponse
 import dev.koine.android.data.model.WaitingListResponse
@@ -159,6 +161,10 @@ interface KoineApi {
     suspend fun deleteBusFiles(keys: List<String>): ApiResult<DeleteFilesResponse>
     suspend fun fetchGroupSessions(groupId: String): ApiResult<GroupSessionsResponse>
     suspend fun openGroupSessions(groupId: String, request: OpenGroupRequest): ApiResult<OpenGroupResponse>
+    suspend fun fetchPictures(): ApiResult<Pictures>
+    /** Null: the agent's own again. */
+    suspend fun setPicture(agent: String, emoji: String?): ApiResult<Unit>
+    suspend fun wakeLauncherSession(launcherId: String, name: String): ApiResult<ChatMessage>
 
     suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse>
     suspend fun retryUnanswered(id: String): ApiResult<Unit>
@@ -962,6 +968,41 @@ class KoineHttpClient(
             parse = { _, rawBody -> KoineJson.decodeFromString<OpenGroupResponse>(rawBody) },
         )
     }
+
+    override suspend fun fetchPictures(): ApiResult<Pictures> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/pictures")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody -> KoineJson.decodeFromString<Pictures>(rawBody) }
+    }
+
+    override suspend fun setPicture(agent: String, emoji: String?): ApiResult<Unit> {
+        val payload = KoineJson.encodeToString(ChosenPicture(emoji))
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/pictures/${encodePathSegment(agent)}")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .put(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        }
+    }
+
+    override suspend fun wakeLauncherSession(launcherId: String, name: String): ApiResult<ChatMessage> =
+        executeJsonMutationWithCsrfRetry(
+            buildRequest = { session ->
+                Request.Builder()
+                    .url("${session.serverUrl}/api/v1/admin/launchers/${encodePathSegment(launcherId)}/sessions/${encodePathSegment(name)}/wake")
+                    .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                    .header(CSRF_HEADER, session.csrf)
+                    .post(EMPTY_JSON_BODY)
+                    .build()
+            },
+            parse = { _, rawBody -> KoineJson.decodeFromString<ChatMessage>(rawBody) },
+        )
 
     override suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse> {
         val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))

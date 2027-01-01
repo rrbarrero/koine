@@ -15,7 +15,9 @@ data class OfflineMember(
     val project: String? = null,
     val state: String = "",
 ) {
-    val ready: Boolean get() = state == "ready"
+    val asleep: Boolean get() = state == "asleep"
+    /** It can be opened from here; one asleep only wakes up. */
+    val ready: Boolean get() = state == "ready" || asleep
     val shownName: String get() = name.ifBlank { agent.substringAfter(':') }
 }
 

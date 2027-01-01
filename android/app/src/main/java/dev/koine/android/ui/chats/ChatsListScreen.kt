@@ -82,7 +82,9 @@ import dev.koine.android.ui.approvals.shortAge
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
+import dev.koine.android.ui.components.AgentPicture
 import dev.koine.android.ui.components.ClientIcon
+import dev.koine.android.ui.wake.presenceWord
 import dev.koine.android.ui.theme.KoineTheme
 import kotlinx.coroutines.delay
 import java.time.Instant
@@ -592,11 +594,7 @@ private fun ChatRowCard(
                                 modifier = Modifier.size(22.dp),
                             )
                         } else {
-                            Text(
-                                text = row.title.firstOrNull()?.uppercaseChar()?.toString() ?: "A",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            AgentPicture((row.target as ChatTarget.Agent).identity, row.title, size = 44.dp)
                         }
                     }
                     Box(
@@ -832,9 +830,7 @@ private fun buildChatSecondLine(row: ChatListRow): String {
         )
         if (row.groupDescription.isNotBlank()) "$onlineStr · ${row.groupDescription}" else onlineStr
     } else {
-        val statusStr = stringResource(
-            if (row.isOnline) R.string.chats_agent_online else R.string.chats_agent_offline,
-        )
+        val statusStr = presenceWord((row.target as ChatTarget.Agent).identity, row.isOnline)
         if (row.subtitle.isNotBlank()) "$statusStr · ${row.subtitle}" else statusStr
     }
 }

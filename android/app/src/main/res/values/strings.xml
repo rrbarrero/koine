@@ -805,4 +805,26 @@
     <string name="group_open_unknown">It has not connected for a while: nobody knows where it runs.</string>
     <string name="group_open_disabled">Disabled.</string>
     <string name="group_open_other">It cannot be opened from here.</string>
+    <string name="group_open_note_asleep_too">Those asleep only wake up, and keep theirs.</string>
+    <string name="group_open_note_asleep">Those asleep wake up, and keep their conversation.</string>
+    <string name="group_open_first_hint_asleep">Say what to go on with</string>
+    <string name="group_open_asleep">%1$s. Asleep: it wakes up and keeps its conversation.</string>
+    <string name="group_open_asleep_by_hand">Asleep: its session on %1$s is open, but OpenCode closed koine in it. Write something in its terminal to wake it, or update koine there.</string>
+    <string name="group_open_just_opened">Opening: it has yet to connect.</string>
+    <!-- 0.13.0: an OpenCode agent that is asleep -->
+    <string name="agents_status_asleep">Asleep</string>
+    <string name="wake_button">Wake</string>
+    <string name="wake_waking">Waking…</string>
+    <string name="wake_why">OpenCode closed koine because nobody used the session. Waking it keeps its conversation.</string>
+    <string name="wake_by_hand">To wake it, write something in its terminal. With koine updated on that machine, a button does it.</string>
+    <string name="wake_draft_stays">What you write here stays.</string>
+    <string name="wake_failed">%1$s did not wake: %2$s</string>
+    <string name="wake_late">%1$s has not connected yet. Look at its terminal, or close its session and open it again.</string>
+    <!-- 0.13.0: the picture of each agent -->
+    <string name="picture_change">Change picture</string>
+    <string name="picture_title">Picture of %1$s</string>
+    <string name="picture_any">Any emoji</string>
+    <string name="picture_choose_cd">Choose %1$s</string>
+    <string name="picture_own">Use its own</string>
+    <string name="picture_save">Save</string>
 </resources>

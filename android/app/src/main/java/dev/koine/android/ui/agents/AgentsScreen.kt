@@ -74,7 +74,9 @@ import dev.koine.android.data.quota.TightestQuotaResult
 import dev.koine.android.data.settings.OfflineVisibilityLogic
 import dev.koine.android.data.waiting.WaitingLogic
 import dev.koine.android.data.waiting.WatchCapability
+import dev.koine.android.ui.components.AgentPicture
 import dev.koine.android.ui.components.ClientIcon
+import dev.koine.android.ui.wake.presenceWord
 import dev.koine.android.ui.components.WaitingAlertCard
 import dev.koine.android.ui.frequent.FrequentSection
 import dev.koine.android.ui.frequent.LocalFrequentActions
@@ -591,6 +593,7 @@ private fun AgentDirectoryCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                AgentPicture(entry.identity, entry.displayName, size = 36.dp, modifier = Modifier.padding(end = 10.dp))
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -625,7 +628,7 @@ private fun AgentDirectoryCard(
                         val statusLabel = when {
                             !entry.enabled -> stringResource(R.string.agents_status_disabled)
                             entry.online -> stringResource(R.string.agents_status_online)
-                            else -> stringResource(R.string.agents_status_offline)
+                            else -> presenceWord(entry.identity, online = false)
                         }
                         Box(
                             modifier = Modifier

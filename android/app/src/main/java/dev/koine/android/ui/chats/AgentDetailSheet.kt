@@ -73,9 +73,12 @@ import dev.koine.android.ui.agents.QuotaPauseBanner
 import dev.koine.android.ui.agents.QuotaStatusPill
 import dev.koine.android.ui.agents.QuotaWindowsList
 import dev.koine.android.ui.agents.formatQuotaUpdated
+import dev.koine.android.ui.components.AgentPicture
 import dev.koine.android.ui.components.ClientIcon
-import dev.koine.android.ui.components.WaitingAlertCard
 import dev.koine.android.ui.components.resolveClientIconKind
+import dev.koine.android.ui.wake.AsleepBar
+import dev.koine.android.ui.wake.LocalWakeActions
+import dev.koine.android.ui.components.WaitingAlertCard
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
 import dev.koine.android.ui.theme.KoineTheme
 
@@ -92,6 +95,8 @@ fun AgentDetailSheet(
     waitingAlerts: List<WaitingAlert>,
     launchers: List<LauncherInfo>,
     onOpenConsole: (AgentTerminalMatch) -> Unit,
+    /** Null where koined keeps no pictures. */
+    onChoosePicture: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onCwdCopied: ((String) -> Unit)? = null,
     nowMs: Long = System.currentTimeMillis(),
@@ -153,36 +158,22 @@ fun AgentDetailSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.cardSubtle)
-                        .border(1.dp, colors.border, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val iconKind = resolveClientIconKind(card?.kind)
-                    if (iconKind != null) {
-                        ClientIcon(kind = card?.kind)
-                    } else {
-                        Text(
-                            text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
+                AgentPicture(agentIdentity, displayName, size = 48.dp)
 
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Text(
-                        text = displayName,
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        ClientIcon(kind = card?.kind)
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -197,6 +188,7 @@ fun AgentDetailSheet(
                         )
                         val statusText = when {
                             online -> stringResource(R.string.agents_status_online)
+                            LocalWakeActions.current.sleeping(agentIdentity) != null -> stringResource(R.string.agents_status_asleep)
                             !card?.since.isNullOrBlank() -> stringResource(
                                 R.string.agent_detail_offline_since,
                                 WaitingLogic.formatSince(card!!.since, nowMs = nowMs),
@@ -217,6 +209,13 @@ fun AgentDetailSheet(
                     Text(stringResource(R.string.quotas_close))
                 }
             }
+
+            if (onChoosePicture != null) {
+                TextButton(onClick = onChoosePicture, modifier = Modifier.testTag("agent_detail_picture")) {
+                    Text(stringResource(R.string.picture_change))
+                }
+            }
+            AsleepBar(agentIdentity, displayName)
 
             // Waiting alerts and/or quota pause
             if (agentWaits.isNotEmpty()) {

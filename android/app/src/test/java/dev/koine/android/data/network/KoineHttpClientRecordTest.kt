@@ -121,6 +121,34 @@ class KoineHttpClientRecordTest {
     }
 
     @Test
+    fun picturesAreReadChosenAndGivenBack() = runTest {
+        authenticate()
+        server.enqueue(MockResponse().setBody("""{"words":{"lamp":"💡"},"chosen":{"team:m-1":"🦊"}}"""))
+        val pictures = (client.fetchPictures() as ApiResult.Success).value
+        assertEquals("/api/v1/admin/pictures", server.takeRequest().path)
+        assertEquals("🦊", pictures.chosen["team:m-1"])
+
+        for ((emoji, body) in listOf("🐼" to """{"emoji":"🐼"}""", null to "{}")) {
+            server.enqueue(MockResponse().setResponseCode(204))
+            assertTrue(client.setPicture("team:m-1", emoji) is ApiResult.Success)
+            val put = server.takeRequest()
+            assertEquals("PUT /api/v1/admin/pictures/team%3Am-1 HTTP/1.1", put.requestLine)
+            assertEquals("csrf1", put.getHeader("x-koine-csrf"))
+            assertEquals(body, put.body.readUtf8())
+        }
+    }
+
+    @Test
+    fun aSleepingSessionIsWoken() = runTest {
+        authenticate()
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"c-9","direction":"sent","peer":"team:l-box","text":"wake","sent_at":"2027-01-01T08:00:00Z"}"""))
+        assertEquals("c-9", (client.wakeLauncherSession("team:l-box", "koine-1") as ApiResult.Success).value.id)
+        val post = server.takeRequest()
+        assertEquals("POST /api/v1/admin/launchers/team%3Al-box/sessions/koine-1/wake HTTP/1.1", post.requestLine)
+        assertEquals("csrf1", post.getHeader("x-koine-csrf"))
+    }
+
+    @Test
     fun whetherAnAgentAsksHereIsReadAndSet() = runTest {
         authenticate()
         server.enqueue(MockResponse().setBody("""{"managed":false,"conversations":{"c-1":true}}"""))

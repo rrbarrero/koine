@@ -805,4 +805,26 @@
     <string name="group_open_unknown">Hace tiempo que no se conecta: nadie sabe dónde corre.</string>
     <string name="group_open_disabled">Deshabilitado.</string>
     <string name="group_open_other">No se puede abrir desde aquí.</string>
+    <string name="group_open_note_asleep_too">Los dormidos solo se despiertan y conservan la suya.</string>
+    <string name="group_open_note_asleep">Los dormidos se despiertan y conservan su conversación.</string>
+    <string name="group_open_first_hint_asleep">Di con qué deben seguir</string>
+    <string name="group_open_asleep">%1$s. Dormido: se despierta y conserva su conversación.</string>
+    <string name="group_open_asleep_by_hand">Dormido: su sesión en %1$s sigue abierta, pero OpenCode cerró koine en ella. Para despertarlo, escribe algo en su terminal o actualiza koine allí.</string>
+    <string name="group_open_just_opened">Abriéndose: aún no se ha conectado.</string>
+    <!-- 0.13.0: an OpenCode agent that is asleep -->
+    <string name="agents_status_asleep">Dormido</string>
+    <string name="wake_button">Despertar</string>
+    <string name="wake_waking">Despertando…</string>
+    <string name="wake_why">OpenCode cerró koine porque nadie usaba la sesión. Al despertarlo conserva su conversación.</string>
+    <string name="wake_by_hand">Para despertarlo, escribe algo en su terminal. Actualizando koine en esa máquina, lo hará un botón.</string>
+    <string name="wake_draft_stays">Lo que escribas aquí se queda.</string>
+    <string name="wake_failed">%1$s no se despertó: %2$s</string>
+    <string name="wake_late">%1$s aún no se ha conectado. Mira su terminal, o cierra su sesión y ábrela de nuevo.</string>
+    <!-- 0.13.0: the picture of each agent -->
+    <string name="picture_change">Cambiar dibujo</string>
+    <string name="picture_title">Dibujo de %1$s</string>
+    <string name="picture_any">Cualquier emoji</string>
+    <string name="picture_choose_cd">Elegir %1$s</string>
+    <string name="picture_own">Volver al suyo</string>
+    <string name="picture_save">Guardar</string>
 </resources>
