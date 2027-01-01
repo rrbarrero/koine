@@ -65,7 +65,7 @@ class Android0110SessionsRecordTest {
 
     private val calls = mutableListOf<String>()
     private fun spot(n: Int, online: Boolean = true, pinned: Boolean = false) = FrequentSpot(
-        launcher = "team:l-box", host = "box", client = if (n % 2 == 0) "codex" else "claude", project = "/home/ann/work/proyecto-$n",
+        launcher = "team:l-box", host = "box", client = if (n % 2 == 0) "codex" else "claude", project = "/srv/work/proyecto-$n",
         name = "agente-$n", agent = "team:m-$n", online = online, pinned = pinned,
     )
     private val open = spot(1, pinned = true).run {
