@@ -84,6 +84,24 @@ class KoineHttpClientRecordTest {
     }
 
     @Test
+    fun theFilesOfTheBusAreListedAndDeleted() = runTest {
+        authenticate()
+        server.enqueue(MockResponse().setBody("""{"files":[{"key":"koine/team/m-1/x/a.txt","name":"a.txt","namespace":"team","from":"m-1","to":null,"group":"web","message_id":"x","size":4,"sent_at":"2027-01-01T08:00:00Z","expires_at":"2027-01-08T08:00:00Z","in_task":true}]}"""))
+        val file = (client.fetchBusFiles() as ApiResult.Success).value.files.single()
+        assertEquals("/api/v1/admin/attachments", server.takeRequest().path)
+        assertEquals("team:m-1", file.sender)
+        assertEquals(null, file.recipient)
+        assertTrue(file.inTask)
+
+        server.enqueue(MockResponse().setBody("""{"deleted":0,"failed":["koine/team/m-1/x/a.txt"]}"""))
+        assertEquals(listOf(file.key), (client.deleteBusFiles(listOf(file.key)) as ApiResult.Success).value.failed)
+        val post = server.takeRequest()
+        assertEquals("POST /api/v1/admin/attachments/delete HTTP/1.1", post.requestLine)
+        assertEquals("csrf1", post.getHeader("x-koine-csrf"))
+        assertEquals("""{"keys":["koine/team/m-1/x/a.txt"]}""", post.body.readUtf8())
+    }
+
+    @Test
     fun whetherAnAgentAsksHereIsReadAndSet() = runTest {
         authenticate()
         server.enqueue(MockResponse().setBody("""{"managed":false,"conversations":{"c-1":true}}"""))

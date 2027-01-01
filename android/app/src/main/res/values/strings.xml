@@ -755,4 +755,27 @@
     <plurals name="management_own_lost"><item quantity="one">%1$d conversation has its own setting, and it will be removed.</item><item quantity="many">%1$d conversations have their own setting, and it will be removed.</item><item quantity="other">%1$d conversations have their own setting, and it will be removed.</item></plurals>
     <plurals name="management_pending"><item quantity="one">%1$d request of it is waiting for you: it will go from here, and is answered in its terminal.</item><item quantity="many">%1$d requests of it are waiting for you: they will go from here, and are answered in its terminal.</item><item quantity="other">%1$d requests of it are waiting for you: they will go from here, and are answered in its terminal.</item></plurals>
     <plurals name="unseen_body"><item quantity="one">%1$d request stayed on its machine (%2$s).</item><item quantity="many">%1$d requests stayed on its machine since %2$s.</item><item quantity="other">%1$d requests stayed on its machine since %2$s.</item></plurals>
+    <!-- 0.12.0: the files of the bus -->
+    <string name="files_title">Files</string>
+    <string name="files_refresh">Refresh the files</string>
+    <string name="files_unsupported">This koined cannot list or delete files: update it to 0.37.0.</string>
+    <string name="files_you">You</string>
+    <string name="files_to_group">group %1$s</string>
+    <string name="files_to_everyone">everyone</string>
+    <string name="files_who">%1$s to %2$s · %3$s</string>
+    <string name="files_when">Sent %1$s · kept until %2$s</string>
+    <string name="files_in_task">The work of a task that is not over.</string>
+    <string name="files_none">No files. Those agents send each other, and you, are kept a few days and show here.</string>
+    <string name="files_none_of">No files of %1$s.</string>
+    <string name="files_delete">Delete</string>
+    <string name="files_delete_cd">Delete %1$s, from %2$s</string>
+    <string name="files_delete_all">Delete all %1$d</string>
+    <string name="files_delete_these">Delete these %1$d</string>
+    <string name="files_ask_body">Nobody will be able to download them again. Copies already downloaded stay on their machines: delete those there.</string>
+    <plurals name="files_ask"><item quantity="one">Delete this file?</item><item quantity="many">Delete %1$d files?</item><item quantity="other">Delete %1$d files?</item></plurals>
+    <plurals name="files_ask_more"><item quantity="one">and %1$d more</item><item quantity="many">and %1$d more</item><item quantity="other">and %1$d more</item></plurals>
+    <plurals name="files_ask_in_task"><item quantity="one">%1$d is the work of a task that is not over: whoever takes it over will not have it.</item><item quantity="many">%1$d are the work of tasks that are not over: whoever takes them over will not have it.</item><item quantity="other">%1$d are the work of tasks that are not over: whoever takes them over will not have it.</item></plurals>
+    <plurals name="files_deleted"><item quantity="one">File deleted.</item><item quantity="many">%1$d files deleted.</item><item quantity="other">%1$d files deleted.</item></plurals>
+    <plurals name="files_not_deleted"><item quantity="one">%1$d file could not be deleted.</item><item quantity="many">%1$d files could not be deleted.</item><item quantity="other">%1$d files could not be deleted.</item></plurals>
+    <plurals name="files_delete_menu"><item quantity="one">Delete file</item><item quantity="many">Delete %1$d files</item><item quantity="other">Delete %1$d files</item></plurals>
 </resources>

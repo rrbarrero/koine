@@ -54,6 +54,10 @@ import dev.koine.android.data.launch.SessionPrefill
 import dev.koine.android.data.launch.SpotTarget
 import dev.koine.android.ui.approvals.LocalManagementActions
 import dev.koine.android.ui.approvals.ManagementActions
+import dev.koine.android.ui.files.DeleteFilesDialog
+import dev.koine.android.ui.files.FilesActions
+import dev.koine.android.ui.files.FilesScreen
+import dev.koine.android.ui.files.LocalDeleteFiles
 import dev.koine.android.ui.frequent.FrequentActions
 import dev.koine.android.ui.frequent.LocalFrequentActions
 import dev.koine.android.ui.record.RecordActions
@@ -231,9 +235,11 @@ class MainActivity : FragmentActivity() {
                 CompositionLocalProvider(
                     LocalFrequentActions provides frequentActions,
                     LocalManagementActions provides managementActions,
+                    LocalDeleteFiles provides viewModel.files::askFor,
                     LocalWaitingActions provides waitingActions,
                     LocalNormActions provides normActions,
                 ) {
+                DeleteFilesDialog(state.files.asking, onDelete = viewModel.files::delete, onCancel = viewModel.files::cancel)
                 when (state.screen) {
                     AppScreen.Splash -> {
                         Box(
@@ -376,6 +382,18 @@ class MainActivity : FragmentActivity() {
                                 onOpenChat = viewModel::openChatFromSessions,
                                 onDismissStatus = viewModel::dismissSessionOpenStatus,
                                 prefill = state.sessionPrefill,
+                            )
+                        } else if (state.files.open) {
+                            BackHandler { viewModel.files.close() }
+                            FilesScreen(
+                                state = state.files,
+                                cards = state.cards,
+                                actions = FilesActions(
+                                    onBack = viewModel.files::close,
+                                    onRefresh = viewModel.files::load,
+                                    onAgent = viewModel.files::show,
+                                    onAsk = viewModel.files::ask,
+                                ),
                             )
                         } else if (state.record.open) {
                             BackHandler { viewModel.record.reset() }
@@ -626,6 +644,7 @@ class MainActivity : FragmentActivity() {
                                     onClearRoleSaveError = viewModel::clearRoleSaveError,
                                     onOpenSettings = viewModel::openSettings,
                                     onOpenDevices = viewModel::openDevices,
+                                    onOpenFiles = viewModel.files::open,
                                     onLogout = viewModel::logout,
                                 )
                             }

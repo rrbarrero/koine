@@ -1214,7 +1214,7 @@ private fun AttachmentChip(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = attachment.available, onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1235,7 +1235,9 @@ private fun AttachmentChip(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (attachment.size > 0) {
+                if (!attachment.available) {
+                    Text(stringResource(R.string.starred_attachment_unavailable), style = ChatTypography.threadMeta, color = sub)
+                } else if (attachment.size > 0) {
                     Text(
                         text = formatFileSize(attachment.size),
                         style = ChatTypography.threadMeta,
@@ -1243,12 +1245,14 @@ private fun AttachmentChip(
                     )
                 }
             }
-            Icon(
-                imageVector = Icons.Outlined.Download,
-                contentDescription = stringResource(R.string.chats_attachment_download_cd, attachment.name),
-                tint = fg,
-                modifier = Modifier.size(18.dp),
-            )
+            if (attachment.available) {
+                Icon(
+                    imageVector = Icons.Outlined.Download,
+                    contentDescription = stringResource(R.string.chats_attachment_download_cd, attachment.name),
+                    tint = fg,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }

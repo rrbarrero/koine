@@ -25,6 +25,9 @@ import dev.koine.android.data.model.KoineJson
 import dev.koine.android.data.approvals.ApprovalPolicy
 import dev.koine.android.data.approvals.SetManagedRequest
 import dev.koine.android.data.approvals.UnseenResponse
+import dev.koine.android.data.files.BusFilesResponse
+import dev.koine.android.data.files.DeleteFilesRequest
+import dev.koine.android.data.files.DeleteFilesResponse
 import dev.koine.android.data.launch.FrequentChange
 import dev.koine.android.data.launch.FrequentSessions
 import dev.koine.android.data.record.ClearRequest
@@ -149,6 +152,8 @@ interface KoineApi {
     suspend fun setApprovalManaged(agent: String, managed: Boolean): ApiResult<Unit>
     suspend fun fetchUnseen(): ApiResult<UnseenResponse>
     suspend fun hideUnseen(agent: String): ApiResult<Unit>
+    suspend fun fetchBusFiles(): ApiResult<BusFilesResponse>
+    suspend fun deleteBusFiles(keys: List<String>): ApiResult<DeleteFilesResponse>
     suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse>
     suspend fun retryUnanswered(id: String): ApiResult<Unit>
     suspend fun dismissUnanswered(id: String): ApiResult<Unit>
@@ -900,6 +905,31 @@ class KoineHttpClient(
                 .post(EMPTY_JSON_BODY)
                 .build()
         }
+    }
+
+    override suspend fun fetchBusFiles(): ApiResult<BusFilesResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/attachments")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody -> KoineJson.decodeFromString<BusFilesResponse>(rawBody) }
+    }
+
+    override suspend fun deleteBusFiles(keys: List<String>): ApiResult<DeleteFilesResponse> {
+        val payload = KoineJson.encodeToString(DeleteFilesRequest(keys))
+        return executeJsonMutationWithCsrfRetry(
+            buildRequest = { session ->
+                Request.Builder()
+                    .url("${session.serverUrl}/api/v1/admin/attachments/delete")
+                    .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                    .header(CSRF_HEADER, session.csrf)
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+            },
+            parse = { _, rawBody -> KoineJson.decodeFromString<DeleteFilesResponse>(rawBody) },
+        )
     }
 
     override suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse> {

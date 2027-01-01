@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.SelectAll
@@ -48,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -57,6 +59,7 @@ import androidx.core.view.WindowCompat
 import dev.koine.android.R
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.norms.NormLogic
+import dev.koine.android.ui.files.LocalDeleteFiles
 import dev.koine.android.ui.norms.LocalNormActions
 import dev.koine.android.ui.theme.KoineTheme
 
@@ -152,6 +155,19 @@ internal fun MessageActionsMenu(
             starred = message.isStarred,
             action = onToggleStar,
         )
+        val deleteFiles = LocalDeleteFiles.current
+        val kept = message.attachments.filter { it.available }
+        if (deleteFiles != null && kept.isNotEmpty()) {
+            DropdownMenuItem(
+                text = { Text(pluralStringResource(R.plurals.files_delete_menu, kept.size, kept.size), color = colors.danger) },
+                leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = colors.danger, modifier = Modifier.size(18.dp)) },
+                onClick = {
+                    onDismiss()
+                    deleteFiles(kept)
+                },
+                modifier = Modifier.testTag("msg_delete_files"),
+            )
+        }
     }
 }
 

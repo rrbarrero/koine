@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -43,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -130,6 +132,7 @@ fun MainShell(
     onClearRoleSaveError: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenDevices: () -> Unit = {},
+    onOpenFiles: () -> Unit = {},
     onLogout: () -> Unit,
 ) {
     val colors = KoineTheme.colors
@@ -229,6 +232,21 @@ fun MainShell(
                                     showAccountMenu = false
                                     onOpenDevices()
                                 },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.files_title)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Folder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showAccountMenu = false
+                                    onOpenFiles()
+                                },
+                                modifier = Modifier.testTag("account_files"),
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.account_settings)) },

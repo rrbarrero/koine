@@ -24,6 +24,9 @@ import dev.koine.android.ui.frequent.FrequentState
 import dev.koine.android.data.approvals.UnseenRequests
 import dev.koine.android.ui.approvals.ManagementController
 import dev.koine.android.ui.approvals.ManagementState
+import dev.koine.android.data.files.FilesLogic
+import dev.koine.android.ui.files.FilesController
+import dev.koine.android.ui.files.FilesState
 import dev.koine.android.ui.record.RecordController
 import dev.koine.android.ui.record.RecordState
 import dev.koine.android.data.launch.PendingSessionOpen
@@ -194,6 +197,7 @@ data class AppUiState(
     val launchers: List<LauncherInfo> = emptyList(),
     val frequent: FrequentState = FrequentState(),
     val record: RecordState = RecordState(),
+    val files: FilesState = FilesState(),
     val management: ManagementState = ManagementState(),
     val unseen: List<UnseenRequests> = emptyList(),
     val sessionPrefill: SessionPrefill? = null,
@@ -292,6 +296,25 @@ class AppViewModel internal constructor(
         onError = { text -> _uiState.update { it.copy(toastMessage = text) } },
     )
 
+    val files = FilesController(
+        context = application,
+        api = httpClient,
+        scope = viewModelScope,
+        state = { _uiState.value.files },
+        describe = ::formatGeneralError,
+        onUnauthorized = ::handleSessionExpired,
+        onDeleted = { keys ->
+            _uiState.update {
+                it.copy(
+                    threadMessages = FilesLogic.withoutFiles(it.threadMessages, keys),
+                    starredMessages = FilesLogic.withoutFiles(it.starredMessages, keys),
+                )
+            }
+        },
+        say = { text -> _uiState.update { it.copy(toastMessage = text) } },
+        update = { change -> _uiState.update { it.copy(files = change(it.files)) } },
+    )
+
     val record = RecordController(
         context = application,
         api = httpClient,
@@ -365,6 +388,7 @@ class AppViewModel internal constructor(
         normsLoadSeq.incrementAndGet()
         frequent.reset()
         record.reset()
+        files.reset()
         management.reset()
         unansweredLoadSeq.incrementAndGet()
         ReadAloud.stop()
@@ -1486,6 +1510,7 @@ class AppViewModel internal constructor(
                     showSettingsScreen = false,
                     showQuotasScreen = false,
                     record = RecordState(),
+                    files = FilesState(),
                     showSessionsScreen = false,
                     showCreateGroupScreen = false,
                 )
@@ -2611,6 +2636,7 @@ class AppViewModel internal constructor(
     fun logout() {
         frequent.reset()
         record.reset()
+        files.reset()
         management.reset()
         stopLiveLoops()
         cancelAndResetChatSync()
@@ -3354,6 +3380,7 @@ class AppViewModel internal constructor(
         normsLoadSeq.incrementAndGet()
         frequent.reset()
         record.reset()
+        files.reset()
         management.reset()
         unansweredLoadSeq.incrementAndGet()
         stopLiveLoops()
