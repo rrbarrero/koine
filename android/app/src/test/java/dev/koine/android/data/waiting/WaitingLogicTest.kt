@@ -1,7 +1,12 @@
 package dev.koine.android.data.waiting
 
 import dev.koine.android.data.model.AgentCard
+import dev.koine.android.data.model.KoineJson
+import dev.koine.android.data.model.LauncherInfo
+import dev.koine.android.data.model.LauncherSession
 import dev.koine.android.data.model.WaitingAlert
+import dev.koine.android.data.model.WaitingListResponse
+import dev.koine.android.data.model.WaitingSession
 import dev.koine.android.data.settings.OfflineVisibilityLogic
 import java.time.Instant
 import java.time.ZoneOffset
@@ -103,5 +108,38 @@ class WaitingLogicTest {
                 hasWaitingAlert = true,
             ),
         )
+    }
+
+    @Test
+    fun hiddenAlertsAreNotMarkedAndOldServersSendNeitherFieldNorSession() {
+        val json = """{"waiting":[
+            {"agent":"team:m-ann","id":"w1","kind":"stopped","since":"2027-01-01T09:00:00Z","tool":null,"command":null,
+             "session":{"launcher":"team:l-box","name":"claude-app","host":"box-1"}},
+            {"agent":"team:m-bob","id":"w2","kind":"unread","count":2,"hidden":true},
+            {"agent":"team:m-bob","id":"w3","kind":"unread","count":2}]}"""
+        val waiting = KoineJson.decodeFromString<WaitingListResponse>(json).waiting
+        assertEquals(listOf("w1", "w3"), WaitingLogic.activeWaitingAlerts(waiting).map { it.id })
+        assertEquals("claude-app", waiting[0].session?.name)
+        assertNull(waiting[2].session)
+    }
+
+    @Test
+    fun theTerminalOfAStoppedOneIsItsOwnSessionIfStillOpenAndShown() {
+        val alert = WaitingAlert(
+            agent = "team:m-ann",
+            id = "w1",
+            kind = "stopped",
+            session = WaitingSession(launcher = "team:l-box", name = "claude-app", host = "box-1"),
+        )
+        fun of(terminal: String?, vararg names: String) = WaitingLogic.terminalOf(
+            alert,
+            cards = emptyMap(),
+            adminAgents = emptyList(),
+            launchers = listOf(LauncherInfo(id = "team:l-box", terminal = terminal, sessions = names.map { LauncherSession(it) })),
+        )
+        assertEquals("team:l-box" to "claude-app", of("view", "other", "claude-app"))
+        assertNull("its launcher does not show terminals", of(null, "claude-app"))
+        assertNull("it was closed", of("control", "other"))
+        assertEquals("box-1", WaitingLogic.resolveMachineLabel("team:m-ann", emptyMap(), emptyMap(), alert.session?.host))
     }
 }
