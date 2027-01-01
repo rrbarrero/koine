@@ -105,6 +105,7 @@ interface KoineApi {
     suspend fun fetchStarred(kind: String? = null, id: String? = null): ApiResult<StarredListResponse>
     suspend fun starMessage(peer: String, direction: String, id: String): ApiResult<Unit>
     suspend fun unstarMessage(peer: String, direction: String, id: String): ApiResult<Unit>
+    suspend fun putQuestionAway(peer: String, id: String): ApiResult<Unit>
     suspend fun fetchMessageContext(peer: String, direction: String, id: String): ApiResult<MessageContextResponse>
     suspend fun fetchProposals(): ApiResult<ProposalsOverview>
     suspend fun approveProposal(
@@ -586,6 +587,19 @@ class KoineHttpClient(
         return executeMutationWithCsrfRetry { session ->
             Request.Builder()
                 .url("${session.serverUrl}/api/v1/admin/messages/$encodedPeer/$encodedDirection/$encodedId/star")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .delete()
+                .build()
+        }
+    }
+
+    override suspend fun putQuestionAway(peer: String, id: String): ApiResult<Unit> {
+        val encodedPeer = encodePathSegment(peer)
+        val encodedId = encodePathSegment(id)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/messages/$encodedPeer/received/$encodedId/question")
                 .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
                 .header(CSRF_HEADER, session.csrf)
                 .delete()

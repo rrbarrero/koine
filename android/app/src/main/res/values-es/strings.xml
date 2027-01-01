@@ -605,4 +605,7 @@
         <item quantity="one">No ha leído %1$d mensaje; está ocupado, o en reposo hasta que se use su sesión.</item>
         <item quantity="other">No ha leído %1$d mensajes; está ocupado, o en reposo hasta que se use su sesión.</item>
     </plurals>
+    <string name="question_needs_answer">Necesita tu respuesta</string>
+    <string name="question_put_away">No necesita respuesta</string>
+    <string name="chats_section_asking">Esperan tu respuesta</string>
 </resources>

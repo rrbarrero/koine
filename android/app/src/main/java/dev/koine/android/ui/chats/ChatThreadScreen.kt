@@ -144,6 +144,7 @@ fun ChatThreadScreen(
     isLoadingContext: Boolean = false,
     highlightedMessageKey: String? = null,
     onToggleStarMessage: (ChatMessage) -> Unit = {},
+    onPutQuestionAway: (ChatMessage) -> Unit = {},
     onOpenStarredInChat: () -> Unit = {},
     onLoadOlderContext: () -> Unit = {},
     onLoadNewerContext: () -> Unit = {},
@@ -538,6 +539,7 @@ fun ChatThreadScreen(
                                 StarredLogic.messageKey(msg) == highlightedMessageKey,
                             onToggleStar = { onToggleStarMessage(msg) },
                             onSelect = { selectingText = msg.text },
+                            onPutQuestionAway = { onPutQuestionAway(msg) },
                             onDownloadAttachment = onDownloadAttachment,
                         )
                     }
@@ -985,6 +987,7 @@ private fun MessageBubble(
     isHighlighted: Boolean = false,
     onToggleStar: () -> Unit = {},
     onSelect: () -> Unit = {},
+    onPutQuestionAway: () -> Unit = {},
     onDownloadAttachment: (MessageAttachment) -> Unit,
 ) {
     val colors = KoineTheme.colors
@@ -1065,6 +1068,18 @@ private fun MessageBubble(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (message.question && !isSent) {
+                    Surface(shape = RoundedCornerShape(6.dp), color = colors.amberSoft, border = BorderStroke(1.dp, colors.amberBorder)) {
+                        Text(
+                            text = stringResource(R.string.question_needs_answer),
+                            style = ChatTypography.threadBadge,
+                            color = colors.amberInk,
+                            modifier = Modifier
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .testTag("msg_question_${StarredLogic.messageKey(message)}"),
+                        )
+                    }
+                }
                 if (message.text.isNotBlank()) {
                     SafeMarkdownText(
                         markdown = message.text,
@@ -1154,6 +1169,7 @@ private fun MessageBubble(
                             onCopy = onCopy,
                             onSelect = onSelect,
                             onToggleStar = onToggleStar,
+                onPutQuestionAway = onPutQuestionAway,
                         )
                     }
                 }
@@ -1169,6 +1185,7 @@ private fun MessageBubble(
                 onCopy = onCopy,
                 onSelect = onSelect,
                 onToggleStar = onToggleStar,
+                onPutQuestionAway = onPutQuestionAway,
             )
         }
         }

@@ -218,12 +218,16 @@ fun ChatsListScreen(
                     add("section_waiting")
                     sections.waiting.forEach { add("wait_${it.target.key}") }
                 }
+                if (sections.asking.isNotEmpty()) {
+                    add("section_asking")
+                    sections.asking.forEach { add(it.target.key) }
+                }
                 if (sections.favorites.isNotEmpty()) {
                     add("section_favorites")
                     sections.favorites.forEach { add(it.target.key) }
                 }
                 if (sections.recent.isNotEmpty()) {
-                    if (sections.waiting.isNotEmpty() || sections.favorites.isNotEmpty()) {
+                    if (sections.waiting.isNotEmpty() || sections.asking.isNotEmpty() || sections.favorites.isNotEmpty()) {
                         add("section_recent")
                     }
                     sections.recent.forEach { add(it.target.key) }
@@ -457,6 +461,22 @@ fun ChatsListScreen(
                 }
             }
 
+            if (sections.asking.isNotEmpty()) {
+                item(key = "section_asking") {
+                    SectionLabel(stringResource(R.string.chats_section_asking))
+                }
+                items(sections.asking, key = { it.target.key }) { row ->
+                    ChatRowCard(
+                        row = row,
+                        favoritesSupported = favoritesSupported,
+                        nowMs = liveNowMs,
+                        onClick = { onOpenChat(row.target) },
+                        onToggleFavorite = { onToggleFavorite(row.target) },
+                        showQuestion = true,
+                    )
+                }
+            }
+
             if (sections.favorites.isNotEmpty()) {
                 item(key = "section_favorites") {
                     SectionLabel(stringResource(R.string.chats_section_favorites))
@@ -473,7 +493,7 @@ fun ChatsListScreen(
             }
 
             if (sections.recent.isNotEmpty()) {
-                if (sections.waiting.isNotEmpty() || sections.favorites.isNotEmpty()) {
+                if (sections.waiting.isNotEmpty() || sections.asking.isNotEmpty() || sections.favorites.isNotEmpty()) {
                     item(key = "section_recent") {
                         SectionLabel(stringResource(R.string.chats_section_recent))
                     }
@@ -514,11 +534,13 @@ private fun ChatRowCard(
     nowMs: Long,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
+    showQuestion: Boolean = false,
 ) {
     val colors = KoineTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
     val isWaiting = row.waitingApproval != null
     val hasUnread = row.unreadCount > 0
+    val asked = row.asked?.takeIf { !isWaiting }
 
     Box {
         Surface(
@@ -539,7 +561,7 @@ private fun ChatRowCard(
             border = BorderStroke(
                 width = 1.dp,
                 color = when {
-                    isWaiting -> colors.amberBorder
+                    isWaiting || asked != null -> colors.amberBorder
                     hasUnread -> colors.amberBorder
                     else -> colors.border
                 },
@@ -666,7 +688,23 @@ private fun ChatRowCard(
                             }
                         }
 
-                        val lineText = buildChatSecondLine(row)
+                        if (asked != null && !showQuestion) {
+                            Text(
+                                text = stringResource(R.string.question_needs_answer),
+                                style = ChatTypography.listTag.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.amberInk,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.testTag("chat_asks_${row.target.key}"),
+                            )
+                        }
+                        val lineText = if (asked != null && showQuestion) {
+                            val question = ChatLogic.previewText(asked.text)
+                            row.askedByDisplayName?.let { stringResource(R.string.chats_preview_from, it, question) }
+                                ?: question
+                        } else {
+                            buildChatSecondLine(row)
+                        }
                         Text(
                             text = lineText,
                             style = if (hasUnread && !isWaiting) {
@@ -679,7 +717,7 @@ private fun ChatRowCard(
                                 hasUnread -> MaterialTheme.colorScheme.onSurface
                                 else -> colors.mutedForeground
                             },
-                            maxLines = 1,
+                            maxLines = if (showQuestion) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
@@ -693,7 +731,7 @@ private fun ChatRowCard(
                     val rightTime = if (isWaiting) {
                         approvalRowTime(row.waitingApproval!!, nowMs)
                     } else {
-                        formatShortTimestamp(row.lastAt, nowMs)
+                        formatShortTimestamp(if (asked != null && showQuestion) asked.at else row.lastAt, nowMs)
                     }
                     if (rightTime.isNotEmpty()) {
                         Text(

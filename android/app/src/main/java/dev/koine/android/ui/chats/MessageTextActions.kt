@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.DropdownMenu
@@ -104,6 +105,7 @@ internal fun MessageActionsMenu(
     onCopy: () -> Unit,
     onSelect: () -> Unit,
     onToggleStar: () -> Unit,
+    onPutQuestionAway: (() -> Unit)? = null,
 ) {
     val colors = KoineTheme.colors
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
@@ -129,6 +131,9 @@ internal fun MessageActionsMenu(
         if (message.text.isNotBlank()) {
             entry(R.string.message_copy, Icons.Outlined.ContentCopy, "msg_copy", action = onCopy)
             entry(R.string.message_select, Icons.Outlined.SelectAll, "msg_select", action = onSelect)
+        }
+        if (message.question && onPutQuestionAway != null) {
+            entry(R.string.question_put_away, Icons.Outlined.DoneAll, "msg_question_away", action = onPutQuestionAway)
         }
         entry(
             if (message.isStarred) R.string.starred_unstar_action else R.string.starred_star_action,

@@ -447,6 +447,7 @@ class MainActivity : FragmentActivity() {
                                     isLoadingContext = state.isLoadingThreadContext,
                                     highlightedMessageKey = state.highlightedMessageKey,
                                     onToggleStarMessage = viewModel::toggleStarMessage,
+                                    onPutQuestionAway = viewModel::putQuestionAway,
                                     onOpenStarredInChat = { viewModel.openStarredMessages(openTarget) },
                                     onLoadOlderContext = { viewModel.loadMoreThreadContext(before = true) },
                                     onLoadNewerContext = { viewModel.loadMoreThreadContext(before = false) },

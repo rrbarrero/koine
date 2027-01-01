@@ -605,4 +605,7 @@
         <item quantity="one">It has not read %1$d message; it is busy, or at rest until its session is used.</item>
         <item quantity="other">It has not read %1$d messages; it is busy, or at rest until its session is used.</item>
     </plurals>
+    <string name="question_needs_answer">Needs your answer</string>
+    <string name="question_put_away">No answer needed</string>
+    <string name="chats_section_asking">Waiting for your answer</string>
 </resources>

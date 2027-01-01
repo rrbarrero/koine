@@ -3,6 +3,7 @@ package dev.koine.android.data.chats
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.AgentConversationSummary
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.AskedQuestion
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.GroupConversationSummary
@@ -34,6 +35,8 @@ data class ChatListRow(
     val lastDirection: String? = null,
     val lastFromDisplayName: String? = null,
     val lastFilesCount: Int = 0,
+    val asked: AskedQuestion? = null,
+    val askedByDisplayName: String? = null,
 ) {
     val hasLastMessagePreview: Boolean
         get() = !lastTextPreview.isNullOrBlank() || lastFilesCount > 0
@@ -41,16 +44,19 @@ data class ChatListRow(
 
 data class ChatListSections(
     val waiting: List<ChatListRow> = emptyList(),
+    /** The chats whose question has waited longest, a handful; the others are only marked. */
+    val asking: List<ChatListRow> = emptyList(),
     val favorites: List<ChatListRow> = emptyList(),
     val recent: List<ChatListRow> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = waiting.isEmpty() && favorites.isEmpty() && recent.isEmpty()
+        get() = waiting.isEmpty() && asking.isEmpty() && favorites.isEmpty() && recent.isEmpty()
 }
 
 object ChatLogic {
 
     private const val PREVIEW_CHARS = 160
+    private const val MAX_ASKING = 5
     private val MENTION_REGEX = Regex("""(?:^|[^\w@])@([\w-]+(?:\.[\w-]+)*)""")
     private val WHITESPACE_REGEX = Regex("""\s+""")
     private val FENCED_CODE_REGEX = Regex("""```[\w+-]*""")
@@ -94,8 +100,9 @@ object ChatLogic {
     /**
      * Builds the WhatsApp-style recency-ordered chat list matching crates/koined/web/app.js:
      * 1. Waiting for approval (soonest expiry first)
-     * 2. Favorites (agents + groups mixed, most recent first, ties by name)
-     * 3. Recent (agents + groups mixed, most recent first, ties by name; unread & online do NOT alter order)
+     * 2. Waiting for an answer: the five asked first
+     * 3. Favorites (agents + groups mixed, most recent first, ties by name)
+     * 4. Recent (agents + groups mixed, most recent first, ties by name; unread & online do NOT alter order)
      *
      * Agents without messages are hidden unless waiting for approval, favorited, or searching.
      * Groups without messages stay at the end of Recent (or Favorites) ordered by name.
@@ -178,6 +185,11 @@ object ChatLogic {
                 lastDirection = summary?.lastDirection,
                 lastFromDisplayName = lastFromName,
                 lastFilesCount = summary?.lastFiles ?: 0,
+                asked = summary?.asked,
+                askedByDisplayName = summary?.asked?.from?.takeIf { it.isNotBlank() }?.let { from ->
+                    val id = from.substringAfter(':', from)
+                    cards["${g.namespace}:$id"]?.displayName ?: id
+                },
             )
         }
 
@@ -214,7 +226,7 @@ object ChatLogic {
                     isGroup = false,
                     online = isOnline,
                     unreadCount = unreadCount,
-                    pendingApprovalsCount = if (approval != null) 1 else 0,
+                    pendingApprovalsCount = if (approval != null || summary?.asked != null) 1 else 0,
                     isFavorite = isFav,
                     showOfflineAgents = showOfflineAgents,
                     hasSearchQuery = searching,
@@ -241,6 +253,7 @@ object ChatLogic {
                 lastDirection = summary?.lastDirection,
                 lastFromDisplayName = null,
                 lastFilesCount = summary?.lastFiles ?: 0,
+                asked = summary?.asked,
             )
 
             if (approval != null) {
@@ -260,11 +273,20 @@ object ChatLogic {
                 .thenBy { it.title.lowercase(Locale.ROOT) },
         )
 
-        val favoriteRows = combined.filter { it.isFavorite }
-        val recentRows = combined.filterNot { it.isFavorite }
+        // One that also waits for an approval has both rows: each opens its own thing.
+        val asking = (combined + waitingRows).filter { it.asked != null }
+            .sortedWith(
+                compareBy<ChatListRow> { parseIsoMillis(it.asked?.at) ?: Long.MAX_VALUE }
+                    .thenBy { it.title.lowercase(Locale.ROOT) },
+            )
+            .take(MAX_ASKING)
+        val placed = asking.mapTo(HashSet()) { it.target.key }
+        val favoriteRows = combined.filter { it.isFavorite && it.target.key !in placed }
+        val recentRows = combined.filter { !it.isFavorite && it.target.key !in placed }
 
         return ChatListSections(
             waiting = sortedWaiting,
+            asking = asking.map { it.copy(waitingApproval = null) },
             favorites = favoriteRows,
             recent = recentRows,
         )

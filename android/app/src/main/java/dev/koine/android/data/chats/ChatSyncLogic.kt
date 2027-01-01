@@ -1,6 +1,7 @@
 package dev.koine.android.data.chats
 
 import dev.koine.android.data.model.AgentConversationSummary
+import dev.koine.android.data.model.AskedQuestion
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.ConversationsActivityResponse
 import dev.koine.android.data.model.FavoriteItem
@@ -296,6 +297,16 @@ object ChatSyncLogic {
         )
     }
 
+    /** A message that waits for an answer: the first one of its chat is the one shown. */
+    fun recordQuestion(state: ChatSyncState, chatKey: String, asked: AskedQuestion): ChatSyncState = state.copy(
+        agentSummaries = state.agentSummaries.map {
+            if ("agent:${it.peer}" == chatKey) it.copy(questions = it.questions + 1, asked = it.asked ?: asked) else it
+        },
+        groupSummaries = state.groupSummaries.map {
+            if ("group:${it.groupId}" == chatKey) it.copy(questions = it.questions + 1, asked = it.asked ?: asked) else it
+        },
+    )
+
     fun markAgentRead(state: ChatSyncState, peer: String): ChatSyncState {
         val chatKey = "agent:$peer"
         val nextSeq = state.messageSeq + 1L
@@ -443,7 +454,13 @@ object ChatSyncLogic {
             val mergedUnread = baseUnread + postFetchUnreads.size
 
             if (prev != null && chatSeq > startMessageSeq && isStrictlyNewer(prev.lastAt, inc.lastAt)) {
-                result += prev.copy(unread = mergedUnread)
+                // One asked since the request is not in its answer yet.
+                val asked = inc.asked ?: prev.asked?.takeIf { isStrictlyNewer(it.at, inc.lastAt) }
+                result += prev.copy(
+                    unread = mergedUnread,
+                    questions = if (inc.asked == null && asked != null) 1 else inc.questions,
+                    asked = asked,
+                )
             } else {
                 result += inc.copy(unread = mergedUnread)
             }
@@ -494,7 +511,13 @@ object ChatSyncLogic {
             val mergedUnread = baseUnread + postFetchUnreads.size
 
             if (prev != null && chatSeq > startMessageSeq && isStrictlyNewer(prev.lastAt, inc.lastAt)) {
-                result += prev.copy(unread = mergedUnread)
+                // One asked since the request is not in its answer yet.
+                val asked = inc.asked ?: prev.asked?.takeIf { isStrictlyNewer(it.at, inc.lastAt) }
+                result += prev.copy(
+                    unread = mergedUnread,
+                    questions = if (inc.asked == null && asked != null) 1 else inc.questions,
+                    asked = asked,
+                )
             } else {
                 result += inc.copy(unread = mergedUnread)
             }

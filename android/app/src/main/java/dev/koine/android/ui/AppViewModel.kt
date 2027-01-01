@@ -27,6 +27,7 @@ import dev.koine.android.data.model.AgentConversationSummary
 import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.AskedQuestion
 import dev.koine.android.data.model.ApprovalQuestion
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.ChatTarget
@@ -2793,6 +2794,7 @@ class AppViewModel internal constructor(
             SseEvent.ProposalsChanged -> {
                 viewModelScope.launch { loadProposalsInternal(showLoading = false) }
             }
+            SseEvent.QuestionsChanged -> syncQuestions()
             SseEvent.WaitingChanged -> {
                 viewModelScope.launch { loadWaitingInternal() }
             }
@@ -2810,6 +2812,54 @@ class AppViewModel internal constructor(
                 }
                 handleIncomingSseMessage(event.message)
             }
+        }
+    }
+
+    /** A question was answered or put away, here or elsewhere. */
+    private fun syncQuestions() {
+        viewModelScope.launch { fetchConversationsAndGroups(showLoadingIfEmpty = false) }
+        val target = _uiState.value.openChat ?: return
+        viewModelScope.launch {
+            val result = when (target) {
+                is ChatTarget.Agent -> httpClient.fetchAgentConversation(target.identity)
+                is ChatTarget.Group -> httpClient.fetchGroupConversation(target.groupId)
+            }
+            // Only their marks: what is being read stays where it is, older messages included.
+            val messages = (result as? ApiResult.Success)?.value?.messages ?: return@launch
+            val questions = messages.associate { StarredLogic.messageKey(it) to it.question }
+            _uiState.update { state ->
+                if (state.openChat != target) return@update state
+                state.copy(
+                    threadMessages = state.threadMessages.map { m ->
+                        val now = questions[StarredLogic.messageKey(m)]
+                        if (now == null || now == m.question) m else m.copy(question = now)
+                    },
+                )
+            }
+        }
+    }
+
+    fun putQuestionAway(message: ChatMessage) {
+        viewModelScope.launch {
+            val error = (httpClient.putQuestionAway(message.peer, message.id) as? ApiResult.Failure)?.error
+            when (error) {
+                null, is ApiError.NotFound -> {
+                    val key = StarredLogic.messageKey(message)
+                    _uiState.update { state ->
+                        state.copy(
+                            threadMessages = state.threadMessages.map {
+                                if (StarredLogic.messageKey(it) == key) it.copy(question = false) else it
+                            },
+                        )
+                    }
+                }
+                is ApiError.Unauthorized -> {
+                    handleSessionExpired()
+                    return@launch
+                }
+                else -> _uiState.update { it.copy(threadErrorMessage = formatGeneralError(error)) }
+            }
+            syncQuestions()
         }
     }
 
@@ -2841,6 +2891,7 @@ class AppViewModel internal constructor(
                 filesCount = msg.attachments.size,
                 incrementUnread = incrementUnread,
             )
+            recordIfQuestion(msg, "group:$fullGroupId", senderId)
             _uiState.update { cur ->
                 val updatedThread = if (isOpen) {
                     ChatLogic.mergeMessage(cur.threadMessages, msg, isGroup = true)
@@ -2866,6 +2917,7 @@ class AppViewModel internal constructor(
                 filesCount = msg.attachments.size,
                 incrementUnread = incrementUnread,
             )
+            recordIfQuestion(msg, "agent:${msg.peer}", senderId)
             _uiState.update { cur ->
                 val updatedThread = if (isOpen) {
                     ChatLogic.mergeMessage(cur.threadMessages, msg, isGroup = false)
@@ -2878,6 +2930,11 @@ class AppViewModel internal constructor(
                 viewModelScope.launch { httpClient.markAgentConversationRead((open as ChatTarget.Agent).identity) }
             }
         }
+    }
+
+    private fun recordIfQuestion(msg: ChatMessage, chatKey: String, from: String) {
+        if (!msg.question || msg.isSent) return
+        chatSync = ChatSyncLogic.recordQuestion(chatSync, chatKey, AskedQuestion(at = msg.at, from = from, text = msg.text))
     }
 
     private fun publishChatSyncState() {

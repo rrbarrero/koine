@@ -178,6 +178,13 @@ data class ConversationsActivityResponse(
 )
 
 @Serializable
+data class AskedQuestion(
+    val at: String = "",
+    val from: String = "",
+    val text: String = "",
+)
+
+@Serializable
 data class AgentConversationSummary(
     val peer: String,
     @SerialName("last_at")
@@ -191,6 +198,9 @@ data class AgentConversationSummary(
     val lastFrom: String? = null,
     @SerialName("last_files")
     val lastFiles: Int = 0,
+    /** How many of its messages wait for an answer, and the first of them. */
+    val questions: Int = 0,
+    val asked: AskedQuestion? = null,
 )
 
 @Serializable
@@ -208,6 +218,9 @@ data class GroupConversationSummary(
     val lastFrom: String? = null,
     @SerialName("last_files")
     val lastFiles: Int = 0,
+    /** How many of its messages wait for an answer, and the first of them. */
+    val questions: Int = 0,
+    val asked: AskedQuestion? = null,
 ) {
     val groupId: String
         get() = "$namespace:$name"
@@ -244,6 +257,8 @@ data class ChatMessage(
     @SerialName("gap_before")
     val gapBefore: Boolean = false,
     val truncated: Boolean = false,
+    /** It waits for the operator's answer. */
+    val question: Boolean = false,
 ) {
     val isSent: Boolean
         get() = direction == "sent"
