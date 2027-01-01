@@ -3858,6 +3858,7 @@ function renderGroupInfo(g) {
     el("div", { class: "info-actions" },
       favoriteAction(),
       infoAction("Starred messages", () => openStarred(chatKey(state.chat))),
+      online < g.members.length ? infoAction(openAgentsLabel(g), () => openGroupOpen(g)) : null,
       infoAction("Rename group", () => openGroupRename(g)),
       infoAction("Manage in Groups", () => { showView("groups"); renderGroups(g.id); })),
   );
@@ -4409,6 +4410,7 @@ function groupDetails(g) {
     el("footer", { class: "flex flex-wrap items-center gap-2 border-t pt-4" },
       button("Open group chat", () => openGroupChat(g), "primary"),
       button("Show its agents", () => { $("agents-group").value = g.id; showView("agents"); renderAgents(); }),
+      g.members.some((id) => !agentOnline(g.namespace, id)) ? button("Open those offline…", () => openGroupOpen(g)) : null,
       button("Rename group", () => openGroupRename(g)),
       el("span", { class: "flex-1" }),
       button("Delete group", () => deleteGroup(g), "ghost-destructive")));
@@ -5858,6 +5860,88 @@ $("session-start").addEventListener("submit", async (ev) => {
     $("session-error").textContent = e.message;
   } finally {
     $("session-submit").disabled = false;
+  }
+});
+
+// ----- the agents of a group that are not connected -----
+
+const groupOpen = $("group-open-dialog");
+const openAgentsLabel = (g) => `Open the ${g.members.filter((id) => !agentOnline(g.namespace, id)).length} offline…`;
+
+// Why the session of `row` cannot be opened from here, or how it is opened.
+function openWay(row) {
+  const host = row.host ? hostName(row.host) : "";
+  const client = clientNames.get(row.client) || row.client;
+  return {
+    ready: () => `${client} · ${projectName(row.project)} · ${host}`,
+    still_open: () => `Its session on ${host} is open, but koine stopped in it: close it first, from Open sessions.`,
+    no_launcher: () => `${host} has no launcher: open it there.`,
+    not_connected: () => `${host} is not connected.`,
+    no_client: () => `The launcher of ${host} does not find ${client}.`,
+    no_project: () => `The launcher of ${host} does not offer ${row.project}.`,
+    unknown: () => "It has not connected for a while: nobody knows where it runs.",
+    disabled: () => "Disabled.",
+  }[row.state]?.() || "It cannot be opened from here.";
+}
+
+function countGroupOpen() {
+  const n = $("group-open-list").querySelectorAll("input:checked").length;
+  $("group-open-submit").textContent = n ? `Open ${n}` : "Open";
+  $("group-open-submit").disabled = !n;
+}
+
+async function openGroupOpen(g) {
+  $("group-open-error").textContent = "";
+  let rows;
+  try {
+    rows = (await api("GET", `${groupUrl(g)}/sessions`)).offline;
+  } catch (e) {
+    if (e.status !== 401) flash(`Could not read its agents: ${e.message}`, true);
+    return;
+  }
+  if (!rows.length) { flash("All its agents are online."); return; }
+  const ready = rows.filter((r) => r.state === "ready");
+  groupOpen.dataset.group = g.id;
+  $("group-open-title").textContent = `Open the agents of ${groupShown(g)}`;
+  $("group-open-note").textContent = ready.length
+    ? "Each opens a new session in its folder, with its name, role, groups and norms, but not its last conversation."
+    : "None of those offline can be opened from here.";
+  $("group-open-list").replaceChildren(...[...ready, ...rows.filter((r) => r.state !== "ready")].map((r) => {
+    const can = r.state === "ready";
+    return el("li", {}, el(can ? "label" : "div", { class: "group-open-row", "data-off": String(!can) },
+      can ? el("input", { type: "checkbox", class: "input", checked: true, value: r.agent.slice(r.agent.indexOf(":") + 1), onchange: countGroupOpen }) : null,
+      el("span", { class: "grid min-w-0 flex-1" },
+        el("strong", { class: "truncate text-sm font-medium", text: r.name }),
+        el("span", { class: "text-muted-foreground text-xs wrap-anywhere", text: openWay(r) }))));
+  }));
+  $("group-open-first-label").hidden = $("group-open-submit").hidden = !ready.length;
+  $("group-open-cancel").textContent = ready.length ? "Cancel" : "Close";
+  countGroupOpen();
+  groupOpen.showModal();
+  $("group-open-title").focus();
+}
+
+$("group-open-cancel").addEventListener("click", () => groupOpen.close());
+$("group-open-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const g = state.groups.find((x) => x.id === groupOpen.dataset.group);
+  const agents = [...$("group-open-list").querySelectorAll("input:checked")].map((i) => i.value);
+  if (!g || !agents.length || $("group-open-submit").disabled) return;
+  $("group-open-submit").disabled = true;
+  $("group-open-error").textContent = "";
+  try {
+    const r = await api("POST", `${groupUrl(g)}/sessions`, { agents, first_message: $("group-open-first").value.trim() || null });
+    const name = (id) => agentName(...splitKey(id));
+    for (const o of r.opened) launchWaits.set(o.command, `${name(o.agent)} did not open`);
+    $("group-open-first").value = "";
+    groupOpen.close();
+    if (r.failed.length) flash(`Not opened: ${r.failed.map((f) => `${name(f.agent)} (${f.error})`).join(", ")}.${r.opened.length ? ` Opening ${r.opened.length}.` : ""}`, true);
+    else flash(`Opening ${plural(r.opened.length, "session")}. Each shows as online once it connects.`);
+    setTimeout(loadLaunchers, 3000);
+  } catch (e) {
+    if (e.status !== 401) $("group-open-error").textContent = e.message;
+  } finally {
+    countGroupOpen();
   }
 });
 

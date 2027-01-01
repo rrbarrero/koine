@@ -7,6 +7,7 @@ mod approvals;
 pub mod frequent;
 pub use approvals::Read;
 mod launch;
+pub mod reopen;
 mod terminal;
 
 pub use terminal::{LauncherHistory, LauncherScreen, Watch};

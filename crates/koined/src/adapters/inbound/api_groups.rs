@@ -308,6 +308,75 @@ pub async fn conversation(
     }
 }
 
+/// `GET /api/v1/admin/groups/{id}/sessions`: the members that are not
+/// connected, and whether the session of each can be opened from here.
+pub async fn sessions(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    let (ns, group) = match state.groups.get(&id) {
+        Ok(g) => g,
+        Err(e) => return group_error(&e),
+    };
+    match state.operator.group_sessions(&ns, &group) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => operator_error(&e.into()),
+    }
+}
+
+/// Body of `POST /api/v1/admin/groups/{id}/sessions`.
+#[derive(Deserialize)]
+pub struct OpenSessions {
+    /// Agent ids, as the group has them.
+    agents: Vec<AgentId>,
+    #[serde(default)]
+    first_message: Option<String>,
+}
+
+/// `POST /api/v1/admin/groups/{id}/sessions`: opens the sessions of those
+/// members, counted as one opening.
+pub async fn open_sessions(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<OpenSessions>,
+) -> Response {
+    let by = match session(&state, &headers, true).await {
+        Ok(s) => s,
+        Err(e) => return admin_error(&e),
+    };
+    let (ns, group) = match state.groups.get(&id) {
+        Ok(g) => g,
+        Err(e) => return group_error(&e),
+    };
+    if let Err(retry) = state.limits.check_launch(&by.username) {
+        return (
+            [(axum::http::header::RETRY_AFTER, retry.to_string())],
+            error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many sessions opened; wait a moment",
+            ),
+        )
+            .into_response();
+    }
+    let first = body.first_message.as_deref();
+    let done = state
+        .operator
+        .open_group_sessions(&by.username, &ns, &group, &body.agents, first)
+        .await;
+    match done {
+        Ok(v) => {
+            state.limits.record_launch(&by.username);
+            Json(v).into_response()
+        }
+        Err(e) => operator_error(&e),
+    }
+}
+
 /// `POST /api/v1/admin/groups/{id}/conversation/read`: the operator has
 /// read the group's conversation up to its latest message.
 pub async fn mark_read(

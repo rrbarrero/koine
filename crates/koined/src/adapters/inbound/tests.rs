@@ -16,6 +16,7 @@ use tower::ServiceExt;
 mod confirmations;
 mod proposals;
 mod questions;
+mod reopen;
 mod waiting;
 
 use super::rate_limit::{Cidr, HttpLimits};

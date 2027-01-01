@@ -262,6 +262,12 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             put(api_groups::set_alias),
         )
         .route(
+            "/api/v1/admin/groups/{id}/sessions",
+            get(api_groups::sessions)
+                .post(api_groups::open_sessions)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
             "/api/v1/admin/groups/{id}/conversation",
             get(api_groups::conversation),
         )

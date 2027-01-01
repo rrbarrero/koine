@@ -959,6 +959,28 @@
   </div>
 </dialog>
 
+<dialog id="group-open-dialog" class="dialog" aria-labelledby="group-open-title">
+  <div class="w-[min(32rem,calc(100vw-2rem))] max-w-none!">
+    <header>
+      <h2 id="group-open-title" tabindex="-1" class="outline-none">Open its agents</h2>
+      <p id="group-open-note"></p>
+    </header>
+    <section>
+      <form id="group-open-form" class="grid gap-3">
+        <ul id="group-open-list" class="grid max-h-[calc(100dvh-26rem)] min-h-28 gap-1 overflow-y-auto"></ul>
+        <label id="group-open-first-label" class="label grid gap-1.5">First message for each (optional)
+          <textarea id="group-open-first" class="textarea w-full" rows="2" maxlength="8000" placeholder="They start anew: say what to go on with"></textarea>
+        </label>
+        <p id="group-open-error" class="text-destructive text-sm empty:hidden" role="status"></p>
+        <div class="flex justify-end gap-2">
+          <button id="group-open-cancel" type="button" class="btn" data-variant="outline">Cancel</button>
+          <button id="group-open-submit" type="submit" class="btn">Open</button>
+        </div>
+      </form>
+    </section>
+  </div>
+</dialog>
+
 <dialog id="terminal-dialog" class="dialog" aria-labelledby="terminal-title">
   <div class="term">
     <header class="term-head">

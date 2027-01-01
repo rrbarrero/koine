@@ -151,6 +151,20 @@ Mensaje: `{id, peer, direction:"sent"|"received", from, to, text, attachments:[{
 - En los mensajes, `attachments[].available: false` es que ya no está: caducó o se borró.
 - Un koined anterior responde 404: no muestres la lista.
 
+### 5.5 Abrir los agentes desconectados de un grupo (koined 0.39.0)
+
+| Método y ruta | Uso |
+|---|---|
+| `GET /api/v1/admin/groups/{id}/sessions` | `{members: n, offline:[{agent, name, client, host, project, state, launcher?, session?}]}`. `client`, `host` y `project` son `null` si nadie sabe dónde corre |
+| `POST /api/v1/admin/groups/{id}/sessions` | `{agents:[ids sin el namespace], first_message?}` (CSRF) → `{opened:[{agent, launcher, command}], failed:[{agent, error}]}`. Cuenta como una sola apertura; 429 con `Retry-After` |
+
+- `state`: `ready` (se puede abrir), `still_open` (su sesión sigue abierta, koine se paró en ella: hay que cerrarla antes; `launcher` y `session` dicen cuál), `no_launcher`, `not_connected`, `no_client`, `no_project`, `unknown`, `disabled`. Uno que no conozcas: "no se puede abrir desde aquí".
+- En la ficha del grupo, solo si hay alguno desconectado: "Abrir los N desconectados…". Antes de abrir, la lista: los `ready` marcados, para quitar alguno; los demás debajo, sin casilla, con el motivo en palabras llanas.
+- Di que la sesión empieza de cero: conserva nombre, rol, grupos y normas, no la última conversación. Por eso hay un primer mensaje, opcional y el mismo para todos.
+- `command` es el `id` del mensaje al lanzador: si su respuesta (`in_reply_to`) empieza por "Not done:", di que ese agente no se abrió y por qué (§4.1).
+- El botón de abrir, siempre a la vista, también con el teclado abierto y una lista larga.
+- Un koined anterior responde 404: no muestres el botón.
+
 ### 5.1 Mensajes destacados
 
 Los comparten el panel y la app. koined no borra un mensaje destacado mientras tenga la estrella.

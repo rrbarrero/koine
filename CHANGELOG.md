@@ -6,6 +6,16 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Panel: **Open the N offline…**, in a group's info and in Groups, opens at
+  once the sessions of its agents that are not connected, where a launcher
+  can, with one first message for all if given. It lists them first, to take
+  some off, and says why the others cannot be opened from there: no
+  launcher on the machine, not connected, client or folder not offered, or a
+  session still open where koine stopped. `GET` and `POST
+  /api/v1/admin/groups/{id}/sessions`.
+
 ## [0.38.0] - 2027-01-01
 
 ### Added

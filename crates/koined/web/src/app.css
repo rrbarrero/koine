@@ -1717,6 +1717,13 @@
     @apply text-muted-foreground px-4 py-3 text-sm;
   }
 
+  .group-open-row {
+    @apply flex min-h-11 items-center gap-3 rounded-lg border px-3 py-2;
+  }
+  .group-open-row[data-off="true"] {
+    @apply text-muted-foreground border-transparent;
+  }
+
   /* A session's terminal. It fills a phone's screen, and most of a
      computer's. */
   .dialog > .term {

@@ -717,7 +717,8 @@ Between `KOINE_ALIAS` (or `--alias`) and an alias given while running, the
 latest choice wins: the one given while running stays until you change the
 configured value. If another agent has it, configured or given, the agent
 starts with another word and says so in its log: so do not put `--alias` in
-settings that several agents read. When a bridge dies without
+settings that several agents read. An offline agent keeps its alias: after
+changing an agent's id, delete the old one in the panel first. When a bridge dies without
 closing, its offline card can show the previous alias until it is back.
 
 ## Clients
