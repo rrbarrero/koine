@@ -1332,6 +1332,7 @@ function renderAgentRow(row, entry, showNamespace) {
   el("span", { class: "agent-dot", "aria-hidden": "true" }),
   el("div", { class: "agent-name" },
     el("div", { class: "flex min-w-0 items-center gap-2" },
+      avatar(displayName, id),
       card && !selecting
         ? el("button", { type: "button", class: "agent-open", title: `${agentId} · open the conversation`, onclick: () => openChat(id), text: displayName })
         : el("span", { class: "agent-open", title: agentId, text: displayName }),
@@ -2493,12 +2494,101 @@ const phoneScreen = window.matchMedia("(width < 48rem), ((height < 32rem) and (p
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 // White text passes 4.5:1 on each of these.
-const avatarColors = ["bg-sky-700", "bg-violet-700", "bg-emerald-700", "bg-amber-700", "bg-rose-700", "bg-teal-700", "bg-indigo-700", "bg-fuchsia-700"];
-function avatar(name, seed) {
-  let h = 0;
-  for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return el("span", { class: `chat-avatar ${avatarColors[h % avatarColors.length]}`, "aria-hidden": "true", text: (name[0] || "?").toUpperCase() });
+// What tells an agent at a glance: the picture chosen for it, else that of
+// the word it is called, else a pattern. The pattern and the colours come from
+// its id, so they stay when it is renamed. The app draws the same
+// (android/API.md).
+state.pictures = { words: {}, chosen: {} };
+
+async function loadPictures() {
+  try { state.pictures = await api("GET", "/api/v1/admin/pictures"); } catch { return; } // an older koined has none
+  renderChats();
+  renderAgents();
 }
+
+// FNV-1a, with its bits mixed: near ids get nothing alike.
+function pictureHash(text) {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(text)) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0x5bd1e995) >>> 0;
+  return (h ^ (h >>> 15)) >>> 0;
+}
+
+// Which of the 15 squares of the left half and the middle are drawn, column
+// by column; the right half mirrors the left.
+function pictureCells(id) {
+  const bits = pictureHash(id) & 0x7fff;
+  const some = bits.toString(2).replaceAll("0", "").length;
+  return some < 5 ? ~bits & 0x7fff : bits;
+}
+
+const pictureOf = (name, id) => state.pictures.chosen[id] || state.pictures.words[name.toLowerCase().replace(/\d+$/, "")] || null;
+
+function avatar(name, seed) {
+  const hue = pictureHash(`${seed}#`) % 360;
+  const emoji = pictureOf(name, seed);
+  const span = el("span", { class: `chat-avatar${emoji ? " chat-avatar-emoji" : ""}`, "aria-hidden": "true", "data-picture": seed, text: emoji || "" });
+  span.style.backgroundColor = emoji ? `hsl(${hue} 35% 30%)` : `hsl(${hue} 45% 24%)`;
+  if (emoji) return span;
+  const cells = pictureCells(seed);
+  let d = "";
+  for (let i = 0; i < 15; i++) {
+    if (!(cells >> i & 1)) continue;
+    const [x, y] = [Math.floor(i / 5), i % 5];
+    for (const col of x < 2 ? [x, 4 - x] : [x]) d += `M${col + 1} ${y + 1}h1v1h-1z`;
+  }
+  const svg = document.createElementNS(SVG_NS, "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 7 7", fill: `hsl(${hue} 80% 68%)`, "shape-rendering": "crispEdges", focusable: "false", class: "size-full" })) svg.setAttribute(k, v);
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", d);
+  svg.append(path);
+  span.append(svg);
+  return span;
+}
+
+// ----- choosing a picture -----
+
+const PICTURES = "🦊 🐼 🐸 🦉 🐙 🦄 🐝 🐢 🦖 🐧 🚀 🛰️ 🤖 🧭 🔧 🧪 📚 🎯 🔥 ⚡ 🌵 🍄 🌈 🌙 🍕 🍩 🎲 🎧 🏴‍☠️ 🥷 🕵️ 🧙 🛡️ 🔑 💎 🏰".split(" ");
+const pictureDialog = $("picture-dialog");
+
+function openPicture(id) {
+  const name = agentName(...splitKey(id));
+  pictureDialog.dataset.agent = id;
+  $("picture-title").textContent = `Picture of ${name}`;
+  $("picture-emoji").value = state.pictures.chosen[id] || "";
+  $("picture-own").hidden = !state.pictures.chosen[id];
+  $("picture-error").textContent = "";
+  $("picture-list").replaceChildren(...PICTURES.map((p) => el("button", { type: "button", class: "picture-pick", text: p, "aria-label": `Choose ${p}`, onclick: () => savePicture(p) })));
+  pictureDialog.showModal();
+  $("picture-title").focus();
+}
+
+async function savePicture(emoji) {
+  const id = pictureDialog.dataset.agent;
+  $("picture-error").textContent = "";
+  try {
+    await api("PUT", `/api/v1/admin/pictures/${encodeURIComponent(id)}`, { emoji });
+  } catch (e) {
+    if (e.status !== 401) $("picture-error").textContent = e.message;
+    return;
+  }
+  if (emoji) state.pictures.chosen[id] = emoji; else delete state.pictures.chosen[id];
+  pictureDialog.close();
+  renderChats();
+  renderAgents();
+  if ($("chat-info-dialog").open) renderChatInfo();
+  drawPicture(id);
+}
+
+// Those already on the page, in the open chat.
+function drawPicture(id) {
+  for (const old of document.querySelectorAll(`#chat-panel [data-picture="${CSS.escape(id)}"]`)) old.replaceWith(avatar(agentName(...splitKey(id)), id));
+}
+
+$("picture-form").addEventListener("submit", (ev) => { ev.preventDefault(); savePicture($("picture-emoji").value.trim() || null); });
+$("picture-own").addEventListener("click", () => savePicture(null));
+$("picture-cancel").addEventListener("click", () => pictureDialog.close());
 
 function chatIcon(paths, cls = "size-4") {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -3813,6 +3903,7 @@ function renderAgentInfo(id) {
         : el("p", { class: "info-empty", text: "In no group." })),
     el("div", { class: "info-actions" },
       favoriteAction(),
+      agent ? infoAction("Change picture", () => openPicture(id)) : null,
       infoAction("Starred messages", () => openStarred(chatKey(state.chat))),
       infoAction("Activity", () => openActivity(id)),
       quotaState(card) ? infoAction("Quota details", () => openQuota(id)) : null,
@@ -8885,6 +8976,7 @@ function groupTasksSection(g) {
 
 function refreshAll() {
   loadHostLabels();
+  loadPictures();
   loadLaunchers();
   loadNamespaces();
   loadAgents();

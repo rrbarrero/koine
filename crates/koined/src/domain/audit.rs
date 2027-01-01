@@ -136,6 +136,9 @@ pub enum AuditAction {
     /// An administrator deleted a file before it expired (subject:
     /// `<ns>:<sender> <message> <file>`).
     AttachmentDeleted,
+    /// An administrator chose an agent's picture, or left it its own
+    /// (subject: `<agent> <emoji>`, or the agent alone).
+    PictureChanged,
     /// An administrator wrote a task for a group (subject: `<task> <ns>:<group>`).
     TaskCreated,
     /// An administrator paused, resumed, closed, reopened or cancelled a
@@ -201,7 +204,7 @@ pub enum AuditAction {
     NormsConfirmed,
 }
 
-const ACTIONS: [(AuditAction, &str); 79] = [
+const ACTIONS: [(AuditAction, &str); 80] = [
     (AuditAction::NamespaceCreated, "namespace_created"),
     (AuditAction::NamespaceDeleted, "namespace_deleted"),
     (AuditAction::InviteCreated, "invite_created"),
@@ -272,6 +275,7 @@ const ACTIONS: [(AuditAction, &str); 79] = [
     (AuditAction::HostLabelSet, "host_label_set"),
     (AuditAction::HostLabelCleared, "host_label_cleared"),
     (AuditAction::AttachmentDeleted, "attachment_deleted"),
+    (AuditAction::PictureChanged, "picture_changed"),
     (AuditAction::TaskCreated, "task_created"),
     (AuditAction::TaskChanged, "task_changed"),
     (AuditAction::TaskSubmitted, "task_submitted"),

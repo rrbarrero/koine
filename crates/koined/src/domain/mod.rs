@@ -16,6 +16,7 @@ pub mod janitor;
 pub mod machine;
 pub mod norm;
 pub mod operator;
+pub mod picture;
 pub mod proposal;
 pub mod push;
 pub mod rate;

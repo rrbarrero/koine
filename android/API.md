@@ -165,6 +165,27 @@ Mensaje: `{id, peer, direction:"sent"|"received", from, to, text, attachments:[{
 - El botón de abrir, siempre a la vista, también con el teclado abierto y una lista larga.
 - Un koined anterior responde 404: no muestres el botón.
 
+### 5.6 El dibujo de cada agente (koined 0.40.0)
+
+| Método y ruta | Uso |
+|---|---|
+| `GET /api/v1/admin/pictures` | `{words:{palabra: emoji}, chosen:{"ns:id": emoji}}` |
+| `PUT /api/v1/admin/pictures/{agent}` | `{emoji}` (CSRF) → 204. `null` o vacío: vuelve al suyo. 400 si no es un emoji; 404 si no existe el agente |
+
+Sustituye a la inicial, en todos los sitios donde sale. Por orden:
+
+1. `chosen[ns:id]`.
+2. `words[alias]`, en minúsculas y sin los números del final (`lamp2` → `lamp`).
+3. Un patrón dibujado con su `ns:id`, igual que el del panel (`avatar` en `app.js`).
+
+- El patrón: 7×7, con margen de una casilla. `h = hash(id) & 0x7fff`; si tiene menos de 5 bits a uno, se invierten los 15. El bit `i` es la casilla de columna `i / 5` y fila `i % 5`; las columnas 0 y 1 se repiten en espejo en la 4 y la 3.
+- `hash`: FNV-1a de 32 bits sobre el UTF-8, y después `h ^= h >>> 13; h *= 0x5bd1e995; h ^= h >>> 15`, todo sin signo y en 32 bits.
+- Colores: `tono = hash(id + "#") % 360`. Con emoji, fondo `hsl(tono 35% 30%)`; con patrón, fondo `hsl(tono 45% 24%)` y casillas `hsl(tono 80% 68%)`.
+- Para tus tests, `id → hash, casillas, tono`: `default:reef` → 1671365212, 604, 20; `default:zr-bus` → 1989472028, 28444, 290; `ns:a` → 487356740, 31044, 341.
+- Si el móvil no sabe dibujar un emoji (`Paint.hasGlyph`), usa el patrón.
+- "Cambiar dibujo" en la ficha del agente: unos cuantos para elegir de un toque, y un campo para escribir cualquiera.
+- Guarda la última respuesta en memoria y vuelve a pedirla al abrir la app y al refrescar. Con un koined anterior (404), usa el patrón para todos.
+
 ### 5.1 Mensajes destacados
 
 Los comparten el panel y la app. koined no borra un mensaje destacado mientras tenga la estrella.

@@ -959,6 +959,29 @@
   </div>
 </dialog>
 
+<dialog id="picture-dialog" class="dialog" aria-labelledby="picture-title">
+  <div class="w-[min(26rem,calc(100vw-2rem))] max-w-none!">
+    <header>
+      <h2 id="picture-title" tabindex="-1" class="outline-none">Picture</h2>
+      <p>Tap one, or write any emoji.</p>
+    </header>
+    <section>
+      <form id="picture-form" class="grid gap-3">
+        <div id="picture-list" class="grid max-h-52 grid-cols-[repeat(auto-fill,2.75rem)] justify-between gap-1 overflow-y-auto"></div>
+        <div class="flex gap-2">
+          <input id="picture-emoji" class="input min-w-0 flex-1" maxlength="24" autocomplete="off" aria-label="Another emoji" placeholder="Another emoji">
+          <button type="submit" class="btn">Use it</button>
+        </div>
+        <p id="picture-error" class="text-destructive text-sm empty:hidden" role="status"></p>
+        <div class="flex flex-wrap justify-end gap-2">
+          <button id="picture-own" type="button" class="btn" data-variant="ghost" hidden>Back to its own</button>
+          <button id="picture-cancel" type="button" class="btn" data-variant="outline">Cancel</button>
+        </div>
+      </form>
+    </section>
+  </div>
+</dialog>
+
 <dialog id="group-open-dialog" class="dialog" aria-labelledby="group-open-title">
   <div class="w-[min(32rem,calc(100vw-2rem))] max-w-none!">
     <header>

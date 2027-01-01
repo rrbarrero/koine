@@ -41,6 +41,7 @@ use super::sqlite_events;
 use super::sqlite_favorites;
 use super::sqlite_host_labels;
 use super::sqlite_norms;
+use super::sqlite_pictures;
 use super::sqlite_proposals;
 use super::sqlite_reserves;
 use super::sqlite_sessions;
@@ -236,6 +237,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_norms::MIGRATION,
     sqlite_chats::QUESTIONS_MIGRATION,
     sqlite_sessions::MIGRATION,
+    sqlite_pictures::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -1706,6 +1708,20 @@ impl Store for SqliteStore {
         audit: &AuditEvent,
     ) -> Result<bool, StoreError> {
         self.with(|c| sqlite_host_labels::set(c, host, label, now, audit))
+    }
+
+    fn pictures(&self) -> Result<Vec<crate::domain::picture::Picture>, StoreError> {
+        self.with(|c| sqlite_pictures::list(c))
+    }
+
+    fn set_picture(
+        &self,
+        agent: &AgentIdentity,
+        emoji: Option<&str>,
+        now: DateTime<Utc>,
+        audit: &AuditEvent,
+    ) -> Result<(), StoreError> {
+        self.with(|c| sqlite_pictures::set(c, agent, emoji, now, audit))
     }
 
     fn insert_attachment(&self, a: &StoredAttachment) -> Result<(), StoreError> {

@@ -496,6 +496,18 @@ impl Store for CountingStore {
     ) -> Result<bool, StoreError> {
         self.inner.remove_favorite(chat)
     }
+    fn pictures(&self) -> Result<Vec<crate::domain::picture::Picture>, StoreError> {
+        self.inner.pictures()
+    }
+    fn set_picture(
+        &self,
+        agent: &koine_protocol::AgentIdentity,
+        emoji: Option<&str>,
+        now: chrono::DateTime<chrono::Utc>,
+        audit: &crate::domain::audit::AuditEvent,
+    ) -> Result<(), StoreError> {
+        self.inner.set_picture(agent, emoji, now, audit)
+    }
     fn insert_attachment(&self, a: &StoredAttachment) -> Result<(), StoreError> {
         self.inner.insert_attachment(a)
     }

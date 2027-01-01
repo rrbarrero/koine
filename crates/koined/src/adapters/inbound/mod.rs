@@ -12,6 +12,7 @@ pub mod api_host_labels;
 pub mod api_launch;
 pub mod api_norms;
 pub mod api_operator;
+pub mod api_pictures;
 pub mod api_proposals;
 mod api_reserves;
 pub mod api_starred;
@@ -185,6 +186,11 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
         .route(
             "/api/v1/admin/messages/{peer}/{direction}/{id}/context",
             get(api_starred::context),
+        )
+        .route("/api/v1/admin/pictures", get(api_pictures::list))
+        .route(
+            "/api/v1/admin/pictures/{agent}",
+            put(api_pictures::set).layer(DefaultBodyLimit::max(1024)),
         )
         .route("/api/v1/admin/host-labels", get(api_host_labels::list))
         .route(

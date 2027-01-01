@@ -1831,12 +1831,29 @@
   .chat-avatar {
     @apply inline-flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white select-none;
   }
+  .chat-avatar {
+    @apply overflow-hidden;
+  }
+  /* The emoji is drawn by the system, at about 60 % of the circle. */
+  .chat-avatar-emoji {
+    @apply text-base leading-none;
+    font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  }
+  .agent-name .chat-avatar {
+    @apply size-7;
+  }
+  .picture-pick {
+    @apply hover:bg-muted focus-visible:outline-ring grid size-11 cursor-pointer place-items-center rounded-lg text-2xl leading-none focus-visible:outline-2;
+  }
   .chat-person {
     @apply relative inline-flex shrink-0;
   }
   .chat-person > .chat-avatar,
   .chat-group-avatar {
     @apply size-12 text-lg font-bold;
+  }
+  .chat-person > .chat-avatar-emoji {
+    @apply text-[1.75rem] leading-none font-normal;
   }
   .client-badge {
     @apply bg-background ring-background absolute -end-1 -bottom-1 grid size-[1.375rem] place-items-center rounded-full ring-2;
@@ -1938,6 +1955,12 @@
   .info-row > .chat-person > .chat-avatar,
   .info-row > .chat-group-avatar {
     @apply size-10 text-base;
+  }
+  .info-row > .chat-person > .chat-avatar-emoji {
+    @apply text-xl leading-none;
+  }
+  .info-hero > .chat-person > .chat-avatar-emoji {
+    @apply text-[3.25rem] leading-none;
   }
   .info-row > .chat-person > .client-badge {
     @apply size-5;

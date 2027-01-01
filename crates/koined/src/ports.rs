@@ -370,6 +370,17 @@ pub trait Store: Send + Sync {
         now: DateTime<Utc>,
         audit: &AuditEvent,
     ) -> Result<bool, StoreError>;
+    /// The pictures administrators chose for agents, by agent.
+    fn pictures(&self) -> Result<Vec<crate::domain::picture::Picture>, StoreError>;
+    /// Chooses the picture of `agent`, or with `None` leaves it its own.
+    /// `NotFound`: no such agent.
+    fn set_picture(
+        &self,
+        agent: &AgentIdentity,
+        emoji: Option<&str>,
+        now: DateTime<Utc>,
+        audit: &AuditEvent,
+    ) -> Result<(), StoreError>;
     /// The operator's favorite chats, in the order they were added. Deleting
     /// an agent or a group removes its own.
     fn favorites(&self) -> Result<Vec<Favorite>, StoreError>;

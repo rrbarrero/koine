@@ -848,6 +848,25 @@ impl Operator {
             .group_conversation(ns, group, CONVERSATION_LIMIT)?)
     }
 
+    /// The pictures administrators chose for agents.
+    pub fn pictures(&self) -> Result<Vec<crate::domain::picture::Picture>, StoreError> {
+        self.store.pictures()
+    }
+
+    /// Administrator `by` chooses the picture of `agent`, or with `None`
+    /// leaves it its own.
+    pub fn set_picture(
+        &self,
+        by: &str,
+        agent: &AgentIdentity,
+        emoji: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let subject = emoji.map_or_else(|| agent.to_string(), |e| format!("{agent} {e}"));
+        let now = self.clock.now();
+        let audit = AuditEvent::new(now, AuditAction::PictureChanged, subject, by);
+        self.store.set_picture(agent, emoji, now, &audit)
+    }
+
     /// A file of a message the operator sent or received.
     pub async fn download(
         &self,

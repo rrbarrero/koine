@@ -46,6 +46,11 @@ const WORDS: &[&str] = &[
     "yucca", "zebra", "zest", "zinc", "zone",
 ];
 
+/// Every word an agent can be called by default.
+pub fn vocabulary() -> &'static [&'static str] {
+    WORDS
+}
+
 /// Position in `WORDS` where the search for `id`'s alias starts. FNV-1a
 /// instead of std's hasher, whose output may change across Rust releases.
 fn start(id: &AgentId) -> usize {

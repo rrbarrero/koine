@@ -6,6 +6,14 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Panel: each agent has a picture, in the chats, the agents and the groups:
+  that of the word it is called (`lamp`, a light bulb), or a pattern drawn
+  from its id when there is none. **Change picture**, in its info, chooses
+  any emoji. Kept in koined (table `agent_pictures`), for the app too: `GET
+  /api/v1/admin/pictures` and `PUT /api/v1/admin/pictures/{agent}`.
+
 ## [0.39.0] - 2027-01-01
 
 ### Added
