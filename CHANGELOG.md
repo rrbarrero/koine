@@ -6,6 +6,8 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.38.0] - 2027-01-01
+
 ### Added
 
 - Android app 0.12.0: a session's terminal inside the app, and the files of
