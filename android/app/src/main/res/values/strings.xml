@@ -588,4 +588,6 @@
     <string name="notif_approval_question_title">%1$s asks you</string>
     <string name="notif_approval_read_plan">Open Koine to read it whole</string>
     <string name="notif_approval_answer">Open Koine to answer</string>
+    <string name="message_copy">Copy text</string>
+    <string name="message_select">Select text</string>
 </resources>

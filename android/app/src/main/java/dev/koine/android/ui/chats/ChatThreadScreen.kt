@@ -20,10 +20,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -50,8 +50,6 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -72,12 +70,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.koine.android.R
@@ -94,13 +100,13 @@ import dev.koine.android.data.starred.StarredLogic
 import dev.koine.android.data.waiting.WaitingLogic
 import dev.koine.android.ui.components.ChatWaitingAlertsBar
 import dev.koine.android.ui.components.ClientIcon
-import dev.koine.android.ui.theme.KoineTheme
 import dev.koine.android.ui.speech.ReadAloudButton
-import kotlinx.coroutines.launch
+import dev.koine.android.ui.theme.KoineTheme
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 
 @Composable
 fun ChatThreadScreen(
@@ -196,6 +202,12 @@ fun ChatThreadScreen(
         } else {
             groupTargets.filter { cards["${group.namespace}:$it"]?.online != true }
         }
+    }
+
+    // Kept here and not in its bubble, which leaves the list when new messages push it out.
+    var selectingText by remember(target.key) { mutableStateOf<String?>(null) }
+    selectingText?.let { text ->
+        SelectMessageTextDialog(text = text, onDismiss = { selectingText = null })
     }
 
     val canSend = !isSending &&
@@ -525,6 +537,7 @@ fun ChatThreadScreen(
                             isHighlighted = highlightedMessageKey != null &&
                                 StarredLogic.messageKey(msg) == highlightedMessageKey,
                             onToggleStar = { onToggleStarMessage(msg) },
+                            onSelect = { selectingText = msg.text },
                             onDownloadAttachment = onDownloadAttachment,
                         )
                     }
@@ -971,11 +984,19 @@ private fun MessageBubble(
     cards: Map<String, AgentCard>,
     isHighlighted: Boolean = false,
     onToggleStar: () -> Unit = {},
+    onSelect: () -> Unit = {},
     onDownloadAttachment: (MessageAttachment) -> Unit,
 ) {
     val colors = KoineTheme.colors
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val isSent = message.isSent
     var menuExpanded by remember { mutableStateOf(false) }
+    var pressedAt by remember { mutableStateOf<Offset?>(null) }
+    val onCopy = { copyMessageText(context, message.text) }
+    val actionsLabel = stringResource(R.string.starred_message_actions_cd)
+    val copyLabel = stringResource(R.string.message_copy)
+    val selectLabel = stringResource(R.string.message_select)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1018,8 +1039,15 @@ private fun MessageBubble(
             }
         }
 
+        Box {
         Surface(
-            modifier = Modifier.widthIn(max = 320.dp),
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .onLongPressAnywhere {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    pressedAt = it
+                }
+                .testTag("msg_bubble_${StarredLogic.messageKey(message)}"),
             shape = RoundedCornerShape(
                 topStart = 18.dp,
                 topEnd = 18.dp,
@@ -1042,6 +1070,17 @@ private fun MessageBubble(
                         markdown = message.text,
                         textColor = if (isSent) Color.White else MaterialTheme.colorScheme.onSurface,
                         isOnBrandSurface = isSent,
+                        // For TalkBack: the message is one thing, with its actions by name.
+                        modifier = Modifier.semantics(mergeDescendants = true) {
+                            onLongClick(label = actionsLabel) {
+                                menuExpanded = true
+                                true
+                            }
+                            customActions = listOf(
+                                CustomAccessibilityAction(copyLabel) { onCopy(); true },
+                                CustomAccessibilityAction(selectLabel) { onSelect(); true },
+                            )
+                        },
                     )
                 }
 
@@ -1108,35 +1147,30 @@ private fun MessageBubble(
                                 modifier = Modifier.size(16.dp),
                             )
                         }
-                        DropdownMenu(
+                        MessageActionsMenu(
                             expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        stringResource(
-                                            if (message.isStarred) R.string.starred_unstar_action else R.string.starred_star_action,
-                                        ),
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (message.isStarred) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                                        contentDescription = null,
-                                        tint = if (message.isStarred) colors.amber else colors.mutedForeground,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onToggleStar()
-                                },
-                            )
-                        }
+                            message = message,
+                            onDismiss = { menuExpanded = false },
+                            onCopy = onCopy,
+                            onSelect = onSelect,
+                            onToggleStar = onToggleStar,
+                        )
                     }
                 }
             }
+        }
+        // The same menu, where the finger is: in a long message the button may be out of sight.
+        val at = pressedAt
+        Box(modifier = Modifier.offset { at?.let { IntOffset(it.x.toInt(), it.y.toInt()) } ?: IntOffset.Zero }) {
+            MessageActionsMenu(
+                expanded = at != null,
+                message = message,
+                onDismiss = { pressedAt = null },
+                onCopy = onCopy,
+                onSelect = onSelect,
+                onToggleStar = onToggleStar,
+            )
+        }
         }
     }
 }

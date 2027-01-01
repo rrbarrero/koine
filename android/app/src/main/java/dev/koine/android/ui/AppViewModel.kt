@@ -2007,6 +2007,27 @@ class AppViewModel internal constructor(
         }
     }
 
+    /** All of a message's text: the starred list cuts the long ones. Null, and said, if it fails. */
+    suspend fun wholeMessageText(message: ChatMessage): String? {
+        if (!message.truncated) return message.text
+        _uiState.update { it.copy(starredErrorMessage = null) }
+        val error = when (val res = httpClient.fetchMessageContext(message.peer, message.direction, message.id)) {
+            is ApiResult.Success -> {
+                val key = StarredLogic.messageKey(message)
+                val whole = res.value.messages.firstOrNull { StarredLogic.messageKey(it) == key && !it.truncated }
+                if (whole != null) return whole.text
+                ApiError.NotFound("")
+            }
+            is ApiResult.Failure -> res.error
+        }
+        if (error is ApiError.Unauthorized) {
+            handleSessionExpired()
+        } else {
+            _uiState.update { it.copy(starredErrorMessage = formatStarredError(error, isOpen = true)) }
+        }
+        return null
+    }
+
     fun openStarredMessageInChat(message: ChatMessage) {
         viewModelScope.launch {
             _uiState.update { it.copy(starredErrorMessage = null) }

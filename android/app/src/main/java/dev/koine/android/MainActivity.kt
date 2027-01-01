@@ -324,6 +324,7 @@ class MainActivity : FragmentActivity() {
                                 onUnstarMessage = viewModel::toggleStarMessage,
                                 onRefresh = viewModel::refreshStarredMessages,
                                 onBack = viewModel::closeStarredMessages,
+                                onWholeText = viewModel::wholeMessageText,
                             )
                         } else if (state.showCreateGroupScreen) {
                             BackHandler { viewModel.closeCreateGroup() }

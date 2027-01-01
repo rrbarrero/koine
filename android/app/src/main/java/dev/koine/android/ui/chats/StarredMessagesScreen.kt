@@ -2,7 +2,7 @@ package dev.koine.android.ui.chats
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -35,10 +36,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +61,7 @@ import dev.koine.android.ui.theme.KoineTheme
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 
 @Composable
 fun StarredMessagesScreen(
@@ -71,8 +78,16 @@ fun StarredMessagesScreen(
     onRefresh: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The whole text: this list may bring only its beginning. Null if it could not be read. */
+    onWholeText: suspend (ChatMessage) -> String? = { m -> m.text.takeUnless { m.truncated } },
 ) {
     val colors = KoineTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var selectingText by remember { mutableStateOf<String?>(null) }
+    selectingText?.let { text ->
+        SelectMessageTextDialog(text = text, onDismiss = { selectingText = null })
+    }
 
     val chatOptions = remember(messages, filterChat, cards, groups) {
         val map = LinkedHashMap<String, ChatTarget>()
@@ -279,6 +294,8 @@ fun StarredMessagesScreen(
                                 groups = groups,
                                 onOpen = { onOpenMessage(msg) },
                                 onUnstar = { onUnstarMessage(msg) },
+                                onCopy = { scope.launch { onWholeText(msg)?.let { copyMessageText(context, it) } } },
+                                onSelect = { scope.launch { onWholeText(msg)?.let { selectingText = it } } },
                             )
                         }
                     }
@@ -296,7 +313,10 @@ private fun StarredMessageCard(
     groups: List<GroupInfo>,
     onOpen: () -> Unit,
     onUnstar: () -> Unit,
+    onCopy: () -> Unit,
+    onSelect: () -> Unit,
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     val colors = KoineTheme.colors
     val target = StarredLogic.messageChatTarget(message)
     val chatLabel = resolveChatDisplayName(target, cards, groups)
@@ -317,7 +337,12 @@ private fun StarredMessageCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onOpen),
+            .combinedClickable(
+                onLongClickLabel = stringResource(R.string.starred_message_actions_cd),
+                onLongClick = { menuExpanded = true },
+                onClick = onOpen,
+            )
+            .testTag("starred_card_${StarredLogic.messageKey(message)}"),
         shape = RoundedCornerShape(16.dp),
         color = colors.card,
         border = BorderStroke(1.dp, colors.border),
@@ -417,15 +442,37 @@ private fun StarredMessageCard(
                 }
             }
 
-            IconButton(
-                onClick = onUnstar,
-                modifier = Modifier.testTag("unstar_btn_${StarredLogic.messageKey(message)}"),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Star,
-                    contentDescription = stringResource(R.string.starred_unstar_action),
-                    tint = colors.amber,
-                )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(
+                    onClick = onUnstar,
+                    modifier = Modifier.testTag("unstar_btn_${StarredLogic.messageKey(message)}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = stringResource(R.string.starred_unstar_action),
+                        tint = colors.amber,
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.testTag("starred_menu_${StarredLogic.messageKey(message)}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = stringResource(R.string.starred_message_actions_cd),
+                            tint = colors.mutedForeground,
+                        )
+                    }
+                    MessageActionsMenu(
+                        expanded = menuExpanded,
+                        message = message,
+                        onDismiss = { menuExpanded = false },
+                        onCopy = onCopy,
+                        onSelect = onSelect,
+                        onToggleStar = onUnstar,
+                    )
+                }
             }
         }
     }
