@@ -239,6 +239,18 @@ Evento SSE `norms`: `changed`, sin datos. Vuelve a pedir `GET /api/v1/admin/norm
 - No marques la decisión como hecha hasta recibir el 204.
 - En OpenCode, denegar una petición rechaza también las demás pendientes de la misma `conversation`: avísalo si hay más de una.
 
+### 6.0 Encender y apagar las aprobaciones de un agente
+
+| Método y ruta | Uso |
+|---|---|
+| `GET /api/v1/admin/approval-management/{agent}` | `{managed: bool, conversations: {id: bool}}`. Un agente sin nada guardado: `managed: false` |
+| `PUT /api/v1/admin/approval-management/{agent}` | `{managed: bool, conversation?: string\|null}` (CSRF) → 204. Sin `conversation`, el agente entero. 404 si el agente no existe; 409 si está deshabilitado; 400 si `conversation` no es válida |
+
+- Va en la ficha del agente: "Aprobar desde koine". Sale si el agente está habilitado (`GET /agents`) y su tarjeta trae su `kind` en `approvals`. Un `claude` que no lo trae se muestra apagado, con lo que falta: `koine configure claude --approvals-hook` en su máquina y abrir otra vez su sesión.
+- Cambiar el agente entero borra las opciones de `conversations`: si hay alguna, dilo y pregunta antes. La app no cambia una sola conversación.
+- Apagarlo retira las peticiones abiertas del agente: salen de `/approvals` y se contestan en su terminal. Si hay alguna, dilo y pregunta antes.
+- No muestres el cambio hasta el 204, y vuelve a leerlo después. El agente lo nota en unos segundos: guarda la opción hasta cinco.
+
 ### 6.1 Confirmaciones que no llegan
 
 `GET /api/v1/admin/confirmations/unseen` → `{unseen:[{agent, count, first, last}]}`: agentes cuyas confirmaciones se quedan en su terminal porque el panel no gestiona sus conversaciones. Un koined anterior responde 404: oculta el aviso.

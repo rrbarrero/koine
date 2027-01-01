@@ -733,4 +733,26 @@
     <plurals name="record_more"><item quantity="one">And %1$d more command, asked less recently: choose an agent or fewer days to see it.</item><item quantity="other">And %1$d more commands, asked less recently: choose an agent or fewer days to see them.</item></plurals>
     <plurals name="record_older"><item quantity="one">And %1$d time before.</item><item quantity="other">And %1$d times before.</item></plurals>
     <plurals name="record_send_body"><item quantity="one">It gets the %1$d command shown as a file, and is asked for a fix. From then on it can read all the requests, until you remove it here.</item><item quantity="other">It gets the %1$d commands shown as a file, and is asked for a fix for each. From then on it can read all the requests, until you remove it here.</item></plurals>
+    <!-- 0.11.0: whether an agent's requests reach the operator -->
+    <string name="management_title">Approve from koine</string>
+    <string name="management_loading">Asking koined…</string>
+    <string name="management_unknown">How it is now is not known.</string>
+    <string name="management_saving">Waiting for koined to confirm it…</string>
+    <string name="management_claude_on">What it asks in its terminal shows here too. Your devices ring if nobody answers there in 30 seconds.</string>
+    <string name="management_claude_off">What it asks shows only in its terminal.</string>
+    <string name="management_on">Its requests wait for your answer here, also in new sessions.</string>
+    <string name="management_off">Its requests are answered on its own machine.</string>
+    <string name="management_claude_missing">It cannot be turned on yet: run this on its machine, and open its session again.</string>
+    <string name="management_ask_on">Turn it on for all its conversations?</string>
+    <string name="management_ask_off">Turn it off for all its conversations?</string>
+    <string name="management_no_longer">Nothing of it is pending any more.</string>
+    <string name="management_turn_on">Turn on</string>
+    <string name="management_turn_off">Turn off</string>
+    <string name="unseen_title">The requests of %1$s do not reach you</string>
+    <string name="unseen_open">Change it</string>
+    <string name="unseen_leave">Leave it so</string>
+    <plurals name="management_own"><item quantity="one">%1$d conversation has its own setting, other than this one.</item><item quantity="many">%1$d conversations have their own setting, other than this one.</item><item quantity="other">%1$d conversations have their own setting, other than this one.</item></plurals>
+    <plurals name="management_own_lost"><item quantity="one">%1$d conversation has its own setting, and it will be removed.</item><item quantity="many">%1$d conversations have their own setting, and it will be removed.</item><item quantity="other">%1$d conversations have their own setting, and it will be removed.</item></plurals>
+    <plurals name="management_pending"><item quantity="one">%1$d request of it is waiting for you: it will go from here, and is answered in its terminal.</item><item quantity="many">%1$d requests of it are waiting for you: they will go from here, and are answered in its terminal.</item><item quantity="other">%1$d requests of it are waiting for you: they will go from here, and are answered in its terminal.</item></plurals>
+    <plurals name="unseen_body"><item quantity="one">%1$d request stayed on its machine (%2$s).</item><item quantity="many">%1$d requests stayed on its machine since %2$s.</item><item quantity="other">%1$d requests stayed on its machine since %2$s.</item></plurals>
 </resources>

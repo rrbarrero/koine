@@ -22,6 +22,9 @@ import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.GroupSendResponse
 import dev.koine.android.data.model.KeepNormsRequest
 import dev.koine.android.data.model.KoineJson
+import dev.koine.android.data.approvals.ApprovalPolicy
+import dev.koine.android.data.approvals.SetManagedRequest
+import dev.koine.android.data.approvals.UnseenResponse
 import dev.koine.android.data.launch.FrequentChange
 import dev.koine.android.data.launch.FrequentSessions
 import dev.koine.android.data.record.ClearRequest
@@ -142,6 +145,10 @@ interface KoineApi {
     suspend fun fixRequests(fix: FixRequest): ApiResult<Unit>
     suspend fun fetchRecordReaders(): ApiResult<RecordReaders>
     suspend fun removeRecordReader(agent: String): ApiResult<Unit>
+    suspend fun fetchApprovalPolicy(agent: String): ApiResult<ApprovalPolicy>
+    suspend fun setApprovalManaged(agent: String, managed: Boolean): ApiResult<Unit>
+    suspend fun fetchUnseen(): ApiResult<UnseenResponse>
+    suspend fun hideUnseen(agent: String): ApiResult<Unit>
     suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse>
     suspend fun retryUnanswered(id: String): ApiResult<Unit>
     suspend fun dismissUnanswered(id: String): ApiResult<Unit>
@@ -850,6 +857,49 @@ class KoineHttpClient(
             .get()
             .build()
         return execute(request) { _, rawBody -> KoineJson.decodeFromString<RecordReaders>(rawBody) }
+    }
+
+    override suspend fun fetchApprovalPolicy(agent: String): ApiResult<ApprovalPolicy> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/approval-management/${encodePathSegment(agent)}")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody -> KoineJson.decodeFromString<ApprovalPolicy>(rawBody) }
+    }
+
+    override suspend fun setApprovalManaged(agent: String, managed: Boolean): ApiResult<Unit> {
+        val payload = KoineJson.encodeToString(SetManagedRequest(managed))
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/approval-management/${encodePathSegment(agent)}")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .put(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        }
+    }
+
+    override suspend fun fetchUnseen(): ApiResult<UnseenResponse> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/confirmations/unseen")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody -> KoineJson.decodeFromString<UnseenResponse>(rawBody) }
+    }
+
+    override suspend fun hideUnseen(agent: String): ApiResult<Unit> {
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/confirmations/unseen/${encodePathSegment(agent)}/hide")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .post(EMPTY_JSON_BODY)
+                .build()
+        }
     }
 
     override suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse> {

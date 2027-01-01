@@ -84,6 +84,34 @@ class KoineHttpClientRecordTest {
     }
 
     @Test
+    fun whetherAnAgentAsksHereIsReadAndSet() = runTest {
+        authenticate()
+        server.enqueue(MockResponse().setBody("""{"managed":false,"conversations":{"c-1":true}}"""))
+        val policy = (client.fetchApprovalPolicy("team:m-1") as ApiResult.Success).value
+        assertEquals("/api/v1/admin/approval-management/team%3Am-1", server.takeRequest().path)
+        assertEquals(mapOf("c-1" to true), policy.conversations)
+
+        server.enqueue(MockResponse().setResponseCode(204))
+        assertTrue(client.setApprovalManaged("team:m-1", true) is ApiResult.Success)
+        val put = server.takeRequest()
+        assertEquals("PUT", put.method)
+        assertEquals("csrf1", put.getHeader("x-koine-csrf"))
+        // Without a conversation: the whole agent.
+        assertEquals("""{"managed":true}""", put.body.readUtf8())
+
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":"disabled agent team:m-1"}"""))
+        assertTrue((client.setApprovalManaged("team:m-1", true) as ApiResult.Failure).error is ApiError.Conflict)
+        server.takeRequest()
+
+        server.enqueue(MockResponse().setBody("""{"unseen":[{"agent":"team:m-1","count":3,"first":"2027-01-01T08:00:00Z","last":"2027-01-01T09:00:00Z"}]}"""))
+        assertEquals(3, (client.fetchUnseen() as ApiResult.Success).value.unseen.single().count)
+        server.takeRequest()
+        server.enqueue(MockResponse().setResponseCode(204))
+        client.hideUnseen("team:m-1")
+        assertEquals("POST /api/v1/admin/confirmations/unseen/team%3Am-1/hide HTTP/1.1", server.takeRequest().requestLine)
+    }
+
+    @Test
     fun theRecordIsReadClearedAndSent() = runTest {
         authenticate()
         server.enqueue(

@@ -21,6 +21,9 @@ import dev.koine.android.data.launch.LaunchLogic
 import dev.koine.android.data.launch.SessionPrefill
 import dev.koine.android.ui.frequent.FrequentController
 import dev.koine.android.ui.frequent.FrequentState
+import dev.koine.android.data.approvals.UnseenRequests
+import dev.koine.android.ui.approvals.ManagementController
+import dev.koine.android.ui.approvals.ManagementState
 import dev.koine.android.ui.record.RecordController
 import dev.koine.android.ui.record.RecordState
 import dev.koine.android.data.launch.PendingSessionOpen
@@ -191,6 +194,8 @@ data class AppUiState(
     val launchers: List<LauncherInfo> = emptyList(),
     val frequent: FrequentState = FrequentState(),
     val record: RecordState = RecordState(),
+    val management: ManagementState = ManagementState(),
+    val unseen: List<UnseenRequests> = emptyList(),
     val sessionPrefill: SessionPrefill? = null,
     val isLoadingLaunchers: Boolean = false,
     val isSubmittingSession: Boolean = false,
@@ -275,6 +280,18 @@ class AppViewModel internal constructor(
         update = { change -> _uiState.update { it.copy(frequent = change(it.frequent)) } },
     )
 
+    val management = ManagementController(
+        api = httpClient,
+        scope = viewModelScope,
+        state = { _uiState.value.management },
+        describe = ::formatGeneralError,
+        onUnauthorized = ::handleSessionExpired,
+        onChanged = { viewModelScope.launch { fetchApprovalsInternal(showLoadingIfEmpty = false) } },
+        update = { next -> _uiState.update { it.copy(management = next) } },
+        updateUnseen = { change -> _uiState.update { it.copy(unseen = change(it.unseen)) } },
+        onError = { text -> _uiState.update { it.copy(toastMessage = text) } },
+    )
+
     val record = RecordController(
         context = application,
         api = httpClient,
@@ -283,7 +300,10 @@ class AppViewModel internal constructor(
         cards = { _uiState.value.cards },
         describe = ::formatGeneralError,
         onUnauthorized = ::handleSessionExpired,
-        onCleared = { viewModelScope.launch { loadUnansweredInternal() } },
+        onCleared = {
+            viewModelScope.launch { loadUnansweredInternal() }
+            management.refreshUnseen()
+        },
         onSent = { agent ->
             _uiState.update { it.copy(toastMessage = app.getString(R.string.record_sent)) }
             openChat(ChatTarget.Agent(agent))
@@ -345,6 +365,7 @@ class AppViewModel internal constructor(
         normsLoadSeq.incrementAndGet()
         frequent.reset()
         record.reset()
+        management.reset()
         unansweredLoadSeq.incrementAndGet()
         ReadAloud.stop()
         notifications?.clear()
@@ -519,6 +540,7 @@ class AppViewModel internal constructor(
     }
 
     fun refreshApprovals() {
+        management.refreshUnseen()
         viewModelScope.launch {
             fetchApprovalsInternal(showLoadingIfEmpty = true)
             loadWaitingInternal()
@@ -1258,8 +1280,15 @@ class AppViewModel internal constructor(
         _uiState.update { it.copy(showGroupDetailSheet = false, groupDetailErrorMessage = null) }
     }
 
+    /** Where an agent's approvals are turned on and off. */
+    fun openManagement(agent: String) {
+        openChat(ChatTarget.Agent(agent))
+        openAgentDetail()
+    }
+
     fun openAgentDetail() {
         _uiState.update { it.copy(showAgentDetailSheet = true) }
+        (_uiState.value.openChat as? ChatTarget.Agent)?.let { management.load(it.identity) }
         refreshAdminAgents()
         refreshLaunchersSilently()
         if (_uiState.value.proposalsOverview == null) {
@@ -2582,6 +2611,7 @@ class AppViewModel internal constructor(
     fun logout() {
         frequent.reset()
         record.reset()
+        management.reset()
         stopLiveLoops()
         cancelAndResetChatSync()
         viewModelScope.launch {
@@ -2841,6 +2871,7 @@ class AppViewModel internal constructor(
                 // Contract section 3: on every reconnect reload GET /conversations and the open chat.
                 // In history view, keep the historical window intact and only resync stars.
                 frequent.load()
+                management.refreshUnseen()
                 viewModelScope.launch {
                     fetchConversationsAndGroups(showLoadingIfEmpty = false)
                     loadProposalsInternal(showLoading = false)
@@ -2941,6 +2972,7 @@ class AppViewModel internal constructor(
             }
             SseEvent.ConfirmationsChanged -> {
                 record.loadSoon()
+                management.refreshUnseen()
                 viewModelScope.launch { loadUnansweredInternal() }
             }
             is SseEvent.Message -> {
@@ -3322,6 +3354,7 @@ class AppViewModel internal constructor(
         normsLoadSeq.incrementAndGet()
         frequent.reset()
         record.reset()
+        management.reset()
         unansweredLoadSeq.incrementAndGet()
         stopLiveLoops()
         val inFlightDrafts = cancelAndResetChatSync(preserveInFlightDrafts = true)

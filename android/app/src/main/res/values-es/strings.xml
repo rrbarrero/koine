@@ -733,4 +733,26 @@
     <plurals name="record_more"><item quantity="one">Y %1$d comando más, pedido hace más tiempo: elige un agente o menos días para verlo.</item><item quantity="many">Y %1$d comandos más, pedidos hace más tiempo: elige un agente o menos días para verlos.</item><item quantity="other">Y %1$d comandos más, pedidos hace más tiempo: elige un agente o menos días para verlos.</item></plurals>
     <plurals name="record_older"><item quantity="one">Y %1$d vez antes.</item><item quantity="many">Y %1$d veces antes.</item><item quantity="other">Y %1$d veces antes.</item></plurals>
     <plurals name="record_send_body"><item quantity="one">Recibe en un fichero el comando que ves (%1$d), y se le pide un arreglo. Desde entonces podrá leer todas las peticiones, hasta que se lo quites aquí.</item><item quantity="many">Recibe en un fichero los %1$d comandos que ves, y se le pide un arreglo para cada uno. Desde entonces podrá leer todas las peticiones, hasta que se lo quites aquí.</item><item quantity="other">Recibe en un fichero los %1$d comandos que ves, y se le pide un arreglo para cada uno. Desde entonces podrá leer todas las peticiones, hasta que se lo quites aquí.</item></plurals>
+    <!-- 0.11.0: whether an agent's requests reach the operator -->
+    <string name="management_title">Aprobar desde koine</string>
+    <string name="management_loading">Preguntando a koined…</string>
+    <string name="management_unknown">No se sabe cómo está ahora.</string>
+    <string name="management_saving">Esperando a que koined lo confirme…</string>
+    <string name="management_claude_on">Lo que pregunta en su terminal sale también aquí. Tus dispositivos suenan si nadie contesta allí en 30 segundos.</string>
+    <string name="management_claude_off">Lo que pregunta sale solo en su terminal.</string>
+    <string name="management_on">Sus peticiones esperan tu respuesta aquí, también en las sesiones nuevas.</string>
+    <string name="management_off">Sus peticiones se contestan en su máquina.</string>
+    <string name="management_claude_missing">Aún no se puede encender: ejecuta esto en su máquina y vuelve a abrir su sesión.</string>
+    <string name="management_ask_on">¿Encenderlo para todas sus conversaciones?</string>
+    <string name="management_ask_off">¿Apagarlo para todas sus conversaciones?</string>
+    <string name="management_no_longer">Ya no tiene nada pendiente.</string>
+    <string name="management_turn_on">Encender</string>
+    <string name="management_turn_off">Apagar</string>
+    <string name="unseen_title">Las peticiones de %1$s no te llegan</string>
+    <string name="unseen_open">Cambiarlo</string>
+    <string name="unseen_leave">Está bien así</string>
+    <plurals name="management_own"><item quantity="one">%1$d conversación tiene su propia opción, aparte de esta.</item><item quantity="many">%1$d conversaciones tienen su propia opción, aparte de esta.</item><item quantity="other">%1$d conversaciones tienen su propia opción, aparte de esta.</item></plurals>
+    <plurals name="management_own_lost"><item quantity="one">%1$d conversación tiene su propia opción, y se quitará.</item><item quantity="many">%1$d conversaciones tienen su propia opción, y se quitará.</item><item quantity="other">%1$d conversaciones tienen su propia opción, y se quitará.</item></plurals>
+    <plurals name="management_pending"><item quantity="one">%1$d petición suya te está esperando: desaparecerá de aquí y se contesta en su terminal.</item><item quantity="many">%1$d peticiones suyas te están esperando: desaparecerán de aquí y se contestan en su terminal.</item><item quantity="other">%1$d peticiones suyas te están esperando: desaparecerán de aquí y se contestan en su terminal.</item></plurals>
+    <plurals name="unseen_body"><item quantity="one">%1$d petición se quedó en su máquina (%2$s).</item><item quantity="many">%1$d peticiones se quedaron en su máquina desde %2$s.</item><item quantity="other">%1$d peticiones se quedaron en su máquina desde %2$s.</item></plurals>
 </resources>

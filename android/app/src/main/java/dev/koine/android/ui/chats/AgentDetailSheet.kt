@@ -57,7 +57,9 @@ import androidx.compose.ui.unit.dp
 import dev.koine.android.R
 import dev.koine.android.data.launch.AgentTerminalLogic
 import dev.koine.android.data.launch.AgentTerminalMatch
+import dev.koine.android.data.approvals.ManagementLogic
 import dev.koine.android.data.launch.TerminalAvailability
+import dev.koine.android.ui.approvals.ManagementSwitch
 import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.GroupInfo
@@ -317,6 +319,12 @@ fun AgentDetailSheet(
                 }
                 TerminalAvailability.AgentOffline -> Unit
             }
+
+            ManagementSwitch(
+                agent = agentIdentity,
+                kind = card?.kind.orEmpty(),
+                availability = ManagementLogic.availability(card, adminAgents.firstOrNull { it.id == agentIdentity }),
+            )
 
             // 3. Quota: each window with remaining & reset time
             if (quotaInfo != null && quotaInfo.quota.windows.isNotEmpty()) {

@@ -169,6 +169,8 @@ fun ApprovalsScreen(
         }
     }
 
+    val unseen = LocalManagementActions.current.unseen
+
     LaunchedEffect(focusUnansweredSection, unansweredConfirmations.size) {
         if (focusUnansweredSection && unansweredConfirmations.isNotEmpty()) {
             val activeWaitingCount = waitingAlerts.count { it.calls }
@@ -344,6 +346,10 @@ fun ApprovalsScreen(
                     onRequestDismiss = { pendingDismissUnanswered = it },
                 )
             }
+        }
+
+        items(unseen, key = { "unseen_${it.agent}" }) { one ->
+            UnseenCard(one, cards[one.agent]?.displayName ?: one.agent.substringAfter(':', one.agent))
         }
 
         extraSections?.invoke(this)

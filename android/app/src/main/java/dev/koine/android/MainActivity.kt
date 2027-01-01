@@ -52,6 +52,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.koine.android.data.launch.AgentTerminalLogic
 import dev.koine.android.data.launch.SessionPrefill
 import dev.koine.android.data.launch.SpotTarget
+import dev.koine.android.ui.approvals.LocalManagementActions
+import dev.koine.android.ui.approvals.ManagementActions
 import dev.koine.android.ui.frequent.FrequentActions
 import dev.koine.android.ui.frequent.LocalFrequentActions
 import dev.koine.android.ui.record.RecordActions
@@ -208,6 +210,15 @@ class MainActivity : FragmentActivity() {
                         is SpotTarget.Chat -> viewModel.openChat(ChatTarget.Agent(target.agent))
                     }
                 }
+                val managementActions = ManagementActions(
+                    state = state.management,
+                    approvals = state.approvals,
+                    unseen = state.unseen,
+                    onSet = viewModel.management::set,
+                    onRetry = viewModel.management::load,
+                    onOpen = viewModel::openManagement,
+                    onLeaveUnseen = viewModel.management::leaveUnseen,
+                )
                 val frequentActions = FrequentActions(
                     state = state.frequent,
                     onTap = viewModel.frequent::tap,
@@ -219,6 +230,7 @@ class MainActivity : FragmentActivity() {
                 )
                 CompositionLocalProvider(
                     LocalFrequentActions provides frequentActions,
+                    LocalManagementActions provides managementActions,
                     LocalWaitingActions provides waitingActions,
                     LocalNormActions provides normActions,
                 ) {
