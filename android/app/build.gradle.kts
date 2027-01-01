@@ -20,8 +20,8 @@ android {
         applicationId = "dev.koine.android"
         minSdk = 29
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.11.0-beta1"
+        versionCode = 24
+        versionName = "0.11.0-beta2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
