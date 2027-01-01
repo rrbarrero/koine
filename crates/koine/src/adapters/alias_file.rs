@@ -84,27 +84,29 @@ impl AliasStore for AliasFile {
 
 /// The alias `me` starts with: the one saved by `set_alias`, else the
 /// configured one, else its previous or first free word
-/// ([`alias::choose`]). A saved one another agent took meanwhile is given
-/// up for this run, with a warning.
+/// ([`alias::choose`]). One another agent has is given up for this run, with
+/// a warning: shared, it would reach neither. That happens to a configured
+/// one in settings that several agents read.
 pub fn starting_alias(
     me: &AgentIdentity,
     configured: Option<&Alias>,
     file: Option<&AliasFile>,
     known: &[AgentCard],
 ) -> Alias {
-    if let Some(saved) = file.and_then(AliasFile::load) {
-        match alias::check_free(me, &saved, known) {
-            Ok(()) => return saved,
-            Err(e) => {
-                let chosen = alias::choose(me, known);
-                tracing::warn!(alias = %chosen, "not using the saved alias: {e}");
-                return chosen;
-            }
+    let saved = file.and_then(AliasFile::load);
+    let (wanted, whose) = match (saved, configured) {
+        (Some(saved), _) => (saved, "saved"),
+        (None, Some(configured)) => (configured.clone(), "configured"),
+        (None, None) => return alias::choose(me, known),
+    };
+    match alias::check_free(me, &wanted, known) {
+        Ok(()) => wanted,
+        Err(e) => {
+            let chosen = alias::choose(me, known);
+            tracing::warn!(alias = %chosen, "not using the {whose} alias: {e}");
+            chosen
         }
     }
-    configured
-        .cloned()
-        .unwrap_or_else(|| alias::choose(me, known))
 }
 
 #[cfg(test)]
@@ -161,6 +163,18 @@ mod tests {
         let taken = [holding("me", "faro"), holding("bob", "payments")];
         assert_eq!(start(dir.path(), None, &taken), "faro");
         assert_eq!(start(dir.path(), None, &[]), "payments");
+    }
+
+    #[test]
+    fn a_configured_alias_another_agent_has_is_not_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = [holding("bob", "payments")];
+        let mine = start(dir.path(), Some("payments"), &taken);
+        assert_ne!(mine, "payments");
+        // Its own card with it, from before, does not make it its own.
+        let both = [holding("bob", "payments"), holding("me", "payments")];
+        assert_ne!(start(dir.path(), Some("payments"), &both), "payments");
+        assert_eq!(start(dir.path(), Some("payments"), &[]), "payments");
     }
 
     #[test]
