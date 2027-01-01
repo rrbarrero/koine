@@ -180,6 +180,7 @@ fun ProposalEditScreen(
             items(draft.items, key = { it.index }) { item ->
                 EditableProposalItemCard(
                     namespace = namespace,
+                    maxNormLength = draft.maxNormLength,
                     editable = item,
                     showIncludeToggle = draft.items.size > 1 || !item.isKnownKind,
                     cards = cards,
@@ -302,6 +303,7 @@ fun ProposalEditScreen(
 @Composable
 private fun EditableProposalItemCard(
     namespace: String,
+    maxNormLength: Int?,
     editable: EditableProposalItem,
     showIncludeToggle: Boolean,
     cards: Map<String, AgentCard>,
@@ -375,12 +377,24 @@ private fun EditableProposalItemCard(
                 )
             }
 
+            if (editable.keep && orig.kind == "remove_norm") {
+                Text(
+                    text = stringResource(R.string.proposals_norm_deleted),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.mutedForeground,
+                )
+                ProposalPlainText(text = orig.now.norm.orEmpty())
+            }
+
             if (editable.keep && editable.isKnownKind) {
                 EditableTextFieldSection(
+                    maxNormLength = maxNormLength,
                     editable = editable,
                     enabled = enabled,
                     onUpdateText = onUpdateText,
                 )
+
+                OtherNorms(orig)
 
                 if (orig.kind in setOf("create_group", "add_members", "remove_members") &&
                     orig.members.isNotEmpty()
@@ -424,6 +438,7 @@ private fun EditableProposalItemCard(
 
 @Composable
 private fun EditableTextFieldSection(
+    maxNormLength: Int?,
     editable: EditableProposalItem,
     enabled: Boolean,
     onUpdateText: (String) -> Unit,
@@ -431,16 +446,17 @@ private fun EditableTextFieldSection(
     val value = editable.textFieldValue() ?: return
     val colors = KoineTheme.colors
     val kind = editable.original.kind
-    val maxUtf16 = ProposalLogic.maxTextLength(kind) ?: return
+    val maxUtf16 = if (editable.isNormText) maxNormLength else ProposalLogic.maxTextLength(kind) ?: return
     val maxUtf8 = ProposalLogic.maxTextUtf8Bytes(kind)
     val utf16Count = ProposalLogic.trimmedUtf16Length(value)
     val utf8Count = ProposalLogic.trimmedUtf8ByteLength(value)
-    val overLimit = !ProposalLogic.fitsChangeText(kind, value)
+    val overLimit = !editable.textFitsLimit(maxNormLength)
 
     val currentText = when (kind) {
         "set_role" -> editable.original.now.role.orEmpty()
         "describe_group", "create_group" -> editable.original.now.description.orEmpty()
         "rename_group" -> editable.original.now.shownName.orEmpty()
+        "reword_norm" -> editable.original.now.norm.orEmpty()
         else -> ""
     }
 
@@ -486,7 +502,9 @@ private fun EditableTextFieldSection(
         ),
     )
 
-    val counterText = if (maxUtf8 != null) {
+    val counterText = if (maxUtf16 == null) {
+        stringResource(R.string.proposals_length_chars_only, utf16Count)
+    } else if (maxUtf8 != null) {
         stringResource(R.string.proposals_length_chars_bytes, utf16Count, maxUtf16, utf8Count, maxUtf8)
     } else {
         stringResource(R.string.proposals_length_chars, utf16Count, maxUtf16)

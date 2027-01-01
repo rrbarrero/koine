@@ -20,6 +20,7 @@ import dev.koine.android.data.model.DevicesListResponse
 import dev.koine.android.data.model.ErrorResponse
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.GroupSendResponse
+import dev.koine.android.data.model.KeepNormsRequest
 import dev.koine.android.data.model.KoineJson
 import dev.koine.android.data.model.LauncherInfo
 import dev.koine.android.data.model.LoginRequest
@@ -27,19 +28,36 @@ import dev.koine.android.data.model.LoginResponse
 import dev.koine.android.data.model.LoginStepResult
 import dev.koine.android.data.model.MessageContextResponse
 import dev.koine.android.data.model.NamespaceRecord
+import dev.koine.android.data.model.Norm
+import dev.koine.android.data.model.NormsOverview
 import dev.koine.android.data.model.PendingAttachment
 import dev.koine.android.data.model.ProposalChange
 import dev.koine.android.data.model.ProposalsOverview
 import dev.koine.android.data.model.PushTokenRequest
 import dev.koine.android.data.model.RejectProposalRequest
+import dev.koine.android.data.model.RewordNormRequest
 import dev.koine.android.data.model.SessionResponse
 import dev.koine.android.data.model.SetRoleRequest
+import dev.koine.android.data.model.ShownNorm
 import dev.koine.android.data.model.StarredListResponse
 import dev.koine.android.data.model.StartSessionRequest
 import dev.koine.android.data.model.TotpRequest
 import dev.koine.android.data.model.UnansweredListResponse
 import dev.koine.android.data.model.WaitingListResponse
+import dev.koine.android.data.norms.NormChange
 import dev.koine.android.data.storage.SessionStorage
+import java.io.File
+import java.io.IOException
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -56,18 +74,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import java.io.File
-import java.io.IOException
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
-import java.util.concurrent.TimeUnit
-import javax.net.ssl.HostnameVerifier
-import javax.net.ssl.SSLContext
-import javax.net.ssl.X509TrustManager
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 interface KoineApi {
     suspend fun fetchApprovals(): ApiResult<List<ApprovalItem>>
@@ -115,6 +121,10 @@ interface KoineApi {
     ): ApiResult<Unit>
     suspend fun rejectProposal(id: String, reason: String = ""): ApiResult<Unit>
     suspend fun setAgentRole(agentId: String, role: String, notify: Boolean): ApiResult<Unit>
+    suspend fun fetchNorms(): ApiResult<NormsOverview>
+
+    /** The norm as it was saved, when the change adds one. */
+    suspend fun changeNorms(change: NormChange): ApiResult<Norm?>
     suspend fun fetchWaiting(): ApiResult<WaitingListResponse>
     suspend fun hideWaiting(id: String): ApiResult<Unit>
     suspend fun closeLauncherSession(launcherId: String, name: String): ApiResult<Unit>
@@ -682,6 +692,42 @@ class KoineHttpClient(
                 .build()
         }
     }
+
+    override suspend fun fetchNorms(): ApiResult<NormsOverview> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/norms")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<NormsOverview>(rawBody)
+        }
+    }
+
+    override suspend fun changeNorms(change: NormChange): ApiResult<Norm?> =
+        executeJsonMutationWithCsrfRetry(
+            buildRequest = { session ->
+                val norms = "${session.serverUrl}/api/v1/admin/norms"
+                val builder = Request.Builder()
+                    .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                    .header(CSRF_HEADER, session.csrf)
+                when (change) {
+                    is NormChange.Add -> builder.url(norms)
+                        .post(KoineJson.encodeToString(change.request).toRequestBody(JSON_MEDIA_TYPE))
+                    is NormChange.Reword -> builder.url("$norms/${encodePathSegment(change.id)}")
+                        .put(KoineJson.encodeToString(RewordNormRequest(change.text)).toRequestBody(JSON_MEDIA_TYPE))
+                    is NormChange.Delete -> builder.url("$norms/${encodePathSegment(change.id)}").delete()
+                    is NormChange.Keep -> builder.url("$norms/confirm").post(
+                        KoineJson.encodeToString(KeepNormsRequest(change.norms.map { ShownNorm(it.id, it.text) }))
+                            .toRequestBody(JSON_MEDIA_TYPE),
+                    )
+                }.build()
+            },
+            parse = { _, rawBody ->
+                if (rawBody.isBlank()) null else KoineJson.decodeFromString<Norm>(rawBody)
+            },
+        )
 
     override suspend fun fetchWaiting(): ApiResult<WaitingListResponse> {
         val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))

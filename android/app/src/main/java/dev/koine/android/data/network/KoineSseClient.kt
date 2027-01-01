@@ -37,6 +37,7 @@ sealed interface SseEvent {
     data object ProposalsChanged : SseEvent
     data object WaitingChanged : SseEvent
     data object QuestionsChanged : SseEvent
+    data object NormsChanged : SseEvent
     data object ConfirmationsChanged : SseEvent
     data class Message(val message: ChatMessage) : SseEvent
     data class Disconnected(val statusCode: Int?, val reason: String?) : SseEvent
@@ -69,6 +70,7 @@ object SseEventParser {
             "proposals" -> SseEvent.ProposalsChanged
             "waiting" -> SseEvent.WaitingChanged
             "questions" -> SseEvent.QuestionsChanged
+            "norms" -> SseEvent.NormsChanged
             "confirmations" -> SseEvent.ConfirmationsChanged
             "message" -> runCatching {
                 SseEvent.Message(KoineJson.decodeFromString<ChatMessage>(data))

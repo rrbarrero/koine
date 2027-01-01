@@ -71,6 +71,10 @@ import dev.koine.android.ui.components.WaitingActions
 import dev.koine.android.ui.devices.BiometricEnrollmentOfferDialog
 import dev.koine.android.ui.devices.DevicesScreen
 import dev.koine.android.ui.login.LoginScreen
+import dev.koine.android.data.norms.NormLogic
+import dev.koine.android.ui.norms.LocalNormActions
+import dev.koine.android.ui.norms.NormActions
+import dev.koine.android.ui.norms.NormEditorDialog
 import dev.koine.android.ui.proposals.ProposalsScreen
 import dev.koine.android.ui.settings.SettingsScreen
 import dev.koine.android.ui.theme.KoineTheme
@@ -181,7 +185,19 @@ class MainActivity : FragmentActivity() {
                     },
                     busyIds = state.busyWaitingIds,
                 )
-                CompositionLocalProvider(LocalWaitingActions provides waitingActions) {
+                val normActions = NormActions(
+                    overview = state.norms,
+                    busy = state.normBusy,
+                    notice = state.normNotice,
+                    groupsFor = { m -> if (state.norms == null) emptyList() else NormLogic.groupsFor(m, state.groups) },
+                    onOpen = viewModel::openNorm,
+                    onChange = viewModel::changeNorms,
+                    onDismissNotice = viewModel::dismissNormNotice,
+                )
+                CompositionLocalProvider(
+                    LocalWaitingActions provides waitingActions,
+                    LocalNormActions provides normActions,
+                ) {
                 when (state.screen) {
                     AppScreen.Splash -> {
                         Box(
@@ -518,6 +534,7 @@ class MainActivity : FragmentActivity() {
                                     showOfflineAgents = state.showOfflineAgents,
                                     proposalsSupported = state.proposalsSupported,
                                     openProposalsCount = state.proposalsOverview?.open?.size ?: 0,
+                                    normsToConfirm = NormLogic.toReview(state.norms).sumOf { it.second.size },
                                     rolesByAgent = state.proposalsOverview?.roles?.associateBy { it.agent }.orEmpty(),
                                     savingRoleAgentIds = state.savingRoleAgentIds,
                                     roleSaveErrorMessage = state.roleSaveErrorMessage,
@@ -564,6 +581,9 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                     }
+                }
+                state.normDraft?.let { draft ->
+                    NormEditorDialog(draft, state.groups, state.cards, onDismiss = viewModel::closeNorm)
                 }
                 }
             }

@@ -24,6 +24,9 @@ object ProposalLogic {
         "add_members",
         "remove_members",
         "delete_group",
+        "add_norm",
+        "reword_norm",
+        "remove_norm",
     )
 
     fun isKnownKind(kind: String): Boolean = kind in KNOWN_KINDS
@@ -79,6 +82,22 @@ object ProposalLogic {
         "delete_group" -> ProposalChange(
             kind = item.kind,
             group = item.group,
+        )
+        "add_norm" -> ProposalChange(
+            kind = item.kind,
+            group = item.group,
+            text = item.text,
+        )
+        "reword_norm" -> ProposalChange(
+            kind = item.kind,
+            group = item.group,
+            norm = item.norm,
+            text = item.text,
+        )
+        "remove_norm" -> ProposalChange(
+            kind = item.kind,
+            group = item.group,
+            norm = item.norm,
         )
         else -> null
     }

@@ -137,6 +137,8 @@ data class AgentCard(
     val version: String? = null,
     val approvals: List<String> = emptyList(),
     val watches: List<String> = emptyList(),
+    /** Whether its koine gives it the norms of its groups. */
+    val norms: Boolean = false,
     val quota: AgentQuota? = null,
     @SerialName("quota_pause")
     val quotaPause: QuotaPause? = null,
@@ -457,6 +459,8 @@ data class ProposalSnapshot(
     @SerialName("open_tasks")
     val openTasks: List<ProposalOpenTask>? = null,
     val role: String? = null,
+    /** The words of the norm, in a change to one. */
+    val norm: String? = null,
 )
 
 @Serializable
@@ -469,6 +473,11 @@ data class ProposalItem(
     @SerialName("shown_name")
     val shownName: String = "",
     val members: List<String> = emptyList(),
+    val text: String = "",
+    /** The id of the norm it changes or deletes. */
+    val norm: String = "",
+    /** All the norms of the group now. */
+    val norms: List<Norm> = emptyList(),
     val before: ProposalSnapshot = ProposalSnapshot(),
     val now: ProposalSnapshot = ProposalSnapshot(),
     val others: Boolean = false,
@@ -486,7 +495,64 @@ data class ProposalChange(
     @SerialName("shown_name")
     val shownName: String? = null,
     val members: List<String>? = null,
+    val norm: String? = null,
+    val text: String? = null,
 )
+
+/** A short rule that the agents of a group follow. In a proposal only `id` and `text` come. */
+@Serializable
+data class Norm(
+    val id: String,
+    val text: String = "",
+    @SerialName("created_at")
+    val createdAt: String = "",
+    @SerialName("confirmed_at")
+    val confirmedAt: String = "",
+    @SerialName("confirmed_by")
+    val confirmedBy: String = "",
+    val source: String? = null,
+    @SerialName("from_agent")
+    val fromAgent: String? = null,
+)
+
+@Serializable
+data class GroupNorms(
+    val group: String,
+    val norms: List<Norm> = emptyList(),
+)
+
+@Serializable
+data class NormsOverview(
+    val groups: List<GroupNorms> = emptyList(),
+    val review: List<String> = emptyList(),
+    @SerialName("max_norms")
+    val maxNorms: Int,
+    @SerialName("max_length")
+    val maxLength: Int,
+    @SerialName("stale_days")
+    val staleDays: Int,
+) {
+    fun of(group: String): List<Norm> = groups.find { it.group == group }?.norms.orEmpty()
+}
+
+@Serializable
+data class AddNormRequest(
+    val group: String,
+    val text: String,
+    val replaces: String? = null,
+    val source: String? = null,
+    @SerialName("from_agent")
+    val fromAgent: String? = null,
+)
+
+@Serializable
+data class RewordNormRequest(val text: String)
+
+@Serializable
+data class ShownNorm(val id: String, val text: String)
+
+@Serializable
+data class KeepNormsRequest(val norms: List<ShownNorm>)
 
 @Serializable
 data class Proposal(

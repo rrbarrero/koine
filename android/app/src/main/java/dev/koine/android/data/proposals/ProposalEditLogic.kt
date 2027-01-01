@@ -3,6 +3,7 @@ package dev.koine.android.data.proposals
 import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.ProposalChange
 import dev.koine.android.data.model.ProposalItem
+import dev.koine.android.data.norms.NormLogic
 import kotlinx.serialization.Serializable
 
 /**
@@ -19,6 +20,7 @@ data class EditableProposalItem(
     val description: String = original.description,
     val shownName: String = original.shownName,
     val members: List<String> = original.members,
+    val text: String = original.text,
 ) {
     val isKnownKind: Boolean get() = ProposalLogic.isKnownKind(original.kind)
 
@@ -27,17 +29,23 @@ data class EditableProposalItem(
         description = description,
         shownName = shownName,
         members = members,
+        text = text,
     )
 
     fun textFieldValue(): String? = when (original.kind) {
         "set_role" -> role
         "describe_group", "create_group" -> description
         "rename_group" -> shownName
+        "add_norm", "reword_norm" -> text
         else -> null
     }
 
-    fun textFitsLimit(): Boolean {
+    val isNormText: Boolean get() = original.kind == "add_norm" || original.kind == "reword_norm"
+
+    /** [maxNormLength] comes from koined; without it, koined is the one to refuse a long norm. */
+    fun textFitsLimit(maxNormLength: Int? = null): Boolean {
         val text = textFieldValue() ?: return true
+        if (isNormText) return text.isNotBlank() && text.trim().length <= (maxNormLength ?: Int.MAX_VALUE)
         return ProposalLogic.fitsChangeText(original.kind, text)
     }
 }
@@ -47,6 +55,7 @@ data class ProposalEditDraft(
     val proposalId: String,
     val baseVersion: String,
     val items: List<EditableProposalItem>,
+    val maxNormLength: Int? = null,
 ) {
     val keptItems: List<EditableProposalItem>
         get() = items.filter { it.keep }
@@ -55,7 +64,7 @@ data class ProposalEditDraft(
         get() = keptItems.any { !it.isKnownKind }
 
     val allKeptTextsFit: Boolean
-        get() = keptItems.all { it.textFitsLimit() }
+        get() = keptItems.all { it.textFitsLimit(maxNormLength) }
 
     fun toApprovedChanges(): List<ProposalChange>? =
         ProposalLogic.changesOf(keptItems.map { it.toProposalItem() })
@@ -72,7 +81,8 @@ object ProposalEditLogic {
     fun isEditable(proposal: Proposal): Boolean =
         proposal.items.isNotEmpty() && proposal.items.none { it.kind == "delete_group" }
 
-    fun startDraft(proposal: Proposal): ProposalEditDraft = ProposalEditDraft(
+    fun startDraft(proposal: Proposal, maxNormLength: Int? = null): ProposalEditDraft = ProposalEditDraft(
+        maxNormLength = maxNormLength,
         proposalId = proposal.id,
         baseVersion = proposal.version,
         items = proposal.items.mapIndexed { idx, item ->
@@ -93,7 +103,8 @@ object ProposalEditLogic {
                 cur.role != base.role ||
                 cur.description != base.description ||
                 cur.shownName != base.shownName ||
-                cur.members != base.members
+                cur.members != base.members ||
+                cur.text != base.text
         }
     }
 
@@ -109,7 +120,10 @@ object ProposalEditLogic {
             val matchIdx = remainingOld.indexOfFirst { old ->
                 old.original.kind == latestItem.kind &&
                     old.original.agent == latestItem.agent &&
-                    old.original.group == latestItem.group
+                    old.original.group == latestItem.group &&
+                    old.original.norm == latestItem.norm &&
+                    // A group may get several new norms at once: their words tell them apart.
+                    old.original.text == latestItem.text
             }
             if (matchIdx >= 0) {
                 val old = remainingOld.removeAt(matchIdx)
@@ -123,6 +137,7 @@ object ProposalEditLogic {
                     description = old.description,
                     shownName = old.shownName,
                     members = preservedMembers,
+                    text = old.text,
                 )
             } else {
                 EditableProposalItem(
@@ -136,6 +151,7 @@ object ProposalEditLogic {
             proposalId = latest.id,
             baseVersion = latest.version,
             items = rebasedItems,
+            maxNormLength = draft.maxNormLength,
         )
     }
 
@@ -156,6 +172,7 @@ object ProposalEditLogic {
                         "set_role" -> item.copy(role = value)
                         "describe_group", "create_group" -> item.copy(description = value)
                         "rename_group" -> item.copy(shownName = value)
+                        "add_norm", "reword_norm" -> item.copy(text = NormLogic.oneLine(value))
                         else -> item
                     }
                 }

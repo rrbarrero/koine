@@ -101,6 +101,7 @@ import dev.koine.android.data.waiting.WaitingLogic
 import dev.koine.android.ui.components.ChatWaitingAlertsBar
 import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.speech.ReadAloudButton
+import dev.koine.android.ui.norms.NormNoticeBar
 import dev.koine.android.ui.theme.KoineTheme
 import java.time.Instant
 import java.time.LocalDate
@@ -613,6 +614,8 @@ fun ChatThreadScreen(
                 }
             }
         }
+
+        NormNoticeBar(Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
 
         // Composer area
         Column(
@@ -1169,7 +1172,7 @@ private fun MessageBubble(
                             onCopy = onCopy,
                             onSelect = onSelect,
                             onToggleStar = onToggleStar,
-                onPutQuestionAway = onPutQuestionAway,
+                            onPutQuestionAway = onPutQuestionAway,
                         )
                     }
                 }

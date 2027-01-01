@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.DropdownMenu
@@ -55,6 +56,8 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import dev.koine.android.R
 import dev.koine.android.data.model.ChatMessage
+import dev.koine.android.data.norms.NormLogic
+import dev.koine.android.ui.norms.LocalNormActions
 import dev.koine.android.ui.theme.KoineTheme
 
 /** Puts [text] on the clipboard as it was written. From Android 13 the system says so itself. */
@@ -131,6 +134,13 @@ internal fun MessageActionsMenu(
         if (message.text.isNotBlank()) {
             entry(R.string.message_copy, Icons.Outlined.ContentCopy, "msg_copy", action = onCopy)
             entry(R.string.message_select, Icons.Outlined.SelectAll, "msg_select", action = onSelect)
+        }
+        val norms = LocalNormActions.current
+        val normGroups = if (expanded && message.text.isNotBlank()) norms.groupsFor(message) else emptyList()
+        if (normGroups.isNotEmpty()) {
+            entry(R.string.norms_save_message, Icons.Outlined.Gavel, "msg_save_norm") {
+                norms.onOpen(NormLogic.draftFrom(message, normGroups))
+            }
         }
         if (message.question && onPutQuestionAway != null) {
             entry(R.string.question_put_away, Icons.Outlined.DoneAll, "msg_question_away", action = onPutQuestionAway)

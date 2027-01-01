@@ -46,7 +46,12 @@ import dev.koine.android.data.model.ProposalChange
 import dev.koine.android.data.model.ProposalsOverview
 import dev.koine.android.data.model.UnansweredConfirmation
 import dev.koine.android.data.model.WaitingAlert
+import dev.koine.android.data.model.NormsOverview
+import dev.koine.android.data.norms.NormChange
+import dev.koine.android.data.norms.NormDraft
+import dev.koine.android.data.norms.NormLogic
 import dev.koine.android.data.proposals.ProposalLogic
+import dev.koine.android.ui.norms.NormNotice
 import dev.koine.android.data.network.KoineHttpClient
 import dev.koine.android.data.network.SseEvent
 import dev.koine.android.data.push.FcmTokenHelper
@@ -134,6 +139,11 @@ data class AppUiState(
     // Proposals and roles
     val showProposalsScreen: Boolean = false,
     val proposalsOverview: ProposalsOverview? = null,
+    /** Null with an older koined. */
+    val norms: NormsOverview? = null,
+    val normDraft: NormDraft? = null,
+    val normNotice: NormNotice? = null,
+    val normBusy: Boolean = false,
     val proposalsSupported: Boolean = true,
     val isLoadingProposals: Boolean = false,
     val proposalsErrorMessage: String? = null,
@@ -242,6 +252,7 @@ class AppViewModel internal constructor(
     private val inFlightSends = mutableListOf<InFlightSend>()
     private val favoriteMutex = kotlinx.coroutines.sync.Mutex()
     private val proposalsLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val normsLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val waitingLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val unansweredLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -296,6 +307,7 @@ class AppViewModel internal constructor(
     fun signInWithAnotherAccount() {
         proposalsLoadSeq.incrementAndGet()
         waitingLoadSeq.incrementAndGet()
+        normsLoadSeq.incrementAndGet()
         unansweredLoadSeq.incrementAndGet()
         ReadAloud.stop()
         notifications?.clear()
@@ -1503,6 +1515,7 @@ class AppViewModel internal constructor(
 
     fun refreshProposals() {
         viewModelScope.launch {
+            loadNormsInternal()
             loadProposalsInternal(showLoading = true)
         }
     }
@@ -1908,6 +1921,74 @@ class AppViewModel internal constructor(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    fun openNorm(draft: NormDraft) {
+        _uiState.update { it.copy(normDraft = draft, normNotice = null) }
+    }
+
+    fun closeNorm() {
+        _uiState.update { it.copy(normDraft = null, normNotice = null) }
+    }
+
+    fun dismissNormNotice() {
+        _uiState.update { it.copy(normNotice = null) }
+    }
+
+    fun changeNorms(change: NormChange) {
+        val before = _uiState.value
+        if (before.normBusy) return
+        val undoing = change == before.normNotice?.undo
+        _uiState.update { it.copy(normBusy = true, normNotice = null) }
+        viewModelScope.launch {
+            when (val res = httpClient.changeNorms(change)) {
+                is ApiResult.Success -> {
+                    val done = when {
+                        undoing -> R.string.norms_toast_undone
+                        change is NormChange.Add -> R.string.norms_toast_saved
+                        change is NormChange.Reword -> R.string.norms_toast_changed
+                        change is NormChange.Delete -> R.string.norms_toast_deleted
+                        else -> R.string.norms_toast_kept
+                    }
+                    val undo = if (undoing) null else NormLogic.undoOf(change, before.norms, res.value)
+                    _uiState.update {
+                        it.copy(normBusy = false, normDraft = null, normNotice = NormNotice(app.getString(done), undo))
+                    }
+                }
+                is ApiResult.Failure -> {
+                    if (res.error is ApiError.Unauthorized) {
+                        handleSessionExpired()
+                        return@launch
+                    }
+                    val why = when (res.error) {
+                        // It may have been done: the list that is loaded next says so.
+                        is ApiError.Network -> app.getString(R.string.norms_error_network)
+                        is ApiError.Conflict -> app.getString(
+                            if (change is NormChange.Keep) R.string.norms_error_keep else R.string.norms_error_conflict,
+                        )
+                        is ApiError.NotFound -> app.getString(R.string.norms_gone)
+                        else -> formatGeneralError(res.error)
+                    }
+                    _uiState.update { it.copy(normBusy = false, normNotice = NormNotice(why, isError = true)) }
+                }
+            }
+            loadNormsInternal()
+        }
+    }
+
+    private suspend fun loadNormsInternal() {
+        val seq = normsLoadSeq.incrementAndGet()
+        val res = httpClient.fetchNorms()
+        if (normsLoadSeq.get() != seq) return
+        when (res) {
+            is ApiResult.Success -> _uiState.update { it.copy(norms = res.value) }
+            is ApiResult.Failure -> when (res.error) {
+                is ApiError.Unauthorized -> handleSessionExpired()
+                is ApiError.NotFound -> _uiState.update { it.copy(norms = null, normDraft = null) }
+                // The ones already shown stay until the next load.
+                else -> Unit
             }
         }
     }
@@ -2642,6 +2723,7 @@ class AppViewModel internal constructor(
             fetchConversationsAndGroups(showLoadingIfEmpty = true)
             refreshAdminAgents()
             loadProposalsInternal(showLoading = false)
+            loadNormsInternal()
             loadWaitingInternal()
             loadUnansweredInternal()
             pendingDeepLinkChat?.let { target ->
@@ -2713,6 +2795,7 @@ class AppViewModel internal constructor(
                 viewModelScope.launch {
                     fetchConversationsAndGroups(showLoadingIfEmpty = false)
                     loadProposalsInternal(showLoading = false)
+                    loadNormsInternal()
                     loadWaitingInternal()
                     loadUnansweredInternal()
                     val cur = _uiState.value
@@ -2795,6 +2878,13 @@ class AppViewModel internal constructor(
                 viewModelScope.launch { loadProposalsInternal(showLoading = false) }
             }
             SseEvent.QuestionsChanged -> syncQuestions()
+            SseEvent.NormsChanged -> {
+                viewModelScope.launch {
+                    loadNormsInternal()
+                    // A proposal shows the norms its group has now.
+                    loadProposalsInternal(showLoading = false)
+                }
+            }
             SseEvent.WaitingChanged -> {
                 viewModelScope.launch { loadWaitingInternal() }
             }
@@ -3176,6 +3266,7 @@ class AppViewModel internal constructor(
     private fun handleSessionExpired() {
         proposalsLoadSeq.incrementAndGet()
         waitingLoadSeq.incrementAndGet()
+        normsLoadSeq.incrementAndGet()
         unansweredLoadSeq.incrementAndGet()
         stopLiveLoops()
         val inFlightDrafts = cancelAndResetChatSync(preserveInFlightDrafts = true)

@@ -115,6 +115,7 @@ fun AgentsScreen(
     onOpenSessions: () -> Unit = {},
     proposalsSupported: Boolean = false,
     openProposalsCount: Int = 0,
+    normsToConfirm: Int = 0,
     rolesByAgent: Map<String, RoleRecord> = emptyMap(),
     savingRoleAgentIds: Set<String> = emptySet(),
     roleSaveErrorMessage: String? = null,
@@ -254,6 +255,7 @@ fun AgentsScreen(
             item(key = "agents_proposals_entry") {
                 ProposalsEntryCard(
                     openCount = openProposalsCount,
+                    normsToConfirm = normsToConfirm,
                     onClick = onOpenProposals,
                 )
             }
@@ -451,14 +453,18 @@ fun AgentsScreen(
 @Composable
 private fun ProposalsEntryCard(
     openCount: Int,
+    normsToConfirm: Int,
     onClick: () -> Unit,
 ) {
     val colors = KoineTheme.colors
-    val subtitle = when (openCount) {
-        0 -> stringResource(R.string.proposals_entry_none)
+    val norms = if (normsToConfirm > 0) stringResource(R.string.norms_review_title, normsToConfirm) else null
+    val waiting = openCount > 0 || norms != null
+    val proposals = when (openCount) {
+        0 -> if (norms != null) null else stringResource(R.string.proposals_entry_none)
         1 -> stringResource(R.string.proposals_entry_open_one)
         else -> stringResource(R.string.proposals_entry_open_many, openCount)
     }
+    val subtitle = listOfNotNull(proposals, norms).joinToString(" · ")
     val entryCd = stringResource(R.string.proposals_entry_cd)
     Surface(
         modifier = Modifier
@@ -471,7 +477,7 @@ private fun ProposalsEntryCard(
         color = colors.card,
         border = BorderStroke(
             width = 1.dp,
-            color = if (openCount > 0) colors.amberBorder else colors.border,
+            color = if (waiting) colors.amberBorder else colors.border,
         ),
     ) {
         Row(
@@ -485,13 +491,13 @@ private fun ProposalsEntryCard(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(if (openCount > 0) colors.amberSoft else colors.brandSoft),
+                    .background(if (waiting) colors.amberSoft else colors.brandSoft),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Outlined.HowToVote,
                     contentDescription = null,
-                    tint = if (openCount > 0) colors.amberInk else colors.brandInk,
+                    tint = if (waiting) colors.amberInk else colors.brandInk,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -504,7 +510,7 @@ private fun ProposalsEntryCard(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (openCount > 0) colors.amberInk else colors.mutedForeground,
+                    color = if (waiting) colors.amberInk else colors.mutedForeground,
                 )
             }
             if (openCount > 0) {

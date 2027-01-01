@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -32,6 +33,7 @@ import dev.koine.android.R
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.Proposal
+import dev.koine.android.data.model.ProposalItem
 import dev.koine.android.data.proposals.ProposalLogic
 import dev.koine.android.ui.theme.KoineTheme
 import java.time.Instant
@@ -96,6 +98,9 @@ internal fun changeTitle(
         "add_members" -> stringResource(R.string.proposals_change_add_members, groupLabel)
         "remove_members" -> stringResource(R.string.proposals_change_remove_members, groupLabel)
         "delete_group" -> stringResource(R.string.proposals_change_delete_group, groupLabel)
+        "add_norm" -> stringResource(R.string.proposals_change_add_norm, groupLabel)
+        "reword_norm" -> stringResource(R.string.proposals_change_reword_norm, groupLabel)
+        "remove_norm" -> stringResource(R.string.proposals_change_remove_norm, groupLabel)
         else -> stringResource(R.string.proposals_change_unknown, kind)
     }
 }
@@ -237,4 +242,25 @@ fun InvisibleCharactersBanner(
         },
         onAction = onRemoveInvisible,
     )
+}
+
+/** The other norms of the group, whole, to see whether one already says the same. */
+@Composable
+internal fun OtherNorms(item: ProposalItem) {
+    val others = item.norms.filter { it.id != item.norm }
+    if (others.isEmpty()) return
+    val colors = KoineTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.testTag("proposal_other_norms")) {
+        Text(
+            text = stringResource(R.string.proposals_other_norms),
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.mutedForeground,
+        )
+        others.forEach {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(text = "•", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                ProposalPlainText(text = it.text, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
 }

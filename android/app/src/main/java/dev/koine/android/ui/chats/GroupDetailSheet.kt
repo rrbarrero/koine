@@ -58,6 +58,9 @@ import dev.koine.android.data.model.AdminAgentRecord
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.ui.components.ClientIcon
+import dev.koine.android.ui.norms.GroupNormsSection
+import dev.koine.android.ui.norms.LocalNormActions
+import dev.koine.android.ui.norms.NormNoticeBar
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
 import dev.koine.android.ui.theme.KoineTheme
 
@@ -106,10 +109,11 @@ fun GroupDetailSheet(
         containerColor = colors.card,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
+        Column(modifier = Modifier.navigationBarsPadding()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
@@ -420,6 +424,11 @@ fun GroupDetailSheet(
 
             HorizontalDivider(color = colors.border)
 
+            if (LocalNormActions.current.overview != null) {
+                GroupNormsSection(group, cards)
+                HorizontalDivider(color = colors.border)
+            }
+
             OutlinedButton(
                 onClick = { showDeleteConfirm = true },
                 enabled = !isDeleting,
@@ -452,6 +461,9 @@ fun GroupDetailSheet(
                     Text(stringResource(R.string.groups_delete_button))
                 }
             }
+        }
+        // Out of the scroll, so the undo of a norm is always in sight.
+        NormNoticeBar(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         }
     }
 

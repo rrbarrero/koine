@@ -59,10 +59,14 @@ import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.ProposalChange
 import dev.koine.android.data.model.ProposalItem
 import dev.koine.android.data.model.ProposalsOverview
+import dev.koine.android.data.norms.NormLogic
 import dev.koine.android.data.proposals.ProposalEditDraft
 import dev.koine.android.data.proposals.ProposalEditLogic
 import dev.koine.android.data.proposals.ProposalLogic
 import dev.koine.android.ui.ProposalActionOutcome
+import dev.koine.android.ui.norms.LocalNormActions
+import dev.koine.android.ui.norms.NormNoticeBar
+import dev.koine.android.ui.norms.NormsReviewCard
 import dev.koine.android.ui.theme.KoineTheme
 
 private val NullableProposalSaver: Saver<Proposal?, String> = Saver(
@@ -101,6 +105,7 @@ fun ProposalsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val norms = LocalNormActions.current.overview
     val openProposals = overview?.open.orEmpty()
     val decidedProposals = overview?.decided.orEmpty()
 
@@ -234,6 +239,11 @@ fun ProposalsScreen(
                 }
             }
 
+            val reviewing = NormLogic.toReview(norms).isNotEmpty()
+            if (reviewing) {
+                item(key = "norms_review") { NormsReviewCard(groups) }
+            }
+
             if (isLoading && overview == null) {
                 item(key = "loading") {
                     Box(
@@ -246,7 +256,7 @@ fun ProposalsScreen(
                     }
                 }
             } else if (openProposals.isEmpty() && decidedProposals.isEmpty()) {
-                item(key = "empty") {
+                if (!reviewing) item(key = "empty") {
                     ProposalsEmptyCard()
                 }
             } else {
@@ -276,7 +286,7 @@ fun ProposalsScreen(
                             onEdit = {
                                 onDismissActionError()
                                 editingProposal = proposal
-                                editingDraft = ProposalEditLogic.startDraft(proposal)
+                                editingDraft = ProposalEditLogic.startDraft(proposal, norms?.maxLength)
                             },
                             onReject = {
                                 onDismissActionError()
@@ -309,6 +319,7 @@ fun ProposalsScreen(
                 Spacer(Modifier.height(12.dp))
             }
         }
+        NormNoticeBar(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp))
     }
 
     val toDelete = deletingProposal
@@ -725,6 +736,29 @@ private fun ProposalItemSection(
                     proposedText = item.shownName,
                     outOfDate = item.outOfDate,
                 )
+                "add_norm" -> {
+                    ProposalStateBox(
+                        label = stringResource(R.string.proposals_norm_new),
+                        text = item.text,
+                    )
+                    InvisibleCharactersBanner(text = item.text)
+                }
+                "reword_norm" -> TextChangeComparison(
+                    beforeText = item.before.norm,
+                    nowText = item.now.norm.orEmpty(),
+                    proposedText = item.text,
+                    outOfDate = item.outOfDate,
+                )
+                "remove_norm" -> {
+                    if (item.outOfDate && item.before.norm != null && item.before.norm != item.now.norm) {
+                        ProposalWarningBanner(text = stringResource(R.string.proposals_warn_item_edited))
+                    }
+                    ProposalStateBox(
+                        label = stringResource(R.string.proposals_norm_deleted),
+                        text = item.now.norm.orEmpty(),
+                    )
+                    InvisibleCharactersBanner(text = item.now.norm.orEmpty())
+                }
                 "add_members", "remove_members" -> {
                     val nowMembers = item.now.members.orEmpty()
                     ProposalFactRow(
@@ -784,6 +818,7 @@ private fun ProposalItemSection(
                     }
                 }
             }
+            OtherNorms(item)
         }
     }
 }
