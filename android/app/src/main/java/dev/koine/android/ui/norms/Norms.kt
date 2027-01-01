@@ -21,6 +21,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -256,6 +257,7 @@ fun NormNoticeBar(modifier: Modifier = Modifier) {
                     onClick = { actions.onChange(notice.undo) },
                     enabled = !actions.busy,
                     modifier = Modifier.testTag("norm_undo"),
+                    colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current),
                 ) { Text(stringResource(R.string.norms_undo)) }
             }
             IconButton(onClick = actions.onDismissNotice) {

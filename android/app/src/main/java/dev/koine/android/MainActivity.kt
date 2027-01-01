@@ -50,6 +50,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.koine.android.data.launch.AgentTerminalLogic
+import dev.koine.android.data.launch.SessionPrefill
+import dev.koine.android.data.launch.SpotTarget
+import dev.koine.android.ui.frequent.FrequentActions
+import dev.koine.android.ui.frequent.LocalFrequentActions
+import dev.koine.android.ui.record.RecordActions
+import dev.koine.android.ui.record.RecordScreen
 import dev.koine.android.data.launch.TerminalAvailability
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.push.KoineNotificationHelper
@@ -194,7 +200,25 @@ class MainActivity : FragmentActivity() {
                     onChange = viewModel::changeNorms,
                     onDismissNotice = viewModel::dismissNormNotice,
                 )
+                LaunchedEffect(state.frequent.target) {
+                    val target = state.frequent.target ?: return@LaunchedEffect
+                    viewModel.frequent.targetReached()
+                    when (target) {
+                        is SpotTarget.Terminal -> openPanelTerminal(target.launcher, target.session)
+                        is SpotTarget.Chat -> viewModel.openChat(ChatTarget.Agent(target.agent))
+                    }
+                }
+                val frequentActions = FrequentActions(
+                    state = state.frequent,
+                    onTap = viewModel.frequent::tap,
+                    onFirstMessage = { viewModel.openSessions(SessionPrefill(it.launcher, it.client, it.project)) },
+                    onPin = { spot, on -> viewModel.frequent.change(spot, pinned = on) },
+                    onRemove = { viewModel.frequent.change(it, hidden = true) },
+                    onClose = viewModel.frequent::close,
+                    onDismissNotice = viewModel.frequent::dismissNotice,
+                )
                 CompositionLocalProvider(
+                    LocalFrequentActions provides frequentActions,
                     LocalWaitingActions provides waitingActions,
                     LocalNormActions provides normActions,
                 ) {
@@ -339,6 +363,27 @@ class MainActivity : FragmentActivity() {
                                 onStartSession = viewModel::startLauncherSession,
                                 onOpenChat = viewModel::openChatFromSessions,
                                 onDismissStatus = viewModel::dismissSessionOpenStatus,
+                                prefill = state.sessionPrefill,
+                            )
+                        } else if (state.record.open) {
+                            BackHandler { viewModel.record.reset() }
+                            RecordScreen(
+                                state = state.record,
+                                cards = state.cards,
+                                hostLabels = state.hostLabels,
+                                actions = RecordActions(
+                                    onBack = viewModel.record::reset,
+                                    onRefresh = viewModel.record::load,
+                                    onFilter = viewModel.record::show,
+                                    onClear = viewModel.record::clearAll,
+                                    onDone = viewModel.record::done,
+                                    onUndo = viewModel.record::undo,
+                                    onDismissNotice = viewModel.record::dismissNotice,
+                                    onRemoveReader = viewModel.record::removeReader,
+                                    onPrepareSend = viewModel.record::prepare,
+                                    onSend = viewModel.record::send,
+                                    onCancelSend = viewModel.record::cancelSend,
+                                ),
                             )
                         } else if (state.showProposalsScreen) {
                             BackHandler { viewModel.closeProposals() }
@@ -556,13 +601,14 @@ class MainActivity : FragmentActivity() {
                                     onDeny = viewModel::deny,
                                     onDismissError = viewModel::dismissError,
                                     onRefreshChats = viewModel::refreshChatsList,
-                                    onRefreshAgents = viewModel::refreshAdminAgents,
+                                    onRefreshAgents = viewModel::refreshAgents,
+                                    onOpenRecord = viewModel.record::open,
                                     onOpenChat = viewModel::openChat,
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onCreateGroup = viewModel::openCreateGroup,
                                     onOpenStarred = { viewModel.openStarredMessages(null) },
                                     onOpenQuotas = viewModel::openQuotas,
-                                    onOpenSessions = viewModel::openSessions,
+                                    onOpenSessions = { viewModel.openSessions() },
                                     onOpenProposals = viewModel::openProposals,
                                     onSaveRole = viewModel::saveAgentRole,
                                     onClearRoleSaveError = viewModel::clearRoleSaveError,

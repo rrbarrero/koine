@@ -18,6 +18,11 @@ import dev.koine.android.data.chats.ChatLogic
 import dev.koine.android.data.chats.ChatSyncLogic
 import dev.koine.android.data.chats.ChatSyncState
 import dev.koine.android.data.launch.LaunchLogic
+import dev.koine.android.data.launch.SessionPrefill
+import dev.koine.android.ui.frequent.FrequentController
+import dev.koine.android.ui.frequent.FrequentState
+import dev.koine.android.ui.record.RecordController
+import dev.koine.android.ui.record.RecordState
 import dev.koine.android.data.launch.PendingSessionOpen
 import dev.koine.android.data.launch.SessionOpenStatus
 import dev.koine.android.data.model.ActiveSession
@@ -184,6 +189,9 @@ data class AppUiState(
     val showOfflineAgents: Boolean = false,
     val readAloudSpeed: Float = 1f,
     val launchers: List<LauncherInfo> = emptyList(),
+    val frequent: FrequentState = FrequentState(),
+    val record: RecordState = RecordState(),
+    val sessionPrefill: SessionPrefill? = null,
     val isLoadingLaunchers: Boolean = false,
     val isSubmittingSession: Boolean = false,
     val sessionsErrorMessage: String? = null,
@@ -256,6 +264,33 @@ class AppViewModel internal constructor(
     private val waitingLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val unansweredLoadSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
+    val frequent = FrequentController(
+        context = application,
+        api = httpClient,
+        scope = viewModelScope,
+        hostLabels = { _uiState.value.hostLabels },
+        onLaunchers = { list -> _uiState.update { it.copy(launchers = list) } },
+        describe = ::formatGeneralError,
+        onUnauthorized = ::handleSessionExpired,
+        update = { change -> _uiState.update { it.copy(frequent = change(it.frequent)) } },
+    )
+
+    val record = RecordController(
+        context = application,
+        api = httpClient,
+        scope = viewModelScope,
+        state = { _uiState.value.record },
+        cards = { _uiState.value.cards },
+        describe = ::formatGeneralError,
+        onUnauthorized = ::handleSessionExpired,
+        onCleared = { viewModelScope.launch { loadUnansweredInternal() } },
+        onSent = { agent ->
+            _uiState.update { it.copy(toastMessage = app.getString(R.string.record_sent)) }
+            openChat(ChatTarget.Agent(agent))
+        },
+        update = { change -> _uiState.update { it.copy(record = change(it.record)) } },
+    )
+
     init {
         if (autoRestoreSession) {
             restoreSession()
@@ -308,6 +343,8 @@ class AppViewModel internal constructor(
         proposalsLoadSeq.incrementAndGet()
         waitingLoadSeq.incrementAndGet()
         normsLoadSeq.incrementAndGet()
+        frequent.reset()
+        record.reset()
         unansweredLoadSeq.incrementAndGet()
         ReadAloud.stop()
         notifications?.clear()
@@ -478,7 +515,7 @@ class AppViewModel internal constructor(
     fun selectTab(tab: MainTab) {
         _uiState.update { it.copy(selectedTab = tab, hasChosenInitialTab = true) }
         if (tab == MainTab.Chats) refreshChatsList()
-        if (tab == MainTab.Agents) refreshAdminAgents()
+        if (tab == MainTab.Agents) refreshAgents()
     }
 
     fun refreshApprovals() {
@@ -746,6 +783,11 @@ class AppViewModel internal constructor(
         }
     }
 
+    fun refreshAgents() {
+        refreshAdminAgents()
+        frequent.load()
+    }
+
     fun refreshAdminAgents() {
         viewModelScope.launch {
             when (val res = httpClient.fetchAdminAgents()) {
@@ -794,15 +836,16 @@ class AppViewModel internal constructor(
 
     // ---- Sessions (Launchers) ----
 
-    fun openSessions() {
-        _uiState.update { it.copy(showSessionsScreen = true, sessionsErrorMessage = null) }
+    fun openSessions(prefill: SessionPrefill? = null) {
+        _uiState.update { it.copy(showSessionsScreen = true, sessionsErrorMessage = null, sessionPrefill = prefill) }
         refreshLaunchers()
     }
 
     fun closeSessions() {
         sessionWatchJob?.cancel()
         sessionWatchJob = null
-        _uiState.update { it.copy(showSessionsScreen = false, sessionsErrorMessage = null) }
+        _uiState.update { it.copy(showSessionsScreen = false, sessionsErrorMessage = null, sessionPrefill = null) }
+        frequent.load()
     }
 
     fun dismissSessionOpenStatus() {
@@ -1413,6 +1456,7 @@ class AppViewModel internal constructor(
                     showDevicesScreen = false,
                     showSettingsScreen = false,
                     showQuotasScreen = false,
+                    record = RecordState(),
                     showSessionsScreen = false,
                     showCreateGroupScreen = false,
                 )
@@ -1428,7 +1472,7 @@ class AppViewModel internal constructor(
         _uiState.update { SessionStateLogic.applyNotificationTabNavigation(it, tab) }
         if (tab == MainTab.Approvals) refreshApprovals()
         if (tab == MainTab.Chats) refreshChatsList()
-        if (tab == MainTab.Agents) refreshAdminAgents()
+        if (tab == MainTab.Agents) refreshAgents()
     }
 
     fun openChat(target: ChatTarget) {
@@ -2536,6 +2580,8 @@ class AppViewModel internal constructor(
     }
 
     fun logout() {
+        frequent.reset()
+        record.reset()
         stopLiveLoops()
         cancelAndResetChatSync()
         viewModelScope.launch {
@@ -2794,6 +2840,7 @@ class AppViewModel internal constructor(
                 _uiState.update { it.copy(connectionIndicator = ConnectionIndicator.Live) }
                 // Contract section 3: on every reconnect reload GET /conversations and the open chat.
                 // In history view, keep the historical window intact and only resync stars.
+                frequent.load()
                 viewModelScope.launch {
                     fetchConversationsAndGroups(showLoadingIfEmpty = false)
                     loadProposalsInternal(showLoading = false)
@@ -2824,6 +2871,7 @@ class AppViewModel internal constructor(
                 }
             }
             is SseEvent.CardUpdated -> {
+                if (_uiState.value.selectedTab == MainTab.Agents) frequent.loadSoon()
                 _uiState.update { state ->
                     val updated = state.cards + (event.card.identity to event.card)
                     (app as? KoineApplication)?.cachedCards = updated
@@ -2835,6 +2883,7 @@ class AppViewModel internal constructor(
                 }
             }
             is SseEvent.CardRemoved -> {
+                if (_uiState.value.selectedTab == MainTab.Agents) frequent.loadSoon()
                 val wasLauncher = _uiState.value.cards[event.id]?.kind == "launcher"
                 _uiState.update { state ->
                     val updated = state.cards - event.id
@@ -2891,9 +2940,11 @@ class AppViewModel internal constructor(
                 viewModelScope.launch { loadWaitingInternal() }
             }
             SseEvent.ConfirmationsChanged -> {
+                record.loadSoon()
                 viewModelScope.launch { loadUnansweredInternal() }
             }
             is SseEvent.Message -> {
+                frequent.onMessage(event.message)
                 val pending = pendingSessionOpen
                 if (pending != null &&
                     event.message.direction == "received" &&
@@ -3269,6 +3320,8 @@ class AppViewModel internal constructor(
         proposalsLoadSeq.incrementAndGet()
         waitingLoadSeq.incrementAndGet()
         normsLoadSeq.incrementAndGet()
+        frequent.reset()
+        record.reset()
         unansweredLoadSeq.incrementAndGet()
         stopLiveLoops()
         val inFlightDrafts = cancelAndResetChatSync(preserveInFlightDrafts = true)

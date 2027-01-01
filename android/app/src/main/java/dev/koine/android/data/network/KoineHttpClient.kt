@@ -22,6 +22,14 @@ import dev.koine.android.data.model.GroupInfo
 import dev.koine.android.data.model.GroupSendResponse
 import dev.koine.android.data.model.KeepNormsRequest
 import dev.koine.android.data.model.KoineJson
+import dev.koine.android.data.launch.FrequentChange
+import dev.koine.android.data.launch.FrequentSessions
+import dev.koine.android.data.record.ClearRequest
+import dev.koine.android.data.record.ClearResponse
+import dev.koine.android.data.record.FixRequest
+import dev.koine.android.data.record.RecordFilter
+import dev.koine.android.data.record.RecordReaders
+import dev.koine.android.data.record.RequestRecord
 import dev.koine.android.data.model.LauncherInfo
 import dev.koine.android.data.model.LoginRequest
 import dev.koine.android.data.model.LoginResponse
@@ -128,6 +136,12 @@ interface KoineApi {
     suspend fun fetchWaiting(): ApiResult<WaitingListResponse>
     suspend fun hideWaiting(id: String): ApiResult<Unit>
     suspend fun closeLauncherSession(launcherId: String, name: String): ApiResult<Unit>
+    suspend fun fetchRequests(filter: RecordFilter): ApiResult<RequestRecord>
+    suspend fun clearRequests(clear: ClearRequest): ApiResult<ClearResponse>
+    suspend fun undoClearRequests(id: String): ApiResult<Unit>
+    suspend fun fixRequests(fix: FixRequest): ApiResult<Unit>
+    suspend fun fetchRecordReaders(): ApiResult<RecordReaders>
+    suspend fun removeRecordReader(agent: String): ApiResult<Unit>
     suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse>
     suspend fun retryUnanswered(id: String): ApiResult<Unit>
     suspend fun dismissUnanswered(id: String): ApiResult<Unit>
@@ -139,6 +153,8 @@ interface KoineApi {
     suspend fun setPushToken(deviceId: String, fcmToken: String): ApiResult<Unit>
     suspend fun clearPushToken(deviceId: String): ApiResult<Unit>
     suspend fun fetchLaunchers(): ApiResult<List<LauncherInfo>>
+    suspend fun fetchFrequent(): ApiResult<FrequentSessions>
+    suspend fun changeFrequent(change: FrequentChange): ApiResult<Unit>
     suspend fun startLauncherSession(
         launcherId: String,
         client: String,
@@ -766,6 +782,76 @@ class KoineHttpClient(
         }
     }
 
+    override suspend fun fetchRequests(filter: RecordFilter): ApiResult<RequestRecord> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val query = buildString {
+            append("?rows=true&seen=true&days=${filter.period.days}")
+            if (filter.period.cleared) append("&cleared=true")
+            filter.agent?.let { append("&agent=${encodePathSegment(it)}") }
+            filter.search.trim().ifEmpty { null }?.let { append("&q=${encodePathSegment(it)}") }
+        }
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/confirmations$query")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody -> KoineJson.decodeFromString<RequestRecord>(rawBody) }
+    }
+
+    override suspend fun clearRequests(clear: ClearRequest): ApiResult<ClearResponse> {
+        val payload = KoineJson.encodeToString(clear)
+        return executeJsonMutationWithCsrfRetry(
+            buildRequest = { session ->
+                Request.Builder()
+                    .url("${session.serverUrl}/api/v1/admin/confirmations/clear")
+                    .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                    .header(CSRF_HEADER, session.csrf)
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+            },
+            parse = { _, rawBody -> KoineJson.decodeFromString<ClearResponse>(rawBody) },
+        )
+    }
+
+    override suspend fun undoClearRequests(id: String): ApiResult<Unit> =
+        deleteConfirmations("clear/${encodePathSegment(id)}")
+
+    override suspend fun removeRecordReader(agent: String): ApiResult<Unit> =
+        deleteConfirmations("readers/${encodePathSegment(agent)}")
+
+    private suspend fun deleteConfirmations(path: String): ApiResult<Unit> =
+        executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/confirmations/$path")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .delete()
+                .build()
+        }
+
+    override suspend fun fixRequests(fix: FixRequest): ApiResult<Unit> {
+        // The log of a long list may be several MB.
+        val payload = withContext(Dispatchers.Default) { KoineJson.encodeToString(fix).toRequestBody(JSON_MEDIA_TYPE) }
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/confirmations/fix")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .post(payload)
+                .build()
+        }
+    }
+
+    override suspend fun fetchRecordReaders(): ApiResult<RecordReaders> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/confirmations/readers")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody -> KoineJson.decodeFromString<RecordReaders>(rawBody) }
+    }
+
     override suspend fun fetchUnanswered(): ApiResult<UnansweredListResponse> {
         val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
         val request = Request.Builder()
@@ -917,6 +1003,30 @@ class KoineHttpClient(
             .build()
         return execute(request) { _, rawBody ->
             KoineJson.decodeFromString<List<LauncherInfo>>(rawBody)
+        }
+    }
+
+    override suspend fun fetchFrequent(): ApiResult<FrequentSessions> {
+        val session = activeSession ?: return ApiResult.Failure(ApiError.Unauthorized("No session"))
+        val request = Request.Builder()
+            .url("${session.serverUrl}/api/v1/admin/launchers/frequent")
+            .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+            .get()
+            .build()
+        return execute(request) { _, rawBody ->
+            KoineJson.decodeFromString<FrequentSessions>(rawBody)
+        }
+    }
+
+    override suspend fun changeFrequent(change: FrequentChange): ApiResult<Unit> {
+        val payload = KoineJson.encodeToString(change)
+        return executeMutationWithCsrfRetry { session ->
+            Request.Builder()
+                .url("${session.serverUrl}/api/v1/admin/launchers/frequent")
+                .header("Cookie", "$SESSION_COOKIE=${session.cookie}")
+                .header(CSRF_HEADER, session.csrf)
+                .put(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
         }
     }
 

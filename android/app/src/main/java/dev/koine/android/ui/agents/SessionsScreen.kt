@@ -64,7 +64,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.koine.android.R
+import dev.koine.android.data.launch.FrequentLogic
 import dev.koine.android.data.launch.LaunchLogic
+import dev.koine.android.data.launch.SessionPrefill
 import dev.koine.android.data.launch.SessionOpenStatus
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.LauncherInfo
@@ -89,19 +91,22 @@ fun SessionsScreen(
     onOpenChat: (ChatTarget.Agent) -> Unit,
     onDismissStatus: () -> Unit,
     modifier: Modifier = Modifier,
+    prefill: SessionPrefill? = null,
 ) {
     val colors = KoineTheme.colors
-    val sortedLaunchers = remember(launchers, hostLabels) {
-        launchers.sortedBy { LaunchLogic.machineLabel(it, hostLabels).lowercase() }
+    val sortedLaunchers = remember(launchers, hostLabels, prefill) {
+        FrequentLogic.offering(launchers, prefill).sortedBy { LaunchLogic.machineLabel(it, hostLabels).lowercase() }
     }
 
-    var selectedLauncherId by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedClient by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedProject by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedLauncherId by rememberSaveable { mutableStateOf(prefill?.launcher) }
+    var selectedClient by rememberSaveable { mutableStateOf(prefill?.client) }
+    var selectedProject by rememberSaveable { mutableStateOf(prefill?.project) }
     var projectQuery by rememberSaveable { mutableStateOf("") }
     var firstMessage by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(sortedLaunchers, hostLabels) {
+        // Not known yet: what the form came with must outlive that.
+        if (sortedLaunchers.isEmpty()) return@LaunchedEffect
         val nextLauncherId = LaunchLogic.reconcileSelectedLauncher(selectedLauncherId, sortedLaunchers, hostLabels)
         if (nextLauncherId != selectedLauncherId) {
             selectedLauncherId = nextLauncherId

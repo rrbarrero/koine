@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Terminal
@@ -126,6 +127,7 @@ fun ApprovalsScreen(
     onDismissUnanswered: (UnansweredConfirmation) -> Unit = {},
     onOpenChat: (ChatTarget.Agent) -> Unit = {},
     extraSections: (LazyListScope.() -> Unit)? = null,
+    onOpenRecord: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = KoineTheme.colors
@@ -234,12 +236,21 @@ fun ApprovalsScreen(
                     }
                 }
 
-                IconButton(onClick = onRefresh) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = stringResource(R.string.approvals_refresh_cd),
-                        tint = colors.mutedForeground,
-                    )
+                Row {
+                    IconButton(onClick = onOpenRecord, modifier = Modifier.testTag("open_record")) {
+                        Icon(
+                            imageVector = Icons.Outlined.History,
+                            contentDescription = stringResource(R.string.record_title),
+                            tint = colors.mutedForeground,
+                        )
+                    }
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.approvals_refresh_cd),
+                            tint = colors.mutedForeground,
+                        )
+                    }
                 }
             }
         }

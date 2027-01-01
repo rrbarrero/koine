@@ -65,6 +65,7 @@ import dev.koine.android.ui.approvals.ApprovalsScreen
 import dev.koine.android.ui.chats.ChatsListScreen
 import dev.koine.android.ui.components.ConnectionIndicator
 import dev.koine.android.ui.components.KoineBrandMark
+import dev.koine.android.ui.frequent.FrequentNoticeBar
 import dev.koine.android.ui.theme.KoineTheme
 
 enum class MainTab {
@@ -117,6 +118,7 @@ fun MainShell(
     onDismissError: () -> Unit,
     onRefreshChats: () -> Unit = {},
     onRefreshAgents: () -> Unit = {},
+    onOpenRecord: () -> Unit = {},
     onOpenChat: (ChatTarget) -> Unit = {},
     onToggleFavorite: (ChatTarget) -> Unit = {},
     onCreateGroup: () -> Unit = {},
@@ -270,6 +272,7 @@ fun MainShell(
         },
         bottomBar = {
             Column {
+                FrequentNoticeBar(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -385,6 +388,7 @@ fun MainShell(
                     onRetryUnanswered = onRetryUnanswered,
                     onDismissUnanswered = onDismissUnanswered,
                     onOpenChat = onOpenChat,
+                    onOpenRecord = onOpenRecord,
                 )
                 MainTab.Chats -> ChatsListScreen(
                     agentSummaries = agentSummaries,

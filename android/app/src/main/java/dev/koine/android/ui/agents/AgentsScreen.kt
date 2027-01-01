@@ -76,6 +76,8 @@ import dev.koine.android.data.waiting.WaitingLogic
 import dev.koine.android.data.waiting.WatchCapability
 import dev.koine.android.ui.components.ClientIcon
 import dev.koine.android.ui.components.WaitingAlertCard
+import dev.koine.android.ui.frequent.FrequentSection
+import dev.koine.android.ui.frequent.LocalFrequentActions
 import dev.koine.android.ui.proposals.ProposalPlainText
 import dev.koine.android.ui.proposals.RoleEditorDialog
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
@@ -178,6 +180,8 @@ fun AgentsScreen(
             )
     }
 
+    val hasFrequent = LocalFrequentActions.current.state.sessions?.let { it.counting || it.spots.isNotEmpty() } == true
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -259,6 +263,10 @@ fun AgentsScreen(
                     onClick = onOpenProposals,
                 )
             }
+        }
+
+        if (query.isBlank() && hasFrequent) {
+            item(key = "agents_frequent") { FrequentSection(hostLabels, nowMs) }
         }
 
         item(key = "agents_filters") {

@@ -1,5 +1,6 @@
 package dev.koine.android.ui
 
+import dev.koine.android.ui.record.RecordState
 import dev.koine.android.data.model.ActiveSession
 import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
@@ -80,6 +81,7 @@ object SessionStateLogic {
             hasChosenInitialTab = true,
             showDevicesScreen = false,
             showQuotasScreen = false,
+            record = RecordState(),
             showSessionsScreen = false,
             showSettingsScreen = false,
             showStarredScreen = false,
@@ -111,6 +113,7 @@ object SessionStateLogic {
             hasChosenInitialTab = true,
             showDevicesScreen = false,
             showQuotasScreen = false,
+            record = RecordState(),
             showSessionsScreen = false,
             showSettingsScreen = false,
             showStarredScreen = false,
