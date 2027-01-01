@@ -61,8 +61,8 @@ sealed interface MarkdownBlock {
     data class Paragraph(val text: String) : MarkdownBlock
     data class Heading(val level: Int, val text: String) : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
-    data class BulletItem(val text: String) : MarkdownBlock
-    data class NumberedItem(val marker: String, val text: String) : MarkdownBlock
+    data class BulletItem(val text: String, val indent: Int = 0) : MarkdownBlock
+    data class NumberedItem(val marker: String, val text: String, val indent: Int = 0) : MarkdownBlock
     data class Quote(val text: String) : MarkdownBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
 }
@@ -75,6 +75,8 @@ sealed interface MarkdownBlock {
  */
 object SafeMarkdownParser {
     private val NUMBERED_ITEM_REGEX = Regex("""^(\d+\.)\s+(.+)$""")
+    // Only the fence: text after it would otherwise be lost, not shown.
+    private val CLOSING_FENCE_REGEX = Regex("""^`{3,}\s*$""")
     private val TABLE_SEP_CELL_REGEX = Regex("""^:?-{3,}:?$""")
 
     fun parseBlocks(markdown: String): List<MarkdownBlock> {
@@ -100,7 +102,7 @@ object SafeMarkdownParser {
                     val lang = trimmed.removePrefix("```").trim()
                     val codeLines = mutableListOf<String>()
                     i++
-                    while (i < lines.size && !lines[i].trimStart().startsWith("```")) {
+                    while (i < lines.size && !CLOSING_FENCE_REGEX.matches(lines[i].trimStart())) {
                         codeLines += lines[i]
                         i++
                     }
@@ -144,13 +146,14 @@ object SafeMarkdownParser {
                 }
                 trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
                     flushParagraph()
-                    blocks += MarkdownBlock.BulletItem(trimmed.drop(2))
+                    blocks += MarkdownBlock.BulletItem(trimmed.drop(2), indentOf(line))
                 }
                 numberedMatch != null -> {
                     flushParagraph()
                     blocks += MarkdownBlock.NumberedItem(
                         marker = numberedMatch.groupValues[1],
                         text = numberedMatch.groupValues[2],
+                        indent = indentOf(line),
                     )
                 }
                 trimmed.isEmpty() -> {
@@ -165,6 +168,14 @@ object SafeMarkdownParser {
         flushParagraph()
         return blocks
     }
+
+    /** Levels a list item is nested, by its leading blanks (a tab counts as four). */
+    private fun indentOf(line: String): Int {
+        val blanks = line.takeWhile { it == ' ' || it == '\t' }.sumOf { c -> if (c == '\t') 4L else 1L }
+        return (blanks / 2).toInt().coerceAtMost(MAX_INDENT)
+    }
+
+    private const val MAX_INDENT = 4
 
     private fun looksLikeTableRow(trimmed: String): Boolean {
         return trimmed.contains('|') && splitTableRow(trimmed).size >= 2
@@ -220,8 +231,30 @@ fun SafeMarkdownText(
     isOnBrandSurface: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val colors = KoineTheme.colors
     val blocks = remember(markdown) { SafeMarkdownParser.parseBlocks(markdown) }
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (block in blocks) {
+            MarkdownBlockView(block, textColor, isOnBrandSurface)
+        }
+    }
+}
+
+/**
+ * One block. With [whole], nothing is left out of sight: links say where they go
+ * and tables are written row by row instead of scrolling sideways.
+ */
+@Composable
+internal fun MarkdownBlockView(
+    block: MarkdownBlock,
+    textColor: Color,
+    isOnBrandSurface: Boolean,
+    whole: Boolean = false,
+) {
+    val colors = KoineTheme.colors
     val linkColor = if (isOnBrandSurface) Color.White else colors.brandInk
     val inlineCodeBg = if (isOnBrandSurface) {
         Color.White.copy(alpha = 0.18f)
@@ -229,106 +262,144 @@ fun SafeMarkdownText(
         colors.codeBackground
     }
 
+    when (block) {
+        is MarkdownBlock.Paragraph -> {
+            val annotated = remember(block.text, linkColor, inlineCodeBg, whole) {
+                buildInlineAnnotated(block.text, linkColor, inlineCodeBg, showUrls = whole)
+            }
+            Text(
+                text = annotated,
+                style = ChatTypography.messageBody,
+                color = textColor,
+            )
+        }
+        is MarkdownBlock.Heading -> {
+            val style = when (block.level) {
+                1 -> ChatTypography.heading1
+                2 -> ChatTypography.heading2
+                else -> ChatTypography.heading3
+            }
+            val annotated = remember(block.text, linkColor, inlineCodeBg, whole) {
+                buildInlineAnnotated(block.text, linkColor, inlineCodeBg, showUrls = whole)
+            }
+            Text(
+                text = annotated,
+                style = style,
+                color = textColor,
+            )
+        }
+        is MarkdownBlock.BulletItem -> {
+            val annotated = remember(block.text, linkColor, inlineCodeBg, whole) {
+                buildInlineAnnotated(block.text, linkColor, inlineCodeBg, showUrls = whole)
+            }
+            Row(
+                modifier = Modifier.padding(start = (block.indent * 12).dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "•",
+                    style = ChatTypography.messageBody.copy(fontWeight = FontWeight.Bold),
+                    color = textColor,
+                )
+                Text(
+                    text = annotated,
+                    style = ChatTypography.messageBody,
+                    color = textColor,
+                )
+            }
+        }
+        is MarkdownBlock.NumberedItem -> {
+            val annotated = remember(block.text, linkColor, inlineCodeBg, whole) {
+                buildInlineAnnotated(block.text, linkColor, inlineCodeBg, showUrls = whole)
+            }
+            Row(
+                modifier = Modifier.padding(start = (block.indent * 12).dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = block.marker,
+                    style = ChatTypography.messageBody.copy(fontWeight = FontWeight.SemiBold),
+                    color = textColor,
+                )
+                Text(
+                    text = annotated,
+                    style = ChatTypography.messageBody,
+                    color = textColor,
+                )
+            }
+        }
+        is MarkdownBlock.Quote -> {
+            val annotated = remember(block.text, linkColor, inlineCodeBg, whole) {
+                buildInlineAnnotated(block.text, linkColor, inlineCodeBg, showUrls = whole)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (isOnBrandSurface) Color.White.copy(alpha = 0.12f) else colors.cardSubtle,
+                    )
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = annotated,
+                    style = ChatTypography.messageQuote,
+                    color = textColor.copy(alpha = 0.92f),
+                )
+            }
+        }
+        is MarkdownBlock.Table -> if (whole) {
+            WholeTable(block, textColor, linkColor, inlineCodeBg)
+        } else {
+            MarkdownTableBlock(
+                table = block,
+                textColor = textColor,
+                linkColor = linkColor,
+                inlineCodeBg = inlineCodeBg,
+                isOnBrandSurface = isOnBrandSurface,
+            )
+        }
+        is MarkdownBlock.CodeBlock -> {
+            MarkdownCodeBlock(
+                language = block.language,
+                code = block.code,
+                isOnBrandSurface = isOnBrandSurface,
+            )
+        }
+    }
+}
+
+/** Each row under the other, every cell after the name of its column. */
+@Composable
+private fun WholeTable(
+    table: MarkdownBlock.Table,
+    textColor: Color,
+    linkColor: Color,
+    inlineCodeBg: Color,
+) {
+    val colors = KoineTheme.colors
     Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        for (block in blocks) {
-            when (block) {
-                is MarkdownBlock.Paragraph -> {
-                    val annotated = remember(block.text, linkColor, inlineCodeBg) {
-                        buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
+        val rows = table.rows.ifEmpty { listOf(emptyList()) }
+        for (row in rows) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                table.headers.forEachIndexed { i, header ->
+                    val cell = row.getOrElse(i) { "" }
+                    val line = remember(header, cell, linkColor, inlineCodeBg) {
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                                append(buildInlineAnnotated(header, linkColor, inlineCodeBg, showUrls = true))
+                                if (header.isNotBlank()) append(": ")
+                            }
+                            append(buildInlineAnnotated(cell, linkColor, inlineCodeBg, showUrls = true))
+                        }
                     }
-                    Text(
-                        text = annotated,
-                        style = ChatTypography.messageBody,
-                        color = textColor,
-                    )
-                }
-                is MarkdownBlock.Heading -> {
-                    val style = when (block.level) {
-                        1 -> ChatTypography.heading1
-                        2 -> ChatTypography.heading2
-                        else -> ChatTypography.heading3
-                    }
-                    val annotated = remember(block.text, linkColor, inlineCodeBg) {
-                        buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
-                    }
-                    Text(
-                        text = annotated,
-                        style = style,
-                        color = textColor,
-                    )
-                }
-                is MarkdownBlock.BulletItem -> {
-                    val annotated = remember(block.text, linkColor, inlineCodeBg) {
-                        buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "•",
-                            style = ChatTypography.messageBody.copy(fontWeight = FontWeight.Bold),
-                            color = textColor,
-                        )
-                        Text(
-                            text = annotated,
-                            style = ChatTypography.messageBody,
-                            color = textColor,
-                        )
-                    }
-                }
-                is MarkdownBlock.NumberedItem -> {
-                    val annotated = remember(block.text, linkColor, inlineCodeBg) {
-                        buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = block.marker,
-                            style = ChatTypography.messageBody.copy(fontWeight = FontWeight.SemiBold),
-                            color = textColor,
-                        )
-                        Text(
-                            text = annotated,
-                            style = ChatTypography.messageBody,
-                            color = textColor,
-                        )
-                    }
-                }
-                is MarkdownBlock.Quote -> {
-                    val annotated = remember(block.text, linkColor, inlineCodeBg) {
-                        buildInlineAnnotated(block.text, linkColor, inlineCodeBg)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (isOnBrandSurface) Color.White.copy(alpha = 0.12f) else colors.cardSubtle,
-                            )
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                    ) {
-                        Text(
-                            text = annotated,
-                            style = ChatTypography.messageQuote,
-                            color = textColor.copy(alpha = 0.92f),
-                        )
-                    }
-                }
-                is MarkdownBlock.Table -> {
-                    MarkdownTableBlock(
-                        table = block,
-                        textColor = textColor,
-                        linkColor = linkColor,
-                        inlineCodeBg = inlineCodeBg,
-                        isOnBrandSurface = isOnBrandSurface,
-                    )
-                }
-                is MarkdownBlock.CodeBlock -> {
-                    MarkdownCodeBlock(
-                        language = block.language,
-                        code = block.code,
-                        isOnBrandSurface = isOnBrandSurface,
-                    )
+                    Text(text = line, style = ChatTypography.messageBody, color = textColor)
                 }
             }
         }
@@ -534,6 +605,7 @@ private fun buildInlineAnnotated(
     text: String,
     linkColor: Color,
     inlineCodeBg: Color,
+    showUrls: Boolean = false,
 ): AnnotatedString = buildAnnotatedString {
     var cursor = 0
     for (match in INLINE_TOKEN_REGEX.findAll(text)) {
@@ -584,6 +656,7 @@ private fun buildInlineAnnotated(
                 } else {
                     append(label)
                 }
+                if (showUrls && url != label) append(" ($url)")
             }
             match.groups[7] != null -> {
                 val url = match.groups[7]?.value.orEmpty()

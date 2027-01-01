@@ -59,12 +59,38 @@ data class ApprovalItem(
     val cwd: String = "",
     @SerialName("expires_at")
     val expiresAt: String,
+    /** The whole text, when [summary] is not all of it. Never stored nor logged. */
+    val detail: String? = null,
+    /** Never stored nor logged. */
+    val questions: List<ApprovalQuestion> = emptyList(),
+    /** It waits in its terminal too, since then. */
+    @SerialName("asked_at")
+    val askedAt: String? = null,
+    /** Not to be announced before then. */
+    @SerialName("ring_at")
+    val ringAt: String? = null,
+)
+
+@Serializable
+data class ApprovalQuestion(
+    val question: String,
+    val options: List<ApprovalOption> = emptyList(),
+    val multiple: Boolean = false,
+)
+
+@Serializable
+data class ApprovalOption(
+    val label: String,
+    val description: String = "",
 )
 
 @Serializable
 data class ApprovalDecisionRequest(
     val approved: Boolean,
     val reason: String? = null,
+    /** The whole `detail` was on screen. */
+    val whole: Boolean = false,
+    val answers: Map<String, String> = emptyMap(),
 )
 
 @Serializable

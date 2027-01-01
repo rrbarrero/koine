@@ -12,6 +12,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.koine.android.KoineApplication
 import dev.koine.android.R
+import dev.koine.android.data.approvals.ApprovalLogic
+import dev.koine.android.data.approvals.QuestionChoice
 import dev.koine.android.data.chats.ChatLogic
 import dev.koine.android.data.chats.ChatSyncLogic
 import dev.koine.android.data.chats.ChatSyncState
@@ -25,6 +27,7 @@ import dev.koine.android.data.model.AgentConversationSummary
 import dev.koine.android.data.model.ApiError
 import dev.koine.android.data.model.ApiResult
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.data.model.ApprovalQuestion
 import dev.koine.android.data.model.ChatMessage
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.ConversationsActivityResponse
@@ -92,6 +95,10 @@ data class AppUiState(
     val hasChosenInitialTab: Boolean = false,
     val connectionIndicator: ConnectionIndicator = ConnectionIndicator.Offline,
     val approvals: List<ApprovalItem> = emptyList(),
+    // The plan, long command or questions open to read or answer, and what was
+    // chosen so far by approval id and question (in memory only).
+    val openApprovalId: String? = null,
+    val approvalChoices: Map<String, Map<String, QuestionChoice>> = emptyMap(),
     val cards: Map<String, AgentCard> = emptyMap(),
     val hostLabels: Map<String, String> = emptyMap(),
     val adminAgents: List<AdminAgentRecord> = emptyList(),
@@ -215,6 +222,7 @@ class AppViewModel internal constructor(
     private var isInForeground = false
     private var sseJob: Job? = null
     private var approvalRefreshJob: Job? = null
+    private var pendingOpenApprovalId: String? = null
     private var sessionWatchJob: Job? = null
     private var pendingSessionOpen: PendingSessionOpen? = null
     private var lastLauncherReply: ChatMessage? = null
@@ -467,9 +475,58 @@ class AppViewModel internal constructor(
         }
     }
 
+    /** From the list: never what has a text or questions of its own to show first. */
     fun approve(item: ApprovalItem) {
-        if (item.truncated) return
+        if (item.truncated || ApprovalLogic.needsReview(item)) return
         decideApproval(item, approved = true, reason = null)
+    }
+
+    /** From its own screen, whose button comes after the whole text and the questions. */
+    fun approveReviewed(item: ApprovalItem) {
+        if (item.truncated || _uiState.value.openApprovalId != item.id) return
+        val answers = ApprovalLogic.answers(item, _uiState.value.approvalChoices[item.id].orEmpty()) ?: return
+        decideApproval(
+            item,
+            approved = true,
+            reason = null,
+            whole = !item.detail.isNullOrEmpty(),
+            answers = answers,
+        )
+    }
+
+    fun openApproval(item: ApprovalItem) {
+        _uiState.update { it.copy(openApprovalId = item.id, errorMessage = null) }
+    }
+
+    fun closeApproval() {
+        _uiState.update { it.copy(openApprovalId = null) }
+    }
+
+    fun toggleApprovalOption(item: ApprovalItem, question: ApprovalQuestion, label: String) {
+        changeApprovalChoice(item, question) { ApprovalLogic.toggleOption(question, it, label) }
+    }
+
+    fun writeApprovalAnswer(item: ApprovalItem, question: ApprovalQuestion, text: String) {
+        changeApprovalChoice(item, question) { ApprovalLogic.writeOther(question, it, text) }
+    }
+
+    private fun changeApprovalChoice(
+        item: ApprovalItem,
+        question: ApprovalQuestion,
+        change: (QuestionChoice) -> QuestionChoice,
+    ) {
+        _uiState.update { state ->
+            val all = state.approvalChoices[item.id].orEmpty()
+            val next = change(all[question.question] ?: QuestionChoice())
+            state.copy(approvalChoices = state.approvalChoices + (item.id to (all + (question.question to next))))
+        }
+    }
+
+    /** Tapping the notification of a plan or a question opens it, if it still waits. */
+    fun queueOpenApprovalFromNotification(approvalId: String) {
+        pendingOpenApprovalId = approvalId
+        _uiState.update { it.copy(openApprovalId = null) }
+        queueSelectTabFromNotification(MainTab.Approvals)
     }
 
     fun deny(item: ApprovalItem, reason: String?) {
@@ -1337,6 +1394,7 @@ class AppViewModel internal constructor(
                     selectedTab = MainTab.Agents,
                     hasChosenInitialTab = true,
                     openChat = null,
+                    openApprovalId = null,
                     showStarredScreen = false,
                     showDevicesScreen = false,
                     showSettingsScreen = false,
@@ -2918,24 +2976,47 @@ class AppViewModel internal constructor(
             } else {
                 state.selectedTab
             }
+            val ids = items.mapTo(HashSet()) { it.id }
+            val open = state.openApprovalId
+            // Answered in its terminal or on another device: its screen closes now.
+            val goneWhileOpen = open != null && open !in ids
+            val asked = pendingOpenApprovalId?.takeIf { id ->
+                items.any { it.id == id && ApprovalLogic.needsReview(it) }
+            }
             state.copy(
                 approvals = items,
                 isLoadingApprovals = false,
                 selectedTab = nextTab,
                 hasChosenInitialTab = true,
+                openApprovalId = asked ?: open.takeUnless { goneWhileOpen },
+                approvalChoices = state.approvalChoices.filterKeys { it in ids },
+                toastMessage = if (goneWhileOpen && open !in state.decidingIds) {
+                    app.getString(R.string.approvals_gone_while_open)
+                } else {
+                    state.toastMessage
+                },
             )
         }
+        pendingOpenApprovalId = null
     }
 
-    private fun decideApproval(item: ApprovalItem, approved: Boolean, reason: String?) {
+    private fun decideApproval(
+        item: ApprovalItem,
+        approved: Boolean,
+        reason: String?,
+        whole: Boolean = false,
+        answers: Map<String, String> = emptyMap(),
+    ) {
         if (item.id in _uiState.value.decidingIds) return
         viewModelScope.launch {
             _uiState.update { it.copy(decidingIds = it.decidingIds + item.id, errorMessage = null) }
-            when (val result = httpClient.decideApproval(item.id, approved, reason)) {
+            when (val result = httpClient.decideApproval(item.id, approved, reason, whole, answers)) {
                 is ApiResult.Success -> {
                     _uiState.update { state ->
                         state.copy(
                             approvals = state.approvals.filterNot { it.id == item.id },
+                            openApprovalId = state.openApprovalId.takeUnless { it == item.id },
+                            approvalChoices = state.approvalChoices - item.id,
                             decidingIds = state.decidingIds - item.id,
                         )
                     }
@@ -2946,10 +3027,14 @@ class AppViewModel internal constructor(
                     when (result.error) {
                         is ApiError.Unauthorized -> handleSessionExpired()
                         is ApiError.Conflict -> {
-                            _uiState.update {
-                                it.copy(errorMessage = app.getString(R.string.approvals_resolved_conflict))
-                            }
+                            // After the reload, which clears the message when it succeeds.
                             fetchApprovalsInternal(showLoadingIfEmpty = false)
+                            _uiState.update {
+                                it.copy(
+                                    openApprovalId = it.openApprovalId.takeUnless { id -> id == item.id },
+                                    errorMessage = app.getString(R.string.approvals_resolved_conflict),
+                                )
+                            }
                         }
                         else -> {
                             _uiState.update { it.copy(errorMessage = formatGeneralError(result.error)) }

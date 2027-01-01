@@ -71,7 +71,13 @@ import kotlin.coroutines.resumeWithException
 
 interface KoineApi {
     suspend fun fetchApprovals(): ApiResult<List<ApprovalItem>>
-    suspend fun decideApproval(id: String, approved: Boolean, reason: String? = null): ApiResult<Unit>
+    suspend fun decideApproval(
+        id: String,
+        approved: Boolean,
+        reason: String? = null,
+        whole: Boolean = false,
+        answers: Map<String, String> = emptyMap(),
+    ): ApiResult<Unit>
     suspend fun fetchConversationsActivity(): ApiResult<ConversationsActivityResponse>
     suspend fun fetchGroups(): ApiResult<List<GroupInfo>>
     suspend fun fetchNamespaces(): ApiResult<List<NamespaceRecord>>
@@ -301,10 +307,17 @@ class KoineHttpClient(
         id: String,
         approved: Boolean,
         reason: String?,
+        whole: Boolean,
+        answers: Map<String, String>,
     ): ApiResult<Unit> {
         val trimmedReason = reason?.trim()?.takeIf { it.isNotEmpty() }?.let { truncateUtf8(it, MAX_REASON_BYTES) }
         val payload = KoineJson.encodeToString(
-            ApprovalDecisionRequest(approved = approved, reason = trimmedReason),
+            ApprovalDecisionRequest(
+                approved = approved,
+                reason = trimmedReason,
+                whole = approved && whole,
+                answers = if (approved) answers else emptyMap(),
+            ),
         )
         val encodedId = URLEncoder.encode(id, StandardCharsets.UTF_8.name())
 

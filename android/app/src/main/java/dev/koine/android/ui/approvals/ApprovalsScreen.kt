@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -75,6 +77,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.koine.android.R
+import dev.koine.android.data.approvals.ApprovalKind
+import dev.koine.android.data.approvals.ApprovalLogic
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.ChatTarget
@@ -109,6 +113,7 @@ fun ApprovalsScreen(
     onApprove: (ApprovalItem) -> Unit,
     onDeny: (ApprovalItem, String?) -> Unit,
     onDismissError: () -> Unit,
+    onReview: (ApprovalItem) -> Unit = {},
     waitingAlerts: List<WaitingAlert> = emptyList(),
     unansweredConfirmations: List<UnansweredConfirmation> = emptyList(),
     retryingUnansweredIds: Set<String> = emptySet(),
@@ -292,6 +297,7 @@ fun ApprovalsScreen(
                         isDeciding = item.approval.id in decidingIds,
                         onApprove = { onApprove(item.approval) },
                         onRequestDeny = { pendingDenyTarget = item.approval },
+                        onReview = { onReview(item.approval) },
                     )
                 }
             }
@@ -376,6 +382,7 @@ fun ApprovalCard(
     onApprove: () -> Unit,
     onRequestDeny: () -> Unit,
     modifier: Modifier = Modifier,
+    onReview: () -> Unit = {},
 ) {
     val colors = KoineTheme.colors
     val haptic = LocalHapticFeedback.current
@@ -383,8 +390,9 @@ fun ApprovalCard(
     val item = display.approval
     val remainingSec = computeRemainingSeconds(item.expiresAt, nowEpochMs)
     val isExpired = remainingSec != null && remainingSec <= 0L
-    val isUrgent = remainingSec != null && remainingSec in 1L..20L
-    val isWarn = remainingSec != null && remainingSec in 21L..60L
+    val isUrgent = item.askedAt == null && remainingSec != null && remainingSec in 1L..20L
+    val kind = ApprovalLogic.kindOf(item)
+    val needsReview = ApprovalLogic.needsReview(item)
     var copiedFeedback by remember { mutableStateOf(false) }
 
     LaunchedEffect(copiedFeedback) {
@@ -459,12 +467,7 @@ fun ApprovalCard(
 
                 Spacer(Modifier.width(8.dp))
 
-                CountdownBadge(
-                    remainingSeconds = remainingSec,
-                    isExpired = isExpired,
-                    isWarn = isWarn,
-                    isUrgent = isUrgent,
-                )
+                ApprovalClock(item, nowEpochMs)
             }
 
             // Working directory (full path visible)
@@ -520,13 +523,13 @@ fun ApprovalCard(
                             modifier = Modifier.size(15.dp),
                         )
                         Text(
-                            text = item.tool.ifBlank { stringResource(R.string.approvals_command_label) },
+                            text = approvalToolLabel(item),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.mutedForeground,
                         )
                     }
 
-                    IconButton(
+                    if (!needsReview) IconButton(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             clipboard.setPrimaryClip(ClipData.newPlainText("koine-command", item.summary))
@@ -546,8 +549,11 @@ fun ApprovalCard(
 
                 Text(
                     text = item.summary,
-                    style = KoineCodeStyle,
+                    style = if (kind == ApprovalKind.Command) KoineCodeStyle else MaterialTheme.typography.titleMedium,
                     color = colors.codeForeground,
+                    // Its own screen shows the rest; here only what it is about.
+                    maxLines = if (needsReview) 6 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(end = 6.dp),
                 )
             }
@@ -574,6 +580,41 @@ fun ApprovalCard(
                         otherCount,
                     ),
                     isDanger = false,
+                )
+            }
+
+            if (needsReview) {
+                Button(
+                    onClick = onReview,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brand,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("review_btn_${item.id}"),
+                ) {
+                    Text(
+                        text = stringResource(
+                            when (kind) {
+                                ApprovalKind.Plan -> R.string.approvals_plan_read
+                                ApprovalKind.Question -> R.string.approvals_question_answer
+                                ApprovalKind.Command -> R.string.approvals_command_read
+                            },
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                return@Column
+            }
+
+            if (ApprovalLogic.waitsInTerminal(item)) {
+                Text(
+                    text = stringResource(R.string.approvals_also_in_terminal),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.mutedForeground,
                 )
             }
 
@@ -666,13 +707,55 @@ fun ApprovalCard(
     }
 }
 
+/** What is asked, in words: Claude Code names its plans and questions as tools. */
 @Composable
-private fun CountdownBadge(
-    remainingSeconds: Long?,
-    isExpired: Boolean,
-    isWarn: Boolean,
-    isUrgent: Boolean,
-) {
+internal fun approvalToolLabel(item: ApprovalItem): String = when (ApprovalLogic.kindOf(item)) {
+    ApprovalKind.Plan -> stringResource(R.string.approvals_tool_plan)
+    ApprovalKind.Question -> stringResource(R.string.approvals_tool_question)
+    ApprovalKind.Command -> item.tool.ifBlank { stringResource(R.string.approvals_command_label) }
+}
+
+internal fun denyLabel(kind: ApprovalKind): Int = when (kind) {
+    ApprovalKind.Plan -> R.string.approvals_plan_deny
+    ApprovalKind.Question -> R.string.approvals_question_deny
+    ApprovalKind.Command -> R.string.approvals_deny
+}
+
+/** "12 min", "1 h 5 min", or "now". */
+@Composable
+internal fun shortAge(minutes: Long): String = when {
+    minutes < 1 -> stringResource(R.string.approvals_age_now)
+    minutes < 60 -> stringResource(R.string.approvals_age_minutes, minutes)
+    else -> stringResource(R.string.approvals_age_hours, minutes / 60, minutes % 60)
+}
+
+/** Since when it asks, if it also waits in its terminal; the others, how long is left. */
+@Composable
+internal fun ApprovalClock(item: ApprovalItem, nowMs: Long) {
+    val minutes = ApprovalLogic.minutesSinceAsked(item, nowMs)
+    if (minutes == null) {
+        CountdownBadge(computeRemainingSeconds(item.expiresAt, nowMs))
+        return
+    }
+    val colors = KoineTheme.colors
+    val age = shortAge(minutes)
+    ClockBadge(
+        text = if (minutes < 1) age else stringResource(R.string.approvals_asked_ago, age),
+        description = if (minutes < 1) {
+            stringResource(R.string.approvals_asked_now_cd)
+        } else {
+            stringResource(R.string.approvals_asked_ago_cd, age)
+        },
+        background = colors.cardSubtle,
+        ink = colors.mutedForeground,
+    )
+}
+
+@Composable
+private fun CountdownBadge(remainingSeconds: Long?) {
+    val isExpired = remainingSeconds != null && remainingSeconds <= 0L
+    val isUrgent = remainingSeconds != null && remainingSeconds in 1L..20L
+    val isWarn = remainingSeconds != null && remainingSeconds in 21L..60L
     val colors = KoineTheme.colors
     val bg = when {
         isExpired || isUrgent -> colors.dangerSoft
@@ -694,11 +777,15 @@ private fun CountdownBadge(
     } else {
         stringResource(R.string.approvals_expires_in, text)
     }
+    ClockBadge(text = text, description = cd, background = bg, ink = ink)
+}
 
+@Composable
+private fun ClockBadge(text: String, description: String, background: Color, ink: Color) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = bg,
-        modifier = Modifier.semantics { contentDescription = cd },
+        color = background,
+        modifier = Modifier.semantics { contentDescription = description },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -721,7 +808,7 @@ private fun CountdownBadge(
 }
 
 @Composable
-private fun WarningBox(
+internal fun WarningBox(
     title: String?,
     body: String,
     isDanger: Boolean,
@@ -767,8 +854,9 @@ private fun WarningBox(
 }
 
 @Composable
-private fun DenyReasonDialog(
+internal fun DenyReasonDialog(
     otherPendingInOpenCode: Int,
+    kind: ApprovalKind = ApprovalKind.Command,
     onDismiss: () -> Unit,
     onConfirm: (String?) -> Unit,
 ) {
@@ -780,7 +868,17 @@ private fun DenyReasonDialog(
         containerColor = colors.cardSubtle,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurface,
-        title = { Text(stringResource(R.string.approvals_deny_dialog_title)) },
+        title = {
+            Text(
+                stringResource(
+                    when (kind) {
+                        ApprovalKind.Plan -> R.string.approvals_plan_deny_title
+                        ApprovalKind.Question -> R.string.approvals_question_deny_title
+                        ApprovalKind.Command -> R.string.approvals_deny_dialog_title
+                    },
+                ),
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (otherPendingInOpenCode > 0) {
@@ -797,8 +895,22 @@ private fun DenyReasonDialog(
                 OutlinedTextField(
                     value = reason,
                     onValueChange = { reason = it.take(512) },
-                    label = { Text(stringResource(R.string.approvals_deny_reason_label)) },
-                    placeholder = { Text(stringResource(R.string.approvals_deny_reason_placeholder)) },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (kind == ApprovalKind.Plan) {
+                                    R.string.approvals_plan_deny_reason_label
+                                } else {
+                                    R.string.approvals_deny_reason_label
+                                },
+                            ),
+                        )
+                    },
+                    placeholder = if (kind == ApprovalKind.Command) {
+                        { Text(stringResource(R.string.approvals_deny_reason_placeholder)) }
+                    } else {
+                        null
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("deny_reason_input"),
@@ -816,7 +928,7 @@ private fun DenyReasonDialog(
                     contentColor = MaterialTheme.colorScheme.onError,
                 ),
             ) {
-                Text(stringResource(R.string.approvals_deny_confirm))
+                Text(stringResource(if (kind == ApprovalKind.Command) R.string.approvals_deny_confirm else denyLabel(kind)))
             }
         },
         dismissButton = {

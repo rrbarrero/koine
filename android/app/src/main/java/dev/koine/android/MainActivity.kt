@@ -52,6 +52,7 @@ import dev.koine.android.data.launch.AgentTerminalLogic
 import dev.koine.android.data.launch.TerminalAvailability
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.push.KoineNotificationHelper
+import dev.koine.android.ui.approvals.ApprovalReviewScreen
 import dev.koine.android.ui.AppScreen
 import dev.koine.android.ui.AppViewModel
 import dev.koine.android.ui.MainShell
@@ -228,7 +229,24 @@ class MainActivity : FragmentActivity() {
                     }
 
                     AppScreen.Main -> {
-                        if (state.showDevicesScreen) {
+                        val reviewed = state.openApprovalId?.let { id -> state.approvals.find { it.id == id } }
+                        if (reviewed != null) {
+                            BackHandler { viewModel.closeApproval() }
+                            val card = state.cards[reviewed.agent]
+                            ApprovalReviewScreen(
+                                item = reviewed,
+                                agentName = card?.displayName ?: reviewed.agent.substringAfter(':', reviewed.agent),
+                                machineLabel = card?.host?.let { state.hostLabels[it]?.ifBlank { null } ?: it },
+                                choices = state.approvalChoices[reviewed.id].orEmpty(),
+                                isDeciding = reviewed.id in state.decidingIds,
+                                errorMessage = state.errorMessage,
+                                onBack = viewModel::closeApproval,
+                                onApprove = { viewModel.approveReviewed(reviewed) },
+                                onDeny = { viewModel.deny(reviewed, it) },
+                                onToggleOption = { q, label -> viewModel.toggleApprovalOption(reviewed, q, label) },
+                                onWriteAnswer = { q, text -> viewModel.writeApprovalAnswer(reviewed, q, text) },
+                            )
+                        } else if (state.showDevicesScreen) {
                             BackHandler { viewModel.closeDevices() }
                             DevicesScreen(
                                 devices = state.devices,
@@ -504,6 +522,7 @@ class MainActivity : FragmentActivity() {
                                     onSelectTab = viewModel::selectTab,
                                     onRefreshApprovals = viewModel::refreshApprovals,
                                     onApprove = viewModel::approve,
+                                    onReviewApproval = viewModel::openApproval,
                                     onDeny = viewModel::deny,
                                     onDismissError = viewModel::dismissError,
                                     onRefreshChats = viewModel::refreshChatsList,
@@ -627,6 +646,10 @@ class MainActivity : FragmentActivity() {
                 viewModel.queueOpenChat(ChatTarget.Group(chatId, ns, name), initialDraft = draftText)
             }
             tab == "approvals" -> {
+                intent.getStringExtra(KoineNotificationHelper.EXTRA_APPROVAL_ID)?.let { id ->
+                    viewModel.queueOpenApprovalFromNotification(id)
+                    return
+                }
                 val focusUnanswered = intent.getStringExtra(KoineNotificationHelper.EXTRA_FOCUS_SECTION) == "unanswered"
                 viewModel.queueSelectTabFromNotification(
                     dev.koine.android.ui.MainTab.Approvals,

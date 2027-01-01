@@ -14,6 +14,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import dev.koine.android.MainActivity
 import dev.koine.android.R
+import dev.koine.android.data.approvals.ApprovalKind
+import dev.koine.android.data.approvals.ApprovalLogic
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.model.Proposal
 import dev.koine.android.data.model.UnansweredConfirmation
@@ -29,6 +31,7 @@ object KoineNotificationHelper {
     const val CHANNEL_UNANSWERED = "koine_unanswered"
     const val EXTRA_OPEN_TAB = "koine_open_tab"
     const val EXTRA_FOCUS_SECTION = "koine_focus_section"
+    const val EXTRA_APPROVAL_ID = "koine_approval_id"
     const val EXTRA_CHAT_TYPE = "koine_chat_type"
     const val EXTRA_CHAT_ID = "koine_chat_id"
     const val EXTRA_CHAT_NS = "koine_chat_ns"
@@ -111,6 +114,7 @@ object KoineNotificationHelper {
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(EXTRA_OPEN_TAB, "approvals")
+                putExtra(EXTRA_APPROVAL_ID, approval.id)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -125,22 +129,45 @@ object KoineNotificationHelper {
 
         val agentName = approval.agent.substringAfter(':', approval.agent)
         val canApprove = canApproveFromNotification(approval)
-        val contentText = buildApprovalCollapsedText(
-            approval = approval,
-            canApprove = canApprove,
-            truncatedLabel = context.getString(R.string.notif_approval_truncated),
-            tooLongLabel = context.getString(R.string.notif_approval_too_long),
+        val kind = ApprovalLogic.kindOf(approval)
+        // The title already says it is a plan or a question: not the tool's own name.
+        val worded = if (kind == ApprovalKind.Command) approval else approval.copy(tool = "")
+        val openLabel = context.getString(
+            when (kind) {
+                ApprovalKind.Plan -> R.string.notif_approval_read_plan
+                ApprovalKind.Question -> R.string.notif_approval_answer
+                ApprovalKind.Command -> R.string.notif_approval_too_long
+            },
         )
+        val contentText = if (kind == ApprovalKind.Command) {
+            buildApprovalCollapsedText(
+                approval = worded,
+                canApprove = canApprove,
+                truncatedLabel = context.getString(R.string.notif_approval_truncated),
+                tooLongLabel = openLabel,
+            )
+        } else {
+            worded.summary.trim().replace('\n', ' ').take(MAX_NOTIF_TITLE_CHARS).ifEmpty { openLabel }
+        }
         val expandedText = buildApprovalExpandedText(
-            approval = approval,
+            approval = worded,
             canApprove = canApprove,
             truncatedLabel = context.getString(R.string.notif_approval_truncated),
-            tooLongLabel = context.getString(R.string.notif_approval_too_long),
+            tooLongLabel = openLabel,
         )
 
         val builder = NotificationCompat.Builder(context, CHANNEL_APPROVALS)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(context.getString(R.string.notif_approval_title, agentName))
+            .setContentTitle(
+                context.getString(
+                    when (kind) {
+                        ApprovalKind.Plan -> R.string.notif_approval_plan_title
+                        ApprovalKind.Question -> R.string.notif_approval_question_title
+                        ApprovalKind.Command -> R.string.notif_approval_title
+                    },
+                    agentName,
+                ),
+            )
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(expandedText))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -160,7 +187,13 @@ object KoineNotificationHelper {
         builder.addAction(
             NotificationCompat.Action.Builder(
                 0,
-                context.getString(R.string.approvals_deny),
+                context.getString(
+                    when (kind) {
+                        ApprovalKind.Plan -> R.string.approvals_plan_deny
+                        ApprovalKind.Question -> R.string.approvals_question_deny
+                        ApprovalKind.Command -> R.string.approvals_deny
+                    },
+                ),
                 denyPending,
             )
                 .setAuthenticationRequired(true)
@@ -503,6 +536,7 @@ object KoineNotificationHelper {
     internal const val MAX_NOTIF_APPROVE_COMMAND_LINES = 4
     internal const val MAX_NOTIF_APPROVE_TOTAL_CHARS = 260
     internal const val MAX_NOTIF_APPROVE_TOTAL_LINES = 6
+    private const val MAX_NOTIF_TITLE_CHARS = 200
 
     /**
      * Never allow approving from a notification unless the entire command fits cleanly
@@ -510,6 +544,8 @@ object KoineNotificationHelper {
      */
     fun canApproveFromNotification(approval: ApprovalItem): Boolean {
         if (approval.truncated) return false
+        // A plan, a long command or a question is read and answered in the app.
+        if (ApprovalLogic.needsReview(approval)) return false
         val command = approval.summary.trim()
         if (command.isEmpty()) return false
         val commandLines = command.lines()

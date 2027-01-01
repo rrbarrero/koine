@@ -75,7 +75,10 @@ import dev.koine.android.data.chats.ChatListRow
 import dev.koine.android.data.chats.ChatLogic
 import dev.koine.android.data.model.AgentCard
 import dev.koine.android.data.model.AgentConversationSummary
+import dev.koine.android.data.approvals.ApprovalKind
+import dev.koine.android.data.approvals.ApprovalLogic
 import dev.koine.android.data.model.ApprovalItem
+import dev.koine.android.ui.approvals.shortAge
 import dev.koine.android.data.model.ChatTarget
 import dev.koine.android.data.model.GroupConversationSummary
 import dev.koine.android.data.model.GroupInfo
@@ -688,7 +691,7 @@ private fun ChatRowCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val rightTime = if (isWaiting) {
-                        formatApprovalCountdown(row.waitingApproval!!.expiresAt, nowMs)
+                        approvalRowTime(row.waitingApproval!!, nowMs)
                     } else {
                         formatShortTimestamp(row.lastAt, nowMs)
                     }
@@ -758,6 +761,11 @@ private fun buildChatSecondLine(row: ChatListRow): String {
     val approval = row.waitingApproval
     if (approval != null) {
         val summary = ChatLogic.previewText(approval.summary).ifBlank { approval.summary }
+        when (ApprovalLogic.kindOf(approval)) {
+            ApprovalKind.Plan -> return stringResource(R.string.chats_waiting_plan, summary)
+            ApprovalKind.Question -> return stringResource(R.string.chats_waiting_question, summary)
+            ApprovalKind.Command -> Unit
+        }
         return if (approval.tool.isNotBlank()) {
             stringResource(R.string.chats_waiting_line, approval.tool, summary)
         } else {
@@ -875,6 +883,12 @@ internal fun computeScrollAnchorAfterReorder(
     }
     return null
 }
+
+/** How long ago it was asked if it also waits in its terminal; if not, how long is left. */
+@Composable
+private fun approvalRowTime(approval: ApprovalItem, nowMs: Long): String =
+    ApprovalLogic.minutesSinceAsked(approval, nowMs)?.let { shortAge(it) }
+        ?: formatApprovalCountdown(approval.expiresAt, nowMs)
 
 internal fun formatApprovalCountdown(expiresAtIso: String, nowMs: Long = System.currentTimeMillis()): String {
     val expMs = runCatching { Instant.parse(expiresAtIso).toEpochMilli() }.getOrNull() ?: return ""
