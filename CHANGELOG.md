@@ -6,6 +6,21 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Android app 0.12.0: a session's terminal inside the app, and the files of
+  the bus, to delete them.
+
+### Changed
+
+- An alias given with `--alias` or `KOINE_ALIAS` that another agent has is
+  not used: the agent starts with another word and says so in its log, as
+  with a saved one. Two agents with one alias could not be written to by it.
+- Panel: the terminal fills a phone on its side too, and with the keyboard
+  open it leaves the room to the last lines and the keys.
+- `koine update` tells of a koine in use that does not run, such as a
+  download cut short. `--unify` leaves it as it is.
+
 ## [0.37.0] - 2027-01-01
 
 ### Added

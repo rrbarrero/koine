@@ -15,8 +15,8 @@ use std::process::{Command, Stdio};
 pub struct Other {
     /// As it is named.
     pub path: PathBuf,
-    /// What `--version` says.
-    pub version: String,
+    /// What `--version` says; `None`: it does not run.
+    pub version: Option<String>,
     /// Who uses it, in words.
     pub by: Vec<String>,
 }
@@ -136,8 +136,17 @@ fn is_program(path: &Path) -> bool {
     meta.is_file() && runs
 }
 
-/// The version `path` says, if what it says is koine's.
-fn version(path: &Path) -> Option<String> {
+/// What a program called koine says of itself.
+#[derive(Debug, PartialEq, Eq)]
+enum Said {
+    Version(String),
+    /// It runs, and is something else.
+    NotKoine,
+    /// It does not run: cut short, or for another machine.
+    Broken,
+}
+
+fn version(path: &Path) -> Said {
     match Command::new(path)
         .arg("--version")
         .stdin(Stdio::null())
@@ -147,12 +156,23 @@ fn version(path: &Path) -> Option<String> {
         Ok(o) if o.status.success() => {
             let text = String::from_utf8_lossy(&o.stdout);
             let mut words = text.split_whitespace();
-            (words.next() == Some("koine"))
-                .then(|| words.next().map(str::to_owned))
-                .flatten()
+            match (words.next(), words.next()) {
+                (Some("koine"), Some(version)) => Said::Version(version.to_owned()),
+                _ => Said::NotKoine,
+            }
         }
-        _ => None,
+        // Every koine knows `--version`: a script that refuses it is another.
+        // A binary that cannot run is handed to the shell by the system, so
+        // it fails with a code like any other.
+        _ if is_script(path) => Said::NotKoine,
+        _ => Said::Broken,
     }
+}
+
+fn is_script(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = [0; 2];
+    std::fs::File::open(path).is_ok_and(|mut f| f.read_exact(&mut start).is_ok()) && start == *b"#!"
 }
 
 /// The koine files in use here that are not `this` one (a link to it is
@@ -218,11 +238,12 @@ fn others_with(home: &Path, this: &Path, running: Vec<PathBuf>) -> Vec<Other> {
     }
     by.into_values()
         .filter_map(|(path, by)| {
-            Some(Other {
-                version: version(&path)?,
-                path,
-                by,
-            })
+            let version = match version(&path) {
+                Said::Version(v) => Some(v),
+                Said::Broken => None,
+                Said::NotKoine => return None,
+            };
+            Some(Other { version, path, by })
         })
         .collect()
 }
@@ -256,13 +277,19 @@ pub fn tell(
             out,
             "  {} {}: {}",
             shown(&o.path, home),
-            o.version,
+            o.version.as_deref().unwrap_or("(does not run)"),
             o.by.join(", ")
         )?;
     }
+    if others.iter().all(|o| o.version.is_none()) {
+        return writeln!(
+            out,
+            "What does not run is left as it is: delete it, or have what names it run this one."
+        );
+    }
     writeln!(
         out,
-        "`koine update --unify` makes each a link to this one, keeping the old file beside it as <file>.<version>. \
+        "`koine update --unify` makes each that runs a link to this one, keeping the old file beside it as <file>.<version>. \
          Then restart what runs it (the launcher: `systemctl --user restart koine-launcher` on Linux)."
     )
 }
@@ -278,11 +305,15 @@ pub fn unify(
     let target = std::fs::canonicalize(this)?;
     let mut failed = 0;
     for o in others {
-        let keep = PathBuf::from(format!(
-            "{}.{}",
-            o.path.display(),
-            o.version.replace(' ', "-")
-        ));
+        let Some(version) = &o.version else {
+            writeln!(
+                out,
+                "{} left as it was: it does not run, so it may not be koine",
+                shown(&o.path, home)
+            )?;
+            continue;
+        };
+        let keep = PathBuf::from(format!("{}.{version}", o.path.display()));
         let done = (|| -> anyhow::Result<()> {
             anyhow::ensure!(is_program(&o.path), "it is not a program");
             anyhow::ensure!(!keep.exists(), "{} is already there", shown(&keep, home));
@@ -382,7 +413,7 @@ mod tests {
         let found = others_with(&home, &good, Vec::new());
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].path, old);
-        assert_eq!(found[0].version, "0.28.0");
+        assert_eq!(found[0].version.as_deref(), Some("0.28.0"));
         assert_eq!(
             found[0].by,
             [
@@ -412,8 +443,8 @@ mod tests {
         unify(&found, &good, &home, &mut done).unwrap();
         assert_eq!(std::fs::canonicalize(&old).unwrap(), good, "now a link");
         assert_eq!(
-            version(&home.join(".cargo/bin/koine.0.28.0")).as_deref(),
-            Some("0.28.0"),
+            version(&home.join(".cargo/bin/koine.0.28.0")),
+            Said::Version("0.28.0".into()),
             "the old one kept"
         );
         assert!(
@@ -467,11 +498,48 @@ mod tests {
 
         let told = Other {
             path: folder.clone(),
-            version: "0.1.0".into(),
+            version: Some("0.1.0".into()),
             by: Vec::new(),
         };
         assert!(unify(&[told], &good, &home, &mut Vec::new()).is_err());
         assert!(folder.is_dir(), "left as it was");
         assert!(!folder.with_file_name("koine.0.1.0").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_koine_that_does_not_run_is_told_and_left() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let put = |name: &str, bytes: &[u8]| {
+            let path = home.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let good = put(".local/bin/koine", b"#!/bin/sh\necho 'koine 0.38.0 (a)'\n");
+        // A download cut short, and another program that has no --version.
+        let cut = put(".cargo/bin/koine", b"\x7fELF\x02\x01\x01");
+        let another = put("tools/koine", b"#!/bin/sh\nexit 2\n");
+        put(
+            ".claude.json",
+            format!(r#"{{"a":"{}","b":"{}"}}"#, cut.display(), another.display()).as_bytes(),
+        );
+        let found = others_with(&home, &good, Vec::new());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((&found[0].path, &found[0].version), (&cut, &None));
+        let mut said = Vec::new();
+        tell(&found, &good, &home, &mut said).unwrap();
+        unify(&found, &good, &home, &mut said).unwrap();
+        let said = String::from_utf8(said).unwrap();
+        assert!(
+            said.contains("~/.cargo/bin/koine (does not run): Claude"),
+            "{said}"
+        );
+        assert!(!said.contains("--unify"), "{said}");
+        assert!(said.contains("left as it was"), "{said}");
+        assert_eq!(std::fs::read(&cut).unwrap(), b"\x7fELF\x02\x01\x01");
     }
 }
