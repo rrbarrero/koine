@@ -3399,6 +3399,16 @@ function fileItem(f) {
 // Deletes `list` from the bus, once confirmed: there is no way back.
 async function deleteFiles(list) {
   const one = list.length === 1;
+  if (list.some((f) => f.in_task === undefined)) {
+    // A message does not say which are the work of a task.
+    try {
+      const all = new Map((await api("GET", "/api/v1/admin/attachments")).files.map((f) => [f.key, f]));
+      list = list.map((f) => ({ ...f, in_task: Boolean(all.get(f.key)?.in_task) }));
+    } catch (e) {
+      if (e.status !== 401) flash(`Could not delete: ${e.message}`, true);
+      return;
+    }
+  }
   const inTask = list.filter((f) => f.in_task).length;
   const sure = await ask(one ? "Delete this file?" : `Delete ${list.length} files?`,
     `Nobody will be able to download ${one ? "it" : "them"} again. Copies already downloaded stay on their machines: delete those there.${
@@ -3408,9 +3418,13 @@ async function deleteFiles(list) {
       list.length > 5 ? el("li", { class: "text-muted-foreground", text: `and ${list.length - 5} more` }) : null));
   if (!sure) return;
   try {
-    const r = await api("POST", "/api/v1/admin/attachments/delete", { keys: list.map((f) => f.key) });
-    const left = new Set(r.failed);
-    markDeleted(new Set(list.map((f) => f.key).filter((key) => !left.has(key))));
+    const left = new Set();
+    // In parts: koined takes a request of up to 1 MiB.
+    for (let at = 0; at < list.length; at += 500) {
+      const keys = list.slice(at, at + 500).map((f) => f.key);
+      for (const key of (await api("POST", "/api/v1/admin/attachments/delete", { keys })).failed) left.add(key);
+      markDeleted(new Set(keys.filter((key) => !left.has(key))));
+    }
     if (left.size) flash(`${plural(left.size, "file")} could not be deleted. Try again.`, true);
     else flash(one ? "File deleted." : `${list.length} files deleted.`);
   } catch (e) {
