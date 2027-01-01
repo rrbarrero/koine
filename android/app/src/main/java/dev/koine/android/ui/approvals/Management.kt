@@ -40,6 +40,7 @@ import dev.koine.android.data.approvals.ManagementLogic
 import dev.koine.android.data.approvals.UnseenRequests
 import dev.koine.android.data.model.ApprovalItem
 import dev.koine.android.data.waiting.WaitingLogic
+import dev.koine.android.ui.components.koineSwitchColors
 import dev.koine.android.ui.theme.KoineCodeSmallStyle
 import dev.koine.android.ui.theme.KoineTheme
 
@@ -115,7 +116,7 @@ fun ManagementSwitch(agent: String, kind: String, availability: ManagementAvaila
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
-                Switch(checked = on, onCheckedChange = null, enabled = enabled)
+                Switch(checked = on, onCheckedChange = null, enabled = enabled, colors = koineSwitchColors())
             }
             if (missing) {
                 SelectionContainer { Text("koine configure claude --approvals-hook", style = KoineCodeSmallStyle) }

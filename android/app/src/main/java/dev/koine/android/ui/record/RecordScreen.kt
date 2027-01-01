@@ -162,6 +162,21 @@ fun RecordScreen(
                     }
                 }
             }
+            // Above the list: it may hold 2,000 rows.
+            if (state.error != null) item(key = "error") { Note(state.error, error = true) }
+            items(state.readers, key = { "reader_${it.agent}" }) { reader ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.record_reader, nameOf(reader.agent, cards), WaitingLogic.formatSince(reader.since)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { actions.onRemoveReader(reader.agent) }, enabled = !state.busy) {
+                        Text(stringResource(R.string.record_reader_remove))
+                    }
+                }
+            }
             items(rows, key = { it.first.id }) { row ->
                 val id = row.first.id
                 RowCard(row, cards, hostLabels, open = id in unfolded, busy = state.busy, actions) {
@@ -180,21 +195,7 @@ fun RecordScreen(
                 record.lastClear != null && !filter.period.cleared -> R.string.record_none_cleared
                 else -> R.string.record_none
             }
-            if (state.error != null) item(key = "error") { Note(state.error, error = true) }
             if (empty != null) item(key = "empty") { Note(stringResource(empty)) }
-            items(state.readers, key = { "reader_${it.agent}" }) { reader ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = stringResource(R.string.record_reader, nameOf(reader.agent, cards), WaitingLogic.formatSince(reader.since)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { actions.onRemoveReader(reader.agent) }, enabled = !state.busy) {
-                        Text(stringResource(R.string.record_reader_remove))
-                    }
-                }
-            }
         }
     }
     state.send?.let { SendDialog(it, cards, actions) }

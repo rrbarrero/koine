@@ -17,6 +17,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.koine.android.R
@@ -197,8 +199,11 @@ class Android0110SessionsRecordTest {
         showRecord()
         capture("record_light")
         composeRule.onNodeWithTag("record_done_r3").assertDoesNotExist()
-        composeRule.onNodeWithTag("record_done_r1").performClick()
+        // Who can read it is above the list, whatever its length.
+        composeRule.onNodeWithText(text(R.string.record_reader_remove)).assertIsDisplayed()
+        composeRule.onNodeWithTag("record_done_r1").performScrollTo().performClick()
         composeRule.onNodeWithTag("record_undo").performClick()
+        composeRule.onNodeWithTag("record_list").performScrollToIndex(0)
         composeRule.onNodeWithTag("record_clear").performClick()
         composeRule.onNodeWithTag("record_send").performClick()
         capture("record_send_light")

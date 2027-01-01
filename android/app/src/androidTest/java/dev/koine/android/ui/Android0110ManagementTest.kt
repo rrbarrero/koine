@@ -66,6 +66,7 @@ class Android0110ManagementTest {
     @Test
     fun itMovesOnlyOnceKoinedHasConfirmedIt() {
         show()
+        capture("management_off_light")
         toggle.assertIsOff().performClick()
         assertEquals(listOf("$agent true"), calls)
         toggle.assertIsOff()

@@ -32,6 +32,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.koine.android.R
 import dev.koine.android.ui.speech.ReadAloud
+import dev.koine.android.ui.components.koineSwitchColors
 import dev.koine.android.ui.theme.KoineTheme
 
 @Composable
@@ -118,6 +119,7 @@ fun SettingsScreen(
                             checked = showOfflineAgents,
                             onCheckedChange = onToggleShowOfflineAgents,
                             modifier = Modifier.testTag("settings_show_offline_switch"),
+                            colors = koineSwitchColors(),
                         )
                     }
                 }
