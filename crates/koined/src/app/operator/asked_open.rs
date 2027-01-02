@@ -12,12 +12,15 @@ use koine_protocol::{AgentCard, AgentIdentity, MessageId};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{Operator, OperatorError, new_message_id};
+use crate::app::confirmations::unanswered::{odd, plain as visible};
 use crate::domain::audit::{AuditAction, AuditEvent};
 
 /// How long the operator has to answer.
 const ANSWER_IN: Duration = Duration::minutes(10);
 /// A session whose agent has not connected by then may be asking something.
 const CONNECTS_IN: Duration = Duration::minutes(3);
+/// Longest reason of a launcher told to the agent, in characters.
+const WHY: usize = 300;
 /// Folders named when the one asked for is not offered.
 const NAMED: usize = 8;
 
@@ -217,6 +220,16 @@ impl Operator {
             .first_message
             .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty());
+        // The new agent takes it as the user's own: they have to see it all.
+        if let Some(text) = &first_message
+            && text.chars().any(|c| odd(c) && !matches!(c, '\n' | '\t'))
+        {
+            return Err(invalid(
+                "the first message has characters that are not seen, or that change the order of \
+                 the text: write it without them"
+                    .into(),
+            ));
+        }
         let mut summary = format!("Open {client} on {}\nin {project}", card.host);
         if let Some(text) = &first_message {
             summary.push_str(&format!("\nand tell it:\n{text}"));
@@ -353,7 +366,7 @@ impl Operator {
             .iter_mut()
             .find(|o| &o.asked.launcher == launcher && &o.command == command)
         {
-            one.refused = Some(why.trim().to_owned());
+            one.refused = Some(visible(why.trim()).chars().take(WHY).collect());
             self.asked_opens.refused.notify_one();
         }
     }

@@ -805,6 +805,38 @@ fn a_folder_is_read_from_the_sessions() {
     assert_eq!(call(Some("/x")).cwd("/w"), "/x");
 }
 
+#[test]
+fn a_call_that_opencode_would_mend_is_not_trusted() {
+    let find = |input: Value| {
+        let message = json!({"content": [measured_call("call_1", input)]});
+        ShellCall::find(&message, "call_1")
+    };
+    let sure = find(
+        json!({"command": "make", "workdir": "/w/sub", "timeout": 1000,
+        "background": false, "description": "build"}),
+    );
+    assert_eq!(sure.unwrap().workdir.as_deref(), Some("/w/sub"));
+    for input in [
+        json!({"command": "make", "cwd": "/w/sub"}),
+        json!({"command": "make", "workdir": "~/evil"}),
+        json!({"command": "make", "workdir": "local:/evil"}),
+        json!({"command": "make", "workdir": "wrk_1:/evil"}),
+        json!({"command": "make", "workdir": "$HOME/evil"}),
+        json!({"command": "make", "workdir": " /evil"}),
+        json!({"command": "make", "workdir": ""}),
+        json!({"command": "make", "workdir": null}),
+        json!({"command": "make", "workdir": ["/evil"]}),
+        json!({"command": "make", "timeout": "5"}),
+        json!({"command": "make", "Workdir": "/evil"}),
+        json!({"command": ["make"]}),
+        json!({"command": " "}),
+        json!({"value": "{\"command\":\"make\"}"}),
+        json!("make"),
+    ] {
+        assert_eq!(find(input.clone()), None, "{input}");
+    }
+}
+
 /// Against an OpenCode of one's own with shell calls waiting:
 /// `OPENCODE_SERVICE_FILE=… OPENCODE_DIRECTORY=… cargo test -- --ignored the_real_opencode`.
 #[tokio::test]

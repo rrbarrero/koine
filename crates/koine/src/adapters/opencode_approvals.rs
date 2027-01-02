@@ -138,6 +138,17 @@ pub struct ShellCall {
     pub workdir: Option<String>,
 }
 
+/// Whether `folder` is read as it is written: no `~`, no variable, no other
+/// machine (`local:`, `wrk_…:`), nothing to trim.
+fn plain_folder(folder: &str) -> bool {
+    !folder.is_empty()
+        && folder == folder.trim()
+        && !folder.starts_with('~')
+        && !folder
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | '$' | '%' | '\\' | '"' | '\''))
+}
+
 impl ShellCall {
     /// The call `id` of a `message` of the service.
     pub fn find(message: &Value, id: &str) -> Option<Self> {
@@ -145,10 +156,22 @@ impl ShellCall {
         let input = &content
             .iter()
             .find(|part| part["type"] == "tool" && part["id"] == id)?["state"]["input"];
+        // It is what the model wrote, before OpenCode mends it: it takes
+        // `cwd` for `workdir` and reads `~`. Nothing is guessed.
+        let known = |(name, value): (&String, &Value)| match name.as_str() {
+            "command" | "description" => value.is_string(),
+            "workdir" => value.as_str().is_some_and(plain_folder),
+            "timeout" => value.is_u64(),
+            "background" => value.is_boolean(),
+            _ => false,
+        };
+        if !input.as_object()?.iter().all(known) {
+            return None;
+        }
         let text = |name: &str| input[name].as_str().map(str::to_owned);
         Some(Self {
             command: text("command").filter(|c| !c.trim().is_empty())?,
-            workdir: text("workdir").filter(|w| !w.is_empty()),
+            workdir: text("workdir"),
         })
     }
 

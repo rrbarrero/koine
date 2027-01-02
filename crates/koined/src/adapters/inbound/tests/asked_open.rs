@@ -171,7 +171,7 @@ async fn a_no_and_a_refusal_reach_who_asked() {
         from: order.to.clone().unwrap(),
         to: Some(order.from.clone()),
         in_reply_to: Some(order.id.clone()),
-        text: "Not done: tmux is missing".into(),
+        text: "Not done: tmux is\u{202e} missing\n".into(),
         launch: None,
         signature: None,
         ..order
@@ -233,4 +233,39 @@ async fn only_what_the_machine_offers_can_be_asked() {
     )
     .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_first_message_with_what_is_not_seen_is_refused() {
+    let w = World::new().await;
+    let ask = async |text: &str| {
+        let body = json!({"machine": "lenovo", "client": "claude", "folder": "prueba", "first_message": text});
+        let headers = [("authorization", w.bearer.as_str())];
+        let r = call(
+            &w.api.public,
+            "POST",
+            "/api/v1/sessions",
+            PEER,
+            &headers,
+            body,
+        )
+        .await;
+        r.status
+    };
+    for hidden in [
+        '\u{e0041}',
+        '\u{202e}',
+        '\u{200b}',
+        '\u{e0101}',
+        '\u{fe01}',
+        '\u{3164}',
+        '\r',
+        '\u{1b}',
+    ] {
+        let text = format!("Haz{hidden} la prueba");
+        assert_eq!(ask(&text).await, StatusCode::BAD_REQUEST, "{hidden:?}");
+    }
+    assert!(w.pending().await.is_empty());
+    let fine = "Haz la prueba:\n\t- así, ¿vale? \u{2764}\u{fe0f}";
+    assert_eq!(ask(fine).await, StatusCode::ACCEPTED);
 }
