@@ -5,7 +5,7 @@ use koine_protocol::AgentIdentity;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::sqlite::{backend, insert_audit, invalid, parse_ts, ts};
-use crate::domain::allow_rule::{AllowRule, MAX_RULES};
+use crate::domain::allow_rule::{AllowRule, Cover, MAX_RULES};
 use crate::domain::audit::AuditEvent;
 use crate::ports::StoreError;
 
@@ -14,11 +14,12 @@ CREATE TABLE allow_rules (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     agent         TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     prefix        TEXT NOT NULL,
+    exact         INTEGER NOT NULL,
     by            TEXT NOT NULL,
     created_at    TEXT NOT NULL,
     used          INTEGER NOT NULL DEFAULT 0,
     last_used_at  TEXT,
-    UNIQUE (agent, prefix)
+    UNIQUE (agent, prefix, exact)
 );
 ";
 
@@ -26,7 +27,7 @@ CREATE TABLE allow_rules (
 pub(super) fn list(c: &Connection) -> Result<Vec<AllowRule>, StoreError> {
     let mut stmt = c
         .prepare(
-            "SELECT id, agent, prefix, by, created_at, used, last_used_at
+            "SELECT id, agent, prefix, by, created_at, used, last_used_at, exact
              FROM allow_rules ORDER BY agent, id",
         )
         .map_err(backend)?;
@@ -36,6 +37,7 @@ pub(super) fn list(c: &Connection) -> Result<Vec<AllowRule>, StoreError> {
                 id: r.get(0)?,
                 agent: AgentIdentity::parse(&r.get::<_, String>(1)?).map_err(invalid)?,
                 prefix: r.get(2)?,
+                exact: r.get(7)?,
                 by: r.get(3)?,
                 created_at: parse_ts(&r.get::<_, String>(4)?)?,
                 used: r.get::<_, i64>(5)?.unsigned_abs(),
@@ -54,7 +56,7 @@ pub(super) fn list(c: &Connection) -> Result<Vec<AllowRule>, StoreError> {
 pub(super) fn add(
     c: &mut Connection,
     agent: &AgentIdentity,
-    prefix: &str,
+    cover: &Cover,
     audit: &AuditEvent,
 ) -> Result<(), StoreError> {
     let tx = c.transaction().map_err(backend)?;
@@ -68,8 +70,8 @@ pub(super) fn add(
     }
     let count: i64 = tx
         .query_row(
-            "SELECT COUNT(*) FROM allow_rules WHERE agent = ?1 AND prefix <> ?2",
-            params![id, prefix],
+            "SELECT COUNT(*) FROM allow_rules WHERE agent = ?1 AND NOT (prefix = ?2 AND exact = ?3)",
+            params![id, cover.prefix, cover.exact],
             |r| r.get(0),
         )
         .map_err(backend)?;
@@ -80,8 +82,8 @@ pub(super) fn add(
     }
     let added = tx
         .execute(
-            "INSERT OR IGNORE INTO allow_rules (agent, prefix, by, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, prefix, audit.actor, ts(audit.at)],
+            "INSERT OR IGNORE INTO allow_rules (agent, prefix, exact, by, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, cover.prefix, cover.exact, audit.actor, ts(audit.at)],
         )
         .map_err(backend)?;
     if added == 1 {

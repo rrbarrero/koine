@@ -150,7 +150,8 @@ pub struct Decision {
     /// The answer to each question, by the question.
     #[serde(default)]
     answers: BTreeMap<String, String>,
-    /// Approve also, from now on, the agent's commands that start like this.
+    /// Approve also, from now on, the agent's commands that start like this,
+    /// or this same whole command.
     #[serde(default)]
     always: Option<String>,
 }
@@ -161,8 +162,8 @@ pub struct RuleQuery {
     prefix: Option<String>,
 }
 
-/// `GET /api/v1/admin/approvals/{id}/rule`: the start to offer to approve
-/// always, or with `?prefix=`, whether that one covers the request.
+/// `GET /api/v1/admin/approvals/{id}/rule`: the rule to offer to approve
+/// always, or with `?prefix=`, the one that text makes.
 pub async fn rule_for(
     State(state): State<Arc<PublicState>>,
     Path(id): Path<MessageId>,
@@ -173,7 +174,9 @@ pub async fn rule_for(
         return admin_error(&e);
     }
     match state.operator.allow_rule_for(&id, query.prefix.as_deref()) {
-        Ok(Some(Ok(prefix))) => no_store(Json(json!({ "fits": true, "prefix": prefix }))),
+        Ok(Some(Ok(cover))) => no_store(Json(
+            json!({ "fits": true, "prefix": cover.prefix, "exact": cover.exact }),
+        )),
         Ok(Some(Err(why))) => no_store(Json(
             json!({ "fits": false, "why": why, "text": why.to_string() }),
         )),

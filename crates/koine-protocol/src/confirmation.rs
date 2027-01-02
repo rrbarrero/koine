@@ -330,11 +330,6 @@ pub fn runs_anything(name: &str) -> bool {
     is_runner(name)
 }
 
-/// Whether the program `name` does different things by its next word.
-pub fn has_actions(name: &str) -> bool {
-    WITH_ACTIONS.contains(&name)
-}
-
 /// Programs and subcommands whose effect goes past the project, or cannot
 /// be undone.
 const RISKY: &[&str] = &[

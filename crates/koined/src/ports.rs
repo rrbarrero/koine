@@ -372,13 +372,13 @@ pub trait Store: Send + Sync {
     ) -> Result<bool, StoreError>;
     /// The commands approved beforehand, by agent.
     fn allow_rules(&self) -> Result<Vec<crate::domain::allow_rule::AllowRule>, StoreError>;
-    /// Approves beforehand the commands of `agent` that start with `prefix`.
+    /// Approves beforehand the commands of `agent` that `cover` says.
     /// The same again changes nothing. `NotFound`: no such agent;
     /// `Conflict`: past the most allowed.
     fn add_allow_rule(
         &self,
         agent: &AgentIdentity,
-        prefix: &str,
+        cover: &crate::domain::allow_rule::Cover,
         audit: &AuditEvent,
     ) -> Result<(), StoreError>;
     /// Removes a rule; `false` if there was none.

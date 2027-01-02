@@ -1719,10 +1719,10 @@ impl Store for SqliteStore {
     fn add_allow_rule(
         &self,
         agent: &AgentIdentity,
-        prefix: &str,
+        cover: &crate::domain::allow_rule::Cover,
         audit: &AuditEvent,
     ) -> Result<(), StoreError> {
-        self.with(|c| sqlite_allow_rules::add(c, agent, prefix, audit))
+        self.with(|c| sqlite_allow_rules::add(c, agent, cover, audit))
     }
 
     fn remove_allow_rule(&self, id: i64, audit: &AuditEvent) -> Result<bool, StoreError> {

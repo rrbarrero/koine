@@ -502,10 +502,10 @@ impl Store for CountingStore {
     fn add_allow_rule(
         &self,
         agent: &koine_protocol::AgentIdentity,
-        prefix: &str,
+        cover: &crate::domain::allow_rule::Cover,
         audit: &crate::domain::audit::AuditEvent,
     ) -> Result<(), StoreError> {
-        self.inner.add_allow_rule(agent, prefix, audit)
+        self.inner.add_allow_rule(agent, cover, audit)
     }
     fn remove_allow_rule(
         &self,

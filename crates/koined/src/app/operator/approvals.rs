@@ -10,7 +10,7 @@ use koine_protocol::approval::{
 use koine_protocol::{AgentIdentity, MessageId};
 
 use super::{Operator, OperatorError};
-use crate::domain::allow_rule::{self, AllowRule, NotCovered};
+use crate::domain::allow_rule::{self, AllowRule, Cover, NotCovered};
 use crate::domain::approval::ApprovalStatus;
 use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::ports::StoreError;
@@ -22,11 +22,6 @@ fn identifier(value: &str) -> bool {
     !value.trim().is_empty()
         && value.len() <= MAX_IDENTIFIER
         && !value.chars().any(char::is_control)
-}
-
-/// A start with single spaces, as it is kept.
-fn normal(prefix: &str) -> String {
-    prefix.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// What became of a request just received.
@@ -170,11 +165,15 @@ impl Operator {
     /// Approves an open `request` if a rule covers it, and says which.
     fn approve_by_rule(&self, request: &ApprovalRequest) -> Result<Option<String>, OperatorError> {
         let Some(rule) = self.store.allow_rules()?.into_iter().find(|rule| {
-            rule.agent == request.agent && allow_rule::covers(&rule.prefix, request).is_ok()
+            rule.agent == request.agent && allow_rule::covers(&rule.prefix, rule.exact, request)
         }) else {
             return Ok(None);
         };
-        let by = format!("rule:{}", rule.prefix);
+        let by = if rule.exact {
+            "rule".to_owned()
+        } else {
+            format!("rule:{}", rule.prefix)
+        };
         if !self.decide_approval(&by, &request.id, true, None, Read::default())? {
             return Ok(None);
         }
@@ -189,45 +188,47 @@ impl Operator {
         Ok(self.store.allow_rules()?)
     }
 
-    /// The start to offer for an open request, or whether the one given
-    /// covers it. `None`: it is no longer open.
+    /// The rule to offer for an open request, or the one that `text` makes. `None`: it is no longer open.
     #[allow(clippy::type_complexity)]
     pub fn allow_rule_for(
         &self,
         id: &MessageId,
-        prefix: Option<&str>,
-    ) -> Result<Option<Result<String, NotCovered>>, OperatorError> {
+        text: Option<&str>,
+    ) -> Result<Option<Result<Cover, NotCovered>>, OperatorError> {
         let request = self.store.pending_approval(id, self.clock.now())?;
-        Ok(request.map(|request| match prefix {
+        Ok(request.map(|request| match text {
             None => allow_rule::suggest(&request),
-            Some(prefix) => {
-                let prefix = normal(prefix);
-                allow_rule::covers(&prefix, &request).map(|()| prefix)
-            }
+            Some(text) => allow_rule::make(text, &request),
         }))
     }
 
-    /// Approves the open request `id` and, from now on, every command of its
-    /// agent that starts with `prefix`; also those already waiting, whose
+    /// Approves the open request `id` and, from now on, the commands of its
+    /// agent that the rule made by `text` covers; also those already waiting, whose
     /// ids and approver it gives. `None`: it is no longer open.
     pub fn approve_always(
         &self,
         actor: &str,
         id: &MessageId,
-        prefix: &str,
+        text: &str,
     ) -> Result<Option<Vec<(MessageId, String)>>, OperatorError> {
         let now = self.clock.now();
         let Some(request) = self.store.pending_approval(id, now)? else {
             return Ok(None);
         };
-        let prefix = normal(prefix);
-        allow_rule::covers(&prefix, &request).map_err(|e| OperatorError::Invalid(e.to_string()))?;
-        let subject = format!("{} {prefix}", request.agent);
+        let cover =
+            allow_rule::make(text, &request).map_err(|e| OperatorError::Invalid(e.to_string()))?;
+        // A whole command may carry what the audit trail never keeps.
+        let what = if cover.exact {
+            "(one command)"
+        } else {
+            &cover.prefix
+        };
+        let subject = format!("{} {what}", request.agent);
         let audit = AuditEvent::new(now, AuditAction::AllowRuleAdded, subject, actor);
         if !self.decide_approval(actor, id, true, None, Read::default())? {
             return Ok(None);
         }
-        self.store.add_allow_rule(&request.agent, &prefix, &audit)?;
+        self.store.add_allow_rule(&request.agent, &cover, &audit)?;
         let mut others = Vec::new();
         for waiting in self.store.pending_approvals(now)? {
             if waiting.agent == request.agent
@@ -244,7 +245,12 @@ impl Operator {
         let Some(rule) = self.store.allow_rules()?.into_iter().find(|r| r.id == id) else {
             return Ok(false);
         };
-        let subject = format!("{} {}", rule.agent, rule.prefix);
+        let what = if rule.exact {
+            "(one command)"
+        } else {
+            &rule.prefix
+        };
+        let subject = format!("{} {what}", rule.agent);
         let now = self.clock.now();
         let audit = AuditEvent::new(now, AuditAction::AllowRuleRemoved, subject, actor);
         Ok(self.store.remove_allow_rule(id, &audit)?)

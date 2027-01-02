@@ -11,10 +11,10 @@ uses [semantic versioning](https://semver.org/).
 ### Added
 
 - **Approve always…**, under Approve in Tool approvals: from then on koined
-  approves at once the commands of that agent that start the same way (`adb`,
-  `git status`), in any client, with no device ringing. It still asks when the
-  line runs more than that command, has variables, or reads a file or writes
-  one out of `/tmp`; and it takes no rule for programs that can do anything
+  approves at once, in any client and with no device ringing, the commands of
+  that agent that start the same way, for a few programs koine knows (`adb`,
+  `ls`, `ps`…), or, for any other, only that same command. It still asks when
+  the line runs more than that, and takes no rule for what can do anything
   (`bash`, `python`, `sudo`, `rm`…). The rules of each agent are listed there,
   with their uses, and one tap removes one. Kept in koined (table
   `allow_rules`), so agents' machines need no update. `GET

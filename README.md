@@ -896,26 +896,36 @@ native behavior in effect.
 ### Approving a kind of command always
 
 **Approve always…**, under a command in **Tool approvals**, approves it and,
-from then on, every command of that agent that starts with the words you
-leave there: `adb`, `adb exec-out`, `git status`. koined signs the answer at
-once; nothing rings, and the record of confirmations says which rule it was.
-It works for every client whose approvals reach the panel, with no change on
-its machine, and only while the panel manages that conversation. It writes
-nothing in the client's own rules.
+from then on, those like it of that agent. koined signs the answer at once;
+nothing rings, and the record of confirmations says it was a rule. It works for
+every client whose approvals reach the panel, with no change on its machine,
+and only while the panel manages that conversation. It writes nothing in the
+client's own rules. What is like it depends on the program:
 
-koined reads the line strictly and asks you when in doubt: several commands
-(`&&`, `;`, `|`, `$(…)`, more than one line), variables, `~`, `\`, `{}`,
-input from a file, output to one that is not in `/tmp`, a part hidden as a
-secret, or Codex asking for the network. `adb -s <device> shell` and `git -C
-<dir> status` count as `adb shell` and `git status`. There are no rules for
-programs that run anything they are given or destroy (`bash`, `python`,
-`docker`, `sudo`, `rm`…), and `git`, `cargo`, `npm` and the like need their
-action too.
+- **By how it starts**, for a few programs that run nothing else on the machine:
+  `adb`, `cat`, `cut`, `df`, `du`, `free`, `grep`, `head`, `jq`, `ls`, `lspci`,
+  `lsusb`, `pgrep`, `ping`, `ps`, `stat`, `tail`, `uname`, `uptime`, `wc`. You
+  choose how many words: `adb`, or only `adb exec-out`. `adb -s <device> shell`
+  counts as `adb shell`.
+- **Only the same command**, letter by letter, for any other: `git status`,
+  `cargo test 2>&1 | tail -5`. Many programs run or write something else by an
+  option, a file's name or the folder's settings (`git` does, by its
+  repository's), so how they start says too little. The same command again can
+  still do something else if the files it uses changed.
+- **Never**, for what runs whatever it is given or destroys: `bash`, `python`,
+  `ssh`, `sudo`, `rm`…, alone or in a part of the line.
 
-A rule approves all that its program can do: `adb` also installs, and wipes a
-phone. koined does not see the files: a name in `/tmp` may be a link to
-another place. Keep rules narrow. **Always approved**, in the same dialog, lists
-them with their uses; **Remove** asks again from the next command.
+By its start, koined reads the line strictly and asks you when in doubt: several
+commands, variables, `~`, `\`, `{}`, `*`, input from a file, output to a file, a
+part hidden as a secret, or Codex asking for the network.
+
+`adb` is there because its work is on the phone, but know what a rule for it
+allows: it installs and wipes, `adb pull` writes any file of your user on that
+machine, and for `adb` the shell may write in `/tmp`, where a name can be a link
+to another file. Keep it narrow if the agent reads what others write.
+
+**Always approved**, in the same dialog, lists the rules with their uses;
+**Remove** asks again from the next command.
 
 ### OpenCode v2 tool approvals
 

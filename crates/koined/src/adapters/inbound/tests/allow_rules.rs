@@ -73,13 +73,19 @@ async fn a_rule_made_from_a_request_approves_the_next_ones_until_removed() {
     // What to offer, and what would not do.
     let uri = "/api/v1/admin/approvals/one/rule";
     let r = get(&api, &s, uri).await;
-    assert_eq!(r.body, json!({"fits": true, "prefix": "adb"}));
+    assert_eq!(
+        r.body,
+        json!({"fits": true, "prefix": "adb", "exact": false})
+    );
     let r = get(&api, &s, &format!("{uri}?prefix=adb%20%20exec-out")).await;
-    assert_eq!(r.body, json!({"fits": true, "prefix": "adb exec-out"}));
+    assert_eq!(
+        r.body,
+        json!({"fits": true, "prefix": "adb exec-out", "exact": false})
+    );
     let r = get(&api, &s, &format!("{uri}?prefix=git")).await;
-    assert_eq!(r.body["why"], "needs_action");
+    assert_eq!(r.body["why"], "not_known");
     let r = get(&api, &s, "/api/v1/admin/approvals/three/rule").await;
-    assert_eq!(r.body["why"], "several");
+    assert_eq!(r.body["why"], "anything");
     let r = get(&api, &s, "/api/v1/admin/approvals/gone/rule").await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 

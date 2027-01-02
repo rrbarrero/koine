@@ -284,18 +284,19 @@ Evento SSE `norms`: `changed`, sin datos. Vuelve a pedir `GET /api/v1/admin/norm
 |---|---|
 | `GET /api/v1/admin/approvals` | Pendientes: `[{id, agent, conversation, tool, summary, truncated, cwd, expires_at, detail?, questions?, asked_at?, ring_at?}]` |
 | `POST /api/v1/admin/approvals/{id}` | `{approved: bool, reason: string|null, whole?: bool, answers?: {pregunta: respuesta}, always?: string}`. 204; 409 si ya no está pendiente |
-| `GET /api/v1/admin/approvals/{id}/rule` | koined 0.41.0. Qué ofrecer en "Aprobar siempre": `{fits: true, prefix}` o `{fits: false, why, text}`. Con `?prefix=`, si ese vale. 404 si ya no está pendiente |
-| `GET /api/v1/admin/approval-rules` | koined 0.41.0. `[{id, agent, prefix, by, created_at, used, last_used_at}]` |
+| `GET /api/v1/admin/approvals/{id}/rule` | koined 0.41.0. Qué ofrecer en "Aprobar siempre": `{fits: true, prefix, exact}` o `{fits: false, why, text}`. Con `?prefix=`, si ese vale. 404 si ya no está pendiente |
+| `GET /api/v1/admin/approval-rules` | koined 0.41.0. `[{id, agent, prefix, exact, by, created_at, used, last_used_at}]` |
 | `DELETE /api/v1/admin/approval-rules/{id}` | (CSRF) → 204; 404 si no existe |
 
 - `reason`: 1.024 bytes como máximo.
 - **Aprobar siempre** (koined 0.41.0; con uno anterior, `/approval-rules` responde 404: no lo muestres):
   - Solo si `tool` es `run_command`, `Bash`, `bash` o `shell`, sin `truncated`, `detail` ni `questions`. Plegado bajo Aprobar y Denegar; nunca en la notificación.
   - Al abrirlo, pide `/rule`. Si `fits`, un campo de texto con `prefix`, editable, y el botón "Aprobar siempre", que manda `{approved: true, reason: null, always: <texto>}`. Aprueba esta, las que ya esperan y las siguientes de ese agente que empiecen igual.
-  - Di debajo: "Cuanto más largo, más seguro. Seguirá preguntando si la línea ejecuta algo más o escribe un fichero fuera de /tmp".
-  - Si no `fits`, di por qué según `why`: `not_a_command`, `network`, `other_start`, `several`, `unclear`, `files`, `hidden`, `anything`, `needs_action`, `bad_start`. Uno que no conozcas: `text`, en inglés. Al enviar uno que no vale, 400 con el motivo en `error`: para decirlo en español, vuelve a pedir `/rule?prefix=`.
-  - La lista "Siempre aprobado", en la ficha del agente, junto a "Aprobar desde koine": cada `prefix`, cuántas veces y cuándo la última, y "Quitar" de un toque. También las de otros agentes, plegadas.
-  - En el registro, una aprobada así trae `decided_by: "rule:<prefix>"`: di "Aprobado al momento: siempre apruebas «prefix …»".
+  - Con `exact: true` no hay campo que editar: enseña el comando entero con "Solo este mismo comando, letra por letra:" y manda `prefix` tal cual.
+  - Di debajo: "Seguirá preguntando si la línea ejecuta algo más". Si empieza por `adb`, antes: "Cuanto más largo, más seguro: adb también puede borrar el móvil y escribir ficheros en esa máquina".
+  - Si no `fits`, di por qué según `why`: `not_a_command`, `network`, `other_start`, `several`, `unclear`, `files`, `hidden`, `anything`, `not_known`, `bad_start`. Uno que no conozcas: `text`, en inglés. Al enviar uno que no vale, 400 con el motivo en `error`: para decirlo en español, vuelve a pedir `/rule?prefix=`.
+  - La lista "Siempre aprobado", en la ficha del agente, junto a "Aprobar desde koine": cada `prefix` (con "…" detrás si no es `exact`), cuántas veces y cuándo la última, y "Quitar" de un toque. También las de otros agentes, plegadas.
+  - En el registro, una aprobada así trae `decided_by: "rule:<prefix>"`: di "Aprobado al momento: siempre apruebas «prefix …»". Si es solo `"rule"`, "siempre apruebas este comando".
 - Con `truncated: true` koined rechaza aprobar (400). No muestres "Aprobar": explica que hay que hacerlo en la máquina. Denegar sí se puede.
 - Muestra `summary` y `cwd` enteros antes de permitir aprobar. Nunca apruebes en bloque ni con un gesto fácil de hacer sin querer.
 - Los cuatro campos con `?` solo vienen en las peticiones de Claude Code (koined 0.36.0). Faltan si no hay nada que decir:
