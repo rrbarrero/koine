@@ -1784,6 +1784,9 @@ async fn dashboard_approves_and_denies_an_antigravity_hook() {
             .args(["hook", "antigravity", "--timeout", "20", "--state-dir"])
             .arg(dir.path())
             .env("HOME", home.path())
+            // Not the tmux of whoever runs the tests: the hook would take its
+            // pane for the client's, with nobody at it.
+            .env("TMUX_TMPDIR", home.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -1963,6 +1966,9 @@ async fn an_unanswered_request_is_not_run_and_can_be_tried_again() {
             .args(["hook", "antigravity", "--timeout", seconds, "--state-dir"])
             .arg(dir.path())
             .env("HOME", home.path())
+            // Not the tmux of whoever runs the tests: the hook would take its
+            // pane for the client's, with nobody at it.
+            .env("TMUX_TMPDIR", home.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -2120,6 +2126,9 @@ async fn the_operator_hears_of_an_agent_that_may_be_stuck() {
             .args(["hook", "antigravity", "--timeout", "5", "--state-dir"])
             .arg(dir.path())
             .env("HOME", home.path())
+            // Not the tmux of whoever runs the tests: the hook would take its
+            // pane for the client's, with nobody at it.
+            .env("TMUX_TMPDIR", home.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
