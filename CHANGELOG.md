@@ -15,7 +15,8 @@ uses [semantic versioning](https://semver.org/).
   that agent that start the same way, for a few programs koine knows (`adb`,
   `ls`, `df`…), or, for any other, only that same command in that folder. It still asks when
   the line runs more than that, and takes no rule for what can do anything
-  (`bash`, `python`, `sudo`, `rm`…). The rules of each agent are listed there,
+  (`bash`, `python`, `sudo`, `rm`…). Not for OpenCode, which shows koine only
+  part of the line; its requests now say so. The rules of each agent are listed there,
   with their uses, and one tap removes one. Kept in koined (table
   `allow_rules`), so agents' machines need no update. `GET
   /api/v1/admin/approvals/{id}/rule`, `always` in `POST

@@ -51,6 +51,9 @@ pub enum NotCovered {
     /// Not a command line, or one with something to read or answer.
     #[error("only commands can be approved beforehand")]
     NotACommand,
+    /// The client does not say the whole line, nor where it runs.
+    #[error("OpenCode shows koine only part of what it will run")]
+    PartOnly,
     /// It asks for the network, whatever the command.
     #[error("it asks for access to the network, which no rule covers")]
     Network,
@@ -135,6 +138,7 @@ const NEVER: &[&str] = &[
     "select",
     "function",
     "always",
+    "-",
 ];
 
 /// Among those that run others, the ones whose whole command says what.
@@ -344,10 +348,13 @@ fn commands(line: &str, whole: bool) -> Result<Vec<Vec<String>>, NotCovered> {
 
 /// The command line of `request`, if a rule could cover it.
 fn command(request: &ApprovalRequest) -> Result<&str, NotCovered> {
-    if !matches!(
-        request.tool.as_str(),
-        "run_command" | "Bash" | "bash" | "shell"
-    ) || request.truncated
+    // OpenCode's: the commands its parser finds in the line, without `cd`,
+    // `export` or the folder it runs in.
+    if matches!(request.tool.as_str(), "bash" | "shell") {
+        return Err(NotCovered::PartOnly);
+    }
+    if !matches!(request.tool.as_str(), "run_command" | "Bash")
+        || request.truncated
         || request.detail.is_some()
         || !request.questions.is_empty()
     {
@@ -627,6 +634,13 @@ mod tests {
         for start in ["git", "git status"] {
             assert_eq!(make(start, &request("git status -s")), Err(NotKnown));
         }
+        // OpenCode's `export PATH=/tmp/x; ls` arrives as `ls`.
+        for tool in ["bash", "shell"] {
+            let mut part = request("ls");
+            part.tool = tool.into();
+            assert_eq!(suggest(&part), Err(PartOnly));
+            assert!(!covers(&again("ls"), &part));
+        }
         // With or without Codex's reason, it is the same command.
         let why = request("git status\n[outside the sandbox: to see]");
         assert!(covers(&again("git status"), &why));
@@ -670,6 +684,7 @@ mod tests {
             ("/bin/rm x", Anything),
             ("tar cf /dev/null *", Unclear),
             ("find . -delete", Anything),
+            ("- rm x", Anything),
             ("git status\nrm x", Several),
             ("curl -H [hidden] x", Hidden),
             ("curl --token abcdef1234567890 x", Hidden),

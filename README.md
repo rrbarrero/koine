@@ -919,8 +919,10 @@ client's own rules. What is like it depends on the program:
   does not know may still run another: read the line before approving it
   always.
 
-Neither covers Codex asking for the network, nor a command with a part that
-looks like a secret.
+Neither covers Codex asking for the network, a command with a part that looks
+like a secret, nor anything of OpenCode: it sends koine the commands that its
+parser finds in the line, without `cd` or `export`, and not the folder they run
+in, so `cd /tmp/x && make` arrives as `make`. Its requests in the panel say so.
 
 `adb` is there because its work is on the phone, but know what a rule for it
 allows: it installs and wipes, and `adb pull` writes any file of your user on
