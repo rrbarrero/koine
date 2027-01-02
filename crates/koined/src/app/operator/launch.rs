@@ -222,7 +222,8 @@ impl Operator {
         command: &MessageId,
         text: &str,
     ) {
-        if text.starts_with(REFUSED) {
+        if let Some(why) = text.strip_prefix(REFUSED) {
+            self.open_refused(launcher, command, why);
             return self.drop_first_message(launcher, command);
         }
         let mut waiting = self.first_messages.lock().expect("first messages");

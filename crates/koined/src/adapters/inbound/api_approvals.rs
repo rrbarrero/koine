@@ -255,6 +255,11 @@ pub async fn decide(
                 state
                     .confirmations
                     .decided(&id, input.approved, &actor, input.reason.as_deref());
+            let reason = input.reason.as_deref();
+            let open = state
+                .operator
+                .open_decided(&actor, &id, input.approved, reason);
+            open.await;
             if let Some(c) = owed {
                 let reason = input.reason.as_deref().unwrap_or_default();
                 write_reason(&state, &actor, &c, reason).await;

@@ -6,6 +6,18 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.42.0] - 2027-01-02
+
+### Added
+
+- Agents can open sessions when you ask them: "open Claude on the Lenovo, in
+  the shop folder". The new tool `open_session` finds the machine by any of its
+  names and the folder among those its launcher offers; you approve each one in
+  the panel or the app, with its first message, if any, in sight. The agent is
+  told when the new one is connected, or why it did not open. `POST
+  /api/v1/sessions`. Needs this version in koined and where the asking agent
+  runs; the launcher of the other machine needs none.
+
 ### Fixed
 
 - OpenCode: a request in the panel shows the whole line and the folder it runs

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 mod allow_rules;
+mod asked_open;
 mod confirmations;
 mod pictures;
 mod proposals;

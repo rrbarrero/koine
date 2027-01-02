@@ -189,6 +189,10 @@ impl ApprovalManagement {
 /// Tool name of an integration push request.
 pub const PUSH_TOOL: &str = "koine_push_integration";
 
+/// Tool name of a request to open a session on a machine. Only koined makes
+/// these, and it is koined that opens the session once approved.
+pub const OPEN_TOOL: &str = "koine_open_session";
+
 /// The exact text the operator approves for an integration push. koined
 /// records a push only with an approval whose summary is this text for the
 /// same task, commit, remote and branch.

@@ -225,6 +225,7 @@ async fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION").to_owned(),
     )?);
     tokio::spawn(operator.clone().deliver_first_messages());
+    tokio::spawn(operator.clone().tell_opens());
     let proposals = Arc::new(Proposals::new(
         store.clone(),
         sqlite.clone(),

@@ -14,12 +14,14 @@ use koine_protocol::launch::{Input, LaunchCommand};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::app::admin::Admin;
+use crate::app::operator::asked_open::OpenSession;
 use crate::app::operator::{Operator, Watch};
 use serde::Deserialize;
 use serde_json::json;
 
 use super::PublicState;
 use super::api_admin::{admin_error, cookie, session};
+use super::api_attachments::{caller, unauthorized};
 use super::api_operator::{error, message_json, operator_error};
 
 /// `GET /api/v1/admin/launchers`: online launchers and what they offer.
@@ -43,6 +45,42 @@ pub async fn list(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> 
         })
         .collect();
     Json(launchers).into_response()
+}
+
+/// `POST /api/v1/sessions`, from an agent: asks the operator to let it open
+/// one on a machine. How it goes reaches the agent as a message.
+pub async fn ask(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Json(wanted): Json<OpenSession>,
+) -> Response {
+    let Some(agent) = caller(&state, &headers) else {
+        return unauthorized();
+    };
+    if let Err(retry) = state.limits.take_approval(&agent) {
+        return (
+            [(header::RETRY_AFTER, retry.to_string())],
+            error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many requests; wait a moment",
+            ),
+        )
+            .into_response();
+    }
+    match state.operator.ask_to_open(&agent, wanted) {
+        Ok(request) => {
+            state.confirmations.requested(&request);
+            let body = json!({
+                "asked": request.summary,
+                "expires_at": request.expires_at,
+                "note": "The user has to approve it. You get a message when its agent is connected, \
+                         or if it does not open: do not wait for it, nor ask again. If nothing comes by \
+                         expires_at, nobody answered.",
+            });
+            (StatusCode::ACCEPTED, Json(body)).into_response()
+        }
+        Err(e) => operator_error(&e),
+    }
 }
 
 /// `GET /api/v1/admin/launchers/frequent`: the sessions opened most from

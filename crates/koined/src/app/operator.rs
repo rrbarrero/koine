@@ -4,6 +4,7 @@
 //! each conversation.
 
 mod approvals;
+pub mod asked_open;
 pub mod frequent;
 pub use approvals::Read;
 mod launch;
@@ -151,6 +152,8 @@ pub struct Operator {
     approvals: broadcast::Sender<()>,
     /// First messages waiting for sessions opened from the panel.
     first_messages: std::sync::Mutex<Vec<launch::FirstMessage>>,
+    /// Sessions agents asked to open.
+    asked_opens: asked_open::AskedOpens,
     /// When the bridge of each open prompt last asked for its answer.
     followed: std::sync::Mutex<std::collections::HashMap<MessageId, DateTime<Utc>>>,
     /// Screens of watched launcher sessions, as they arrive.
@@ -192,6 +195,7 @@ impl Operator {
             questions: broadcast::channel(APPROVAL_TICKS).0,
             approvals: broadcast::channel(APPROVAL_TICKS).0,
             first_messages: std::sync::Mutex::default(),
+            asked_opens: asked_open::AskedOpens::default(),
             screens: broadcast::channel(terminal::SCREENS_CAPACITY).0,
             histories: broadcast::channel(terminal::HISTORIES_CAPACITY).0,
             followed: std::sync::Mutex::default(),

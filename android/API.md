@@ -299,6 +299,7 @@ Evento SSE `norms`: `changed`, sin datos. Vuelve a pedir `GET /api/v1/admin/norm
   - La lista "Siempre aprobado", en la ficha del agente, junto a "Aprobar desde koine": cada `prefix` (con "…" detrás si no es `exact`; si lo es, debajo su `cwd`), cuántas veces y cuándo la última, y "Quitar" de un toque. También las de otros agentes, plegadas.
   - En el registro, una aprobada así trae `decided_by: "rule:<prefix>"`: di "Aprobado al momento: siempre apruebas «prefix …»". Si es solo `"rule"`, "siempre apruebas este comando".
 - Con `truncated: true` koined rechaza aprobar (400). No muestres "Aprobar": explica que hay que hacerlo en la máquina. Denegar sí se puede.
+- `tool: "koine_open_session"` (koined 0.42.0): un agente pide abrir una sesión porque se lo has pedido tú. Título "Abrir una sesión", botones "Abrirla" y "No"; `summary` ya dice el equipo, la carpeta y el primer mensaje. No muestres `conversation`. Al aprobar la abre koined: no llames a `/launchers`.
 - Muestra `summary` y `cwd` enteros antes de permitir aprobar. Nunca apruebes en bloque ni con un gesto fácil de hacer sin querer.
 - Los cuatro campos con `?` solo vienen en las peticiones de Claude Code (koined 0.36.0). Faltan si no hay nada que decir:
   - `detail`: el texto entero (un plan, un comando largo), de hasta 48 KB. Muéstralo entero, sin recuadro con desplazamiento propio, y los botones después. Al aprobar manda `whole: true`; sin él koined responde 400. Nunca lo mandes si no se ha mostrado. En `tool: "ExitPlanMode"` es un plan en Markdown y `summary` es solo su título.

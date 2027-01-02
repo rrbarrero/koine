@@ -4956,7 +4956,7 @@ function countdownTone(ms) {
 }
 
 // What is asked, in words: Claude Code names its plans and questions as tools.
-const approvalTool = (r) => (r.questions || []).length ? "Question" : r.tool === "ExitPlanMode" ? "Plan" : r.tool;
+const approvalTool = (r) => (r.questions || []).length ? "Question" : r.tool === "ExitPlanMode" ? "Plan" : r.tool === "koine_open_session" ? "Open a session" : r.tool;
 // Something to read or answer first: its card opens at the top.
 const approvalReads = (r) => Boolean(r.detail || (r.questions || []).length);
 
@@ -5443,7 +5443,7 @@ function renderPendingApprovals(focusDeny = false) {
       "data-approval-action": "approve",
       onclick: () => decide(true),
       disabled: asks && !approvalAnswers(request),
-      text: asks ? "Send answer" : isPlan ? "Approve plan" : "Approve",
+      text: asks ? "Send answer" : isPlan ? "Approve plan" : request.tool === "koine_open_session" ? "Open it" : "Approve",
     });
     const deny = el("button", {
       type: "button",
@@ -5451,7 +5451,7 @@ function renderPendingApprovals(focusDeny = false) {
       "data-variant": "destructive",
       "data-approval-action": "deny",
       onclick: () => decide(false),
-      text: asks ? "Do not answer" : isPlan ? "Not this plan" : "Deny",
+      text: asks ? "Do not answer" : isPlan ? "Not this plan" : request.tool === "koine_open_session" ? "No" : "Deny",
     });
     if (!firstDenyButton) firstDenyButton = deny;
     // OpenCode rejects a session's other pending requests along with this one.
@@ -5492,8 +5492,8 @@ function renderPendingApprovals(focusDeny = false) {
       el("dl", { class: "approval-meta-grid" },
         el("dt", { text: "Directory" }),
         el("dd", { class: "font-mono", text: request.cwd || "—" }),
-        el("dt", { text: "Conversation" }),
-        el("dd", { class: "font-mono", text: request.conversation }),
+        ...(request.tool === "koine_open_session" ? [] : [el("dt", { text: "Conversation" }),
+          el("dd", { class: "font-mono", text: request.conversation })]),
         el("dt", { text: request.asked_at ? "Asked" : "Expires" }),
         el("dd", { text: fmtTime(request.asked_at || request.expires_at) })),
       reason,

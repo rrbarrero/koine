@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{DateTime, Duration, Utc};
 use koine_protocol::approval::{
     ApprovalDecision, ApprovalManagement, ApprovalMessage, ApprovalRequest, MAX_CWD,
-    MAX_IDENTIFIER, MAX_PROMPT_SECONDS, MAX_REASON, MAX_SUMMARY, MAX_WAIT_SECONDS, SignedApproval,
+    MAX_IDENTIFIER, MAX_PROMPT_SECONDS, MAX_REASON, MAX_SUMMARY, MAX_WAIT_SECONDS, OPEN_TOOL,
+    SignedApproval,
 };
 use koine_protocol::{AgentIdentity, MessageId};
 
@@ -111,6 +112,8 @@ impl Operator {
             MAX_WAIT_SECONDS
         };
         if &request.agent != agent
+            // koined makes those itself.
+            || request.tool == OPEN_TOOL
             || !identifier(&request.conversation)
             || !identifier(&request.tool)
             || request.cwd.len() > MAX_CWD
@@ -349,6 +352,11 @@ impl Operator {
         if approved && request.truncated {
             return Err(OperatorError::Invalid(
                 "truncated tools require local approval".into(),
+            ));
+        }
+        if approved && request.tool == OPEN_TOOL && !self.open_is_known(id) {
+            return Err(OperatorError::Invalid(
+                "koined restarted since the agent asked: have it ask again".into(),
             ));
         }
         // A device that does not know of these texts would approve what it

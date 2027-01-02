@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use koine_protocol::approval::{
-    ApprovalManagement, ApprovalMessage, ApprovalRequest, PUSH_TOOL, SignedApproval,
+    ApprovalManagement, ApprovalMessage, ApprovalRequest, OPEN_TOOL, PUSH_TOOL, SignedApproval,
     cover_credentials,
 };
 use koine_protocol::{AgentIdentity, MessageId};
@@ -262,9 +262,10 @@ pub(super) fn begin(
 ) -> Result<bool, StoreError> {
     let peer = request.agent.to_string();
     let tx = c.transaction().map_err(backend)?;
-    // An integration push is always the operator's to approve, whatever
-    // the agent's management.
-    if request.tool != PUSH_TOOL && !management(&tx, &request.agent)?.manages(&request.conversation)
+    // An integration push, or a session to open, is always the operator's to
+    // approve, whatever the agent's management.
+    if ![PUSH_TOOL, OPEN_TOOL].contains(&request.tool.as_str())
+        && !management(&tx, &request.agent)?.manages(&request.conversation)
     {
         return Ok(false);
     }

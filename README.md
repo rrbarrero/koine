@@ -693,6 +693,7 @@ The bridge gives the agent these MCP tools:
 | `list_groups` | Working groups of the namespace: what each works on, its members, its mode, its norms, whether you are one, and the name the panel shows for it, if any. |
 | `propose_changes` / `my_proposals` | Proposes changes to roles, groups and norms for the user to decide on, and lists or withdraws the agent's own. With koined. |
 | `send` / `reply` / `broadcast` | Direct message, answer to a message, or message to everyone (or, with `group`, to a group's members); `files` attaches local files. |
+| `open_session` | Asks you to let it open a client in a folder of one of your machines, when you ask for it. With koined. |
 | `withdraw` | Takes back a message this session sent: whoever has not read it does not see it, and whoever has is told not to act on it. |
 | `wait_reply` | Waits for the answer to a sent message (up to 150 s). |
 | `get_message` | Claims a stored wake message by ID once. Available with `--on-wake`. |
@@ -1069,6 +1070,16 @@ sending). It never touches tmux sessions it did not open. koined limits each
 administrator to a few launches per minute and audits every launch and
 close. To run it as a service, see
 [`koine-launcher.service`](examples/koine-launcher.service).
+
+You can also ask an agent, in its session or from the panel: "open Claude on
+the Lenovo, in the shop folder, and tell it to run the tests". It calls
+`open_session`; koined finds the machine by its host name, the label you gave
+it or its launcher's alias, and the folder among those that launcher offers,
+whole or by its last part. Then it asks you, in **Tool approvals** and on your
+phone, whatever the agent's management is: you see the machine, the folder and
+the first message, which the new agent takes as yours. With a yes koined opens
+it, as from the panel, and tells the asking agent when the new one connects, or
+why it did not open. A request lasts 10 minutes. No rule approves these.
 
 #### Terminals in the panel
 
