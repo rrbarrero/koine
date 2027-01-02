@@ -22,6 +22,12 @@ uses [semantic versioning](https://semver.org/).
   /api/v1/admin/approvals/{id}`, `GET /api/v1/admin/approval-rules` and
   `DELETE /api/v1/admin/approval-rules/{id}`.
 
+- Bridge: an agent that writes to another that is not connected is told so at
+  once, by name: the message waits, maybe for days. New tool `withdraw`:
+  takes back a message sent; whoever had not read it does not see it.
+- Bridge: a message read more than an hour after it was written says how old
+  it is, and to ask its sender whether it still stands before starting work.
+
 ### Changed
 
 - Panel: an OpenCode agent that is asleep shows in Agents even with those

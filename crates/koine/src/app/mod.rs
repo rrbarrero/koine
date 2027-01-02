@@ -5,6 +5,7 @@ pub mod guard;
 pub mod inbox;
 pub mod instructions;
 pub mod intake;
+pub mod late;
 pub mod launcher;
 pub mod norms;
 pub mod prompt;

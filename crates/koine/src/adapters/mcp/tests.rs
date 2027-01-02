@@ -215,7 +215,7 @@ fn generic() -> Setup {
     Setup::new(Arc::new(generic::GenericTarget))
 }
 
-const COMMON: [&str; 10] = [
+const COMMON: [&str; 11] = [
     "broadcast",
     "fetch_attachment",
     "inbox",
@@ -226,6 +226,7 @@ const COMMON: [&str; 10] = [
     "session_status",
     "set_alias",
     "wait_reply",
+    "withdraw",
 ];
 
 fn with(extra: &[&str]) -> Vec<String> {
@@ -1352,4 +1353,68 @@ async fn a_message_to_the_user_says_what_it_is_for_only_to_a_koined_that_knows()
         let said = c.ok("send", peer).await.to_string();
         assert!(kind(&c).is_none() && !said.contains("rang"));
     }
+}
+
+#[tokio::test]
+async fn work_given_to_someone_who_is_away_is_told_and_can_be_taken_back() {
+    let mut away = card("bob");
+    away.online = false;
+    let mut c = Setup {
+        cards: vec![card("me"), away, card("ann")],
+        ..generic()
+    }
+    .start()
+    .await;
+    let here = c.call("send", json!({"to": "ann", "text": "a"})).await;
+    assert_eq!(blocks(&here).len(), 1, "{here}");
+    let sent = blocks(&c.call("send", json!({"to": "bob", "text": "do it"})).await);
+    assert!(sent[1].contains("Not connected now: "), "{sent:?}");
+    let id = c.bus.published()[1].id.to_string();
+    assert!(sent[1].contains(&id), "{sent:?}");
+
+    let args = json!({"message_id": id, "why": "ann does it"});
+    assert!(blocks(&c.call("withdraw", args.clone()).await)[0].starts_with("withdrawn"));
+    let back = c.bus.published().pop().unwrap();
+    assert_eq!(back.to.unwrap().as_str(), "bob");
+    assert_eq!(back.in_reply_to.unwrap().as_str(), id);
+    assert!(back.text.contains("(ann does it)"), "{}", back.text);
+    let (code, _) = c.err_code("withdraw", args).await;
+    assert_eq!(code, -32602, "only once");
+    let (_, why) = c.err_code("withdraw", json!({"message_id": "other"})).await;
+    assert!(why.contains("not a message this session sent"), "{why}");
+}
+
+#[tokio::test]
+async fn a_late_message_says_so_and_a_withdrawn_one_is_not_read() {
+    let mut c = generic().start().await;
+    let hours = |id: &str, h: i64| {
+        let mut env = envelope(id, "bob", Some("me"));
+        env.sent_at = chrono::Utc::now() - chrono::Duration::hours(h);
+        env
+    };
+    let back = |id: &str, of: &str| {
+        let mut env = hours(id, 0);
+        env.in_reply_to = Some(koine_protocol::MessageId::parse(of).unwrap());
+        env.text = crate::app::late::withdrawal(env.in_reply_to.as_ref().unwrap(), None);
+        env
+    };
+    c.arrive(hours("new", 0)).await;
+    let read = blocks(&c.call("inbox", json!({})).await);
+    assert_eq!(read.len(), 1, "{read:?}");
+    // Unread: neither shows. Read already: it is told.
+    c.arrive(hours("gone", 0)).await;
+    c.arrive(back("w1", "gone")).await;
+    c.arrive(back("w2", "new")).await;
+    c.arrive(hours("old", 72)).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let read = blocks(&c.call("inbox", json!({})).await);
+    let messages: Value = serde_json::from_str(&read[0]).unwrap();
+    let ids: Vec<_> = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| &m["id"])
+        .collect();
+    assert_eq!(ids, ["w2", "old"], "{read:?}");
+    assert!(read[1].contains("old from bob (3 days ago)"), "{read:?}");
 }

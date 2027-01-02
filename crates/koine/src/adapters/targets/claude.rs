@@ -11,6 +11,7 @@ use rmcp::service::{Peer, RoleServer};
 use serde_json::json;
 
 use super::attachment_note;
+use crate::app::late;
 use crate::ports::{Delivered, Inbound, PushError, TargetAdapter, ToolSet, Verification};
 
 /// Slot filled with the MCP peer once the handshake is done.
@@ -64,6 +65,9 @@ pub fn channel_params(msg: &Inbound) -> serde_json::Value {
             "\n\n(Written in the koine panel or app, from where the user does not see this session: if \
              it needs an answer, send it with reply.)",
         );
+    }
+    if let Some(late) = late::note(msg, chrono::Utc::now()) {
+        content.push_str(&format!("\n\n({late})"));
     }
     if let Some(note) = &msg.note {
         content.push_str(&format!("\n\n({note})"));

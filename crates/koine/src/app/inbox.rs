@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::app::guard::{DEFAULT_TURNS_PER_HOUR, TurnBudget};
+use crate::app::late;
 use crate::app::norms::MyNorms;
 use crate::app::reserve::{QuotaGate, describe};
 use crate::app::telemetry::Telemetry;
@@ -467,7 +468,9 @@ impl Inbox {
                     continue;
                 }
             };
-            self.receive(msg).await;
+            for msg in late::gather(msg, &mut rx).await {
+                self.receive(msg).await;
+            }
         }
     }
 
@@ -509,6 +512,21 @@ impl Inbox {
                 return;
             }
             st.remember(msg.clone());
+            // Taken back before the agent read it: it reads neither.
+            let unread = |m: &Inbound| !(self.keeps_copy() && m.ack.is_settled());
+            if let Some(at) = st
+                .pending
+                .iter()
+                .position(|m| unread(m) && late::takes_back(&msg, m))
+                && let Some(gone) = st.pending.remove(at)
+            {
+                tracing::info!(id = %gone.envelope.id, "withdrawn before it was read");
+                st.held.remove(gone.envelope.id.as_str());
+                gone.ack.settle();
+                msg.ack.settle();
+                self.announce(&st);
+                return;
+            }
             if !self.pushes() || msg.envelope.fyi {
                 keep_pending(&mut st, msg.clone());
                 self.announce(&st);

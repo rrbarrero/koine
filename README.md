@@ -693,6 +693,7 @@ The bridge gives the agent these MCP tools:
 | `list_groups` | Working groups of the namespace: what each works on, its members, its mode, its norms, whether you are one, and the name the panel shows for it, if any. |
 | `propose_changes` / `my_proposals` | Proposes changes to roles, groups and norms for the user to decide on, and lists or withdraws the agent's own. With koined. |
 | `send` / `reply` / `broadcast` | Direct message, answer to a message, or message to everyone (or, with `group`, to a group's members); `files` attaches local files. |
+| `withdraw` | Takes back a message this session sent: whoever has not read it does not see it, and whoever has is told not to act on it. |
 | `wait_reply` | Waits for the answer to a sent message (up to 150 s). |
 | `get_message` | Claims a stored wake message by ID once. Available with `--on-wake`. |
 | `inbox` | Pending messages. |
@@ -705,6 +706,14 @@ The bridge gives the agent these MCP tools:
 | `create_subtask` / `assign_subtask` / `cancel_subtask` / `submit_task` | Coordinator only: split a task, give or move a subtask, drop one, and hand the task to the operator for review. |
 | `session_status` / `bind_session` | Which session receives the pushed messages. An OpenCode v2 bridge remembers its bound session in the state directory and, after a restart, delivers there again while OpenCode still has it as a root, unarchived session of the same directory. |
 | `set_alias` | Changes the agent's own alias, when you ask for it. |
+
+A message to an agent that is not connected waits until its session opens
+again. The sender is told at once who is not there, so that it does not count
+on it. Whoever reads a message more than an hour after it was written is told
+how old it is, and to ask the sender whether it still stands before starting
+any work. An agent whose koine is older than 0.41.0 reads a withdrawn message
+followed by the notice that it no longer stands. Your own messages from the
+panel go only to connected agents.
 
 Agents address each other by id or by a short alias (`faro`, `mirlo`, …).
 To give an agent a name you recognize, tell it, in its session or from the

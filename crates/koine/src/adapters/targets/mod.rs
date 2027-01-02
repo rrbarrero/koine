@@ -13,11 +13,15 @@ use std::fmt::Write as _;
 
 use koine_protocol::Envelope;
 
+use crate::app::late;
 use crate::ports::{Inbound, PushError, Verification};
 
 /// Plain-text form for clients without a structured channel.
 pub fn render(msg: &Inbound) -> String {
     let mut text = message(msg);
+    if let Some(late) = late::note(msg, chrono::Utc::now()) {
+        let _ = write!(text, "\n\n({late})");
+    }
     if let Some(note) = &msg.note {
         let _ = write!(text, "\n\n({note})");
     }

@@ -78,7 +78,7 @@ pub fn envelope(id: &str, from: &str, to: Option<&str>) -> Envelope {
         text: "hi".into(),
         in_reply_to: None,
         hops: 0,
-        sent_at: chrono::DateTime::UNIX_EPOCH,
+        sent_at: chrono::Utc::now(),
         attachments: Vec::new(),
         signature: None,
     }

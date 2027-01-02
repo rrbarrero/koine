@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::app::guard::{DEFAULT_SENDS_PER_MIN, OutboundGuard, Outgoing};
 use crate::app::inbox::{Inbox, InboxStatus, TimeoutOutOfRange, WaitMessageOutcome};
 use crate::app::instructions::{self, MyGroup, Parts};
+use crate::app::late::{self, Outbox};
 use crate::app::norms::MyNorms;
 use crate::app::reserve::QuotaGate;
 use crate::app::role::{MyRole, Role, SavedRole};
@@ -181,6 +182,8 @@ pub struct BridgeService {
     /// The alias the bridge was configured with, where a changed one is
     /// kept, and the lock that takes changes one at a time.
     alias: Arc<AliasSettings>,
+    /// What this bridge sent, to take it back.
+    outbox: Arc<std::sync::Mutex<Outbox>>,
     /// Storm guard on what this bridge sends.
     outbound: Arc<std::sync::Mutex<OutboundGuard>>,
     /// The quota reserve brake, shown in `session_status`.
@@ -217,6 +220,7 @@ impl BridgeService {
             wait_command: false,
             wait_watch: None,
             alias: Arc::default(),
+            outbox: Arc::default(),
             outbound: Arc::new(std::sync::Mutex::new(OutboundGuard::new(
                 DEFAULT_SENDS_PER_MIN,
             ))),
@@ -922,6 +926,55 @@ impl BridgeService {
             group: None,
             copies,
             unsaid,
+        })
+    }
+
+    /// Keeps `sent` to take it back, and says who is not there to read it.
+    pub async fn after_sending(&self, sent: &Sent) -> Option<String> {
+        self.outbox.lock().expect("outbox").keep(sent);
+        late::not_connected(sent, &self.bus.agents().await)
+    }
+
+    /// Takes back a message this bridge sent: whoever has not read it does
+    /// not see it, and whoever has is told not to act on it.
+    pub async fn withdraw(
+        &self,
+        message_id: &str,
+        why: Option<&str>,
+    ) -> Result<Sent, ServiceError> {
+        let id =
+            MessageId::parse(message_id).map_err(|e| ServiceError::InvalidParams(e.to_string()))?;
+        let to = self.outbox.lock().expect("outbox").find(&id);
+        let to = to.ok_or_else(|| {
+            ServiceError::InvalidParams(format!(
+                "{id} is not a message this session sent, or it is already withdrawn. If an earlier \
+                 session sent it, write to its recipient that it no longer stands."
+            ))
+        })?;
+        if to.iter().any(AgentId::is_operator) {
+            return Err(ServiceError::InvalidRequest(
+                "the user already has it: write to them again instead".into(),
+            ));
+        }
+        let text = late::withdrawal(&id, why);
+        let (mut env, _) = self.prepare(None, None, text, Vec::new(), None).await?;
+        env.in_reply_to = Some(id.clone());
+        if to.is_empty() {
+            self.sign_and_publish(&mut env).await?;
+        }
+        for one in &to {
+            let mut copy = env.clone();
+            copy.to = Some(one.clone());
+            self.sign_and_publish(&mut copy).await?;
+        }
+        self.outbox.lock().expect("outbox").forget(&id);
+        Ok(Sent {
+            message_id: env.id,
+            attachments: Vec::new(),
+            recipients: to,
+            group: None,
+            copies: Vec::new(),
+            unsaid: false,
         })
     }
 
