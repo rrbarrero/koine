@@ -1,6 +1,7 @@
 //! Commands of an agent that the operator approves beforehand. Of a few
 //! programs koine knows, all that start some way; of any other, only the
-//! same line again, which is what pressing Approve once more would do. A list
+//! same line again in the same folder, which is what pressing Approve once
+//! more would do. A list
 //! of what is dangerous would never be whole: `git status` runs what the
 //! repository's settings say, and `tar` what a file's name says.
 //!
@@ -10,7 +11,7 @@
 use chrono::{DateTime, Utc};
 use koine_protocol::AgentIdentity;
 use koine_protocol::approval::ApprovalRequest;
-use koine_protocol::confirmation::{HIDDEN, cover_whole, parts, runs_anything};
+use koine_protocol::confirmation::{HIDDEN, cover_whole, runs_anything};
 use serde::Serialize;
 
 /// Most rules an agent has.
@@ -29,8 +30,10 @@ pub struct AllowRule {
     pub agent: AgentIdentity,
     /// The first words of the commands it covers, or the whole command.
     pub prefix: String,
-    /// It covers only that same command.
+    /// It covers only that same command, in `cwd`.
     pub exact: bool,
+    /// The folder of an exact one; empty for the others.
+    pub cwd: String,
     /// Administrator who made it.
     pub by: String,
     /// When.
@@ -78,21 +81,71 @@ pub enum NotCovered {
 }
 
 /// Programs never approved beforehand, not even the same command, besides
-/// those that run others.
+/// those that run others: what destroys, what runs its arguments, and the
+/// shell's own words. It is a help, not a wall: the operator has read an
+/// exact command whole.
 const NEVER: &[&str] = &[
-    "rm", "rmdir", "unlink", "shred", "dd", "mkfs", "truncate", "sudo", "su", "doas", "pkexec",
-    "crontab", "at", "batch", "chmod", "chown",
+    "rm",
+    "rmdir",
+    "unlink",
+    "shred",
+    "dd",
+    "mkfs",
+    "truncate",
+    "sudo",
+    "su",
+    "doas",
+    "pkexec",
+    "crontab",
+    "at",
+    "batch",
+    "chmod",
+    "chown",
+    "setsid",
+    "stdbuf",
+    "ionice",
+    "flock",
+    "strace",
+    "ltrace",
+    "systemd-run",
+    "chroot",
+    "unshare",
+    "nsenter",
+    "taskset",
+    "builtin",
+    "coproc",
+    "noglob",
+    "nocorrect",
+    "trap",
+    "alias",
+    "repeat",
+    "if",
+    "then",
+    "elif",
+    "else",
+    "fi",
+    "for",
+    "foreach",
+    "while",
+    "until",
+    "do",
+    "done",
+    "case",
+    "esac",
+    "select",
+    "function",
+    "always",
 ];
 
 /// Among those that run others, the ones whose whole command says what.
-const TELLING: &[&str] = &["docker", "podman", "kubectl", "find", "fd"];
+const TELLING: &[&str] = &["docker", "podman", "kubectl"];
 
 /// Programs approved by how the command starts: whatever comes after runs
-/// nothing else on this machine, and writes nothing. But for `adb`: it runs
-/// on the phone, and `adb pull` writes wherever it is told.
+/// nothing else on this machine, writes nothing and shows no file's contents.
+/// But for `adb`: it runs on the phone, and `adb pull` writes wherever it is
+/// told.
 const KNOWN: &[&str] = &[
-    "adb", "cat", "cut", "df", "du", "free", "grep", "head", "jq", "ls", "lspci", "lsusb", "pgrep",
-    "ping", "ps", "stat", "tail", "uname", "uptime", "wc",
+    "adb", "df", "free", "ls", "lsusb", "stat", "uname", "uptime",
 ];
 
 /// Those of [`KNOWN`] that write files anyway: the shell may write in `/tmp`
@@ -162,7 +215,8 @@ fn starts(prefix: &[String], words: &[String]) -> bool {
     exact.starts_with(&plain) || without_places(words).starts_with(&plain)
 }
 
-/// Whether the shell may write the file `name` for `program`.
+/// Whether the shell may write the file `name` for `program`, approved by its
+/// start.
 fn harmless_file(name: &str, program: &str) -> bool {
     if name == "/dev/null" {
         return true;
@@ -179,9 +233,17 @@ fn harmless_file(name: &str, program: &str) -> bool {
 
 /// The words of `line`, if it is one plain command.
 fn words(line: &str) -> Result<Vec<String>, NotCovered> {
+    Ok(commands(line, false)?.remove(0))
+}
+
+/// The words of each plain command of `line`: only one, unless it is the
+/// `whole` line that is approved, which may join several and write any file
+/// it names.
+fn commands(line: &str, whole: bool) -> Result<Vec<Vec<String>>, NotCovered> {
     if line.contains(HIDDEN) {
         return Err(NotCovered::Hidden);
     }
+    let mut before: Vec<Vec<String>> = Vec::new();
     let mut out: Vec<String> = Vec::new();
     let mut word: Option<String> = None;
     // Part of the word was in quotes.
@@ -194,7 +256,7 @@ fn words(line: &str) -> Result<Vec<String>, NotCovered> {
             Some(name) if std::mem::take(file) => {
                 // A `>` before the program: not known for whom.
                 let program = out.first().map_or("", String::as_str);
-                if !harmless_file(&name, program) {
+                if !whole && !harmless_file(&name, program) {
                     return Err(NotCovered::Files);
                 }
             }
@@ -208,6 +270,19 @@ fn words(line: &str) -> Result<Vec<String>, NotCovered> {
             ' ' | '\t' => {
                 end(&mut word, &mut out, &mut file)?;
                 quoted = false;
+            }
+            // The next one, joined with `|`, `||`, `&&` or `;`.
+            '|' | '&' | ';' if whole => {
+                let twice = chars.next_if_eq(&c).is_some();
+                if (c == '&') != twice && c != '|' || chars.peek() == Some(&'&') {
+                    return Err(NotCovered::Unclear);
+                }
+                end(&mut word, &mut out, &mut file)?;
+                if file || out.is_empty() {
+                    return Err(NotCovered::Unclear);
+                }
+                quoted = false;
+                before.push(std::mem::take(&mut out));
             }
             '\n' | '\r' | ';' | '|' | '&' | '(' | ')' | '`' => return Err(NotCovered::Several),
             '$' if chars.peek() == Some(&'(') => return Err(NotCovered::Several),
@@ -263,7 +338,8 @@ fn words(line: &str) -> Result<Vec<String>, NotCovered> {
     if file || out.is_empty() {
         return Err(NotCovered::Unclear);
     }
-    Ok(out)
+    before.push(out);
+    Ok(before)
 }
 
 /// The command line of `request`, if a rule could cover it.
@@ -308,11 +384,15 @@ fn same_again(line: &str) -> Result<&str, NotCovered> {
     if line.is_empty() || line.len() > MAX_LINE || line.chars().any(char::is_control) {
         return Err(NotCovered::Unclear);
     }
-    if line.contains("$(") || line.contains('`') || line.contains("<<") {
-        return Err(NotCovered::Several);
-    }
-    if parts(line).iter().any(|part| never(&part[0])) {
-        return Err(NotCovered::Anything);
+    for command in commands(line, true)? {
+        let program = command[0].rsplit('/').next().unwrap_or_default();
+        // `X=1 program`: what it changes cannot be told.
+        if program.contains('=') {
+            return Err(NotCovered::Unclear);
+        }
+        if never(program) {
+            return Err(NotCovered::Anything);
+        }
     }
     // It is kept, and shown in the list: no secret goes there.
     if cover_whole(line, MAX_LINE) != (line.to_owned(), false) {
@@ -337,16 +417,29 @@ fn covers_start(prefix: &str, request: &ApprovalRequest) -> Result<(), NotCovere
 pub struct Cover {
     /// The first words, or the whole command.
     pub prefix: String,
-    /// Only that same command.
+    /// Only that same command, in `cwd`.
     pub exact: bool,
+    /// The folder of an exact one; empty for the others.
+    pub cwd: String,
+}
+
+impl AllowRule {
+    /// What it covers.
+    pub fn cover(&self) -> Cover {
+        Cover {
+            prefix: self.prefix.clone(),
+            exact: self.exact,
+            cwd: self.cwd.clone(),
+        }
+    }
 }
 
 /// Whether a rule covers `request`.
-pub fn covers(prefix: &str, exact: bool, request: &ApprovalRequest) -> bool {
-    if exact {
-        command(request).and_then(same_again) == Ok(prefix)
+pub fn covers(rule: &Cover, request: &ApprovalRequest) -> bool {
+    if rule.exact {
+        rule.cwd == request.cwd && command(request).and_then(same_again) == Ok(&rule.prefix)
     } else {
-        covers_start(prefix, request).is_ok()
+        covers_start(&rule.prefix, request).is_ok()
     }
 }
 
@@ -358,11 +451,13 @@ pub fn make(text: &str, request: &ApprovalRequest) -> Result<Cover, NotCovered> 
         Ok(()) => Ok(Cover {
             prefix,
             exact: false,
+            cwd: String::new(),
         }),
         Err(why) => match whole {
             Ok(line) if line == text.trim_matches([' ', '\t']) => Ok(Cover {
                 prefix: line.to_owned(),
                 exact: true,
+                cwd: request.cwd.clone(),
             }),
             // Of the whole command nothing can be said but why not it.
             Err(e) if why == NotCovered::NotKnown => Err(e),
@@ -408,6 +503,14 @@ mod tests {
 
     fn offered(summary: &str) -> Result<(String, bool), NotCovered> {
         suggest(&request(summary)).map(|c| (c.prefix, c.exact))
+    }
+
+    fn again(line: &str) -> Cover {
+        Cover {
+            prefix: line.into(),
+            exact: true,
+            cwd: "/w".into(),
+        }
     }
 
     const SHOT: &str = "adb -s 192.0.2.7:37567 exec-out screencap -p > /tmp/ble-watch-far.png\n\
@@ -490,7 +593,12 @@ mod tests {
         ] {
             let mut r = request("adb devices");
             change(&mut r);
-            assert!(!covers("adb", false, &r) && !covers("adb devices", true, &r));
+            let start = Cover {
+                prefix: "adb".into(),
+                exact: false,
+                cwd: String::new(),
+            };
+            assert!(!covers(&start, &r) && !covers(&again("adb devices"), &r));
         }
     }
 
@@ -503,19 +611,25 @@ mod tests {
             "git status --short",
             "git -C /tmp/x status",
             "cargo test -p koine 2>&1 | tail -5",
-            "tar cf /dev/null *",
-            "docker ps && git log",
-            "setsid thing",
+            "make",
+            "./run.sh",
+            "docker ps && git log; git diff || date",
+            "git log > /srv/log 2>&1",
         ] {
             assert_eq!(offered(line), Ok((line.into(), true)), "{line}");
-            assert!(covers(line, true, &request(line)));
-            assert!(!covers(line, true, &request(&format!("{line} x"))));
-            let first = line.split(' ').next().unwrap();
-            assert_eq!(make(first, &request(line)), Err(NotKnown), "{line}");
+            assert!(covers(&again(line), &request(line)));
+            // Another folder is another Makefile.
+            let mut elsewhere = request(line);
+            elsewhere.cwd = "/tmp/x".into();
+            assert!(!covers(&again(line), &elsewhere));
+            assert!(!covers(&again(line), &request(&format!("{line} x"))));
+        }
+        for start in ["git", "git status"] {
+            assert_eq!(make(start, &request("git status -s")), Err(NotKnown));
         }
         // With or without Codex's reason, it is the same command.
         let why = request("git status\n[outside the sandbox: to see]");
-        assert!(covers("git status", true, &why));
+        assert!(covers(&again("git status"), &why));
         // A known program in a line that is more than it.
         let piped = "adb devices | wc -l";
         assert_eq!(offered(piped), Ok((piped.into(), true)));
@@ -524,11 +638,38 @@ mod tests {
             ("cd /srv && rm -rf build", Anything),
             ("sudo adb devices", Anything),
             ("bash x.sh", Anything),
-            ("X=1 python3.12 x.py", Anything),
+            ("X=1 python3.12 x.py", Unclear),
             ("/usr/bin/env adb", Anything),
             ("adb devices | sh", Anything),
+            ("X=1 git status", Unclear),
             ("echo $(rm x)", Several),
-            ("git commit -F- <<E", Several),
+            ("git commit -F- <<E", Files),
+            ("git status & rm x", Unclear),
+            ("git status |& rm x", Unclear),
+            ("git status ;; rm x", Unclear),
+            ("git status |", Unclear),
+            ("{ rm x; }", Unclear),
+            ("! rm x", Unclear),
+            ("if true; then rm x; fi", Anything),
+            ("for i in a; do rm x; done", Anything),
+            ("date; then rm x", Anything),
+            ("wc <(rm x)", Files),
+            ("git status >(rm x)", Several),
+            ("coproc rm x", Anything),
+            ("builtin eval 'rm x'", Anything),
+            ("setsid rm x", Anything),
+            ("trap 'rm x' EXIT", Anything),
+            ("$'rm' x", Unclear),
+            ("r${X}m x", Unclear),
+            ("$SHELL x", Unclear),
+            ("{rm,x}", Unclear),
+            ("r? x", Unclear),
+            ("=rm x", Unclear),
+            ("'rm' x", Anything),
+            ("r\\m x", Unclear),
+            ("/bin/rm x", Anything),
+            ("tar cf /dev/null *", Unclear),
+            ("find . -delete", Anything),
             ("git status\nrm x", Several),
             ("curl -H [hidden] x", Hidden),
             ("curl --token abcdef1234567890 x", Hidden),
@@ -556,6 +697,8 @@ mod tests {
             ("git status", NotKnown),
             ("cargo", NotKnown),
             ("tee", NotKnown),
+            ("cat", NotKnown),
+            ("ping", NotKnown),
         ] {
             assert_eq!(parse_prefix(prefix), Err(why), "{prefix:?}");
         }

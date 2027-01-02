@@ -13,7 +13,7 @@ uses [semantic versioning](https://semver.org/).
 - **Approve always…**, under Approve in Tool approvals: from then on koined
   approves at once, in any client and with no device ringing, the commands of
   that agent that start the same way, for a few programs koine knows (`adb`,
-  `ls`, `ps`…), or, for any other, only that same command. It still asks when
+  `ls`, `df`…), or, for any other, only that same command in that folder. It still asks when
   the line runs more than that, and takes no rule for what can do anything
   (`bash`, `python`, `sudo`, `rm`…). The rules of each agent are listed there,
   with their uses, and one tap removes one. Kept in koined (table
@@ -27,6 +27,11 @@ uses [semantic versioning](https://semver.org/).
   takes back a message sent; whoever had not read it does not see it.
 - Bridge: a message read more than an hour after it was written says how old
   it is, and to ask its sender whether it still stands before starting work.
+
+### Fixed
+
+- `scripts/koine-check` said ALL PASSED of the steps done when it was stopped
+  halfway. It says INTERRUPTED, or NOT FINISHED.
 
 ### Changed
 

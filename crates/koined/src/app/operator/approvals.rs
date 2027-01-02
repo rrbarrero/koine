@@ -164,9 +164,11 @@ impl Operator {
 
     /// Approves an open `request` if a rule covers it, and says which.
     fn approve_by_rule(&self, request: &ApprovalRequest) -> Result<Option<String>, OperatorError> {
-        let Some(rule) = self.store.allow_rules()?.into_iter().find(|rule| {
-            rule.agent == request.agent && allow_rule::covers(&rule.prefix, rule.exact, request)
-        }) else {
+        let Some(rule) =
+            self.store.allow_rules()?.into_iter().find(|rule| {
+                rule.agent == request.agent && allow_rule::covers(&rule.cover(), request)
+            })
+        else {
             return Ok(None);
         };
         let by = if rule.exact {

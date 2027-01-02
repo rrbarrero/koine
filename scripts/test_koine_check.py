@@ -235,6 +235,8 @@ class Runs(unittest.TestCase):
         p.send_signal(signal.SIGTERM)
         out, _ = p.communicate(timeout=60)
         self.assertEqual(p.returncode, 130, out.decode())
+        self.assertIn("INTERRUPTED", out.decode())
+        self.assertNotIn("PASSED", out.decode())
         worktrees, refs = self.w.leftovers_in_repo()
         self.assertEqual(worktrees.count("\n"), 0, worktrees)
         self.assertEqual(refs, "")

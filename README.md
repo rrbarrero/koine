@@ -902,27 +902,32 @@ every client whose approvals reach the panel, with no change on its machine,
 and only while the panel manages that conversation. It writes nothing in the
 client's own rules. What is like it depends on the program:
 
-- **By how it starts**, for a few programs that run nothing else on the machine:
-  `adb`, `cat`, `cut`, `df`, `du`, `free`, `grep`, `head`, `jq`, `ls`, `lspci`,
-  `lsusb`, `pgrep`, `ping`, `ps`, `stat`, `tail`, `uname`, `uptime`, `wc`. You
-  choose how many words: `adb`, or only `adb exec-out`. `adb -s <device> shell`
-  counts as `adb shell`.
-- **Only the same command**, letter by letter, for any other: `git status`,
-  `cargo test 2>&1 | tail -5`. Many programs run or write something else by an
-  option, a file's name or the folder's settings (`git` does, by its
-  repository's), so how they start says too little. The same command again can
-  still do something else if the files it uses changed.
+- **By how it starts**, for a few programs that run nothing else on the
+  machine and show no file's contents: `adb`, `df`, `free`, `ls`, `lsusb`, `stat`,
+  `uname` and `uptime`. You choose how many words: `adb`, or only `adb
+  exec-out`. `adb -s <device> shell` counts as `adb shell`. koined reads the
+  line strictly and asks you when in doubt: several commands, variables, `~`,
+  `\`, `{}`, `*`, a file read or written through the shell.
+- **Only the same command**, letter by letter and in the same folder, for any
+  other: `git status`, `cargo test 2>&1 | tail -5`. Many programs run or write
+  something else by an option, a file's name or the folder's settings (`git`
+  does, by its repository's), so how they start says too little. It is what
+  pressing **Approve** again would do: if its `Makefile`, its script or its
+  tests changed meanwhile, it runs the new ones.
 - **Never**, for what runs whatever it is given or destroys: `bash`, `python`,
-  `ssh`, `sudo`, `rm`…, alone or in a part of the line.
+  `ssh`, `sudo`, `rm`… It looks at each command of the line, but a program it
+  does not know may still run another: read the line before approving it
+  always.
 
-By its start, koined reads the line strictly and asks you when in doubt: several
-commands, variables, `~`, `\`, `{}`, `*`, input from a file, output to a file, a
-part hidden as a secret, or Codex asking for the network.
+Neither covers Codex asking for the network, nor a command with a part that
+looks like a secret.
 
 `adb` is there because its work is on the phone, but know what a rule for it
-allows: it installs and wipes, `adb pull` writes any file of your user on that
-machine, and for `adb` the shell may write in `/tmp`, where a name can be a link
-to another file. Keep it narrow if the agent reads what others write.
+allows: it installs and wipes, and `adb pull` writes any file of your user on
+that machine, also those your shell runs when it starts. That is as much as
+running anything there. For `adb` the shell may also write in `/tmp`, where a
+name can be a link to another file. Give it only to an agent you would let do
+that.
 
 **Always approved**, in the same dialog, lists the rules with their uses;
 **Remove** asks again from the next command.

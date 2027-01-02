@@ -5289,10 +5289,10 @@ function approveAlways(request, done) {
     body.replaceChildren(...(draft.why !== null
       ? [el("p", { class: "text-muted-foreground text-xs", text: `Not this one: ${draft.why}.` })]
       : draft.prefix === null ? [el("p", { class: "text-muted-foreground text-xs", text: "…" })]
-        : draft.exact ? [el("p", { class: "text-xs text-muted-foreground", text: `Only this same command of ${peerDisplayName(request.agent)}, letter by letter:` }),
+        : draft.exact ? [el("p", { class: "text-xs text-muted-foreground", text: `Only this same command of ${peerDisplayName(request.agent)}, letter by letter and in this folder. It is approved also if the files it uses change:` }),
           el("code", { class: "wrap-anywhere text-sm", text: draft.prefix }), problem, el("div", {}, go)]
         : [el("label", { class: "grid gap-1 text-xs text-muted-foreground" }, `Commands of ${peerDisplayName(request.agent)} that start with`, input),
-          el("p", { class: "text-muted-foreground text-xs", text: request.summary.startsWith("adb ") ? "Longer is safer: adb can also wipe the phone, and write files on that machine. It still asks if the line runs something else too." : "It still asks if the line runs something else too." }),
+          el("p", { class: "text-muted-foreground text-xs", text: request.summary.startsWith("adb ") ? "Longer is safer: adb can also wipe the phone, and write any of your files on that machine, so run anything there. It still asks if the line runs something else too." : "It still asks if the line runs something else too." }),
           problem, el("div", {}, go)]));
   }
   async function offer() {
@@ -5361,7 +5361,8 @@ function approvalRule(rule, named) {
   remove.setAttribute("aria-label", `Remove ${rule.prefix}`);
   return el("li", { class: "approval-rule" },
     el("span", { class: "grid min-w-0 flex-1" },
-      el("code", { class: "wrap-anywhere text-sm", text: rule.exact ? rule.prefix : `${rule.prefix} …` }),
+      el("code", { class: "wrap-anywhere text-sm", text: rule.exact ? rule.prefix : `${rule.prefix} …`, title: rule.exact ? rule.cwd : undefined }),
+      rule.exact ? el("span", { class: "text-muted-foreground text-xs wrap-anywhere", text: `In ${rule.cwd}` }) : null,
       el("span", { class: "text-muted-foreground text-xs", text: named ? `${peerDisplayName(rule.agent)} · ${uses}` : capitalize(uses) })),
     remove);
 }

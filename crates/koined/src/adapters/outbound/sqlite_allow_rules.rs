@@ -15,11 +15,12 @@ CREATE TABLE allow_rules (
     agent         TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     prefix        TEXT NOT NULL,
     exact         INTEGER NOT NULL,
+    cwd           TEXT NOT NULL,
     by            TEXT NOT NULL,
     created_at    TEXT NOT NULL,
     used          INTEGER NOT NULL DEFAULT 0,
     last_used_at  TEXT,
-    UNIQUE (agent, prefix, exact)
+    UNIQUE (agent, prefix, exact, cwd)
 );
 ";
 
@@ -27,7 +28,7 @@ CREATE TABLE allow_rules (
 pub(super) fn list(c: &Connection) -> Result<Vec<AllowRule>, StoreError> {
     let mut stmt = c
         .prepare(
-            "SELECT id, agent, prefix, by, created_at, used, last_used_at, exact
+            "SELECT id, agent, prefix, by, created_at, used, last_used_at, exact, cwd
              FROM allow_rules ORDER BY agent, id",
         )
         .map_err(backend)?;
@@ -38,6 +39,7 @@ pub(super) fn list(c: &Connection) -> Result<Vec<AllowRule>, StoreError> {
                 agent: AgentIdentity::parse(&r.get::<_, String>(1)?).map_err(invalid)?,
                 prefix: r.get(2)?,
                 exact: r.get(7)?,
+                cwd: r.get(8)?,
                 by: r.get(3)?,
                 created_at: parse_ts(&r.get::<_, String>(4)?)?,
                 used: r.get::<_, i64>(5)?.unsigned_abs(),
@@ -70,8 +72,8 @@ pub(super) fn add(
     }
     let count: i64 = tx
         .query_row(
-            "SELECT COUNT(*) FROM allow_rules WHERE agent = ?1 AND NOT (prefix = ?2 AND exact = ?3)",
-            params![id, cover.prefix, cover.exact],
+            "SELECT COUNT(*) FROM allow_rules WHERE agent = ?1 AND NOT (prefix = ?2 AND exact = ?3 AND cwd = ?4)",
+            params![id, cover.prefix, cover.exact, cover.cwd],
             |r| r.get(0),
         )
         .map_err(backend)?;
@@ -82,8 +84,8 @@ pub(super) fn add(
     }
     let added = tx
         .execute(
-            "INSERT OR IGNORE INTO allow_rules (agent, prefix, exact, by, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, cover.prefix, cover.exact, audit.actor, ts(audit.at)],
+            "INSERT OR IGNORE INTO allow_rules (agent, prefix, exact, cwd, by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, cover.prefix, cover.exact, cover.cwd, audit.actor, ts(audit.at)],
         )
         .map_err(backend)?;
     if added == 1 {

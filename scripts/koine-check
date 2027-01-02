@@ -220,14 +220,16 @@ def free_subnet(used: set[str], avoid: set[str] | None = None) -> str:
     return random.choice(free)
 
 
-def summary_text(results: list[Result], tip: str, run: str) -> str:
+def summary_text(results: list[Result], tip: str, run: str, ended: int = 0) -> str:
     lines = [f"koine-check {run} on {tip}"]
     for r in results:
         mark = "ok  " if r.passed else ("skip" if r.code is None else "FAIL")
         code = "-" if r.code is None else str(r.code)
         lines.append(f"{mark} {r.name:<8} exit {code:>4}  {r.seconds:7.0f} s  {r.note}".rstrip())
     passed = all(r.passed for r in results if r.code is not None) and any(r.code is not None for r in results)
-    lines.append("ALL PASSED" if passed else "SOME FAILED")
+    # What did not run is not known to pass.
+    lines.append({130: "INTERRUPTED", 3: "NOT FINISHED", 4: "NOT FINISHED"}.get(ended)
+                 or ("ALL PASSED" if passed else "SOME FAILED"))
     return "\n".join(lines) + "\n"
 
 
@@ -470,9 +472,9 @@ class Check:
             except (Refused, subprocess.SubprocessError, OSError):
                 pass
 
-    def write_summary(self) -> None:
+    def write_summary(self, code: int) -> None:
         results = [self.results.get(n, Result(n, None, 0, "not run")) for n in self.a.steps]
-        text = summary_text(results, self.a.tip, self.run_id)
+        text = summary_text(results, self.a.tip, self.run_id, code)
         (self.results_dir / "summary.txt").write_text(text)
         (self.results_dir / "summary.json").write_text(json.dumps(
             {"run": self.run_id, "tip": self.a.tip, "steps": [r.__dict__ for r in results],
@@ -535,7 +537,7 @@ def main(argv: list[str], settings: Settings | None = None, repo: Path | None = 
             check.clean()
         finally:
             if "results" in check.created:
-                check.write_summary()
+                check.write_summary(code)
                 check.say(f"Results: {check.results_dir}")
     return code
 
