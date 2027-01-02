@@ -289,7 +289,7 @@ Evento SSE `norms`: `changed`, sin datos. Vuelve a pedir `GET /api/v1/admin/norm
 | `DELETE /api/v1/admin/approval-rules/{id}` | (CSRF) → 204; 404 si no existe |
 
 - `reason`: 1.024 bytes como máximo.
-- Si `tool` es `bash` o `shell` (OpenCode), di bajo el comando: "OpenCode solo enseña los comandos de la línea, sin sus cd ni export, y la carpeta de la sesión, que puede no ser donde se ejecuta. Si dudas, mira su terminal". No ofrezcas "Aprobar siempre".
+- Si `tool` es `bash` o `shell` (OpenCode), di bajo el comando: "OpenCode solo enseña los comandos de la línea, sin sus cd ni export, y la carpeta de la sesión, que puede no ser donde se ejecuta. Si dudas, mira su terminal. Con koine 0.42.0 o posterior en su máquina lo verías entero". Con ese koine, `tool` llega como `Bash`, con la línea y la carpeta de verdad. No ofrezcas "Aprobar siempre".
 - **Aprobar siempre** (koined 0.41.0; con uno anterior, `/approval-rules` responde 404: no lo muestres):
   - Solo si `tool` es `run_command` o `Bash`, sin `truncated`, `detail` ni `questions`. Plegado bajo Aprobar y Denegar; nunca en la notificación.
   - Al abrirlo, pide `/rule`. Si `fits`, un campo de texto con `prefix`, editable, y el botón "Aprobar siempre", que manda `{approved: true, reason: null, always: <texto>}`. Aprueba esta, las que ya esperan y las siguientes de ese agente que empiecen igual.

@@ -74,6 +74,7 @@ fn parses_the_measured_permission_events() {
             action: "shell".into(),
             resources: vec!["git push".into()],
             directory: Some("/w".into()),
+            call: Some(("msg_x".into(), "call_1".into())),
         }))
     );
     let replied = json!({
@@ -112,6 +113,7 @@ fn summaries_are_cut_on_a_character_boundary() {
         action: "bash".into(),
         resources,
         directory: None,
+        call: None,
     };
     assert_eq!(
         asked(vec!["a".into(), "b".into()]).summary(),
@@ -210,6 +212,8 @@ struct FakeOpencode {
     events: StdMutex<Option<mpsc::UnboundedSender<String>>>,
     pending: StdMutex<Vec<Value>>,
     replies: StdMutex<Vec<(String, String, Value)>>,
+    /// The tool calls of `msg_x`.
+    calls: StdMutex<Vec<Value>>,
 }
 
 impl FakeOpencode {
@@ -305,6 +309,20 @@ fn opencode_router(fake: Arc<FakeOpencode>) -> Router {
                     {"id": "ses_b", "location": {"directory": "/w"}, "time": {}},
                 ]}))
             }),
+        )
+        .route(
+            "/api/session/{session}/message/{message}",
+            get(
+                |State(fake): State<Arc<FakeOpencode>>,
+                 Path((_, message)): Path<(String, String)>| async move {
+                    let calls = fake.calls.lock().unwrap().clone();
+                    if calls.is_empty() {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    Json(json!({"data": {"id": message, "type": "assistant", "content": calls}}))
+                        .into_response()
+                },
+            ),
         )
         .route(
             "/api/session/{session}/permission/{request}/reply",
@@ -737,4 +755,75 @@ async fn shell_commands_before_opencode_2_4_are_reviewed_too() {
     h.opencode.send(&bash);
     h.until(|h| !h.submitted().is_empty()).await;
     assert_eq!(h.submitted()[0].tool, "bash");
+}
+
+/// A tool call as OpenCode 2.6.7 keeps it in its message.
+fn measured_call(id: &str, input: Value) -> Value {
+    json!({"type": "tool", "id": id, "name": "shell", "executed": false,
+        "state": {"status": "running", "input": input, "metadata": {}}})
+}
+
+#[tokio::test]
+async fn the_panel_gets_the_whole_line_and_where_it_runs() {
+    let h = harness(Some("ses_a"), Vec::new(), DEFAULT_WAIT).await;
+    *h.opencode.calls.lock().unwrap() = vec![
+        json!({"type": "text", "text": "I will build"}),
+        measured_call("call_0", json!({"command": "make clean"})),
+        measured_call(
+            "call_1",
+            json!({"command": "cd sub && git status && make x", "workdir": "/other"}),
+        ),
+    ];
+    // OpenCode asks only for the commands its parser finds.
+    let mut asked = measured_asked("per_1", "ses_a", "git status");
+    asked["data"]["resources"] = json!(["git status", "make x"]);
+    h.opencode.send(&asked);
+    h.until(|h| !h.submitted().is_empty()).await;
+    let seen = |i: usize| {
+        let r = h.submitted()[i].clone();
+        (r.tool, r.summary, r.cwd)
+    };
+    let text = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
+    let whole = "cd sub && git status && make x";
+    assert_eq!(seen(0), text("Bash", whole, "/other"));
+
+    // A call that is not the one asked about shows nothing that is not so.
+    h.opencode
+        .send(&measured_asked("per_2", "ses_a", "git push"));
+    h.until(|h| h.submitted().len() == 2).await;
+    assert_eq!(seen(1), text("shell", "git push", "/w"));
+}
+
+#[test]
+fn a_folder_is_read_from_the_sessions() {
+    let call = |workdir: Option<&str>| ShellCall {
+        command: "ls".into(),
+        workdir: workdir.map(str::to_owned),
+    };
+    assert_eq!(call(None).cwd("/w"), "/w");
+    assert_eq!(call(Some("sub")).cwd("/w"), "/w/sub");
+    assert_eq!(call(Some("/x")).cwd("/w"), "/x");
+}
+
+/// Against an OpenCode of one's own with shell calls waiting:
+/// `OPENCODE_SERVICE_FILE=… OPENCODE_DIRECTORY=… cargo test -- --ignored the_real_opencode`.
+#[tokio::test]
+#[ignore = "needs an OpenCode with shell permissions waiting"]
+async fn the_real_opencode_says_the_whole_line() {
+    let file = std::env::var("OPENCODE_SERVICE_FILE").expect("its service.json");
+    let directory = std::env::var("OPENCODE_DIRECTORY").expect("the session's folder");
+    let http = crate::testing::http();
+    let api = ServiceApi::new(http.clone(), http, file.into(), directory.clone());
+    let pending = api.pending(&directory).await.unwrap();
+    assert!(!pending.is_empty(), "nothing waits there");
+    for asked in pending {
+        let call = api.shell_call(&asked).await.unwrap().expect("its call");
+        println!(
+            "{:?} is {:?} in {}",
+            asked.resources,
+            call.command,
+            call.cwd(&directory)
+        );
+        assert!(call.has(&asked), "{asked:?} {call:?}");
+    }
 }

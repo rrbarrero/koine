@@ -9,7 +9,7 @@
 //! of another session) leaves the native prompt in charge.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,6 +38,9 @@ pub const REQUIRED_OPERATIONS: &[&str] = &[
     "session.list",
     "session.permission.reply",
 ];
+/// The name a shell call goes to the panel with when its whole line is known.
+/// With the permission's own (`shell`), the panel says that part is missing.
+const WHOLE_LINE: &str = "Bash";
 /// How long the panel has before the request is given up.
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(300);
 /// A request settled this fast (auto-accept, a quick answer in the TUI)
@@ -120,6 +123,52 @@ pub struct Asked {
     pub resources: Vec<String>,
     /// Directory of the request's location.
     pub directory: Option<String>,
+    /// The message and the tool call it comes from.
+    pub call: Option<(String, String)>,
+}
+
+/// A shell call as the model wrote it. The permission only has the commands
+/// that OpenCode's parser finds in it: without `cd`, `export` or assignments,
+/// and not the folder it runs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellCall {
+    /// The whole line.
+    pub command: String,
+    /// The folder it asks for, if not the session's.
+    pub workdir: Option<String>,
+}
+
+impl ShellCall {
+    /// The call `id` of a `message` of the service.
+    pub fn find(message: &Value, id: &str) -> Option<Self> {
+        let content = message["content"].as_array()?;
+        let input = &content
+            .iter()
+            .find(|part| part["type"] == "tool" && part["id"] == id)?["state"]["input"];
+        let text = |name: &str| input[name].as_str().map(str::to_owned);
+        Some(Self {
+            command: text("command").filter(|c| !c.trim().is_empty())?,
+            workdir: text("workdir").filter(|w| !w.is_empty()),
+        })
+    }
+
+    /// Whether it is the call that `asked` is about: every command asked for
+    /// is written in it.
+    fn has(&self, asked: &Asked) -> bool {
+        !asked.resources.is_empty()
+            && asked
+                .resources
+                .iter()
+                .all(|r| self.command.contains(r.as_str()))
+    }
+
+    /// The folder it runs in, for a session in `directory`.
+    fn cwd(&self, directory: &str) -> String {
+        self.workdir.as_ref().map_or_else(
+            || directory.to_owned(),
+            |w| Path::new(directory).join(w).display().to_string(),
+        )
+    }
 }
 
 /// Permission events the bridge acts on.
@@ -157,15 +206,25 @@ impl Asked {
                 .map(|r| r.as_str().map(str::to_owned))
                 .collect::<Option<_>>()?,
             directory: directory.map(str::to_owned),
+            call: id_with(&request["source"]["messageID"], "msg").zip(
+                request["source"]["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= MAX_IDENTIFIER)
+                    .map(str::to_owned),
+            ),
         })
     }
 
     /// The text the operator reviews, and whether it had to be cut.
     pub fn summary(&self) -> (String, bool) {
-        let text = self.resources.join("\n");
-        let cut = text.floor_char_boundary(MAX_SUMMARY);
-        (text[..cut].to_owned(), cut < text.len())
+        cut_summary(&self.resources.join("\n"))
     }
+}
+
+/// What fits of `text` in a request, and whether it had to be cut.
+fn cut_summary(text: &str) -> (String, bool) {
+    let cut = text.floor_char_boundary(MAX_SUMMARY);
+    (text[..cut].to_owned(), cut < text.len())
 }
 
 /// Parses one event of the service's stream; other events are `None`.
@@ -300,6 +359,8 @@ pub trait OpencodeApi: Send + Sync {
     async fn events(&self) -> anyhow::Result<reqwest::Response>;
     /// Requests already pending in `directory`.
     async fn pending(&self, directory: &str) -> anyhow::Result<Vec<Asked>>;
+    /// The shell call that `asked` comes from, if the service says it.
+    async fn shell_call(&self, asked: &Asked) -> anyhow::Result<Option<ShellCall>>;
     /// Answers a request. `Ok(false)` if it was already settled.
     async fn reply(&self, asked: &Asked, body: &Value) -> anyhow::Result<bool>;
     /// The service's sessions.
@@ -392,6 +453,27 @@ impl OpencodeApi for ServiceApi {
             .iter()
             .filter_map(|r| Asked::from_request(r, Some(directory)))
             .collect())
+    }
+
+    async fn shell_call(&self, asked: &Asked) -> anyhow::Result<Option<ShellCall>> {
+        let Some((message, call)) = &asked.call else {
+            return Ok(None);
+        };
+        let found: Value = self
+            .service()
+            .await?
+            .authed(
+                &self.http,
+                reqwest::Method::GET,
+                &["api", "session", &asked.session, "message", message],
+                &[],
+            )?
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(ShellCall::find(&found["data"], call))
     }
 
     async fn reply(&self, asked: &Asked, body: &Value) -> anyhow::Result<bool> {
@@ -734,6 +816,21 @@ impl OpencodeApprovals {
         }
     }
 
+    /// The line that `asked` comes from, to show it as it will run. `None`:
+    /// this OpenCode does not say it, or it is not that one.
+    async fn whole_line(&self, asked: &Asked) -> Option<ShellCall> {
+        if !DEFAULT_ACTIONS.contains(&asked.action.as_str()) {
+            return None;
+        }
+        match self.api.shell_call(asked).await {
+            Ok(call) => call.filter(|call| call.has(asked)),
+            Err(e) => {
+                tracing::debug!(request = %asked.id, "could not read the whole line: {e:#}");
+                None
+            }
+        }
+    }
+
     async fn handle(&self, asked: &Asked, settled: &CancellationToken) -> anyhow::Result<Ended> {
         tokio::select! {
             () = settled.cancelled() => return Ok(Ended::Done),
@@ -755,13 +852,17 @@ impl OpencodeApprovals {
         ) {
             return Ok(Ended::Done);
         }
-        let cwd = directory.unwrap_or(&self.settings.cwd);
-        let (summary, cut) = asked.summary();
+        let directory = directory.unwrap_or(&self.settings.cwd);
+        let whole = self.whole_line(asked).await;
+        let (tool, (summary, cut), cwd) = match &whole {
+            Some(call) => (WHOLE_LINE, cut_summary(&call.command), call.cwd(directory)),
+            None => (asked.action.as_str(), asked.summary(), directory.to_owned()),
+        };
         let expires_at = chrono::Utc::now()
             + chrono::Duration::from_std(self.settings.wait).expect("bounded wait");
         let review = Review {
             conversation: root,
-            tool: asked.action.clone(),
+            tool: tool.to_owned(),
             summary,
             truncated: cut || cwd.len() > MAX_CWD,
             cwd: cwd[..cwd.floor_char_boundary(MAX_CWD)].to_owned(),

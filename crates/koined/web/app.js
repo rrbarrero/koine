@@ -5504,7 +5504,7 @@ function renderPendingApprovals(focusDeny = false) {
         text: "It also waits in its terminal. If it is answered there, it goes from here." }) : null,
       // Its parser leaves out `cd`, `export` and the like.
       request.tool === "bash" || request.tool === "shell" ? el("p", { class: "text-xs text-muted-foreground",
-        text: "OpenCode shows koine only the commands of the line, not its cd or exports, and the folder of the session, which may not be where it runs. In doubt, look at its terminal." }) : null,
+        text: "OpenCode shows koine only the commands of the line, not its cd or exports, and the folder of the session, which may not be where it runs. In doubt, look at its terminal. With koine 0.42.0 or later on its machine, you would see it all." }) : null,
       cascades ? el("p", { class: "text-xs text-muted-foreground",
         text: "Denying rejects every pending request of this session" }) : null);
   });

@@ -920,9 +920,7 @@ client's own rules. What is like it depends on the program:
   always.
 
 Neither covers Codex asking for the network, a command with a part that looks
-like a secret, nor anything of OpenCode: it sends koine the commands that its
-parser finds in the line, without `cd` or `export`, and not the folder they run
-in, so `cd /tmp/x && make` arrives as `make`. Its requests in the panel say so.
+like a secret, nor an OpenCode request without its whole line (see below).
 
 `adb` is there because its work is on the phone, but know what a rule for it
 allows: it installs and wipes, and `adb pull` writes any file of your user on
@@ -950,6 +948,11 @@ the local service's event stream (`/api/event`) with the credentials in
   directory has a single root session (or a single running one). The panel
   shows the root session as the conversation, so management works per
   session, as in **Tool approvals** above.
+- OpenCode's permission has only the commands that its parser finds, without
+  `cd`, `export` or the folder: `cd /tmp/x && make` is `make`. The bridge reads
+  the call from its message and sends the whole line and its folder (measured
+  with OpenCode 2.6.7). If it cannot, or with a koine before 0.42.0, the request
+  says that part is missing, and it cannot be approved always.
 - Approving answers `once`; denying answers `reject` with the reason, which
   the model receives. The bridge never answers `always`.
 - The native prompt stays open meanwhile, and whoever answers first wins. A

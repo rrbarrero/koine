@@ -6,6 +6,15 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenCode: a request in the panel shows the whole line and the folder it runs
+  in. It showed only the commands OpenCode's parser finds: `cd /tmp/x && make`
+  arrived as `make`, in the session's folder. The bridge reads the call from
+  the message it is in. So **Approve always** works for OpenCode too. Needs
+  this version where OpenCode runs; with an older one, or if the call cannot
+  be read, the panel says that part is missing.
+
 ## [0.41.0] - 2027-01-02
 
 ### Added
