@@ -338,6 +338,15 @@ pub fn public_router(state: Arc<PublicState>) -> Router {
             post(api_approvals::decide).layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route(
+            "/api/v1/admin/approvals/{id}/rule",
+            get(api_approvals::rule_for),
+        )
+        .route("/api/v1/admin/approval-rules", get(api_approvals::rules))
+        .route(
+            "/api/v1/admin/approval-rules/{id}",
+            delete(api_approvals::remove_rule),
+        )
+        .route(
             "/api/v1/admin/approval-management/{agent}",
             get(api_approvals::management)
                 .put(api_approvals::set_management)

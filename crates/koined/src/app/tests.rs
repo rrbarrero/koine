@@ -496,6 +496,31 @@ impl Store for CountingStore {
     ) -> Result<bool, StoreError> {
         self.inner.remove_favorite(chat)
     }
+    fn allow_rules(&self) -> Result<Vec<crate::domain::allow_rule::AllowRule>, StoreError> {
+        self.inner.allow_rules()
+    }
+    fn add_allow_rule(
+        &self,
+        agent: &koine_protocol::AgentIdentity,
+        prefix: &str,
+        audit: &crate::domain::audit::AuditEvent,
+    ) -> Result<(), StoreError> {
+        self.inner.add_allow_rule(agent, prefix, audit)
+    }
+    fn remove_allow_rule(
+        &self,
+        id: i64,
+        audit: &crate::domain::audit::AuditEvent,
+    ) -> Result<bool, StoreError> {
+        self.inner.remove_allow_rule(id, audit)
+    }
+    fn allow_rule_used(
+        &self,
+        id: i64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), StoreError> {
+        self.inner.allow_rule_used(id, now)
+    }
     fn pictures(&self) -> Result<Vec<crate::domain::picture::Picture>, StoreError> {
         self.inner.pictures()
     }

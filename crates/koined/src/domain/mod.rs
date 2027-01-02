@@ -2,6 +2,7 @@
 
 pub mod acl;
 pub mod agent;
+pub mod allow_rule;
 pub mod approval;
 pub mod attachment;
 pub mod audit;

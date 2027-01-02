@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use koine_protocol::approval::{ApprovalMessage, SignedApproval};
 use koine_protocol::{AgentIdentity, MessageId};
 use serde::Deserialize;
+use serde_json::json;
 
 use super::PublicState;
 use super::api_admin::{admin_error, session};
@@ -43,13 +44,16 @@ pub async fn begin(
         ));
     }
     match state.operator.begin_approval(&agent, &signed) {
-        Ok(true) => {
+        Ok(begun) if begun.kept => {
             if let ApprovalMessage::Request(request) = &signed.message {
                 state.confirmations.requested(request);
+                if let Some(by) = &begun.approved_by {
+                    state.confirmations.decided(&request.id, true, by, None);
+                }
             }
             no_store(StatusCode::ACCEPTED)
         }
-        Ok(false) => no_store(StatusCode::NO_CONTENT),
+        Ok(_) => no_store(StatusCode::NO_CONTENT),
         Err(e) => operator_error(&e),
     }
 }
@@ -146,6 +150,64 @@ pub struct Decision {
     /// The answer to each question, by the question.
     #[serde(default)]
     answers: BTreeMap<String, String>,
+    /// Approve also, from now on, the agent's commands that start like this.
+    #[serde(default)]
+    always: Option<String>,
+}
+
+/// Query of `GET /api/v1/admin/approvals/{id}/rule`.
+#[derive(Deserialize)]
+pub struct RuleQuery {
+    prefix: Option<String>,
+}
+
+/// `GET /api/v1/admin/approvals/{id}/rule`: the start to offer to approve
+/// always, or with `?prefix=`, whether that one covers the request.
+pub async fn rule_for(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<MessageId>,
+    Query(query): Query<RuleQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    match state.operator.allow_rule_for(&id, query.prefix.as_deref()) {
+        Ok(Some(Ok(prefix))) => no_store(Json(json!({ "fits": true, "prefix": prefix }))),
+        Ok(Some(Err(why))) => no_store(Json(
+            json!({ "fits": false, "why": why, "text": why.to_string() }),
+        )),
+        Ok(None) => error(StatusCode::NOT_FOUND, "approval is no longer pending"),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// `GET /api/v1/admin/approval-rules`: the commands approved beforehand.
+pub async fn rules(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = session(&state, &headers, false).await {
+        return admin_error(&e);
+    }
+    match state.operator.allow_rules() {
+        Ok(rules) => no_store(Json(rules)),
+        Err(e) => operator_error(&e),
+    }
+}
+
+/// `DELETE /api/v1/admin/approval-rules/{id}`: asks for them again.
+pub async fn remove_rule(
+    State(state): State<Arc<PublicState>>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Response {
+    let actor = match session(&state, &headers, true).await {
+        Ok(s) => s.username,
+        Err(e) => return admin_error(&e),
+    };
+    match state.operator.remove_allow_rule(&actor, id) {
+        Ok(true) => no_store(StatusCode::NO_CONTENT),
+        Ok(false) => error(StatusCode::NOT_FOUND, "no such rule"),
+        Err(e) => operator_error(&e),
+    }
 }
 
 /// Decides a pending request once, using the administrator's CSRF-protected session.
@@ -159,6 +221,22 @@ pub async fn decide(
         Ok(s) => s.username,
         Err(e) => return admin_error(&e),
     };
+    if let Some(prefix) = &input.always {
+        if !input.approved {
+            return error(StatusCode::BAD_REQUEST, "`always` goes with approving");
+        }
+        return match state.operator.approve_always(&actor, &id, prefix) {
+            Ok(Some(others)) => {
+                state.confirmations.decided(&id, true, &actor, None);
+                for (id, by) in &others {
+                    state.confirmations.decided(id, true, by, None);
+                }
+                no_store(StatusCode::NO_CONTENT)
+            }
+            Ok(None) => error(StatusCode::CONFLICT, "approval is no longer pending"),
+            Err(e) => operator_error(&e),
+        };
+    }
     match state.operator.decide_approval(
         &actor,
         &id,

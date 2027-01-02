@@ -5264,6 +5264,120 @@ function approvalQuestion(request, q, changed) {
     other);
 }
 
+// ----- commands approved beforehand -----
+
+const commandTools = new Set(["run_command", "Bash", "bash", "shell"]);
+
+// What is open and written under each request to approve it always: the
+// cards are drawn again whenever something changes.
+const alwaysDrafts = new Map();
+
+// Under the buttons of a command: approve also those that start like it.
+function approveAlways(request, done) {
+  if (request.truncated || request.detail || (request.questions || []).length || !commandTools.has(request.tool)) return null;
+  const draft = alwaysDrafts.get(request.id) || { open: false, prefix: null, why: null };
+  const input = el("input", { class: "input text-foreground w-full font-mono", maxlength: "200", autocapitalize: "off", autocomplete: "off", spellcheck: "false",
+    "aria-label": "How the commands start", "data-always-prefix": request.id, value: draft.prefix || "" });
+  const go = button("Approve always", () => save(), "primary");
+  const problem = el("p", { class: "text-destructive text-xs empty:hidden", role: "alert" });
+  const body = el("div", { class: "grid gap-2 pt-2" });
+  input.addEventListener("input", () => { draft.prefix = input.value; problem.textContent = ""; go.disabled = !input.value.trim(); });
+  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); if (!go.disabled) save(); } });
+
+  function draw() {
+    go.disabled = !(draft.prefix || "").trim();
+    body.replaceChildren(...(draft.why !== null
+      ? [el("p", { class: "text-muted-foreground text-xs", text: `Not this one: ${draft.why}.` })]
+      : draft.prefix === null ? [el("p", { class: "text-muted-foreground text-xs", text: "…" })]
+        : [el("label", { class: "grid gap-1 text-xs text-muted-foreground" }, `Commands of ${peerDisplayName(request.agent)} that start with`, input),
+          el("p", { class: "text-muted-foreground text-xs", text: "Longer is safer. It still asks if the line runs something else too, or writes a file out of /tmp." }),
+          problem, el("div", {}, go)]));
+  }
+  async function offer() {
+    if (draft.prefix !== null || draft.why !== null) return;
+    try {
+      const r = await api("GET", `/api/v1/admin/approvals/${encodeURIComponent(request.id)}/rule`);
+      if (r.fits) draft.prefix = input.value = r.prefix; else draft.why = r.text;
+    } catch (e) {
+      if (e.status === 401) return;
+      draft.why = e.message;
+    }
+    draw();
+  }
+  async function save() {
+    go.disabled = true;
+    problem.textContent = "";
+    const prefix = input.value.trim();
+    try {
+      await api("POST", `/api/v1/admin/approvals/${encodeURIComponent(request.id)}`, { approved: true, reason: null, always: prefix });
+      alwaysDrafts.delete(request.id);
+      flash(`Approved. ${peerDisplayName(request.agent)} no longer asks for commands that start with “${prefix}”.`);
+      await done();
+    } catch (e) {
+      if (e.status === 401) return;
+      problem.textContent = capitalize(e.message);
+      go.disabled = false;
+      if (e.status === 409) await done();
+    }
+  }
+  const box = el("details", { class: "approval-always", open: draft.open }, el("summary", { text: "Approve always…" }), body);
+  box.addEventListener("toggle", () => {
+    draft.open = box.open;
+    alwaysDrafts.set(request.id, draft);
+    if (box.open) offer();
+  });
+  draw();
+  return box;
+}
+
+const approvalRules = { list: [], read: 0 };
+
+async function loadApprovalRules() {
+  const read = ++approvalRules.read;
+  try {
+    const list = await api("GET", "/api/v1/admin/approval-rules");
+    if (read !== approvalRules.read) return;
+    approvalRules.list = list;
+    renderApprovalRules();
+  } catch (e) {
+    if (e.status !== 401 && approvalsDialog.open) $("approvals-error").textContent = `Could not read what is always approved: ${e.message}`;
+  }
+}
+
+function approvalRule(rule, named) {
+  const uses = rule.used ? `${plural(rule.used, "time")}, last ${whenShort(rule.last_used_at)}` : "not used yet";
+  const remove = button("Remove", async () => {
+    remove.disabled = true;
+    try {
+      await api("DELETE", `/api/v1/admin/approval-rules/${rule.id}`);
+      flash(`${peerDisplayName(rule.agent)} asks again for commands that start with “${rule.prefix}”.`);
+    } catch (e) {
+      if (e.status !== 401 && e.status !== 404) flash(`Could not remove it: ${e.message}`, true);
+    }
+    loadApprovalRules();
+  });
+  remove.setAttribute("aria-label", `Remove ${rule.prefix}`);
+  return el("li", { class: "approval-rule" },
+    el("span", { class: "grid min-w-0 flex-1" },
+      el("code", { class: "wrap-anywhere text-sm", text: `${rule.prefix} …` }),
+      el("span", { class: "text-muted-foreground text-xs", text: named ? `${peerDisplayName(rule.agent)} · ${uses}` : capitalize(uses) })),
+    remove);
+}
+
+function renderApprovalRules() {
+  const own = approvalRules.list.filter((r) => r.agent === state.approvalPeer);
+  const others = approvalRules.list.filter((r) => r.agent !== state.approvalPeer);
+  const open = $("approval-rules").querySelector("details")?.open;
+  $("approval-rules").replaceChildren(...(own.length || others.length ? [
+    el("h3", { class: "text-xs font-semibold tracking-wide uppercase text-muted-foreground", text: "Always approved" }),
+    own.length ? el("ul", { class: "grid gap-2" }, ...own.map((r) => approvalRule(r, false)))
+      : el("p", { class: "text-muted-foreground text-xs", text: "Nothing of this agent." }),
+    others.length ? el("details", { open: Boolean(open) },
+      el("summary", { class: "text-muted-foreground cursor-pointer text-xs", text: `Of other agents (${others.length})` }),
+      el("ul", { class: "grid gap-2 pt-2" }, ...others.map((r) => approvalRule(r, true)))) : null,
+  ].filter(Boolean) : []));
+}
+
 function renderPendingApprovals(focusDeny = false) {
   const now = Date.now();
   const allActive = activeApprovals(now);
@@ -5381,6 +5495,7 @@ function renderPendingApprovals(focusDeny = false) {
         el("dd", { text: fmtTime(request.asked_at || request.expires_at) })),
       reason,
       el("div", { class: "approval-actions" }, approve, deny),
+      approveAlways(request, async () => { await loadApprovals(); loadApprovalRules(); }),
       // A subagent's prompt reaches its terminal only after this one.
       request.asked_at && request.ring_at > request.asked_at ? el("p", { class: "text-xs text-muted-foreground",
         text: "It also waits in its terminal. If it is answered there, it goes from here." }) : null,
@@ -5481,14 +5596,17 @@ function openApprovals(peer) {
   if (!hasPending) {
     $("approvals-title").focus();
   }
+  renderApprovalRules();
   loadApprovalPolicy(peer);
   loadApprovals();
+  loadApprovalRules();
 }
 
 approvalsDialog.addEventListener("close", () => {
   state.approvalPeer = null;
   state.approvalPolicy = null;
   state.expiredApprovals.clear();
+  alwaysDrafts.clear();
   approvalsList.replaceChildren();
 });
 $("approvals-back").addEventListener("click", () => approvalsDialog.close());
@@ -7620,7 +7738,7 @@ function howItEnded(c) {
   const took = c.ended_at ? ` in ${fmtWait(secondsBetween(c.at, c.ended_at))}` : "";
   const said = c.reason ? `: “${c.reason}”` : "";
   return {
-    approved: `You approved it${took}${said}`,
+    approved: c.decided_by?.startsWith("rule:") ? `Approved at once: you always approve “${c.decided_by.slice(5)} …”` : `You approved it${took}${said}`,
     denied: `You denied it${took}${said}`,
     expired: c.not_run ? "Nobody answered, so it did not run" : "Nobody answered",
     waiting: state.approvals.some((r) => r.id === c.id) ? "It is waiting for you"

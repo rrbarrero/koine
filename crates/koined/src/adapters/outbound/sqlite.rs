@@ -32,6 +32,7 @@ use crate::ports::{
     ReserveStore, SessionLaunch, SessionSpot, Store, StoreError, TaskStore, UnseenConfirmations,
 };
 
+use super::sqlite_allow_rules;
 /// Migrations, applied in order; `PRAGMA user_version` records progress.
 use super::sqlite_approvals;
 use super::sqlite_chats::{self, Chat};
@@ -238,6 +239,7 @@ INSERT OR IGNORE INTO operator_reads (peer, last_read)
     sqlite_chats::QUESTIONS_MIGRATION,
     sqlite_sessions::MIGRATION,
     sqlite_pictures::MIGRATION,
+    sqlite_allow_rules::MIGRATION,
 ];
 
 /// Audit events kept; older ones are pruned as new ones arrive.
@@ -1708,6 +1710,27 @@ impl Store for SqliteStore {
         audit: &AuditEvent,
     ) -> Result<bool, StoreError> {
         self.with(|c| sqlite_host_labels::set(c, host, label, now, audit))
+    }
+
+    fn allow_rules(&self) -> Result<Vec<crate::domain::allow_rule::AllowRule>, StoreError> {
+        self.with(|c| sqlite_allow_rules::list(c))
+    }
+
+    fn add_allow_rule(
+        &self,
+        agent: &AgentIdentity,
+        prefix: &str,
+        audit: &AuditEvent,
+    ) -> Result<(), StoreError> {
+        self.with(|c| sqlite_allow_rules::add(c, agent, prefix, audit))
+    }
+
+    fn remove_allow_rule(&self, id: i64, audit: &AuditEvent) -> Result<bool, StoreError> {
+        self.with(|c| sqlite_allow_rules::remove(c, id, audit))
+    }
+
+    fn allow_rule_used(&self, id: i64, now: DateTime<Utc>) -> Result<(), StoreError> {
+        self.with(|c| sqlite_allow_rules::used(c, id, now))
     }
 
     fn pictures(&self) -> Result<Vec<crate::domain::picture::Picture>, StoreError> {

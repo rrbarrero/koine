@@ -985,6 +985,12 @@
   #approvals-dialog .approval-approve-btn {
     @apply bg-emerald-600 font-semibold text-white hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 dark:bg-emerald-500 dark:text-emerald-950 dark:hover:bg-emerald-400;
   }
+  #approvals-dialog .approval-always > summary {
+    @apply text-muted-foreground flex min-h-9 cursor-pointer items-center text-sm font-medium;
+  }
+  #approvals-dialog .approval-rule {
+    @apply flex items-center gap-3 rounded-lg border px-3 py-2;
+  }
   #approvals-dialog .approval-deny-btn {
     @apply font-semibold;
   }

@@ -370,6 +370,21 @@ pub trait Store: Send + Sync {
         now: DateTime<Utc>,
         audit: &AuditEvent,
     ) -> Result<bool, StoreError>;
+    /// The commands approved beforehand, by agent.
+    fn allow_rules(&self) -> Result<Vec<crate::domain::allow_rule::AllowRule>, StoreError>;
+    /// Approves beforehand the commands of `agent` that start with `prefix`.
+    /// The same again changes nothing. `NotFound`: no such agent;
+    /// `Conflict`: past the most allowed.
+    fn add_allow_rule(
+        &self,
+        agent: &AgentIdentity,
+        prefix: &str,
+        audit: &AuditEvent,
+    ) -> Result<(), StoreError>;
+    /// Removes a rule; `false` if there was none.
+    fn remove_allow_rule(&self, id: i64, audit: &AuditEvent) -> Result<bool, StoreError>;
+    /// Counts one more command that a rule approved.
+    fn allow_rule_used(&self, id: i64, now: DateTime<Utc>) -> Result<(), StoreError>;
     /// The pictures administrators chose for agents, by agent.
     fn pictures(&self) -> Result<Vec<crate::domain::picture::Picture>, StoreError>;
     /// Chooses the picture of `agent`, or with `None` leaves it its own.

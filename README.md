@@ -884,6 +884,30 @@ Antigravity CLI 1.5.25 was observed executing a test command under
 approve or deny in headless mode, but an unavailable hook leaves that
 native behavior in effect.
 
+### Approving a kind of command always
+
+**Approve always…**, under a command in **Tool approvals**, approves it and,
+from then on, every command of that agent that starts with the words you
+leave there: `adb`, `adb exec-out`, `git status`. koined signs the answer at
+once; nothing rings, and the record of confirmations says which rule it was.
+It works for every client whose approvals reach the panel, with no change on
+its machine, and only while the panel manages that conversation. It writes
+nothing in the client's own rules.
+
+koined reads the line strictly and asks you when in doubt: several commands
+(`&&`, `;`, `|`, `$(…)`, more than one line), variables, `~`, `\`, `{}`,
+input from a file, output to one that is not in `/tmp`, a part hidden as a
+secret, or Codex asking for the network. `adb -s <device> shell` and `git -C
+<dir> status` count as `adb shell` and `git status`. There are no rules for
+programs that run anything they are given or destroy (`bash`, `python`,
+`docker`, `sudo`, `rm`…), and `git`, `cargo`, `npm` and the like need their
+action too.
+
+A rule approves all that its program can do: `adb` also installs, and wipes a
+phone. koined does not see the files: a name in `/tmp` may be a link to
+another place. Keep rules narrow. **Always approved**, in the same dialog, lists
+them with their uses; **Remove** asks again from the next command.
+
 ### OpenCode v2 tool approvals
 
 An enrolled OpenCode v2 bridge sends OpenCode's own permission prompts for

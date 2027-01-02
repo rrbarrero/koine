@@ -324,6 +324,17 @@ fn is_runner(name: &str) -> bool {
     RUNNERS.contains(&name) || RUNNERS.contains(&plain)
 }
 
+/// Whether the program `name` runs whatever it is given, so that knowing
+/// its name says nothing of what it will do.
+pub fn runs_anything(name: &str) -> bool {
+    is_runner(name)
+}
+
+/// Whether the program `name` does different things by its next word.
+pub fn has_actions(name: &str) -> bool {
+    WITH_ACTIONS.contains(&name)
+}
+
 /// Programs and subcommands whose effect goes past the project, or cannot
 /// be undone.
 const RISKY: &[&str] = &[

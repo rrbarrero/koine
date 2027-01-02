@@ -123,7 +123,12 @@ impl Setup {
             ring_at: None,
         };
         let signed = SignedApproval::new(ApprovalMessage::Request(request), &self.key);
-        assert!(self.operator.begin_approval(&self.agent, &signed).unwrap());
+        assert!(
+            self.operator
+                .begin_approval(&self.agent, &signed)
+                .unwrap()
+                .kept
+        );
     }
 
     fn write(&self, id: &str, fyi: bool) {
@@ -635,7 +640,7 @@ async fn a_prompt_with_its_terminal_open_rings_only_after_a_while() {
             ring_at: Some(now + chrono::Duration::seconds(30)),
         };
         let signed = SignedApproval::new(ApprovalMessage::Request(request), &s.key);
-        assert!(s.operator.begin_approval(&s.agent, &signed).unwrap());
+        assert!(s.operator.begin_approval(&s.agent, &signed).unwrap().kept);
     };
     ask("answered", "Bash");
     ask("waits", "Bash");
@@ -687,7 +692,7 @@ async fn a_prompt_nobody_follows_any_more_goes() {
         request("other-client", None),
     ] {
         let signed = SignedApproval::new(ApprovalMessage::Request(request), &s.key);
-        assert!(s.operator.begin_approval(&s.agent, &signed).unwrap());
+        assert!(s.operator.begin_approval(&s.agent, &signed).unwrap().kept);
     }
     s.world.clock.advance(chrono::Duration::seconds(10));
     assert!(s.operator.drop_unfollowed().unwrap().is_empty());
@@ -729,7 +734,7 @@ async fn a_plan_is_approved_once_read_and_a_question_with_its_answer() {
             ring_at: Some(now),
         };
         let signed = SignedApproval::new(ApprovalMessage::Request(request), &s.key);
-        assert!(s.operator.begin_approval(&s.agent, &signed).unwrap());
+        assert!(s.operator.begin_approval(&s.agent, &signed).unwrap().kept);
     };
     let decide = |id: &str, approved, whole, answers: &[(&str, &str)]| {
         let answers = answers

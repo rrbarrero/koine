@@ -5,6 +5,7 @@ pub mod fcm;
 pub mod mqtt;
 pub mod rustfs;
 pub mod sqlite;
+mod sqlite_allow_rules;
 mod sqlite_approvals;
 mod sqlite_chats;
 mod sqlite_confirmations;

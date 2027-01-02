@@ -6,6 +6,22 @@ uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.41.0] - 2027-01-02
+
+### Added
+
+- **Approve always…**, under Approve in Tool approvals: from then on koined
+  approves at once the commands of that agent that start the same way (`adb`,
+  `git status`), in any client, with no device ringing. It still asks when the
+  line runs more than that command, has variables, or reads a file or writes
+  one out of `/tmp`; and it takes no rule for programs that can do anything
+  (`bash`, `python`, `sudo`, `rm`…). The rules of each agent are listed there,
+  with their uses, and one tap removes one. Kept in koined (table
+  `allow_rules`), so agents' machines need no update. `GET
+  /api/v1/admin/approvals/{id}/rule`, `always` in `POST
+  /api/v1/admin/approvals/{id}`, `GET /api/v1/admin/approval-rules` and
+  `DELETE /api/v1/admin/approval-rules/{id}`.
+
 ### Changed
 
 - Panel: an OpenCode agent that is asleep shows in Agents even with those

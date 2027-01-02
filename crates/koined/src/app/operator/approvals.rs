@@ -10,6 +10,7 @@ use koine_protocol::approval::{
 use koine_protocol::{AgentIdentity, MessageId};
 
 use super::{Operator, OperatorError};
+use crate::domain::allow_rule::{self, AllowRule, NotCovered};
 use crate::domain::approval::ApprovalStatus;
 use crate::domain::audit::{AuditAction, AuditEvent};
 use crate::ports::StoreError;
@@ -21,6 +22,20 @@ fn identifier(value: &str) -> bool {
     !value.trim().is_empty()
         && value.len() <= MAX_IDENTIFIER
         && !value.chars().any(char::is_control)
+}
+
+/// A start with single spaces, as it is kept.
+fn normal(prefix: &str) -> String {
+    prefix.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What became of a request just received.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Begun {
+    /// It is managed: the bridge waits for the answer.
+    pub kept: bool,
+    /// Who approved it already, when a rule of the operator covers it.
+    pub approved_by: Option<String>,
 }
 
 /// What the operator read and answered of a request before approving it.
@@ -88,7 +103,7 @@ impl Operator {
         &self,
         agent: &AgentIdentity,
         signed: &SignedApproval,
-    ) -> Result<bool, OperatorError> {
+    ) -> Result<Begun, OperatorError> {
         let ApprovalMessage::Request(request) = &signed.message else {
             return Err(OperatorError::Invalid(
                 "expected a signed tool approval request".into(),
@@ -126,7 +141,7 @@ impl Operator {
             ));
         }
         if request.truncated {
-            return Ok(false);
+            return Ok(Begun::default());
         }
         let audit = AuditEvent {
             at: now,
@@ -135,13 +150,104 @@ impl Operator {
             actor: agent.to_string(),
         };
         let kept = self.store.begin_approval(request, &audit)?;
-        if kept {
-            if request.asked_at.is_some() {
-                self.followed().insert(request.id.clone(), now);
-            }
+        if !kept {
+            return Ok(Begun::default());
+        }
+        if request.asked_at.is_some() {
+            self.followed().insert(request.id.clone(), now);
+        }
+        // Before anyone hears of it: no device rings for what a rule covers.
+        let approved_by = self.approve_by_rule(request).unwrap_or_else(|e| {
+            tracing::warn!("could not approve by a rule, so the operator is asked: {e}");
+            None
+        });
+        if approved_by.is_none() {
             self.approvals_changed();
         }
-        Ok(kept)
+        Ok(Begun { kept, approved_by })
+    }
+
+    /// Approves an open `request` if a rule covers it, and says which.
+    fn approve_by_rule(&self, request: &ApprovalRequest) -> Result<Option<String>, OperatorError> {
+        let Some(rule) = self.store.allow_rules()?.into_iter().find(|rule| {
+            rule.agent == request.agent && allow_rule::covers(&rule.prefix, request).is_ok()
+        }) else {
+            return Ok(None);
+        };
+        let by = format!("rule:{}", rule.prefix);
+        if !self.decide_approval(&by, &request.id, true, None, Read::default())? {
+            return Ok(None);
+        }
+        if let Err(e) = self.store.allow_rule_used(rule.id, self.clock.now()) {
+            tracing::warn!("could not count the use of a rule: {e}");
+        }
+        Ok(Some(by))
+    }
+
+    /// The commands approved beforehand, by agent.
+    pub fn allow_rules(&self) -> Result<Vec<AllowRule>, OperatorError> {
+        Ok(self.store.allow_rules()?)
+    }
+
+    /// The start to offer for an open request, or whether the one given
+    /// covers it. `None`: it is no longer open.
+    #[allow(clippy::type_complexity)]
+    pub fn allow_rule_for(
+        &self,
+        id: &MessageId,
+        prefix: Option<&str>,
+    ) -> Result<Option<Result<String, NotCovered>>, OperatorError> {
+        let request = self.store.pending_approval(id, self.clock.now())?;
+        Ok(request.map(|request| match prefix {
+            None => allow_rule::suggest(&request),
+            Some(prefix) => {
+                let prefix = normal(prefix);
+                allow_rule::covers(&prefix, &request).map(|()| prefix)
+            }
+        }))
+    }
+
+    /// Approves the open request `id` and, from now on, every command of its
+    /// agent that starts with `prefix`; also those already waiting, whose
+    /// ids and approver it gives. `None`: it is no longer open.
+    pub fn approve_always(
+        &self,
+        actor: &str,
+        id: &MessageId,
+        prefix: &str,
+    ) -> Result<Option<Vec<(MessageId, String)>>, OperatorError> {
+        let now = self.clock.now();
+        let Some(request) = self.store.pending_approval(id, now)? else {
+            return Ok(None);
+        };
+        let prefix = normal(prefix);
+        allow_rule::covers(&prefix, &request).map_err(|e| OperatorError::Invalid(e.to_string()))?;
+        let subject = format!("{} {prefix}", request.agent);
+        let audit = AuditEvent::new(now, AuditAction::AllowRuleAdded, subject, actor);
+        if !self.decide_approval(actor, id, true, None, Read::default())? {
+            return Ok(None);
+        }
+        self.store.add_allow_rule(&request.agent, &prefix, &audit)?;
+        let mut others = Vec::new();
+        for waiting in self.store.pending_approvals(now)? {
+            if waiting.agent == request.agent
+                && let Some(by) = self.approve_by_rule(&waiting)?
+            {
+                others.push((waiting.id, by));
+            }
+        }
+        Ok(Some(others))
+    }
+
+    /// Asks again for the commands a rule covered; `false` if it is gone.
+    pub fn remove_allow_rule(&self, actor: &str, id: i64) -> Result<bool, OperatorError> {
+        let Some(rule) = self.store.allow_rules()?.into_iter().find(|r| r.id == id) else {
+            return Ok(false);
+        };
+        let subject = format!("{} {}", rule.agent, rule.prefix);
+        let now = self.clock.now();
+        let audit = AuditEvent::new(now, AuditAction::AllowRuleRemoved, subject, actor);
+        Ok(self.store.remove_allow_rule(id, &audit)?)
     }
 
     /// The agent's still-valid decision, scoped to its authenticated identity.
